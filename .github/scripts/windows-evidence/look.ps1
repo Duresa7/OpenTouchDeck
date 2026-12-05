@@ -134,24 +134,20 @@ function Test-M4Uia([string]$PageName, [string]$Capture, $Nodes) {
     }
 }
 
-function Save-Wireless([string]$Capture, $Panel) {
-    # Focus scrolls the page to the control without changing either switch or Pairing state.
-    $control = Find-UiaByName $Panel 'Bluetooth keyboard' 'Button'
-    if (-not $control) { $control = Find-UiaByName $Panel 'Forget Laptop' 'Button' }
-    if (-not $control) { throw 'No Wireless control to bring into view.' }
-    $control.SetFocus()
+function Save-Wireless([string]$Capture, $View, $Pane) {
+    $control = $View | Where-Object { $_.name -eq 'Bluetooth keyboard' -and $_.type -eq 'Button' } |
+        Select-Object -First 1
+    if (-not $control -or $control.offscreen -or $control.bounds -notmatch '^-?\d+,(-?\d+) \d+x(\d+)$') { return }
+    $top = [int]$Matches[1]
+    $height = [int]$Matches[2]
+    if ($height -le 0 -or $top -lt $Pane.Top -or ($top + $height) -gt $Pane.Bottom) { return }
+
     $rect = Get-Rect $hwnd
-    $visible = Wait-Until {
-        $bounds = $control.Current.BoundingRectangle
-        -not $bounds.IsEmpty -and $bounds.Top -ge $rect.y -and $bounds.Bottom -le ($rect.y + $rect.height)
-    } 3
-    if (-not $visible) { throw 'The Wireless control did not scroll into view.' }
-    Start-Sleep -Milliseconds 300
     Save-Window (Join-Path $shots "$Capture.png") $hwnd
     $facts.captures[$Capture] = [ordered]@{
         file = "screenshots/$Capture.png"; window = $rect; pageSelected = $true
         inFront = [TouchDeckEvidence.Native]::GetForegroundWindow() -eq $hwnd
-        focusedControl = $control.Current.Name
+        visibleControl = $control.name
     }
 }
 
@@ -159,30 +155,14 @@ function Get-BoundsTop($Node) {
     if ($Node.bounds -match '^-?\d+,(-?\d+) ') { [int]$Matches[1] } else { $null }
 }
 
-function Get-BoundsLeft($Node) {
-    if ($Node.bounds -match '^(-?\d+),-?\d+ ') { [int]$Matches[1] } else { $null }
-}
-
-# The same control seen in two views: same depth, type and name, the same left edge, and a top
-# within 3 px once scrolled. Without bounds, only another node without bounds matches.
-function Test-SameNode($Known, $Node) {
-    if ($null -eq $Known.pageY -or $null -eq $Node.pageY) {
-        return ($null -eq $Known.pageY -and $null -eq $Node.pageY)
-    }
-    $knownLeft = Get-BoundsLeft $Known
-    $left = Get-BoundsLeft $Node
-    ([Math]::Abs($Known.pageY - $Node.pageY) -le 3) -and
-        ($null -eq $knownLeft -or $null -eq $left -or [Math]::Abs($knownLeft - $left) -le 3)
-}
-
 # Slint gives UI Automation only the controls in the page's view. At large text sizes a page is
 # taller than the window, so one tree misses the controls below the fold. This scrolls the page
 # down with the mouse wheel, over its left margin where no control is, and merges what each view
-# shows. Each node gets pageY, its top with the page scrolled to the top, so a control seen in
-# two views is kept once. Stops when $Ready is in view, unless -ToBottom, and at the bottom.
-function Get-PageWalk($Panel, [string]$Ready, [switch]$ToBottom) {
+# shows. Runtime IDs survive scrolling and distinguish controls with the same name. The estimated
+# pageY orders the nodes. Stops at the bottom or after finding the expected content.
+function Get-PageWalk($Panel, [string]$Ready, [switch]$ToBottom, [string]$WirelessCapture) {
     $merged = New-Object System.Collections.Generic.List[object]
-    $byKey = @{}
+    $byId = @{}
     $scrolled = 0
     $lastMove = 0
     $steps = 0
@@ -197,10 +177,9 @@ function Get-PageWalk($Panel, [string]$Ready, [switch]$ToBottom) {
             # what is merged, and of those the one nearest the last wheel step.
             $shifts = @(foreach ($node in ($view | Select-Object -Skip 1)) {
                 $top = Get-BoundsTop $node
-                if ($null -ne $top) {
-                    foreach ($known in @($byKey["$($node.depth)|$($node.type)|$($node.name)"])) {
-                        if ($known -and $null -ne $known.pageY -and ($known.pageY - $top) -ge $scrolled) { $known.pageY - $top }
-                    }
+                $known = $byId[$node.runtimeId]
+                if ($null -ne $top -and $known -and $null -ne $known.pageY -and ($known.pageY - $top) -ge $scrolled) {
+                    $known.pageY - $top
                 }
             })
             $guess = $scrolled + $lastMove
@@ -220,10 +199,9 @@ function Get-PageWalk($Panel, [string]$Ready, [switch]$ToBottom) {
         foreach ($node in $view) {
             $top = Get-BoundsTop $node
             $node.pageY = if ($null -eq $top) { $null } elseif ($node.depth -eq 0) { $top } else { $top + $scrolled }
-            $key = "$($node.depth)|$($node.type)|$($node.name)"
-            $same = @($byKey[$key] | Where-Object { $_ -and (Test-SameNode $_ $node) })
-            if ($same.Count) {
-                $at = $merged.IndexOf($same[0])
+            $known = $byId[$node.runtimeId]
+            if ($known) {
+                $at = $merged.IndexOf($known)
             } else {
                 # After the last element placed, past earlier siblings higher on the page and
                 # their children.
@@ -232,11 +210,15 @@ function Get-PageWalk($Panel, [string]$Ready, [switch]$ToBottom) {
                         ($merged[$at].depth -gt $node.depth -or
                             ($null -ne $node.pageY -and $null -ne $merged[$at].pageY -and $merged[$at].pageY -le $node.pageY))) { $at++ }
                 $merged.Insert($at, $node)
-                $byKey[$key] = @($byKey[$key] | Where-Object { $_ }) + @($node)
+                if ($node.runtimeId) { $byId[$node.runtimeId] = $node }
             }
         }
+        if ($WirelessCapture -and -not $facts.captures.Contains($WirelessCapture)) {
+            Save-Wireless $WirelessCapture $view $pane
+        }
         if ($Ready -and ($view | Where-Object { $_.name -eq $Ready })) { $found = $true }
-        if ($steps -ge 40 -or (-not $ToBottom -and ($found -or -not $Ready))) { break }
+        $wirelessSaved = -not $WirelessCapture -or $facts.captures.Contains($WirelessCapture)
+        if ($steps -ge 40 -or (-not $ToBottom -and ($found -or -not $Ready) -and $wirelessSaved)) { break }
         $before = ($view | ForEach-Object { $_.bounds }) -join ';'
         [void][TouchDeckEvidence.Native]::Wheel($x, $y, -3)
         $steps++
@@ -283,7 +265,8 @@ function Save-M4Pages([string]$Label) {
             Save-Window (Join-Path $shots "$capture.png") $hwnd
             $window = Get-UiaTree (Get-UiaElement $hwnd)
             $uiaLook = $Label -in 'light', 'text-225'
-            $walk = Get-PageWalk $panel $page.ready -ToBottom:$uiaLook
+            $wireless = if ($name -eq 'device') { "$capture-wireless" }
+            $walk = Get-PageWalk $panel $page.ready -ToBottom:$uiaLook -WirelessCapture $wireless
             if (-not $walk.ready) {
                 throw "Did not find the $($page.title) page with its expected content after $($walk.steps) scroll steps."
             }
@@ -294,7 +277,9 @@ function Save-M4Pages([string]$Label) {
                 Save-Uia $capture (Join-PageTree $window $walk.nodes)
                 Test-M4Uia $name $capture $walk.nodes
             }
-            if ($name -eq 'device') { Save-Wireless "$capture-wireless" $panel }
+            if ($wireless -and -not $facts.captures.Contains($wireless)) {
+                throw 'The Bluetooth keyboard switch did not scroll fully into view.'
+            }
         } catch {
             Write-Warning "$($capture): $($_.Exception.Message)"
             if (-not $facts.captures.Contains($capture)) {

@@ -628,12 +628,15 @@ function Get-UiaProperty($Element, [string]$Name) {
 
 # One element as plain data.
 function ConvertTo-UiaNode($Element, [int]$Depth) {
+    $runtimeId = ''
+    try { $runtimeId = $Element.GetRuntimeId() -join ',' } catch { }
     $rect = Get-UiaProperty $Element 'BoundingRectangle'
     $type = Get-UiaProperty $Element 'ControlType'
     $patterns = @()
     try { $patterns = @($Element.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName -replace 'PatternIdentifiers\.Pattern$', '' }) } catch { }
     $node = [ordered]@{
         depth       = $Depth
+        runtimeId   = $runtimeId
         type        = $(if ($type) { $type.ProgrammaticName -replace '^ControlType\.', '' } else { '' })
         localizedType = [string](Get-UiaProperty $Element 'LocalizedControlType')
         name        = [string](Get-UiaProperty $Element 'Name')
