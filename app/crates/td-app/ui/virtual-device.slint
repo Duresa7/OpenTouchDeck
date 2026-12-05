@@ -17,6 +17,8 @@ export component VirtualWindow inherits Window {
     in property <[DeckTile]> tiles;
     in property <string> clock-text;
     in property <image> idle-photo;
+    in property <float> idle-photo-width;
+    in property <float> idle-photo-height;
     in property <float> dim-opacity;
     in property <bool> asleep;
     callback touch-down(float, float);
@@ -49,6 +51,8 @@ export component VirtualWindow inherits Window {
         height: parent.height;
         clock-text: root.clock-text;
         photo: root.idle-photo;
+        photo-width: root.idle-photo-width;
+        photo-height: root.idle-photo-height;
         dim-opacity: root.dim-opacity;
         asleep: root.asleep;
     }

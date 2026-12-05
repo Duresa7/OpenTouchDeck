@@ -70,13 +70,16 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
         ),
         _ => (String::new(), Image::default()),
     };
+    let width = f32::from(view.screen.w);
+    let height = f32::from(view.screen.h);
+    let photo_size = photo.size();
     ui.set_clock_text(clock.into());
     ui.set_idle_photo(photo);
+    ui.set_idle_photo_width(photo_size.width as f32 / width);
+    ui.set_idle_photo_height(photo_size.height as f32 / height);
     ui.set_dim_opacity(f32::from(view.overlay.dim_percent) / 100.0);
     ui.set_asleep(matches!(view.overlay.idle, IdleView::Asleep));
 
-    let width = f32::from(view.screen.w);
-    let height = f32::from(view.screen.h);
     let tiles: Vec<_> = view
         .tiles
         .iter()

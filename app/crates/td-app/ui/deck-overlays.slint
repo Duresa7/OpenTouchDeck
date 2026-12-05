@@ -3,6 +3,9 @@ import "idle-fonts/Archivo-SemiBold.ttf";
 export component DeckOverlays inherits Rectangle {
     in property <string> clock-text;
     in property <image> photo;
+    // The photo's size as fractions of the Device screen, so it keeps its native scale.
+    in property <float> photo-width;
+    in property <float> photo-height;
     in property <float> dim-opacity;
     in property <bool> asleep;
 
@@ -25,11 +28,12 @@ export component DeckOverlays inherits Rectangle {
             vertical-alignment: center;
         }
 
+        // The Firmware centres the unscaled picture on black.
         if root.photo.width > 0: Image {
-            width: parent.width;
-            height: parent.height;
+            width: parent.width * root.photo-width;
+            height: parent.height * root.photo-height;
             source: root.photo;
-            image-fit: cover;
+            image-fit: fill;
         }
     }
 
