@@ -53,3 +53,15 @@ pub async fn target(devices: &VirtualDevices) -> VirtualMonitor {
         _ => unreachable!(),
     }
 }
+
+#[allow(dead_code)]
+pub async fn floating_target(devices: &VirtualDevices) -> VirtualMonitor {
+    match wait_display(devices, |state| {
+        matches!(state, VirtualDisplayState::Floating(_))
+    })
+    .await
+    {
+        VirtualDisplayState::Floating(target) => target,
+        _ => unreachable!(),
+    }
+}
