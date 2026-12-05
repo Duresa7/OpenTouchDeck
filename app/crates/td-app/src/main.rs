@@ -40,16 +40,26 @@ struct Args {
 }
 
 fn parse(args: &[String]) -> Result<Args, Box<dyn std::error::Error>> {
+    #[cfg(not(feature = "mock"))]
+    if args.iter().any(|arg| arg == "--virtual-device") {
+        return Err("--virtual-device requires a build with the mock feature.".into());
+    }
     #[cfg(feature = "mock")]
-    if let [rest @ .., flag, display] = args
-        && flag == "--virtual-device"
-    {
+    if let Some(index) = args.iter().position(|arg| arg == "--virtual-device") {
+        let (before, flag_and_rest) = args.split_at(index);
+        let rest = &flag_and_rest[1..];
+        if rest.iter().any(|arg| arg == "--virtual-device") {
+            return Err("Repeated --virtual-device argument.".into());
+        }
+        let [display, after @ ..] = rest else {
+            return Err("--virtual-device requires a display.".into());
+        };
         if display != "primary" {
             return Err("The Virtual Device display must be primary.".into());
         }
-        let mut parsed = parse(rest)?;
-        if parsed.packaged || parsed.virtual_device.is_some() {
-            return Err("--virtual-device is available only for mock runs.".into());
+        let mut parsed = parse(&[before, after].concat())?;
+        if parsed.packaged {
+            return Err("--virtual-device cannot be combined with --packaged.".into());
         }
         parsed.virtual_device = Some(td_core::settings::VirtualDisplay::Primary);
         parsed.mock.get_or_insert_with(Vec::new);
@@ -309,18 +319,56 @@ mod tests {
     #[cfg(feature = "mock")]
     #[test]
     fn a_virtual_device_can_run_alongside_mock_boards() {
-        let parsed = parse(&args(&[
-            "--mock-devices",
-            "1",
-            "--virtual-device",
-            "primary",
-        ]))
-        .unwrap();
-        assert_eq!(parsed.mock, Some(vec!["device".into()]));
+        for flags in [
+            ["--mock-devices", "1", "--virtual-device", "primary"],
+            ["--virtual-device", "primary", "--mock-devices", "1"],
+        ] {
+            let parsed = parse(&args(&flags)).unwrap();
+            assert_eq!(parsed.mock, Some(vec!["device".into()]));
+            assert_eq!(
+                parsed.virtual_device,
+                Some(td_core::settings::VirtualDisplay::Primary)
+            );
+        }
+    }
+
+    #[cfg(feature = "mock")]
+    #[test]
+    fn virtual_device_argument_errors_distinguish_invalid_invocations() {
+        for (flags, message) in [
+            (
+                &[
+                    "--virtual-device",
+                    "primary",
+                    "--virtual-device",
+                    "primary",
+                ][..],
+                "Repeated --virtual-device argument.",
+            ),
+            (
+                &["--packaged", "--virtual-device", "primary"],
+                "--virtual-device cannot be combined with --packaged.",
+            ),
+            (
+                &["--virtual-device", "other"],
+                "The Virtual Device display must be primary.",
+            ),
+            (
+                &["--virtual-device"],
+                "--virtual-device requires a display.",
+            ),
+        ] {
+            assert_eq!(parse(&args(flags)).unwrap_err().to_string(), message);
+        }
+    }
+
+    #[cfg(not(feature = "mock"))]
+    #[test]
+    fn a_release_build_explains_that_virtual_device_requires_mock() {
+        let error = parse(&args(&["--virtual-device", "primary"])).unwrap_err();
         assert_eq!(
-            parsed.virtual_device,
-            Some(td_core::settings::VirtualDisplay::Primary)
+            error.to_string(),
+            "--virtual-device requires a build with the mock feature."
         );
-        assert!(parse(&args(&["--virtual-device", "other"])).is_err());
     }
 }
