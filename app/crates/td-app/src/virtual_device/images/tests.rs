@@ -8,28 +8,98 @@ use td_link::{Session, SessionConfig, asset, xfer};
 
 const WAIT: Duration = Duration::from_secs(2);
 
-fn gif() -> Vec<u8> {
-    gif_with_delays([10, 25])
+fn load_tile(runtime: &tokio::runtime::Runtime, deck: &Deck, state: &mut State) {
+    let mut jobs = DecodeJobs::default();
+    let deck = deck.clone();
+    jobs.queue(runtime.handle(), &mut state.pending(), &move |source| {
+        source.load(&deck)
+    });
+    if let Some((source, image)) = runtime.block_on(jobs.next()) {
+        state.cache(source, image);
+    }
 }
 
-fn gif_with_delays(delays: [u16; 2]) -> Vec<u8> {
+fn gif(side: u16, delays: [u16; 2]) -> Vec<u8> {
     let mut bytes = Vec::new();
     {
-        let mut encoder = gif::Encoder::new(&mut bytes, 1, 1, &[255, 0, 0, 0, 0, 255]).unwrap();
+        let mut encoder =
+            gif::Encoder::new(&mut bytes, side, side, &[255, 0, 0, 0, 0, 255]).unwrap();
         encoder.set_repeat(gif::Repeat::Infinite).unwrap();
         for (color, delay) in [0, 1].into_iter().zip(delays) {
             encoder
                 .write_frame(&gif::Frame {
-                    width: 1,
-                    height: 1,
+                    width: side,
+                    height: side,
                     delay,
-                    buffer: Cow::Owned(vec![color]),
+                    buffer: Cow::Owned(vec![color; usize::from(side).pow(2)]),
                     ..Default::default()
                 })
                 .unwrap();
         }
     }
     bytes
+}
+
+#[test]
+fn small_gif_decodes_while_large_gif_is_pending() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (deck, carrier) = Deck::open(
+        "020000000001".into(),
+        "Desk".into(),
+        ScreenSize { w: 800, h: 480 },
+        None,
+    )
+    .unwrap();
+    let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+    session.identity(WAIT).unwrap();
+    let [large, small] = [512, 1].map(|side| {
+        let sent =
+            asset::put_asset(&session, &gif(side, [10, 25]), asset::AssetFormat::Gif).unwrap();
+        Source {
+            reference: format!("sha256:{}", sent.id),
+            gif: true,
+        }
+    });
+    let mut pending = [large.clone(), small.clone()].into();
+    let mut jobs = DecodeJobs::default();
+    // Hold the large job until the small result arrives, regardless of worker scheduling.
+    let (gate, release) = std::sync::mpsc::sync_channel::<()>(0);
+    jobs.queue(runtime.handle(), &mut pending, &move |source| {
+        if source == &large {
+            let _ = gate.send(());
+        }
+        source.load(&deck)
+    });
+    let (first, image) = runtime
+        .block_on(async { tokio::time::timeout(WAIT, jobs.next()).await })
+        .unwrap()
+        .unwrap();
+    assert_eq!(first, small);
+    assert!(matches!(image, Some(Decoded::Gif { frames, .. }) if frames.len() == 2));
+    drop(release);
+    assert!(matches!(
+        runtime.block_on(jobs.next()),
+        Some((_, Some(Decoded::Gif { .. })))
+    ));
+}
+
+#[test]
+fn only_three_decode_jobs_run_at_once() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut jobs = DecodeJobs::default();
+    let mut pending = ["a", "b", "c", "d"]
+        .map(|reference| Source {
+            reference: reference.into(),
+            gif: true,
+        })
+        .into();
+    jobs.queue(runtime.handle(), &mut pending, &|_| Loaded::Missing);
+    assert_eq!(jobs.tasks.len(), 3);
+    assert_eq!(pending.len(), 1);
+    assert!(runtime.block_on(jobs.next()).is_none());
+    jobs.queue(runtime.handle(), &mut pending, &|_| Loaded::Missing);
+    assert_eq!(jobs.tasks.len(), 3);
+    assert!(pending.is_empty());
 }
 
 #[test]
@@ -51,12 +121,11 @@ fn sent_gif_supplies_frames_at_their_delays_and_a_damaged_asset_shows_the_placeh
     let (deck, carrier) = open();
     let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
     session.identity(WAIT).unwrap();
-    let gif = gif();
-    let sent = asset::put_asset(&session, &gif, asset::AssetFormat::Gif).unwrap();
+    let sent = asset::put_asset(&session, &gif(1, [10, 25]), asset::AssetFormat::Gif).unwrap();
     let reference = format!("sha256:{}", sent.id);
     // The Firmware refuses GIF frame delays under 100 ms.
     assert_eq!(
-        asset::put_asset(&session, &gif_with_delays([5, 25]), asset::AssetFormat::Gif)
+        asset::put_asset(&session, &gif(1, [5, 25]), asset::AssetFormat::Gif)
             .unwrap_err()
             .reason(),
         Some(&td_link::AssetReason::Format)
@@ -72,11 +141,33 @@ fn sent_gif_supplies_frames_at_their_delays_and_a_damaged_asset_shows_the_placeh
         .unwrap()
     };
     let absent = format!("sha256:{}", "0".repeat(64));
-    let refused = xfer::put_bytes(&session, Orientation::Landscape, &layout(&absent)).unwrap_err();
-    assert!(
-        refused.to_string().contains("absent or incompatible Asset"),
-        "{refused}"
-    );
+    let icon = td_host::icon_pack::pack(&Rgba8Image::new(64, 64));
+    let still = asset::put_asset(&session, &icon, asset::AssetFormat::Tdi1).unwrap();
+    for incompatible in [absent, format!("sha256:{}", still.id)] {
+        let bytes = layout(&incompatible);
+        let transfer = session.transfer().unwrap();
+        let opened = session
+            .call(
+                &json!({
+                    "m": "layout.put", "orientation": "landscape", "bytes": bytes.len(),
+                    "crc32": xfer::crc32(&bytes)
+                }),
+                WAIT,
+            )
+            .unwrap();
+        assert!(opened.ok);
+        let id = u8::try_from(opened.fields["xfer"].as_u64().unwrap()).unwrap();
+        transfer.send_chunk(id, 0, &bytes).unwrap();
+        let reply = session
+            .call(&json!({"m": "xfer.end", "xfer": id}), WAIT)
+            .unwrap();
+        assert!(!reply.ok);
+        assert_eq!(
+            reply.fields["error"],
+            "Layout references an absent or incompatible Asset"
+        );
+        assert!(!reply.fields.contains_key("reason"));
+    }
     xfer::put_bytes(&session, Orientation::Landscape, &layout(&reference)).unwrap();
     assert_eq!(
         asset::delete_asset(&session, &sent.id)
@@ -96,7 +187,7 @@ fn sent_gif_supplies_frames_at_their_delays_and_a_damaged_asset_shows_the_placeh
     state.set_rows(&view);
     let placeholder = || ElementHandle::find_by_element_id(&ui, "DeckGif::gif-placeholder").count();
     assert_eq!(placeholder(), 1);
-    state.cache(runtime.block_on(load(runtime.handle(), deck, state.pending())));
+    load_tile(&runtime, &deck, &mut state);
     let source = state.rows[0].as_ref().unwrap();
     let Cached::Gif {
         frames, started, ..
@@ -129,7 +220,7 @@ fn sent_gif_supplies_frames_at_their_delays_and_a_damaged_asset_shows_the_placeh
     let (deck, _carrier) = open();
     state.cache.clear();
     state.set_rows(&deck.view());
-    state.cache(runtime.block_on(load(runtime.handle(), deck, state.pending())));
+    load_tile(&runtime, &deck, &mut state);
     assert_eq!(state.paint(Instant::now()), None);
     assert_eq!(placeholder(), 1);
 }

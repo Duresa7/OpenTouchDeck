@@ -266,7 +266,7 @@ fn put(
     let id = id(request, &["id", "bytes", "format"])?;
     let bytes = request["bytes"]
         .as_u64()
-        .filter(|&n| n > 0)
+        .filter(|&n| n > 0 && n <= u64::from(u32::MAX))
         .ok_or(AssetReason::Args)?;
     let format = request["format"].as_str().ok_or(AssetReason::Args)?;
     let format = AssetFormat::parse(format).ok_or(AssetReason::Format)?;
@@ -311,10 +311,37 @@ impl State {
         let result = Self::asset_fields(deck, message, request);
         match result {
             Ok(fields) => Ok(fields),
-            Err(reason) => refuse(
-                reason.name(),
-                format!("Asset request refused ({})", reason.name()),
-            ),
+            Err(reason) => {
+                use AssetReason::*;
+                let error = match (message, &reason) {
+                    (_, Args) => "Invalid request fields",
+                    (_, Unsupported) => "Unsupported request",
+                    ("v2.asset.put", Size) => "Asset too large",
+                    ("v2.asset.put", Busy) => "Another transfer is open",
+                    ("v2.asset.put", Full) => "Not enough free space",
+                    ("v2.asset.put", Format) => {
+                        if request["id"].as_str().is_some_and(|id| {
+                            deck.assets
+                                .lock()
+                                .store
+                                .get(&format!("sha256:{id}"))
+                                .is_some()
+                        }) {
+                            "Asset differs from the stored one"
+                        } else {
+                            "Unsupported Asset format"
+                        }
+                    }
+                    ("v2.asset.end", Incomplete) => "Bytes are still missing",
+                    ("v2.asset.end", State) => "No Asset transfer with that xfer",
+                    ("v2.asset.end", _) => "Asset not stored",
+                    ("v2.asset.delete", Busy) => "The Asset is being uploaded",
+                    ("v2.asset.delete", InUse) => "A stored Layout uses the Asset",
+                    ("v2.asset.delete", _) => "Asset not deleted",
+                    _ => "Storage unavailable",
+                };
+                refuse(reason.name(), error)
+            }
         }
     }
 
