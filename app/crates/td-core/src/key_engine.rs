@@ -10,10 +10,15 @@ use crate::layout::{Action, ActionSink, Modifier};
 
 const DOUBLE_TAP_MS: u32 = 300;
 
+/// The state of one modifier. A second tap within 300 ms turns a one-shot modifier into a
+/// locked one, mirroring `tap_mod` in `firmware/components/keys/key_engine.c`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModState {
+    /// Not held.
     Off,
+    /// Applies to the next key tap only, then clears.
     OneShot,
+    /// Applies to every key until the modifier Tile is tapped again.
     Locked,
 }
 
@@ -75,6 +80,8 @@ pub struct KeyEngine {
 }
 
 impl KeyEngine {
+    /// Create an engine with no modifiers held and the report sequence at its start.
+    /// The first report gets `seq` 1, as the Firmware's link sink does.
     pub fn new() -> Self {
         Self::default()
     }
@@ -126,6 +133,7 @@ impl KeyEngine {
         }
     }
 
+    /// Return the current state of one modifier, as the Firmware's `keys_get_state` reports it.
     pub fn mod_state(&self, modifier: Modifier) -> ModState {
         match self.mods[mod_index(modifier)] {
             ModSlot::Off => ModState::Off,
