@@ -62,7 +62,7 @@ export struct BluetoothKeyboardView {
     // "1:42", read as "1:42 left" when navigating to it.
     countdown: string,
     adding-hint: string,
-    // The latest pairing-window announcement, or "".
+    // The latest announcement after the adding window closes, or "".
     adding-status: string,
     forget-enabled: bool,
     forgetting: string,
@@ -269,10 +269,13 @@ component Waiting inherits Rectangle {
     }
 }
 
-// Add and Stop share a button so closing the window preserves keyboard focus.
+// Add and Stop share a button so closing the window preserves keyboard focus. The named group
+// exists only while adding, so the idle Add button sits in no unnamed group; `accessible-role`
+// must be constant, so the group is the inner element rather than this one.
 component AddKeyboardHost inherits Rectangle {
     in property <BluetoothKeyboardView> view;
     property <bool> adding: view.adding;
+    property <string> adding-title: "Adding a computer or phone";
 
     border-radius: 6px;
     border-width: self.adding ? 1px : 0px;
@@ -281,35 +284,46 @@ component AddKeyboardHost inherits Rectangle {
 
     VerticalLayout {
         padding: root.adding ? 12px : 0px;
-        Text {
+        adding-status := Text {
             accessible-role: text;
             accessible-label: self.text;
             accessible-live-region: polite;
             text: root.view.adding-status;
-            min-height: self.text == "" ? 0px : self.preferred-height;
+            // Keep the live region present when there is nothing to announce.
+            height: self.text == "" ? 0px : self.preferred-height;
             font-size: Theme.body;
-            font-weight: root.adding ? Theme.semibold : 400;
             color: Theme.text;
             wrap: word-wrap;
         }
 
-        if root.adding: VerticalLayout {
+        if root.adding: Rectangle {
             accessible-role: groupbox;
-            accessible-label: "Adding a computer or phone";
+            accessible-label: root.adding-title;
             accessible-description: root.view.adding-hint;
-            spacing: 6px;
-            padding-top: 6px;
-            Text {
-                accessible-role: text;
-                accessible-label: self.text + " left";
-                text: root.view.countdown;
-                font-size: Theme.body;
-                color: Theme.text;
-                wrap: word-wrap;
-            }
 
-            Hint {
-                text: root.view.adding-hint;
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    accessible-role: none;
+                    text: root.adding-title;
+                    font-size: Theme.body;
+                    font-weight: Theme.semibold;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    accessible-role: text;
+                    accessible-label: self.text + " left";
+                    text: root.view.countdown;
+                    font-size: Theme.body;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+
+                Hint {
+                    text: root.view.adding-hint;
+                }
             }
         }
 

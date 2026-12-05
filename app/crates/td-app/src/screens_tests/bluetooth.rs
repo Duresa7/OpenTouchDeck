@@ -32,12 +32,46 @@ fn switch(rig: &Rig) -> ElementHandle {
 }
 
 fn announcement(rig: &Rig, text: &str) -> ElementHandle {
-    let status = rig.one(text, AccessibleRole::Text);
+    let status = ElementHandle::find_by_element_id(&rig.app.ui, "AddKeyboardHost::adding-status")
+        .next()
+        .expect("the adding status live region");
+    assert_eq!(status.accessible_role(), Some(AccessibleRole::Text));
+    assert_eq!(status.accessible_label().as_deref(), Some(text));
     assert_eq!(
         status.accessible_live_region(),
         Some(AccessibleLiveness::Polite)
     );
     status
+}
+
+fn adding_group(rig: &Rig) {
+    let title = "Adding a computer or phone";
+    let group = rig.one(title, AccessibleRole::Groupbox);
+    let view = keyboard(rig);
+    assert_eq!(
+        group.accessible_description().as_deref(),
+        Some(view.adding_hint.as_str())
+    );
+    assert_ne!(
+        group.accessible_live_region(),
+        Some(AccessibleLiveness::Polite)
+    );
+    assert!(
+        !rig.labelled(title).iter().any(|element| {
+            element.accessible_live_region() == Some(AccessibleLiveness::Polite)
+        })
+    );
+    assert!(
+        group
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_predicate(move |text| {
+                text.accessible_label().as_deref()
+                    == Some(format!("{} left", view.countdown).as_str())
+            })
+            .find_first()
+            .is_some()
+    );
 }
 
 fn enter(rig: &Rig) {
@@ -100,9 +134,10 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
     assert_eq!(laptop.accessible_description().unwrap(), "Not connected");
 
     // Adding: the window counts down, and the code shows only on the Device.
+    let status = announcement(&rig, "");
     rig.press_when_enabled("Add a computer or phone");
     rig.until("the window", |r| keyboard(r).adding);
-    let status = announcement(&rig, "Adding a computer or phone");
+    adding_group(&rig);
     let open = keyboard(&rig);
     let (minutes, seconds) = open.countdown.split_once(':').expect("m:ss");
     assert!(minutes.parse::<u32>().is_ok() && seconds.len() == 2);
@@ -130,11 +165,9 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
         "adding closed the window"
     );
     assert_eq!(keyboard(&rig).count, "2 of 4");
-    announcement(&rig, "A computer or phone was added.");
     assert_eq!(
         status.accessible_label().as_deref(),
-        Some("A computer or phone was added."),
-        "the open live region receives the completion announcement"
+        Some("A computer or phone was added.")
     );
     assert_eq!(
         rig.one(PHONE, AccessibleRole::ListItem)
@@ -156,6 +189,7 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
     rig.until("the question to go", |r| !r.has(&question));
     assert_eq!(deck.ble_bonds().len(), 2);
     assert_eq!(keyboard(&rig).forgot, "");
+    announcement(&rig, "A computer or phone was added.");
 
     rig.press(&forget_phone);
     rig.until("the question", |r| r.has(&question));
@@ -166,6 +200,8 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
     assert!(!rig.has(&forget_phone));
     assert_eq!(deck.ble_bonds().len(), 1);
     assert!(rig.text_containing("Settings > Bluetooth & devices"));
+    assert_eq!(keyboard(&rig).adding_status, "");
+    assert_eq!(status.accessible_label().as_deref(), Some(""));
 
     // Forget all asks too.
     rig.press_when_enabled("Forget all computers and phones");
@@ -273,15 +309,15 @@ fn stopping_add_announces_and_keeps_focus_on_add() {
     let rig = Rig::start(960.0);
     radio_page(&rig);
     turn_on(&rig);
+    let status = announcement(&rig, "");
     rig.press_when_enabled("Add a computer or phone");
     rig.until("the window", |r| {
         keyboard(r).adding && keyboard(r).switch_enabled
     });
-    let status = announcement(&rig, "Adding a computer or phone");
+    adding_group(&rig);
 
     enter(&rig);
     rig.until("Stop adding to close the window", |r| !keyboard(r).adding);
-    announcement(&rig, "Stopped adding.");
     assert_eq!(
         status.accessible_label().as_deref(),
         Some("Stopped adding.")
@@ -293,7 +329,96 @@ fn stopping_add_announces_and_keeps_focus_on_add() {
     rig.until("Add to reopen the window from the keyboard", |r| {
         keyboard(r).adding
     });
-    announcement(&rig, "Adding a computer or phone");
+    adding_group(&rig);
+}
+
+#[test]
+fn forget_all_and_turn_off_clear_the_last_adding_announcement() {
+    let rig = Rig::start(960.0);
+    let deck = rig.ports.board("mock0001", BoardKind::DeviceRadio);
+    deck.add_ble_bond(LAPTOP, false, false);
+    radio_page(&rig);
+    turn_on(&rig);
+
+    let stop_adding = || {
+        rig.press_when_enabled("Add a computer or phone");
+        rig.until("the window", |r| keyboard(r).adding);
+        rig.press_when_enabled("Stop adding");
+        rig.until("the window closed", |r| !keyboard(r).adding);
+        announcement(&rig, "Stopped adding.");
+    };
+
+    stop_adding();
+    rig.press_when_enabled("Forget all computers and phones");
+    rig.until("the Forget all question", |r| {
+        r.has("Forget every computer and phone?")
+    });
+    rig.press("Forget all computers and phones");
+    rig.until("all hosts forgotten", |r| keyboard(r).count == "0 of 4");
+    assert_eq!(keyboard(&rig).adding_status, "");
+    assert!(!rig.has("Stopped adding."));
+
+    stop_adding();
+    switch(&rig).invoke_accessible_default_action();
+    assert_eq!(keyboard(&rig).adding_status, "", "clears on Turn off");
+    rig.until("the keyboard off", |r| !keyboard(r).on);
+    assert!(!rig.has("Stopped adding."));
+}
+
+#[test]
+fn only_the_open_adding_window_has_an_accessible_group() {
+    const ADD: &str = "Add a computer or phone";
+    let rig = Rig::start(960.0);
+    radio_page(&rig);
+    turn_on(&rig);
+
+    rig.one(ADD, AccessibleRole::Button);
+    assert!(
+        rig.app
+            .ui
+            .root_element()
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Groupbox)
+            .match_descendants()
+            .match_accessible_role(AccessibleRole::Button)
+            .match_predicate(|button| button.accessible_label().as_deref() == Some(ADD))
+            .find_first()
+            .is_none(),
+        "the idle Add button sits in a group"
+    );
+    assert!(!rig.has("Adding a computer or phone"));
+
+    rig.press_when_enabled(ADD);
+    rig.until("the adding window", |r| keyboard(r).adding);
+    adding_group(&rig);
+}
+
+#[test]
+fn an_empty_adding_status_leaves_no_space_above_add() {
+    let rig = Rig::start(960.0);
+    radio_page(&rig);
+    turn_on(&rig);
+    for text_scale in [1.0, 2.25] {
+        look::apply(
+            &rig.app.ui,
+            &look::Look {
+                text_scale,
+                ..Default::default()
+            },
+        );
+        settle(&rig.app);
+        assert_eq!(keyboard(&rig).adding_status, "");
+        assert_eq!(announcement(&rig, "").size().height, 0.0, "{text_scale}x");
+        let block = ElementHandle::find_by_element_type_name(&rig.app.ui, "AddKeyboardHost")
+            .next()
+            .expect("the Add block");
+        let add = rig.one("Add a computer or phone", AccessibleRole::Button);
+        assert_eq!(
+            add.absolute_position().y,
+            block.absolute_position().y,
+            "{text_scale}x"
+        );
+    }
 }
 
 #[test]
