@@ -171,6 +171,7 @@ async fn held_download_keeps_the_caller_responsive_and_finishes_after_awaiter_dr
         session.view().stage,
         Some(td_host::packs::PackStage::Download)
     );
+    assert_eq!(session.view().installing.as_deref(), Some("mono"));
     task.abort();
     let _ = task.await;
     let off = session.set_enabled(false);
@@ -186,4 +187,120 @@ async fn held_download_keeps_the_caller_responsive_and_finishes_after_awaiter_dr
     session.remove("mono").await.unwrap();
     assert!(!session.view().busy);
     assert!(!session.view().packs[0].installed);
+}
+
+#[tokio::test]
+async fn retry_repeats_the_failed_install_and_clears_once_it_works() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use td_companion::icon_packs::Retry;
+    struct Flaky {
+        good: Vec<u8>,
+        broken: Arc<AtomicBool>,
+    }
+    impl Fetcher for Flaky {
+        fn fetch(&self, _: &str) -> Result<Vec<u8>, Error> {
+            if self.broken.load(Ordering::SeqCst) {
+                Err(Error::Fetch("offline".into()))
+            } else {
+                Ok(self.good.clone())
+            }
+        }
+    }
+    let archive = tarball(&[("package/icons.json", ICONS)]);
+    let broken = Arc::new(AtomicBool::new(true));
+    let td = TestCompanion::start_with_packs(
+        vec![listed("mono", &archive)],
+        Box::new(Flaky {
+            good: archive,
+            broken: broken.clone(),
+        }),
+    )
+    .await;
+    let session = IconPacksSession::new(td.handle().icon_packs());
+    assert!(session.retry().await.is_none(), "nothing failed yet");
+    session.load().await.unwrap();
+    assert_eq!(session.view().retry, None);
+
+    assert!(session.install("mono").await.is_err());
+    let view = session.view();
+    assert_eq!(view.retry, Some(Retry::Install("mono".into())));
+    assert_eq!(view.installing, None);
+    assert!(view.error.is_some());
+
+    // Still failing: Retry is offered again.
+    assert!(session.retry().await.unwrap().is_err());
+    assert_eq!(session.view().retry, Some(Retry::Install("mono".into())));
+
+    broken.store(false, Ordering::SeqCst);
+    session.retry().await.unwrap().unwrap();
+    let view = session.view();
+    assert!(view.packs[0].installed);
+    assert!(view.error.is_none());
+    assert_eq!(view.retry, None);
+    assert!(session.retry().await.is_none());
+}
+
+#[tokio::test]
+async fn a_failed_remove_can_be_retried_but_a_failed_import_cannot() {
+    use td_companion::icon_packs::Retry;
+    let td = start().await;
+    let session = IconPacksSession::new(td.handle().icon_packs());
+    assert!(session.remove("mono").await.is_err(), "not installed");
+    assert_eq!(session.view().retry, Some(Retry::Remove("mono".into())));
+    assert!(session.import(b"invalid".to_vec()).await.is_err());
+    assert!(session.view().error.is_some());
+    assert_eq!(session.view().retry, None, "the same file would fail again");
+}
+
+#[tokio::test]
+async fn import_file_picks_on_a_worker_and_reports_cancel_and_dialog_failures() {
+    use std::sync::Arc;
+    use td_companion::icon_packs::{Error as PacksError, Picker};
+    let td = start().await;
+    let session = IconPacksSession::new(td.handle().icon_packs());
+
+    let cancel: Picker = Arc::new(|| Ok(None));
+    assert!(session.import_file(cancel).await.unwrap().is_none());
+    let view = session.view();
+    assert!(view.error.is_none() && !view.picking && !view.busy);
+
+    let broken: Picker = Arc::new(|| Err("Could not open the native dialog.".into()));
+    assert!(session.import_file(broken).await.is_err());
+    let view = session.view();
+    assert!(!view.picking);
+    assert!(matches!(
+        view.error.as_deref(),
+        Some(PacksError::File(text)) if text == "Could not open the native dialog."
+    ));
+    assert_eq!(view.retry, None);
+
+    // The dialog is open while the picker runs; the import follows once it returns.
+    let (opened_tx, opened_rx) = std::sync::mpsc::channel();
+    let (choose_tx, choose_rx) = std::sync::mpsc::channel::<()>();
+    let choose_rx = std::sync::Mutex::new(choose_rx);
+    let mine = String::from_utf8(ICONS.to_vec())
+        .unwrap()
+        .replace("mono", "mine")
+        .into_bytes();
+    let file: Picker = Arc::new(move || {
+        opened_tx.send(()).unwrap();
+        choose_rx.lock().unwrap().recv().unwrap();
+        Ok(Some(mine.clone()))
+    });
+    let importer = session.clone();
+    let task = tokio::spawn(async move { importer.import_file(file).await });
+    tokio::task::spawn_blocking(move || opened_rx.recv().unwrap())
+        .await
+        .unwrap();
+    assert!(session.view().picking);
+    assert!(!session.view().busy, "nothing is held while the dialog is open");
+    choose_tx.send(()).unwrap();
+    let pack = task.await.unwrap().unwrap().unwrap();
+    assert_eq!(pack.prefix, "mine");
+    let view = session.view();
+    assert!(!view.picking && view.error.is_none());
+    assert!(view.packs.iter().any(|p| p.prefix == "mine" && p.installed));
 }

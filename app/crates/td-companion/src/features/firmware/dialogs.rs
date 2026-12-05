@@ -16,8 +16,8 @@ fn powershell(script: &str, text: &str) -> Command {
     command
 }
 #[cfg(windows)]
-fn native(script: &str, text: &str) -> Result<String, String> {
-    let output = powershell(script, text)
+fn native(mut command: Command) -> Result<String, String> {
+    let output = command
         .output()
         .map_err(|_| "Could not open the native dialog.".to_string())?;
     if !output.status.success() {
@@ -26,21 +26,37 @@ fn native(script: &str, text: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 pub fn pick() -> Result<Option<PathBuf>, String> {
+    pick_file("Choose Firmware", "Firmware", "tdfw")
+}
+/// Asks for one `.{extension}` file with the system's file dialog. Blocking: run it off the UI
+/// thread. `Ok(None)` when the person cancels.
+pub(crate) fn pick_file(
+    title: &str,
+    kind: &str,
+    extension: &str,
+) -> Result<Option<PathBuf>, String> {
     #[cfg(windows)]
     {
-        let path = native(
-            r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Firmware (*.tdfw)|*.tdfw'; $d.Title = 'Choose Firmware'; if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::Write($d.FileName) }; $d.Dispose()"#,
-            "",
-        )?;
+        // The words travel in the environment, never inside the script.
+        let mut command = powershell(
+            r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = $env:TD_DIALOG_FILTER; $d.Title = $env:TD_DIALOG_TEXT; if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::Write($d.FileName) }; $d.Dispose()"#,
+            title,
+        );
+        command.env(
+            "TD_DIALOG_FILTER",
+            format!("{kind} (*.{extension})|*.{extension}"),
+        );
+        let path = native(command)?;
         Ok((!path.is_empty()).then(|| PathBuf::from(path)))
     }
     #[cfg(not(windows))]
     {
+        let _ = kind;
         let output = Command::new("zenity")
             .args([
-                "--file-selection",
-                "--title=Choose Firmware",
-                "--file-filter=*.tdfw",
+                "--file-selection".to_owned(),
+                format!("--title={title}"),
+                format!("--file-filter=*.{extension}"),
             ])
             .output()
             .map_err(|_| "Could not open the native dialog.".to_string())?;

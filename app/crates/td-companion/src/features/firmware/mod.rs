@@ -1,7 +1,7 @@
 //! Firmware owns selection, target checks, native consent and execution through completion.
 //! Access it through `companion::Handle::firmware`; the local web API is only an adapter.
 mod api;
-mod dialogs;
+pub(crate) mod dialogs;
 mod task;
 mod workflow;
 use crate::{

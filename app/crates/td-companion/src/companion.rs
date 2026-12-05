@@ -39,6 +39,13 @@ pub struct Config {
     pub devices: crate::devices::Config,
     pub mock: bool,
     pub asset_store_bytes: u64,
+    /// The Icon pack list and where its tarballs download from, instead of the bundled list
+    /// and the npm registry.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub icon_packs: Option<(
+        Vec<td_host::packs::Curated>,
+        Box<dyn td_host::catalog::Fetcher>,
+    )>,
 }
 impl Config {
     pub fn real(data: PathBuf) -> Self {
@@ -47,6 +54,8 @@ impl Config {
             data,
             mock: false,
             asset_store_bytes: crate::store::ASSET_STORE_BYTES,
+            #[cfg(any(test, feature = "test-hooks"))]
+            icon_packs: None,
         }
     }
     #[cfg(any(test, feature = "test-hooks"))]
@@ -56,6 +65,7 @@ impl Config {
             data,
             mock: true,
             asset_store_bytes: crate::store::ASSET_STORE_BYTES,
+            icon_packs: None,
         }
     }
 }
@@ -335,10 +345,18 @@ impl Companion {
             let grants = Arc::new(crate::actions::FileGrants::new(
                 config.data.join("allowed-actions.json"),
             ));
-            (
-                Handle::new(config.mock, &config.data, config.asset_store_bytes, grants),
-                config.devices,
-            )
+            #[allow(unused_mut)]
+            let mut handle =
+                Handle::new(config.mock, &config.data, config.asset_store_bytes, grants);
+            #[cfg(any(test, feature = "test-hooks"))]
+            if let Some((curated, fetcher)) = config.icon_packs {
+                handle.packs = Arc::new(td_host::packs::Packs::with_list(
+                    config.data.join("packs"),
+                    fetcher,
+                    curated,
+                ));
+            }
+            (handle, config.devices)
         })
         .await
         .map_err(std::io::Error::other)?;

@@ -12,6 +12,9 @@ pub enum Error {
     Worker,
     #[error("App preferences could not be read or saved")]
     Settings(#[source] std::io::Error),
+    /// The file dialog didn't open, or the chosen file couldn't be read.
+    #[error("{0}")]
+    File(String),
 }
 pub type Result<T> = std::result::Result<T, Arc<Error>>;
 
@@ -78,6 +81,16 @@ impl Service {
         view: Option<watch::Sender<IconPacksView>>,
         work: impl FnOnce(&Self) -> std::result::Result<T, Error> + Send + 'static,
     ) -> Result<T> {
+        self.run_as(view, None, work).await
+    }
+
+    /// As `run`, for an operation that Retry repeats when it fails.
+    async fn run_as<T: Send + 'static>(
+        &self,
+        view: Option<watch::Sender<IconPacksView>>,
+        again: Option<Retry>,
+        work: impl FnOnce(&Self) -> std::result::Result<T, Error> + Send + 'static,
+    ) -> Result<T> {
         let service = self.clone();
         let gate = service.0.icon_packs_gate.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
@@ -88,6 +101,11 @@ impl Service {
                     v.busy = true;
                     v.error = None;
                     v.stage = None;
+                    v.retry = None;
+                    v.installing = match &again {
+                        Some(Retry::Install(prefix)) => Some(prefix.clone()),
+                        _ => None,
+                    };
                 });
             }
             let result = work(&service).map_err(Arc::new);
@@ -97,7 +115,9 @@ impl Service {
                     v.packs = packs;
                     v.busy = false;
                     v.loaded = true;
+                    v.installing = None;
                     v.error = result.as_ref().err().cloned();
+                    v.retry = if result.is_err() { again } else { None };
                 });
             }
             result
@@ -152,6 +172,42 @@ pub struct IconPacksView {
     pub busy: bool,
     pub stage: Option<PackStage>,
     pub error: Option<Arc<Error>>,
+    /// The prefix of the pack being installed, while it installs.
+    pub installing: Option<String>,
+    /// The file dialog for an import is open.
+    pub picking: bool,
+    /// What [`IconPacksSession::retry`] repeats: the operation behind `error`, when it can be
+    /// repeated as it was. None after a success, and after a failed import or switch.
+    pub retry: Option<Retry>,
+}
+
+/// An operation that failed and can run again unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Retry {
+    Load,
+    Install(String),
+    Remove(String),
+}
+
+/// Asks the person for an Iconify JSON file and returns its bytes, or None when they cancel.
+/// Blocking: it runs on a worker.
+pub type Picker = Arc<dyn Fn() -> std::result::Result<Option<Vec<u8>>, String> + Send + Sync>;
+
+/// Asks for an Iconify JSON file with the system's file dialog and reads it, a little past the
+/// largest pack the Companion takes so an oversized file is reported as one. Blocking.
+pub fn pick_file() -> std::result::Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    let Some(path) =
+        crate::features::firmware::dialogs::pick_file("Choose an Icon pack", "Iconify JSON", "json")?
+    else {
+        return Ok(None);
+    };
+    let file = std::fs::File::open(path).map_err(|_| "The file couldn't be read.".to_string())?;
+    let mut bytes = Vec::new();
+    file.take(td_host::packs::MAX_DOWNLOAD + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "The file couldn't be read.".to_string())?;
+    Ok(Some(bytes))
 }
 
 /// One page or picker. Call load on opening; subscribe before starting operations.
@@ -178,7 +234,7 @@ impl IconPacksSession {
     pub async fn load(&self) -> Result<()> {
         let view = self.view.clone();
         self.service
-            .run(Some(view.clone()), move |s| {
+            .run_as(Some(view.clone()), Some(Retry::Load), move |s| {
                 let enabled = s.read_enabled()?;
                 view.send_modify(|v| v.enabled = Some(enabled));
                 Ok(())
@@ -188,10 +244,42 @@ impl IconPacksSession {
     pub async fn remove(&self, prefix: &str) -> Result<()> {
         let prefix = prefix.to_owned();
         self.service
-            .run(Some(self.view.clone()), move |s| {
-                Ok(s.0.packs.remove(&prefix)?)
-            })
+            .run_as(
+                Some(self.view.clone()),
+                Some(Retry::Remove(prefix.clone())),
+                move |s| Ok(s.0.packs.remove(&prefix)?),
+            )
             .await
+    }
+    /// Asks for a file with `pick` on a worker, then imports it. `Ok(None)` when the person
+    /// cancels. Other operations aren't held while the dialog is open.
+    pub async fn import_file(&self, pick: Picker) -> Result<Option<PackInfo>> {
+        self.view.send_modify(|v| v.picking = true);
+        let picked = match tokio::task::spawn_blocking(move || pick()).await {
+            Ok(Ok(picked)) => Ok(picked),
+            Ok(Err(text)) => Err(Arc::new(Error::File(text))),
+            Err(_) => Err(Arc::new(Error::Worker)),
+        };
+        self.view.send_modify(|v| {
+            v.picking = false;
+            if let Err(error) = &picked {
+                v.error = Some(error.clone());
+                v.retry = None;
+            }
+        });
+        match picked? {
+            Some(bytes) => self.import(bytes).await.map(Some),
+            None => Ok(None),
+        }
+    }
+    /// Repeats the operation in the view's `retry`. None when there is nothing to repeat.
+    pub async fn retry(&self) -> Option<Result<()>> {
+        let again = self.view.borrow().retry.clone()?;
+        Some(match again {
+            Retry::Load => self.load().await,
+            Retry::Install(prefix) => self.install(&prefix).await.map(|_| ()),
+            Retry::Remove(prefix) => self.remove(&prefix).await,
+        })
     }
     pub async fn import(&self, bytes: Vec<u8>) -> Result<PackInfo> {
         self.service
@@ -215,7 +303,7 @@ impl IconPacksSession {
         let prefix = prefix.to_owned();
         let view = self.view.clone();
         self.service
-            .run(Some(view.clone()), move |s| {
+            .run_as(Some(view.clone()), Some(Retry::Install(prefix.clone())), move |s| {
                 Ok(s.install_blocking(
                     &prefix,
                     &|stage| view.send_modify(|v| v.stage = Some(stage)),
