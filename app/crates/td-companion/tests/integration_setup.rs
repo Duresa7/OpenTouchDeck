@@ -11,12 +11,6 @@ fn key() -> BTreeMap<String, String> {
 async fn setup_saves_the_origin_then_the_secret_then_enables_and_publishes() {
     let mut td = InProcessCompanion::start().await;
     let integrations = td.handle.integrations();
-    integrations
-        .secret_put("cliproxyapi", "management_key", "old-fixture-value")
-        .unwrap();
-    let before = integrations.view("cliproxyapi").unwrap().summary;
-    assert_eq!(before.status.state, "ok");
-    let before = serde_json::to_value(before).unwrap();
     let mut changes = td.handle.observe();
     let mut setup = integrations.setup("cliproxyapi", true).unwrap();
     assert!(!integrations.enabled("cliproxyapi"));
@@ -35,25 +29,18 @@ async fn setup_saves_the_origin_then_the_secret_then_enables_and_publishes() {
             .iter()
             .any(|s| s.id == "cliproxyapi" && s.enabled)
     );
-    // Polls of other Integrations republish every summary, including CLIProxyAPI's unchanged pre-setup one.
-    // Every other CLIProxyAPI summary must already be enabled with its secret. The save publishes before it
-    // returns, so every event is queued by now. A summary equal to the seeded one (saved but not yet enabled)
-    // can't be told apart from a republish, so that one intermediate goes unchecked.
-    let mut published = 0;
+    // There is no intermediate notification of the new config without its secret.
+    let mut published = false;
     while let Ok(change) = changes.try_recv() {
         if let Change::IntegrationStatus(event) = change
             && event.0.id == "cliproxyapi"
-            && serde_json::to_value(&event.0).unwrap() != before
         {
             assert!(event.0.enabled);
             assert_ne!(event.0.status.state, "not_configured");
-            published += 1;
+            published = true;
         }
     }
-    assert!(
-        published > 0,
-        "setup publishes a changed CLIProxyAPI summary"
-    );
+    assert!(published);
     let view = integrations.view("cliproxyapi").unwrap();
     assert!(view.secrets["management_key"].set);
     assert!(
