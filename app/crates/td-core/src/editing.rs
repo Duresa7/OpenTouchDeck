@@ -355,6 +355,11 @@ impl Document {
                 for page in &mut next.pages {
                     if let Page::Grid { tiles, .. } = page {
                         for tile in tiles {
+                            if let Some(icon) = &tile.icon
+                                && let Some(replacement) = replacements.get(icon)
+                            {
+                                tile.icon = Some(replacement.clone());
+                            }
                             if let Some(asset) = &tile.asset
                                 && let Some(replacement) = replacements.get(asset)
                             {

@@ -14,7 +14,7 @@ impl Clock {
         Instant::now() + Duration::from_millis(self.0.load(Ordering::SeqCst))
     }
     /// Wall-clock seconds since the Unix epoch, moved forward as far as tests moved [`Self::now`].
-    /// For deadlines that must hold across sleep, such as Brandfetch's 30 days.
+    /// For persisted timestamps, such as when a Brandfetch logo was last fetched.
     pub(crate) fn unix_s(&self) -> u64 {
         crate::photos::clock::unix_s() + self.0.load(Ordering::SeqCst) / 1000
     }

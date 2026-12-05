@@ -30,8 +30,7 @@ fn brandfetch_view_preserves_its_public_fields() {
         key_set: true,
         test_result: KeyTestResult::Passed,
         logos: 1,
-        need_refresh: 1,
-        expired: Vec::new(),
+        refresh_report: None,
         busy: None,
         problem: None,
     };
@@ -42,15 +41,14 @@ fn brandfetch_view_preserves_its_public_fields() {
         key_set,
         test_result,
         logos,
-        need_refresh,
-        expired,
+        refresh_report,
         busy,
         problem,
     } = view;
     assert!(loaded && enabled && client_id.is_some() && key_set);
     assert_eq!(test_result, KeyTestResult::Passed);
-    assert_eq!((logos, need_refresh), (1, 1));
-    assert!(expired.is_empty() && busy.is_none() && problem.is_none());
+    assert_eq!(logos, 1);
+    assert!(refresh_report.is_none() && busy.is_none() && problem.is_none());
 }
 
 #[tokio::test]
@@ -81,7 +79,6 @@ async fn save_test_and_forget_both_values_without_exposing_the_key() {
     assert!(view.key_set && view.enabled);
     assert_eq!(view.test_result, KeyTestResult::NotTested);
     assert_eq!(view.logos, 0);
-    assert!(view.expired.is_empty());
     assert!(!format!("{view:?}").contains(KEY));
     session.test_key().await.unwrap();
     assert_eq!(session.view().test_result, KeyTestResult::Passed);
@@ -358,57 +355,6 @@ async fn provider_errors_are_typed_and_never_echo_the_key_into_views_or_errors()
     assert!(!format!("{:?} {error:?}", session.view()).contains("fixture private value"));
     assert_eq!(format!("{}", ApiKey::from(KEY)), "[redacted]");
     td.shutdown().await;
-}
-
-#[tokio::test]
-async fn load_publishes_logo_counts_and_expiry_after_asset_changes() {
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-    use td_companion::{
-        api::NoQuery,
-        features::{
-            assets::{Create, CreateAsset},
-            brandfetch::{EXPIRE_AFTER_S, REFRESH_AFTER_S},
-        },
-        testing::TestCompanion,
-    };
-    let mut td = TestCompanion::start().await;
-    let session = BrandfetchSession::new(
-        td.handle(),
-        Dirs {
-            config: td.data_dir().join("config"),
-        },
-    );
-    session.save_key(ApiKey::from(KEY)).await.unwrap();
-    let asset: CreateAsset = serde_json::from_value(serde_json::json!({"source": {
-        "kind": "brandfetch", "brand": "example.com", "logo_type": "icon", "theme": "auto",
-        "padding": 4, "background": null, "tint": null
-    }}))
-    .unwrap();
-    let job = td.call::<Create>((), NoQuery, asset).await.unwrap();
-    let done = td.wait(&job).await;
-    assert_eq!(done.state, td_companion::jobs::JobState::Succeeded);
-    let id = done.result.unwrap()["id"].as_str().unwrap().to_owned();
-    session.load().await.unwrap();
-    assert_eq!(session.view().logos, 1);
-    assert_eq!(session.view().need_refresh, 0);
-    assert!(session.view().expired.is_empty());
-    td.clock().advance(Duration::from_secs(REFRESH_AFTER_S + 1));
-    session.load().await.unwrap();
-    assert_eq!(session.view().need_refresh, 1);
-    session.forget_key().await.unwrap();
-    let expired_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + EXPIRE_AFTER_S
-        + 1;
-    td.refresh_brandfetch(expired_at).await;
-    session.load().await.unwrap();
-    let view = session.view();
-    assert_eq!(view.logos, 1);
-    assert_eq!(view.expired, vec![id]);
-    assert!(!format!("{view:?}").contains(KEY));
-    assert!(td.stop(std::time::Duration::from_secs(5)).await);
 }
 
 fn session_in(td: &InProcessCompanion, folder: &tempfile::TempDir) -> (BrandfetchSession, Dirs) {

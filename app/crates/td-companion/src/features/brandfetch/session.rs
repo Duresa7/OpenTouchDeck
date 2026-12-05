@@ -1,7 +1,7 @@
 //! Native Brandfetch settings. Construct without I/O, then `load` off the UI thread.
 //! Each operation runs on a blocking worker and owns the shared gate through publication.
 //! Cancelling its caller does not abandon persistence or leave a busy view behind.
-use super::{ApiKey, BrandfetchError};
+use super::{ApiKey, BrandfetchError, RefreshReport};
 use crate::{api::CommonError, companion::Handle};
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -53,6 +53,7 @@ pub enum Operation {
     ForgetClientId,
     ForgetKey,
     TestKey,
+    RefreshLogos,
     SetEnabled,
 }
 
@@ -76,6 +77,8 @@ pub struct Outcomes {
     pub switch: Option<Outcome>,
     pub client_id: Option<Outcome>,
     pub key: Option<Outcome>,
+    /// The latest manual logo refresh since the window read its outcomes.
+    pub logos: Option<Outcome>,
 }
 
 impl Outcomes {
@@ -85,6 +88,7 @@ impl Outcomes {
             Operation::SetEnabled => self.switch = Some(outcome),
             Operation::SaveClientId | Operation::ForgetClientId => self.client_id = Some(outcome),
             Operation::SaveKey | Operation::ForgetKey => self.key = Some(outcome),
+            Operation::RefreshLogos => self.logos = Some(outcome),
             Operation::Load | Operation::TestKey => {}
         }
     }
@@ -99,9 +103,8 @@ pub struct BrandfetchView {
     pub key_set: bool,
     pub test_result: KeyTestResult,
     pub logos: u32,
-    pub need_refresh: u32,
-    /// Asset IDs whose cached originals have expired.
-    pub expired: Vec<String>,
+    /// Result of the last successful manual logo refresh in this window.
+    pub refresh_report: Option<RefreshReport>,
     pub busy: Option<Operation>,
     /// The last operation's work or refresh problem, combined, as its result reports it.
     pub problem: Option<Problem>,
@@ -187,7 +190,28 @@ impl BrandfetchSession {
         })
         .await
     }
-    /// The switch never deletes credentials or changes the existing cached-logo expiry policy.
+    /// Fetches picked logos with the saved key and publishes replacements for Layout drafts.
+    pub async fn refresh_logos(&self) -> Result<(), BrandfetchError> {
+        self.run_with_report(Operation::RefreshLogos, |inner| {
+            let handle = &inner.handle;
+            let mut report = RefreshReport::default();
+            let result = handle.brandfetch().refresh(
+                &handle.assets,
+                &handle.editor_root.join("assets"),
+                &handle.clock,
+                || handle.shutdown_requested(),
+                &mut report,
+            );
+            if report.changed > 0 {
+                handle
+                    .events
+                    .publish(&crate::events::Change::AssetsReplaced);
+            }
+            result.map(|()| Some(report))
+        })
+        .await
+    }
+    /// Sets whether the icon picker offers Brandfetch logos.
     pub async fn set_enabled(&self, on: bool) -> Result<(), BrandfetchError> {
         self.run(Operation::SetEnabled, move |inner| {
             AppSettings::set_brandfetch_enabled(&inner.dirs, on)
@@ -200,6 +224,14 @@ impl BrandfetchSession {
         &self,
         operation: Operation,
         work: impl FnOnce(&Inner) -> Result<(), BrandfetchError> + Send + 'static,
+    ) -> Result<(), BrandfetchError> {
+        self.run_with_report(operation, move |inner| work(inner).map(|()| None))
+            .await
+    }
+    async fn run_with_report(
+        &self,
+        operation: Operation,
+        work: impl FnOnce(&Inner) -> Result<Option<RefreshReport>, BrandfetchError> + Send + 'static,
     ) -> Result<(), BrandfetchError> {
         let gate = self
             .inner
@@ -227,6 +259,9 @@ impl BrandfetchSession {
                 view.problem = None;
                 if operation == Operation::TestKey {
                     view.test_result = KeyTestResult::Testing;
+                }
+                if operation == Operation::RefreshLogos {
+                    view.refresh_report = None;
                 }
             });
             let result = work(&inner);
@@ -260,6 +295,7 @@ impl BrandfetchSession {
             let work_problem = result.as_ref().err().map(Problem::from);
             let refresh = snapshot.as_ref().err().map(|_| Problem::Storage);
             let done = result.is_ok();
+            let refresh_report = result.as_ref().ok().copied().flatten();
             // Callers keep one result for the work and the refresh together.
             let result =
                 result.and(snapshot.as_ref().map(|_| ()).map_err(|_| {
@@ -278,8 +314,9 @@ impl BrandfetchSession {
                     view.enabled = settings.brandfetch_enabled;
                     view.client_id = status.client_id;
                     view.logos = status.logos;
-                    view.need_refresh = status.need_refresh;
-                    view.expired = status.expired;
+                }
+                if operation == Operation::RefreshLogos {
+                    view.refresh_report = refresh_report;
                 }
                 view.key_set = key_set.unwrap_or(match operation {
                     Operation::SaveKey if done => true,
