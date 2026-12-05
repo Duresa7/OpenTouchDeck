@@ -483,12 +483,15 @@ impl DeckState {
         }
         let admission = deck.assets.lock().check_layout(&layout);
         if let Err(reason) = admission {
-            let message = if reason == AssetReason::Size {
-                "Page exceeds the GIF Tile or pixel limit"
+            // Matches the Firmware: only the animation budget carries a reason.
+            return if reason == AssetReason::Size {
+                refuse(
+                    "size",
+                    "This Page has too many animations. Remove an animated Tile.",
+                )
             } else {
-                "Layout references an absent or incompatible Asset"
+                refuse("", "Layout references an absent or incompatible Asset")
             };
-            return refuse(reason.name(), message);
         }
         if let Some(dir) = &deck.storage {
             let path = dir.join(slot_name(orientation)).with_extension("json");

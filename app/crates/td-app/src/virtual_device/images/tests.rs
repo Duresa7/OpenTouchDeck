@@ -9,11 +9,15 @@ use td_link::{Session, SessionConfig, asset, xfer};
 const WAIT: Duration = Duration::from_secs(2);
 
 fn gif() -> Vec<u8> {
+    gif_with_delays([10, 25])
+}
+
+fn gif_with_delays(delays: [u16; 2]) -> Vec<u8> {
     let mut bytes = Vec::new();
     {
         let mut encoder = gif::Encoder::new(&mut bytes, 1, 1, &[255, 0, 0, 0, 0, 255]).unwrap();
         encoder.set_repeat(gif::Repeat::Infinite).unwrap();
-        for (color, delay) in [(0, 10), (1, 25)] {
+        for (color, delay) in [0, 1].into_iter().zip(delays) {
             encoder
                 .write_frame(&gif::Frame {
                     width: 1,
@@ -50,14 +54,23 @@ fn sent_gif_supplies_frames_at_their_delays_and_a_damaged_asset_shows_the_placeh
     let gif = gif();
     let sent = asset::put_asset(&session, &gif, asset::AssetFormat::Gif).unwrap();
     let reference = format!("sha256:{}", sent.id);
-    let bytes = serde_json::to_vec(&json!({
-        "schema": 2, "name": "GIF test", "orientation": "landscape",
-        "pages": [{"id": "page", "title": "GIF test", "kind": "grid", "rows": 1, "cols": 2, "tiles": [
-            {"id": "loop", "label": "Animation", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 1,
-             "icon": null, "asset": reference, "render": "gif", "action": {"type": "none"}}
-        ]}]
-    })).unwrap();
-    xfer::put_bytes(&session, Orientation::Landscape, &bytes).unwrap();
+    let layout = |reference: &str| {
+        serde_json::to_vec(&json!({
+            "schema": 2, "name": "GIF test", "orientation": "landscape",
+            "pages": [{"id": "page", "title": "GIF test", "kind": "grid", "rows": 1, "cols": 2, "tiles": [
+                {"id": "loop", "label": "Animation", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 1,
+                 "icon": null, "asset": reference, "render": "gif", "action": {"type": "none"}}
+            ]}]
+        }))
+        .unwrap()
+    };
+    let absent = format!("sha256:{}", "0".repeat(64));
+    let refused = xfer::put_bytes(&session, Orientation::Landscape, &layout(&absent)).unwrap_err();
+    assert!(
+        refused.to_string().contains("absent or incompatible Asset"),
+        "{refused}"
+    );
+    xfer::put_bytes(&session, Orientation::Landscape, &layout(&reference)).unwrap();
     assert_eq!(
         asset::delete_asset(&session, &sent.id)
             .unwrap_err()
