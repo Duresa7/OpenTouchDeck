@@ -168,6 +168,8 @@ impl VirtualDevices {
         Ok(settings)
     }
 
+    /// Removes the Virtual Device. `LayoutCleanup` means it was removed, but its Layout files
+    /// couldn't be deleted.
     pub fn remove(&self, id: &str) -> Result<(), VirtualDeviceError> {
         let mut configured = self.configured.lock();
         let state = matching(&mut configured, id)?;
