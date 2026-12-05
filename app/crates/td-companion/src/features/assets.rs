@@ -1,3 +1,6 @@
+//! Prepare and serve Assets. The store's capacity check for picked icons is approximate.
+//! It counts the 64-hex Asset copy and excludes the 16-hex icon-cache file used by Device sends.
+
 use crate::{
     api::{ApiError, CommonError, Ctx, Endpoint, Feature, JobKind, NoQuery, Registration, Req},
     features::devices::DevicePath,

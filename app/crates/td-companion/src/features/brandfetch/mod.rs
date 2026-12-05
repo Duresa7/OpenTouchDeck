@@ -1,5 +1,5 @@
-//! Brandfetch logos with the user's own credentials. Search uses the client ID. The Companion
-//! uses the API key to turn a pick into an Asset and refresh it before the 30-day cache limit.
+//! Brandfetch search uses the person's client ID. The Companion fetches logos through the
+//! Brand API with the person's own API key.
 mod client;
 mod refresh;
 mod session;

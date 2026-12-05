@@ -7,6 +7,7 @@ use crate::{
         brandfetch::{BrandfetchError, BrandfetchLogo, LogoTheme, LogoType},
     },
 };
+use parking_lot::Mutex;
 use std::{
     sync::{
         Arc,
@@ -87,6 +88,7 @@ pub struct IconPickerView {
 #[derive(Clone)]
 pub struct IconPickerSession {
     inner: Arc<Inner>,
+    dirs: Dirs,
 }
 
 struct Inner {
@@ -95,8 +97,16 @@ struct Inner {
     // Advance the generation under the watch value's write lock, so a new query or close
     // cannot race the check just before old results would be published.
     generation: AtomicU64,
+    // Accessed under the watch value's write lock to keep it in sync with the view.
+    pick_work: Mutex<PickWork>,
     #[cfg(test)]
-    pack_searches: parking_lot::Mutex<Vec<String>>,
+    pack_searches: Mutex<Vec<String>>,
+}
+
+#[derive(Default)]
+struct PickWork {
+    job: Option<String>,
+    queued_search_now: Option<bool>,
 }
 
 enum SearchResult {
@@ -108,14 +118,24 @@ enum SearchResult {
 impl IconPickerSession {
     pub fn new(handle: Handle) -> Self {
         Self {
+            dirs: Dirs {
+                config: handle.editor_root.join("config"),
+            },
             inner: Arc::new(Inner {
                 handle,
                 view: watch::channel(IconPickerView::default()).0,
                 generation: AtomicU64::new(0),
+                pick_work: Mutex::default(),
                 #[cfg(test)]
                 pack_searches: Default::default(),
             }),
         }
+    }
+
+    /// Uses the Brandfetch page's settings directory. Call before opening the picker.
+    pub fn with_settings(mut self, dirs: Dirs) -> Self {
+        self.dirs = dirs;
+        self
     }
 
     pub fn view(&self) -> IconPickerView {
@@ -131,6 +151,7 @@ impl IconPickerSession {
         let mut generation = 0;
         self.inner.view.send_modify(|view| {
             generation = self.next_generation();
+            self.cancel_pick();
             *view = IconPickerView {
                 source,
                 searching: source != Source::Brandfetch,
@@ -140,26 +161,35 @@ impl IconPickerSession {
         self.run_search(source, String::new(), generation).await;
     }
 
-    /// Debounces by source. Enter skips the debounce.
+    /// Debounces by source. Enter skips the debounce. During a pick, the latest query
+    /// appears in the view immediately and runs when the pick finishes.
     pub async fn search(&self, query: String, now: bool) {
         let query = query.trim().to_owned();
         let mut request = None;
-        self.inner.view.send_if_modified(|view| {
-            if view.preparing.is_some() {
-                return false;
-            }
-            request = Some((view.source, self.next_generation()));
+        self.inner.view.send_modify(|view| {
             view.query.clone_from(&query);
-            view.hits.clear();
-            view.searching = view.unavailable.is_none()
-                && (view.source != Source::Brandfetch || brand_query(&query));
-            view.searched = false;
-            view.problem = None;
-            true
+            if view.preparing.is_some() {
+                view.searched = false;
+                self.inner.pick_work.lock().queued_search_now = Some(now);
+            } else {
+                request = Some((view.source, self.begin_search(view)));
+            }
         });
-        let Some((source, generation)) = request else {
-            return;
-        };
+        if let Some((source, generation)) = request {
+            self.search_query(source, query, generation, now).await;
+        }
+    }
+
+    fn begin_search(&self, view: &mut IconPickerView) -> u64 {
+        view.hits.clear();
+        view.searching = view.unavailable.is_none()
+            && (view.source != Source::Brandfetch || brand_query(&view.query));
+        view.searched = false;
+        view.problem = None;
+        self.next_generation()
+    }
+
+    async fn search_query(&self, source: Source, query: String, generation: u64, now: bool) {
         if !now && (source != Source::Brandfetch || brand_query(&query)) {
             let delay = match source {
                 Source::Builtin | Source::Packs => PACK_DEBOUNCE,
@@ -176,40 +206,78 @@ impl IconPickerSession {
     }
 
     /// Prepares a hit through the Companion's RenderJob queue.
+    /// An unknown key returns `Problem::Worker`. While a pick is preparing, further picks
+    /// return `Problem::Worker` and leave the view and active pick alone.
     pub async fn pick(&self, key: &str) -> Result<String, Problem> {
-        let pick = icon_source(key).ok_or(Problem::RenderFailed)?;
-        let mut generation = None;
+        let handle = &self.inner.handle;
+        let changes = handle.observe();
+        let mut started = Err(Problem::Worker);
         self.inner.view.send_if_modified(|view| {
             if view.preparing.is_some() || !view.hits.iter().any(|hit| hit.key == key) {
                 return false;
             }
-            generation = Some(self.inner.generation.load(Ordering::SeqCst));
-            view.preparing = Some(key.into());
-            view.problem = None;
+            started = icon_source(key)
+                .ok_or(Problem::RenderFailed)
+                .and_then(|pick| {
+                    assets::start_icon(handle, pick).map_err(|error| match error {
+                        AssetError::StoreFull { .. } => Problem::StoreFull,
+                        AssetError::Job(_) => Problem::Worker,
+                        _ => Problem::RenderFailed,
+                    })
+                })
+                .map(|job| {
+                    self.inner.pick_work.lock().job = Some(job.id.clone());
+                    view.preparing = Some(key.into());
+                    (self.inner.generation.load(Ordering::SeqCst), job.id)
+                });
+            view.problem = started.as_ref().err().copied();
             true
         });
-        let generation = generation.ok_or(Problem::RenderFailed)?;
-        let result = self.prepare(pick).await;
+        let (generation, id) = started?;
+        let result = self.wait_for_pick(&id, changes).await;
+        let mut request = None;
         let published = self.inner.view.send_if_modified(|view| {
             if !self.is_current(generation) {
                 return false;
             }
+            let mut pick_work = self.inner.pick_work.lock();
+            pick_work.job = None;
             view.preparing = None;
+            if let Some(now) = pick_work.queued_search_now.take() {
+                request = Some((
+                    view.source,
+                    view.query.clone(),
+                    self.begin_search(view),
+                    now,
+                ));
+            }
             view.problem = result.as_ref().err().copied();
             true
         });
         if !published {
             return Err(Problem::Worker);
         }
+        if let Some((source, query, generation, now)) = request {
+            let picker = self.clone();
+            tokio::spawn(async move { picker.search_query(source, query, generation, now).await });
+        }
         result
     }
 
-    /// Invalidates outstanding work and clears the view.
+    /// Cancels a pending pick, invalidates searches and clears the view.
     pub fn close(&self) {
         self.inner.view.send_modify(|view| {
             self.next_generation();
+            self.cancel_pick();
             *view = IconPickerView::default();
         });
+    }
+
+    fn cancel_pick(&self) {
+        let pick_work = std::mem::take(&mut *self.inner.pick_work.lock());
+        if let Some(id) = pick_work.job {
+            let _ = self.inner.handle.jobs.cancel(&id);
+        }
     }
 
     /// Gets the TDI1 bytes of a `file:<id>` icon from this PC's Asset store.
@@ -237,15 +305,26 @@ impl IconPickerSession {
         if !self.is_current(generation) {
             return;
         }
-        let work = self.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            work.is_current(generation)
-                .then(|| work.lookup(source, &query))
-        })
-        .await;
-        let outcome = match outcome {
-            Ok(Some(outcome)) => outcome,
-            Ok(None) => return,
+        let packs_enabled = if source == Source::Packs {
+            self.inner.handle.icon_packs().enabled().await
+        } else {
+            Ok(true)
+        };
+        let outcome = match packs_enabled {
+            Ok(true) => {
+                let work = self.clone();
+                match tokio::task::spawn_blocking(move || {
+                    work.is_current(generation)
+                        .then(|| work.lookup(source, &query))
+                })
+                .await
+                {
+                    Ok(Some(outcome)) => outcome,
+                    Ok(None) => return,
+                    Err(_) => Err(Problem::Worker),
+                }
+            }
+            Ok(false) => Ok(SearchResult::Unavailable(Unavailable::PacksOff)),
             Err(_) => Err(Problem::Worker),
         };
         self.inner.view.send_if_modified(|view| {
@@ -272,28 +351,9 @@ impl IconPickerSession {
 
     fn lookup(&self, source: Source, query: &str) -> Result<SearchResult, Problem> {
         let handle = &self.inner.handle;
-        if source == Source::Builtin {
-            return Ok(SearchResult::Hits(builtin_hits(query)));
-        }
-        // Icon packs use the mock Companion's config folder. The native Brandfetch page
-        // uses the app's config folder, including when the app launches with mock Devices.
-        let dirs = if handle.mock
-            && (source == Source::Packs
-                || td_core::app_dirs::data_dir().as_deref() != Some(handle.editor_root.as_path()))
-        {
-            Dirs {
-                config: handle.editor_root.join("config"),
-            }
-        } else {
-            Dirs::current()
-        };
-        let settings = AppSettings::load(&dirs).map_err(|_| Problem::Worker)?;
         match source {
-            Source::Builtin => unreachable!(),
+            Source::Builtin => Ok(SearchResult::Hits(builtin_hits(query))),
             Source::Packs => {
-                if !settings.icon_packs_enabled {
-                    return Ok(SearchResult::Unavailable(Unavailable::PacksOff));
-                }
                 if !handle.packs.list().iter().any(|pack| pack.installed) {
                     return Ok(SearchResult::Unavailable(Unavailable::NoPacks));
                 }
@@ -307,6 +367,7 @@ impl IconPickerSession {
                 ))
             }
             Source::Brandfetch => {
+                let settings = AppSettings::load(&self.dirs).map_err(|_| Problem::Worker)?;
                 if !settings.brandfetch_enabled {
                     return Ok(SearchResult::Unavailable(Unavailable::BrandfetchOff));
                 }
@@ -345,23 +406,21 @@ impl IconPickerSession {
         }
     }
 
-    async fn prepare(&self, pick: IconSource) -> Result<String, Problem> {
+    async fn wait_for_pick(
+        &self,
+        id: &str,
+        mut changes: tokio::sync::broadcast::Receiver<Change>,
+    ) -> Result<String, Problem> {
         let handle = &self.inner.handle;
-        let mut changes = handle.observe();
-        let started = assets::start_icon(handle, pick).map_err(|error| match error {
-            AssetError::StoreFull { .. } => Problem::StoreFull,
-            AssetError::Job(_) => Problem::Worker,
-            _ => Problem::RenderFailed,
-        })?;
         let finished = loop {
-            if let Some(job) = handle.jobs.get(&started.id)
+            if let Some(job) = handle.jobs.get(id)
                 && job.state.finished()
             {
                 break job;
             }
             match changes.recv().await {
                 Ok(Change::JobUpdated(update))
-                    if update.0.id == started.id && update.0.state.finished() =>
+                    if update.0.id == id && update.0.state.finished() =>
                 {
                     break update.0;
                 }
@@ -482,6 +541,7 @@ mod tests {
     use crate::{
         companion::{Companion, Config},
         features::brandfetch::{API_BASE, ApiKey, FixtureHttp, Http, Response},
+        jobs::JobState,
     };
 
     struct Rig {
@@ -625,6 +685,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn brandfetch_uses_the_window_settings_directory() {
+        let rig = Rig::start().await;
+        let dirs = Dirs {
+            config: rig.dir.path().join("window-settings"),
+        };
+        AppSettings::set_brandfetch_enabled(&dirs, true).unwrap();
+        let picker = rig.handle.icon_picker().with_settings(dirs);
+
+        picker.open(Source::Brandfetch).await;
+        assert_eq!(picker.view().unavailable, Some(Unavailable::NoCredentials));
+    }
+
+    #[tokio::test]
     async fn a_one_letter_brand_query_sends_nothing() {
         let rig = Rig::start().await;
         rig.enable_brandfetch();
@@ -699,6 +772,33 @@ mod tests {
                 .logos,
             1
         );
+    }
+
+    #[tokio::test]
+    async fn closing_during_a_pick_cancels_its_job() {
+        let rig = Rig::start().await;
+        rig.enable_brandfetch();
+        let http = Arc::new(RecordingHttp::default());
+        rig.handle.brandfetch().use_http(http.clone());
+        rig.picker.open(Source::Brandfetch).await;
+        rig.picker.search("example".into(), true).await;
+        let view = rig.picker.view();
+        let jobs = &rig.handle.jobs;
+        jobs.hold();
+
+        let pick = rig.picker.pick(&view.hits[0].key);
+        tokio::pin!(pick);
+        let pending = futures_util::poll!(&mut pick);
+        let active = jobs.list();
+        rig.picker.close();
+        jobs.release();
+
+        assert!(pending.is_pending());
+        assert!(rig.picker.view().preparing.is_none());
+        assert_eq!(active.len(), 1);
+        assert_eq!(pick.await, Err(Problem::Worker));
+        assert_eq!(jobs.get(&active[0].id).unwrap().state, JobState::Cancelled);
+        assert!(http.requests.lock().iter().all(|(_, bearer)| !bearer));
     }
 
     #[tokio::test]
