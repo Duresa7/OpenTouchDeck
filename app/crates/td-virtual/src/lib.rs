@@ -117,6 +117,8 @@ pub struct TileView {
 pub struct PageView {
     pub index: usize,
     pub count: usize,
+    /// Changes each time the deck applies a Layout.
+    pub layout_generation: u32,
     pub title: String,
     /// A full-screen Layout draws no title and no pager.
     pub full_screen: bool,
@@ -237,6 +239,7 @@ impl Deck {
                 page: PageView {
                     index: 0,
                     count: 0,
+                    layout_generation: 0,
                     title: String::new(),
                     full_screen: false,
                     bounce: 0,
@@ -250,6 +253,7 @@ impl Deck {
             bar: None,
             input: live::InputMailbox::default(),
             pager: pages::Pager::new(pages::Config::for_screen(screen), 1),
+            layout_generation: 0,
             clock,
             slide_until: None,
             bounce: 0,
@@ -367,7 +371,7 @@ impl Deck {
             return;
         }
         if let Some(live::Hit::Part(part)) = state.live_hit(target, state.pager.origin()) {
-            state.emit_press(target, Some(part));
+            state.emit_press(target, Some(part.name()));
             return;
         }
         let (_, tiles) = state.page();
@@ -445,6 +449,7 @@ struct State {
     bar: Option<live::BarDrag>,
     input: live::InputMailbox,
     pager: pages::Pager,
+    layout_generation: u32,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
     slide_until: Option<Instant>,
     bounce: i32,
@@ -518,6 +523,7 @@ impl State {
         self.cancel_live_input();
         self.slide_until = None;
         self.bounce = 0;
+        self.layout_generation = self.layout_generation.wrapping_add(1);
         let config = pages::Config::for_screen(self.screen);
         self.pager = pages::Pager::new(config, self.layout().pages.len());
         self.publish_view();
@@ -639,6 +645,7 @@ impl State {
             page: PageView {
                 index,
                 count: layout.pages.len(),
+                layout_generation: self.layout_generation,
                 title: title.clone(),
                 full_screen: layout.full_screen,
                 bounce: self.bounce,

@@ -201,6 +201,7 @@ mod tests {
                 page: PageView {
                     index: 0,
                     count: 1,
+                    layout_generation: 0,
                     title: "Desk".into(),
                     full_screen: false,
                     bounce: 0,

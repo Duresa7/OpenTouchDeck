@@ -105,7 +105,37 @@ fn orientation_name(settings: &Settings) -> String {
 struct SettingsRead {
     #[serde(flatten)]
     settings: Settings,
+    #[serde(default, deserialize_with = "deserialize_brightness")]
     brightness: Option<u8>,
+}
+
+fn deserialize_brightness<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u8>, D::Error> {
+    Value::deserialize(deserializer).map(|value| parse_brightness(&value))
+}
+
+fn parse_brightness(value: &Value) -> Option<u8> {
+    value
+        .as_u64()
+        .and_then(|value| u8::try_from(value).ok())
+        .filter(|&value| value <= BRIGHTNESS_MAX)
+}
+
+#[cfg(test)]
+#[test]
+fn settings_get_keeps_other_fields_when_brightness_is_out_of_range() {
+    let reply = td_core::Reply::parse(
+        br#"{"m":"settings.get","ok":true,"idle_timeout_s":120,"orientation":"portrait","brightness":300}"#,
+    )
+    .unwrap();
+    let settings: SettingsRead = reply.fields().unwrap();
+    assert_eq!(settings.settings.idle_timeout_s, 120);
+    assert_eq!(
+        settings.settings.orientation,
+        td_core::Orientation::Portrait
+    );
+    assert_eq!(settings.brightness, None);
 }
 /// The v2 fields the Device's Firmware supports: its name, if it speaks protocol 2.
 fn name_if_v2(summary: &DeviceSummary) -> Option<String> {
@@ -339,10 +369,7 @@ impl Operations {
                         let fields: Value = reply.fields().map_err(LinkError::Reply)?;
                         restart = fields["reboot_required"].as_bool().unwrap_or(false);
                         readback.settings = Settings::from_value(&fields);
-                        readback.brightness = fields["brightness"]
-                            .as_u64()
-                            .and_then(|value| u8::try_from(value).ok())
-                            .filter(|&value| value <= BRIGHTNESS_MAX);
+                        readback.brightness = parse_brightness(&fields["brightness"]);
                         if patch.idle_timeout_s.is_some() {
                             applied.push(SettingsField::IdleTimeout);
                         }

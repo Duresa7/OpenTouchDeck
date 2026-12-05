@@ -55,8 +55,8 @@ pub enum VirtualDeviceError {
     Stopping,
     #[error("The operating system couldn't generate a Virtual Device id.")]
     Random,
-    /// The Virtual Device was removed, but its Layout files couldn't be deleted.
-    #[error("The Virtual Device was removed, but its saved Layouts could not be deleted: {0}")]
+    /// The Virtual Device was removed, but its Layout files or editor draft couldn't be deleted.
+    #[error("The Virtual Device was removed, but its Layout cleanup failed: {0}")]
     LayoutCleanup(#[source] io::Error),
     #[error(transparent)]
     Storage(#[from] io::Error),
@@ -68,7 +68,7 @@ pub enum VirtualDeviceError {
 pub struct VirtualDevices {
     devices: DeviceManager,
     dirs: Dirs,
-    storage: PathBuf,
+    data: PathBuf,
     clock: crate::clock::Clock,
     configured: Mutex<Option<Configured>>,
     displays: Displays,
@@ -107,7 +107,7 @@ impl VirtualDevices {
             } else {
                 Dirs::current()
             },
-            storage: data.join("virtual-device"),
+            data: data.to_owned(),
             clock,
             configured: Mutex::new(None),
             displays: Displays::new(monitors),
@@ -214,8 +214,7 @@ impl VirtualDevices {
         Ok(state.settings.clone())
     }
 
-    /// Removes the Virtual Device. `LayoutCleanup` means it was removed, but its Layout files
-    /// couldn't be deleted.
+    /// Removes the Virtual Device. `LayoutCleanup` means deleting its Layout files or draft failed.
     pub fn remove(&self, id: &str) -> Result<(), VirtualDeviceError> {
         let mut configured = self.configured.lock();
         let state = matching(&mut configured, id)?;
@@ -235,7 +234,15 @@ impl VirtualDevices {
         drop(entry);
         *configured = None;
         self.displays.publish(VirtualDisplayState::Inactive);
-        td_virtual::remove_saved_layouts(&self.storage.join(id))
+        let layouts = td_virtual::remove_saved_layouts(&self.data.join("virtual-device").join(id));
+        let draft = match std::fs::remove_file(crate::editor::draft_path(&self.data, id)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other.map_err(|error| {
+                io::Error::new(error.kind(), format!("editor draft for {id}: {error}"))
+            }),
+        };
+        layouts
+            .and(draft)
             .map_err(VirtualDeviceError::LayoutCleanup)
     }
 
@@ -300,7 +307,7 @@ impl VirtualDevices {
             &saved,
             self.dirs.clone(),
             screen,
-            self.storage.join(id),
+            self.data.join("virtual-device").join(id),
             move || clock.now(),
         )?;
         let (session, incoming) = Session::over(

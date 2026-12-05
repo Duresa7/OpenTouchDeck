@@ -18,6 +18,7 @@ mock = ["td-companion/test-hooks", "dep:png"]
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 open = "5"
+parking_lot = "0.12"
 png = { version = "0.17", optional = true }
 serde.workspace = true
 serde_json.workspace = true

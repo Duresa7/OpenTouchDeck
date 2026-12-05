@@ -165,6 +165,12 @@ pub struct Editor {
     drafts: [Option<Draft>; 2],
     receive_serial: [u64; 2],
 }
+
+/// The saved editor draft path for a validated Device id.
+pub(crate) fn draft_path(root: &std::path::Path, device: &str) -> PathBuf {
+    root.join("editor-drafts-v1").join(format!("{device}.json"))
+}
+
 impl Editor {
     /// Blocking disk read. Corrupt/unsupported storage is reported, never silently overwritten.
     /// root is the Companion's data directory; drafts are separate from stored and Pushed copies.
@@ -176,7 +182,7 @@ impl Editor {
         {
             return Err(EditorError::InvalidDevice);
         }
-        let path = root.join("editor-drafts-v1").join(format!("{device}.json"));
+        let path = draft_path(&root, device);
         let mut editor = Self {
             path,
             device: device.into(),

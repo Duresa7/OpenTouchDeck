@@ -1,10 +1,11 @@
 use super::{Screens, connected, shown_name, sync, virtual_add::display_choices, wake};
 use crate::{AppWindow, Choice, DevicePage, home};
+use parking_lot::Mutex;
 use slint::{ModelRc, SharedString, VecModel};
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 use td_companion::{
     companion::Handle,
@@ -79,6 +80,7 @@ impl Screens {
         *state.monitors.borrow_mut() = Some(monitors);
 
         // Keep disk writes and monitor queries off the UI thread and in the order selected.
+        // Each click queues at most one request, and reads follow display or monitor changes.
         let (send, mut requests) = mpsc::unbounded_channel();
         let _ = state.work.set(send);
         let handle = self.handle.clone();
@@ -135,7 +137,7 @@ impl Screens {
         on!(self, ui, on_remove_virtual, |s| {
             if let Some(device) = s.selected_virtual() {
                 {
-                    let mut data = s.virtual_page.data.lock().unwrap();
+                    let mut data = s.virtual_page.data.lock();
                     if data.removing.is_some() {
                         return;
                     }
@@ -162,7 +164,7 @@ impl Screens {
 
     pub(super) fn clear_virtual_notice(&self, device: &DeviceSummary) {
         if device.carrier == Some(Carrier::Virtual) {
-            self.virtual_page.data.lock().unwrap().notice = None;
+            self.virtual_page.data.lock().notice = None;
         }
     }
 
@@ -214,7 +216,7 @@ impl Screens {
         };
 
         let (monitors, saved, removing, notice) = {
-            let data = state.data.lock().unwrap();
+            let data = state.data.lock();
             (
                 data.monitors.clone(),
                 data.saved
@@ -336,7 +338,7 @@ fn perform(handle: &Handle, data: &Mutex<Data>, request: Request) {
     let Request::Change { id, name, change } = request else {
         let monitors = devices.list_monitors().unwrap_or_default();
         let saved = devices.get();
-        let mut data = data.lock().unwrap();
+        let mut data = data.lock();
         data.monitors = monitors;
         data.saved = saved;
         return;
@@ -362,7 +364,7 @@ fn perform(handle: &Handle, data: &Mutex<Data>, request: Request) {
     };
     let monitors = refresh.then(|| devices.list_monitors().unwrap_or_default());
     let saved = devices.get();
-    let mut data = data.lock().unwrap();
+    let mut data = data.lock();
     if let Some(monitors) = monitors {
         data.monitors = monitors;
     }

@@ -24,7 +24,10 @@ pub(super) fn render(ui: &VirtualWindow, view: &View) {
     ui.set_screen_w(f32::from(view.screen.w));
     ui.set_screen_h(f32::from(view.screen.h));
     ui.set_page_title(view.page.title.as_str().into());
-    let page_changed = ui.get_page_index() != view.page.index as i32;
+    let page = view.page.index as i32;
+    let layout_generation = view.page.layout_generation as i32;
+    let layout_changed = ui.get_layout_generation() != layout_generation;
+    let page_changed = ui.get_page_index() != page;
     ui.set_strips(!view.page.full_screen);
     let mut rows: Vec<DeckTile> = view
         .tiles
@@ -32,7 +35,10 @@ pub(super) fn render(ui: &VirtualWindow, view: &View) {
         .map(|tile| deck_tile(view, tile))
         .collect();
     let model = ui.get_tiles();
-    if page_changed {
+    if layout_changed {
+        ui.set_layout_generation(layout_generation);
+        ui.invoke_snap_page(page);
+    } else if page_changed {
         // Keep the old page's last frame while it leaves, including any decoded images.
         // The new page comes first so the image loader's row indices still line up.
         let images = ui.get_tile_images();
@@ -53,14 +59,14 @@ pub(super) fn render(ui: &VirtualWindow, view: &View) {
     }
     // Rows change in place while the page and count stay, so a press animates its fill.
     match model.as_any().downcast_ref::<VecModel<DeckTile>>() {
-        Some(model) if !page_changed && model.row_count() == rows.len() => {
+        Some(model) if !layout_changed && !page_changed && model.row_count() == rows.len() => {
             for (index, row) in rows.into_iter().enumerate() {
                 model.set_row_data(index, row);
             }
         }
         _ => ui.set_tiles(ModelRc::new(VecModel::from(rows))),
     }
-    ui.set_page_index(view.page.index as i32);
+    ui.set_page_index(page);
     ui.set_page_count(view.page.count as i32);
     ui.set_page_bounce(view.page.bounce);
 }
@@ -168,6 +174,7 @@ mod tests {
             page: PageView {
                 index: 1,
                 count: 3,
+                layout_generation: 0,
                 title: "Media".into(),
                 full_screen: false,
                 bounce: 0,
@@ -306,6 +313,39 @@ mod tests {
             assert_eq!(strip.absolute_position().x, 0.0);
             assert_eq!(ui.get_tiles().row_count(), 1);
         }
+    }
+
+    #[test]
+    fn a_new_layout_snaps_to_page_zero_and_drops_departing_tiles() {
+        let (ui, _) = shown(vec![tile("First layout", TileIcon::None)]);
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(800.0, 450.0));
+        mock_elapsed_time(Duration::ZERO);
+        let strip = ElementHandle::find_by_element_id(&ui, "DeckPageStrip::strip")
+            .next()
+            .unwrap();
+
+        let mut next = view(vec![tile("Third page", TileIcon::None)]);
+        next.page.index = 2;
+        render(&ui, &next);
+        mock_elapsed_time(Duration::ZERO);
+        assert_ne!(strip.absolute_position().x, 0.0);
+        assert!(ui.get_tiles().row_data(1).unwrap().departing);
+
+        next.page.index = 0;
+        next.page.layout_generation += 1;
+        next.tiles[0].label = "New layout".into();
+        render(&ui, &next);
+        mock_elapsed_time(Duration::ZERO);
+        assert_eq!(ui.get_page_index(), 0);
+        let tiles = ui.get_tiles();
+        assert_eq!(tiles.row_count(), 1);
+        let tile = tiles.row_data(0).unwrap();
+        assert_eq!(tile.label, "New layout");
+        assert!(!tile.departing);
+        assert_eq!(strip.absolute_position().x, 0.0);
+        mock_elapsed_time(Duration::from_millis(130));
+        assert_eq!(strip.absolute_position().x, 0.0);
     }
 
     #[test]
