@@ -1,6 +1,7 @@
 pub mod app_dirs;
 pub mod editing;
 pub mod frame;
+mod key_engine;
 pub mod layout;
 pub mod live;
 pub mod settings;
@@ -9,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use frame::{Body, Frame, FrameError, Item, Role, StreamDecoder};
+pub use key_engine::{KeyEngine, KeyReport, ModState};
 pub use layout::{Layout, LayoutError, Orientation, Rule};
 pub use settings::{AppSettings, Settings};
 
