@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use crate::{deck_idle::DeckIdleSettings, layout::Orientation};
 
@@ -43,6 +44,16 @@ pub enum VirtualDisplay {
     /// Legacy settings and the mock launcher resolve this to a monitor before use.
     Primary,
     Monitor(MonitorId),
+    Floating,
+}
+
+/// Floating window bounds in physical desktop pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FloatingBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +63,10 @@ pub struct VirtualDeviceSettings {
     pub display: VirtualDisplay,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor_name: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub floating_bounds: BTreeMap<String, FloatingBounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_floating_setup: Option<String>,
     #[serde(flatten)]
     pub idle: DeckIdleSettings,
 }
@@ -190,6 +205,64 @@ impl AppSettings {
             device.insert("monitor_name".into(), Value::String(name.into()));
             Ok(())
         })
+    }
+
+    /// Writes the selected display without replacing the Device's other settings.
+    pub fn set_virtual_display(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        display: &VirtualDisplay,
+        name: Option<&str>,
+    ) -> std::io::Result<VirtualDeviceSettings> {
+        Self::edit_virtual_device(dirs, id, |device| {
+            device.insert("display".into(), serde_json::to_value(display)?);
+            if let Some(name) = name {
+                device.insert("monitor_name".into(), Value::String(name.into()));
+            } else {
+                device.remove("monitor_name");
+            }
+            Ok(())
+        })
+    }
+
+    pub fn save_floating_bounds(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        setup: &str,
+        bounds: FloatingBounds,
+    ) -> std::io::Result<VirtualDeviceSettings> {
+        Self::edit_virtual_device(dirs, id, |device| {
+            let value = device
+                .entry("floating_bounds")
+                .or_insert_with(|| Value::Object(Default::default()));
+            let map = value
+                .as_object_mut()
+                .expect("the settings reader validated the bounds map");
+            map.insert(setup.into(), serde_json::to_value(bounds)?);
+            device.insert("last_floating_setup".into(), Value::String(setup.into()));
+            Ok(())
+        })
+    }
+
+    fn edit_virtual_device(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        change: impl FnOnce(&mut serde_json::Map<String, Value>) -> std::io::Result<()>,
+    ) -> std::io::Result<VirtualDeviceSettings> {
+        let settings = Self::edit(dirs, |fields| {
+            let device = fields
+                .get_mut("virtual_device")
+                .and_then(Value::as_object_mut)
+                .filter(|device| device.get("id").and_then(Value::as_str) == Some(id))
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "The Virtual Device is no longer configured.",
+                    )
+                })?;
+            change(device)
+        })?;
+        Ok(settings.virtual_device.expect("the Device was updated"))
     }
 
     fn edit(

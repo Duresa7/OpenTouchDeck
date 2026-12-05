@@ -10,6 +10,7 @@ use td_companion::{
         VirtualDisplayUnavailable,
     },
     jobs::JobState,
+    testing::TestCompanion,
 };
 use td_core::{Orientation, app_dirs::Dirs, settings::VirtualDisplay};
 use td_host::{
@@ -17,9 +18,93 @@ use td_host::{
     testing::FakeMonitorSource,
 };
 use td_link::xfer;
-use virtual_support::{monitor, primary, target, wait_display};
+use virtual_support::{floating_target, monitor, primary, target, wait_display};
 
 const WAIT: Duration = Duration::from_secs(5);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_to_floating_and_back_keeps_the_id_and_layout() {
+    let companion = TestCompanion::start_with_monitors(primary(1920, 1080)).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let config = devices.add("Desk", VirtualDisplay::Primary).unwrap();
+    let initial = target(devices).await;
+    devices.display_ready(&initial).unwrap();
+    let id = &initial.device_id;
+    let layout = td_core::Layout::parse(include_bytes!("../../td-virtual/tests/fixtures/live.json"))
+        .unwrap()
+        .to_canonical_json();
+    let job = handle
+        .layout_operations()
+        .push(config.id.clone(), Orientation::Landscape, layout.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(companion.wait(&job).await.state, JobState::Succeeded);
+
+    for display in [VirtualDisplay::Floating, config.display] {
+        let saved = devices.set_display(&config.id, display.clone()).unwrap();
+        assert_eq!(saved.display, display);
+        assert_eq!(saved.id, config.id);
+        let current = if display == VirtualDisplay::Floating {
+            let floating = floating_target(devices).await;
+            devices.floating_ready(&floating, 800, 480).unwrap();
+            floating
+        } else {
+            let monitor = target(devices).await;
+            devices.display_ready(&monitor).unwrap();
+            monitor
+        };
+        assert_eq!(&current.device_id, id);
+        assert!(!current.same_session(&initial));
+        let bytes = handle
+            .devices()
+            .call(id, |session| xfer::get_layout(session, Orientation::Landscape).unwrap().data)
+            .await
+            .unwrap();
+        assert_eq!(bytes, layout);
+    }
+}
+
+#[tokio::test]
+async fn a_settled_resize_reannounces_the_screen_once() {
+    let companion = TestCompanion::start_with_monitors(primary(1920, 1080)).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    devices.add("Desk", VirtualDisplay::Floating).unwrap();
+    let initial = floating_target(devices).await;
+    devices.floating_ready(&initial, 800, 480).unwrap();
+    let first_link = handle.devices().session(&initial.device_id).unwrap();
+    let mut displays = devices.observe_display();
+
+    tokio::time::pause();
+    devices.report_floating_size(&initial, Some((810, 480)));
+    tokio::time::advance(Duration::from_millis(100)).await;
+    devices.report_floating_size(&initial, Some((830, 490)));
+    tokio::time::advance(Duration::from_millis(100)).await;
+    devices.report_floating_size(&initial, Some((860, 510)));
+    tokio::time::advance(Duration::from_millis(150)).await;
+    assert!(!displays.has_changed().unwrap());
+
+    let resized = tokio::time::timeout(WAIT, displays.wait_for(|state| {
+        matches!(state, VirtualDisplayState::Floating(target) if !target.same_session(&initial))
+    }))
+    .await
+    .unwrap()
+    .unwrap()
+    .clone();
+    let VirtualDisplayState::Floating(resized) = resized else {
+        unreachable!();
+    };
+    let bounds = resized.bounds_px();
+    assert_eq!((bounds.w, bounds.h), (860, 510));
+    devices.floating_ready(&resized, bounds.w, bounds.h).unwrap();
+    let link = handle.devices().session(&initial.device_id).unwrap();
+    assert!(!Arc::ptr_eq(&link, &first_link));
+    let device = handle.devices().get(&initial.device_id).unwrap();
+    assert_eq!(device.capabilities.unwrap().screen, [860, 510]);
+    assert!(tokio::time::timeout(Duration::from_millis(350), displays.changed()).await.is_err());
+    tokio::time::resume();
+}
 
 fn monitored_config(data: &std::path::Path, source: &FakeMonitorSource) -> Config {
     let mut config = Config::mock(data.into());

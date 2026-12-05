@@ -3,11 +3,15 @@
 use super::{Configured, VirtualDeviceError, VirtualDevices};
 use crate::devices::DeviceId;
 use std::{sync::Arc, time::Duration};
-use td_core::{AppSettings, settings::VirtualDisplay};
+use td_core::{
+    AppSettings,
+    settings::{FloatingBounds, VirtualDeviceSettings, VirtualDisplay},
+};
 use td_host::monitors::{
     Monitor, MonitorError, MonitorSnapshot, MonitorSource, RectPx, WatchGuard, changes, find,
 };
 use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
 
 /// The window placement and the identity of its pending or active link session.
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +20,16 @@ pub struct VirtualMonitor {
     bounds_px: RectPx,
     pub scale: f64,
     generation: u64,
+    floating: Option<Arc<FloatingPlacement>>,
+}
+
+#[derive(Debug, PartialEq)]
+struct FloatingPlacement {
+    window_generation: u64,
+    monitors: MonitorSnapshot,
+    setup: String,
+    saved: Option<FloatingBounds>,
+    last: Option<FloatingBounds>,
 }
 
 impl VirtualMonitor {
@@ -34,6 +48,22 @@ impl VirtualMonitor {
     pub fn same_session(&self, other: &Self) -> bool {
         self.device_id == other.device_id && self.generation == other.generation
     }
+
+    pub fn floating_monitors(&self) -> Option<&MonitorSnapshot> {
+        self.floating.as_ref().map(|placement| &placement.monitors)
+    }
+
+    pub fn saved_floating_bounds(&self, use_last_setup: bool) -> Option<FloatingBounds> {
+        let placement = self.floating.as_ref()?;
+        placement.saved.or(if use_last_setup { placement.last } else { None })
+    }
+
+    pub fn same_floating_window(&self, other: &Self) -> bool {
+        self.device_id == other.device_id
+            && self.floating.as_ref().zip(other.floating.as_ref()).is_some_and(
+                |(a, b)| a.window_generation == b.window_generation,
+            )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -49,12 +79,32 @@ pub enum VirtualDisplayState {
     Inactive,
     Unavailable(VirtualDisplayUnavailable),
     OnMonitor(VirtualMonitor),
+    Floating(VirtualMonitor),
 }
+
+impl VirtualDisplayState {
+    pub fn target(&self) -> Option<&VirtualMonitor> {
+        match self {
+            Self::OnMonitor(target) | Self::Floating(target) => Some(target),
+            Self::Inactive | Self::Unavailable(_) => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct FloatingResize {
+    target: VirtualMonitor,
+    size: (u32, u32),
+    deadline: Instant,
+}
+
+const FLOATING_RESIZE_QUIET: Duration = Duration::from_millis(300);
 
 pub(super) struct Displays {
     source: Arc<dyn MonitorSource>,
     refresh: Arc<Notify>,
     state: watch::Sender<VirtualDisplayState>,
+    resize: watch::Sender<Option<FloatingResize>>,
 }
 
 impl Displays {
@@ -63,6 +113,7 @@ impl Displays {
             source,
             refresh: Arc::default(),
             state: watch::channel(VirtualDisplayState::Inactive).0,
+            resize: watch::channel(None).0,
         }
     }
 
@@ -86,13 +137,30 @@ impl Displays {
     }
 
     pub(super) fn accepts(&self, target: &VirtualMonitor) -> bool {
-        matches!(&*self.state.borrow(), VirtualDisplayState::OnMonitor(current) if current.same_session(target))
+        self.state
+            .borrow()
+            .target()
+            .is_some_and(|current| current.same_session(target))
     }
 
-    pub(super) fn select(&self, display: &VirtualDisplay) -> Result<Monitor, VirtualDeviceError> {
-        selected(&self.source.snapshot()?, display)
-            .cloned()
-            .ok_or(VirtualDeviceError::MonitorUnavailable)
+    pub(super) fn select(
+        &self,
+        display: VirtualDisplay,
+    ) -> Result<(VirtualDisplay, Option<String>), VirtualDeviceError> {
+        let snapshot = self.source.snapshot();
+        if display == VirtualDisplay::Floating {
+            if let Err(MonitorError::NotSupported) = snapshot {
+                return Err(MonitorError::NotSupported.into());
+            }
+            // Windows can place a floating window even if monitor discovery failed.
+            return Ok((display, None));
+        }
+        let snapshot = snapshot?;
+        let monitor = selected(&snapshot, &display).ok_or(VirtualDeviceError::MonitorUnavailable)?;
+        Ok((
+            VirtualDisplay::Monitor(monitor.id.clone()),
+            Some(monitor.friendly_name.clone()),
+        ))
     }
 }
 
@@ -104,6 +172,8 @@ pub(super) struct DisplayWatch {
     registration: Option<WatchGuard>,
     previous: MonitorSnapshot,
     generation: u64,
+    window_generation: u64,
+    floating_size: Option<(u32, u32)>,
     /// Consecutive failed registrations. Drives the retry backoff.
     watch_failures: u32,
     /// A legacy "primary" choice that couldn't be saved stays primary for this session.
@@ -111,6 +181,17 @@ pub(super) struct DisplayWatch {
 }
 
 impl DisplayWatch {
+    pub(super) fn change_target(&mut self) {
+        self.generation += 1;
+        self.window_generation = self.generation;
+        self.floating_size = None;
+        self.migration_failed = false;
+    }
+
+    pub(super) fn set_floating_size(&mut self, size: (u32, u32)) {
+        self.floating_size = Some(size);
+    }
+
     /// The wait before the next registration attempt, or `None` when the watch is registered.
     fn retry(&self) -> Option<Duration> {
         (self.registration.is_none() && self.watch_failures > 0).then(|| {
@@ -136,7 +217,55 @@ impl VirtualDevices {
         self.displays.source.notify_display_change();
     }
 
-    pub(crate) async fn watch_displays(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+    /// Queues the latest client size. Pass None when the user starts a move or resize.
+    pub fn report_floating_size(&self, target: &VirtualMonitor, size: Option<(u32, u32)>) {
+        if self
+            .displays
+            .state
+            .borrow()
+            .target()
+            .is_some_and(|current| current.same_floating_window(target))
+        {
+            self.displays.resize.send_replace(size.map(|size| FloatingResize {
+                target: target.clone(),
+                size,
+                deadline: Instant::now() + FLOATING_RESIZE_QUIET,
+            }));
+        }
+    }
+
+    /// Saves a completed move or resize for the window's monitor setup. Run off the UI thread.
+    pub fn save_floating_bounds(
+        &self,
+        target: &VirtualMonitor,
+        bounds: FloatingBounds,
+    ) -> Result<(), VirtualDeviceError> {
+        let placement = target.floating.as_ref().ok_or(VirtualDeviceError::DisplayChanged)?;
+        let mut configured = self.configured.lock();
+        let device = super::matching(&mut configured, target.device_id.as_str())?;
+        let settings = &device.settings;
+        if settings.floating_bounds.get(&placement.setup) != Some(&bounds)
+            || settings.last_floating_setup.as_ref() != Some(&placement.setup)
+        {
+            device.settings = AppSettings::save_floating_bounds(
+                &self.dirs,
+                &settings.id,
+                &placement.setup,
+                bounds,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn watch_displays(self: Arc<Self>, shutdown: watch::Receiver<bool>) {
+        tokio::join!(
+            self.watch_placements(shutdown.clone()),
+            self.watch_floating_sizes(shutdown),
+        );
+        let _ = tokio::task::spawn_blocking(move || self.stop_display()).await;
+    }
+
+    async fn watch_placements(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let mut retry = None;
         loop {
             let retry_watch = async {
@@ -157,7 +286,62 @@ impl VirtualDevices {
                 .ok()
                 .flatten();
         }
-        let _ = tokio::task::spawn_blocking(move || self.stop_display()).await;
+    }
+
+    async fn watch_floating_sizes(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+        let mut sizes = self.displays.resize.subscribe();
+        let mut pending = sizes.borrow_and_update().clone();
+        loop {
+            let settle = async {
+                match &pending {
+                    Some(resize) => tokio::time::sleep_until(resize.deadline).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => break,
+                changed = sizes.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    pending = sizes.borrow_and_update().clone();
+                }
+                _ = settle => {
+                    if let Some(resize) = pending.take() {
+                        let service = self.clone();
+                        let _ = tokio::task::spawn_blocking(move || service.finish_resize(resize)).await;
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish_resize(&self, resize: FloatingResize) {
+        let mut configured = self.configured.lock();
+        let Some(device) = configured.as_mut() else { return };
+        let current = self.displays.state.borrow().clone();
+        let VirtualDisplayState::Floating(mut target) = current else {
+            return;
+        };
+        if !target.same_floating_window(&resize.target)
+            || !self.displays.resize.borrow().as_ref().is_some_and(|latest| {
+                target.same_floating_window(&latest.target)
+                    && latest.deadline == resize.deadline
+                    && latest.size == resize.size
+            })
+            || device.display_watch.floating_size == Some(resize.size)
+            || resize.size.0 == 0
+            || resize.size.1 == 0
+        {
+            return;
+        }
+        device.display_watch.generation += 1;
+        device.display_watch.set_floating_size(resize.size);
+        target.generation = device.display_watch.generation;
+        (target.bounds_px.w, target.bounds_px.h) = resize.size;
+        self.unlink(device);
+        self.displays.publish(VirtualDisplayState::Floating(target));
     }
 
     /// Refreshes the placement and returns when to retry a failed watch registration.
@@ -166,10 +350,7 @@ impl VirtualDevices {
         let device = configured.as_mut()?;
         if let Err(error) = self.refresh_monitor(device) {
             // A failed enumeration isn't a disappearance. Keep a working window and link.
-            if !matches!(
-                &*self.displays.state.borrow(),
-                VirtualDisplayState::OnMonitor(_)
-            ) {
+            if self.displays.state.borrow().target().is_none() {
                 self.displays.publish(VirtualDisplayState::Unavailable(
                     VirtualDisplayUnavailable::DiscoveryFailed,
                 ));
@@ -205,7 +386,18 @@ impl VirtualDevices {
             }
         }
         // Register first so a change during enumeration queues another snapshot.
-        let snapshot = self.list_monitors()?;
+        let snapshot = match self.list_monitors() {
+            Ok(snapshot) => snapshot,
+            Err(error @ MonitorError::NotSupported) => return Err(error.into()),
+            Err(_) if device.settings.display == VirtualDisplay::Floating => watch.previous.clone(),
+            Err(error) => return Err(error.into()),
+        };
+        if device.settings.display == VirtualDisplay::Floating {
+            watch.previous = snapshot;
+            let target = floating_target(&device.id, &device.settings, watch);
+            self.displays.publish(VirtualDisplayState::Floating(target));
+            return Ok(());
+        }
         if device.settings.display == VirtualDisplay::Primary
             && !watch.migration_failed
             && let Some(monitor) = selected(&snapshot, &VirtualDisplay::Primary)
@@ -254,6 +446,7 @@ impl VirtualDevices {
             bounds_px,
             scale: monitor.scale,
             generation: watch.generation,
+            floating: None,
         };
         if new_session {
             self.unlink(device);
@@ -278,5 +471,35 @@ fn selected<'a>(snapshot: &'a MonitorSnapshot, display: &VirtualDisplay) -> Opti
     match display {
         VirtualDisplay::Primary => snapshot.0.iter().find(|monitor| monitor.primary),
         VirtualDisplay::Monitor(id) => find(snapshot, id),
+        VirtualDisplay::Floating => None,
+    }
+}
+
+fn floating_target(
+    id: &DeviceId,
+    settings: &VirtualDeviceSettings,
+    watch: &DisplayWatch,
+) -> VirtualMonitor {
+    let mut ids: Vec<_> = watch.previous.0.iter().map(|monitor| monitor.id.as_str()).collect();
+    ids.sort_unstable();
+    // A JSON array keeps the key unambiguous even when the IDs contain punctuation.
+    let setup = serde_json::to_string(&ids).expect("monitor IDs are strings");
+    let saved = settings.floating_bounds.get(&setup).copied();
+    let last = settings.last_floating_setup.as_ref()
+        .and_then(|key| settings.floating_bounds.get(key))
+        .copied();
+    let (w, h) = watch.floating_size.unwrap_or_default();
+    VirtualMonitor {
+        device_id: id.clone(),
+        bounds_px: RectPx { x: 0, y: 0, w, h },
+        scale: 1.0,
+        generation: watch.generation,
+        floating: Some(Arc::new(FloatingPlacement {
+            window_generation: watch.window_generation,
+            monitors: watch.previous.clone(),
+            setup,
+            saved,
+            last,
+        })),
     }
 }
