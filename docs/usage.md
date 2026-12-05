@@ -85,6 +85,8 @@ Drafts are saved automatically on this PC as you edit. Nothing changes on the De
 
 Brandfetch, Icon packs and the approval notice with **Show again** arrive with the 2.0 Integrations milestone. Command approval stays in the Companion's native dialog. Importing or exporting Layout files is not in the 2.0 window yet.
 
+A Virtual Device's key Tiles can't type into apps running as administrator because Windows blocks injected input to apps at a higher integrity level. The Tiles also can't type on the secure desktop, including UAC prompts and the lock screen. Some apps ignore injected input.
+
 ## Settings and the Device page
 
 Open **Settings** in the left rail.

@@ -1,0 +1,32 @@
+{
+  "schema": 2,
+  "name": "Live tiles",
+  "orientation": "landscape",
+  "pages": [
+    {
+      "id": "live",
+      "title": "Live tiles",
+      "kind": "grid",
+      "rows": 2,
+      "cols": 4,
+      "tiles": [
+        {
+          "id": "cpu", "label": "CPU", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 2,
+          "icon": null, "render": "graph", "streams": {"value": "series"},
+          "action": {"type": "widget", "source": "this_pc", "field": "cpu_pct", "account": ""}
+        },
+        {
+          "id": "volume", "label": "Volume", "row": 1, "col": 0, "rowSpan": 1, "colSpan": 2,
+          "icon": null, "render": "bar", "streams": {"value": "number", "muted": "number"},
+          "action": {"type": "widget", "source": "volume", "field": "level", "account": ""}
+        },
+        {
+          "id": "playing", "label": "Now playing", "row": 0, "col": 2, "rowSpan": 2, "colSpan": 2,
+          "icon": null, "render": "now-playing",
+          "streams": {"title": "text", "artist": "text", "cover": "image", "state": "number"},
+          "action": {"type": "widget", "source": "media", "field": "title", "account": ""}
+        }
+      ]
+    }
+  ]
+}

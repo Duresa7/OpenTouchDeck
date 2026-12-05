@@ -1,0 +1,66 @@
+import { DeckLive, DeckLiveData, DeckLiveKind } from "deck-live.slint";
+
+export struct DeckTile {
+    label: string,
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+    live: DeckLiveData,
+}
+
+export component VirtualWindow inherits Window {
+    title: "Open TouchDeck Virtual Device";
+    no-frame: true;
+    always-on-top: true;
+    background: #101318;
+
+    in property <[DeckTile]> tiles;
+    callback touch-down(float, float);
+    callback touch-up(float, float);
+    callback touch-cancel();
+
+    for tile in root.tiles: Rectangle {
+        x: tile.left * root.width;
+        y: tile.top * root.height;
+        width: tile.width * root.width;
+        height: tile.height * root.height;
+        background: tile.live.kind == DeckLiveKind.none ? #252d38 : transparent;
+        border-radius: 8px;
+        accessible-role: list-item;
+        accessible-label: tile.label;
+
+        if tile.live.kind == DeckLiveKind.none: Text {
+            text: tile.label;
+            color: #f1f5fb;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        if tile.live.kind != DeckLiveKind.none: DeckLive {
+            width: parent.width;
+            height: parent.height;
+            label: tile.label;
+            value: tile.live;
+            unit: min(root.width, root.height) / 600;
+        }
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.cancel {
+                root.touch-cancel();
+            } else if event.button == PointerEventButton.left {
+                if event.kind == PointerEventKind.down {
+                    root.touch-down(self.mouse-x / self.width, self.mouse-y / self.height);
+                } else if event.kind == PointerEventKind.up {
+                    root.touch-up(self.mouse-x / self.width, self.mouse-y / self.height);
+                }
+            }
+        }
+    }
+}

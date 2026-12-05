@@ -14,6 +14,7 @@ pub(crate) fn status(link: &LinkState, carrier: Option<Carrier>) -> (&'static st
             match carrier {
                 Some(Carrier::Usb) => "Connected over USB",
                 Some(Carrier::Wifi) => "Connected over Wi-Fi",
+                Some(Carrier::Virtual) => "Connected · Virtual Device",
                 None => "Connected",
             },
             Tone::Good,
@@ -24,7 +25,14 @@ pub(crate) fn status(link: &LinkState, carrier: Option<Carrier>) -> (&'static st
         LinkState::Offline
         | LinkState::Lost { .. }
         | LinkState::Disconnected
-        | LinkState::Unresponsive { .. } => ("Not connected", Tone::Critical),
+        | LinkState::Unresponsive { .. } => (
+            if carrier == Some(Carrier::Virtual) {
+                "Virtual Device · No display"
+            } else {
+                "Not connected"
+            },
+            Tone::Critical,
+        ),
     }
 }
 

@@ -83,6 +83,7 @@ pub struct Handle {
     pub(crate) integrations: crate::integrations::Service,
     pub(crate) desktop: Arc<crate::tray::Desktop>,
     pub(crate) devices: crate::devices::DeviceManager,
+    virtual_devices: Arc<crate::devices::VirtualDevices>,
     device_operations: crate::devices::Operations,
     pub(crate) firmware: crate::features::firmware::Firmware,
     pub(crate) events: Events,
@@ -204,6 +205,12 @@ impl Handle {
                 )),
             )),
             brandfetch: crate::features::brandfetch::Brandfetch::new(data.join("brandfetch"), mock),
+            virtual_devices: Arc::new(crate::devices::VirtualDevices::new(
+                devices.clone(),
+                data,
+                mock,
+                clock.clone(),
+            )),
             devices,
             events,
             clock,
@@ -233,6 +240,9 @@ impl Handle {
     }
     pub fn devices(&self) -> &crate::devices::DeviceManager {
         &self.devices
+    }
+    pub fn virtual_devices(&self) -> &crate::devices::VirtualDevices {
+        &self.virtual_devices
     }
     /// Test builds only: the points where a test holds Device work, for crates that start
     /// the Companion themselves rather than through `testing::TestCompanion`.
@@ -346,6 +356,9 @@ impl Companion {
     }
     pub(crate) fn launch(handle: Handle, devices: crate::devices::Config) -> Self {
         handle.devices.start(devices);
+        if let Err(error) = handle.virtual_devices.restore() {
+            eprintln!("Companion: couldn't load the Virtual Device: {error}");
+        }
         let work = handle.clone();
         let maintenance = tokio::spawn(async move {
             loop {

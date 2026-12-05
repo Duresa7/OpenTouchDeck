@@ -25,7 +25,8 @@ pub fn offers_pairings(device: &DeviceSummary) -> bool {
 
 /// Pairings are read and changed over USB only.
 pub fn over_usb(device: &DeviceSummary) -> bool {
-    matches!(device.link, LinkState::Connected { .. }) && device.carrier != Some(Carrier::Wifi)
+    matches!(device.link, LinkState::Connected { .. })
+        && !matches!(device.carrier, Some(Carrier::Wifi | Carrier::Virtual))
 }
 
 /// What is being forgotten.

@@ -110,13 +110,14 @@ mod tests {
     use serde_json::Value;
     use std::collections::{BTreeMap, BTreeSet};
 
-    const OWN: [&str; 6] = [
+    const OWN: [&str; 7] = [
         "td-app",
         "td-companion",
         "td-core",
         "td-host",
         "td-link",
         "td-updater",
+        "td-virtual",
     ];
 
     fn metadata(args: &[&str]) -> Value {
