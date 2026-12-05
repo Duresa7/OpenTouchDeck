@@ -10,16 +10,194 @@ use td_companion::{
         VirtualDisplayUnavailable,
     },
     jobs::JobState,
+    testing::TestCompanion,
 };
-use td_core::{Orientation, app_dirs::Dirs, settings::VirtualDisplay};
+use td_core::{
+    AppSettings, Orientation,
+    app_dirs::Dirs,
+    settings::{FloatingBounds, VirtualDisplay},
+};
 use td_host::{
     monitors::{MonitorSnapshot, Orientation as Rotation},
     testing::FakeMonitorSource,
 };
 use td_link::xfer;
-use virtual_support::{monitor, primary, target, wait_display};
+use virtual_support::{floating_target, monitor, primary, target, wait_display};
 
 const WAIT: Duration = Duration::from_secs(5);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_to_floating_and_back_keeps_the_id_and_layout() {
+    let companion = TestCompanion::start_with_monitors(primary(1920, 1080)).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let config = devices.add("Desk", VirtualDisplay::Primary).unwrap();
+    let initial = target(devices).await;
+    devices.display_ready(&initial).unwrap();
+    let id = &initial.device_id;
+    let mut layout = td_virtual::builtin(Orientation::Landscape);
+    layout.name = "Saved layout".into();
+    let layout = layout.to_canonical_json();
+    let job = handle
+        .layout_operations()
+        .push(
+            config.id.clone(),
+            Orientation::Landscape,
+            layout.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(companion.wait(&job).await.state, JobState::Succeeded);
+
+    let mut previous = initial.clone();
+    for display in [VirtualDisplay::Floating, config.display] {
+        let saved = devices.set_display(&config.id, display.clone()).unwrap();
+        assert_eq!(saved.display, display);
+        assert_eq!(saved.id, config.id);
+        let current = if display == VirtualDisplay::Floating {
+            let floating = floating_target(devices).await;
+            devices.floating_ready(&floating, 800, 480).unwrap();
+            floating
+        } else {
+            let monitor = target(devices).await;
+            devices.display_ready(&monitor).unwrap();
+            monitor
+        };
+        assert_eq!(&current.device_id, id);
+        assert!(!current.same_session(&previous));
+        previous = current;
+        let bytes = handle
+            .devices()
+            .call(id, |session| {
+                xfer::get_layout(session, Orientation::Landscape)
+                    .unwrap()
+                    .data
+            })
+            .await
+            .unwrap();
+        assert_eq!(bytes, layout);
+    }
+}
+
+#[tokio::test]
+async fn a_settled_resize_reannounces_the_screen_once() {
+    let companion = TestCompanion::start_with_monitors(primary(1920, 1080)).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    devices.add("Desk", VirtualDisplay::Floating).unwrap();
+    let initial = floating_target(devices).await;
+    devices.floating_ready(&initial, 800, 480).unwrap();
+    let first_link = handle.devices().session(&initial.device_id).unwrap();
+    let mut displays = devices.observe_display();
+
+    tokio::time::pause();
+    devices.report_floating_size(&initial, Some((805, 480)));
+    tokio::time::advance(Duration::from_millis(100)).await;
+    devices.report_floating_size(&initial, None);
+    tokio::time::advance(Duration::from_millis(300)).await;
+    assert!(!displays.has_changed().unwrap());
+
+    devices.report_floating_size(&initial, Some((810, 480)));
+    tokio::time::advance(Duration::from_millis(100)).await;
+    devices.report_floating_size(&initial, Some((830, 490)));
+    tokio::time::advance(Duration::from_millis(100)).await;
+    devices.report_floating_size(&initial, Some((860, 510)));
+    tokio::time::advance(Duration::from_millis(299)).await;
+    assert!(!displays.has_changed().unwrap());
+    tokio::time::advance(Duration::from_millis(1)).await;
+
+    let resized = tokio::time::timeout(WAIT, displays.wait_for(|state| {
+        matches!(state, VirtualDisplayState::Floating(target) if !target.same_session(&initial))
+    }))
+    .await
+    .unwrap()
+    .unwrap()
+    .clone();
+    let VirtualDisplayState::Floating(resized) = resized else {
+        unreachable!();
+    };
+    let bounds = resized.bounds_px();
+    assert_eq!((bounds.w, bounds.h), (860, 510));
+    let deck = devices
+        .floating_ready(&resized, bounds.w, bounds.h)
+        .unwrap();
+    let screen = deck.view().screen;
+    assert_eq!((screen.w, screen.h), (860, 510));
+    let link = handle.devices().session(&initial.device_id).unwrap();
+    assert!(!Arc::ptr_eq(&link, &first_link));
+    let device = handle.devices().get(&initial.device_id).unwrap();
+    assert_eq!(device.capabilities.unwrap().screen, [860, 510]);
+    devices.report_floating_size(&resized, Some((860, 510)));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(350), displays.changed())
+            .await
+            .is_err()
+    );
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn floating_bounds_are_saved_per_monitor_setup() {
+    let primary = monitor("fixture-primary", 1, 1920, 1080);
+    let other = monitor("fixture-other", 2, 1280, 720);
+    let source = FakeMonitorSource::new(MonitorSnapshot(vec![primary.clone(), other.clone()]));
+    let companion = TestCompanion::start_with_monitors(source.clone()).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    devices.add("Desk", VirtualDisplay::Floating).unwrap();
+    let both = floating_target(devices).await;
+    let bounds = FloatingBounds {
+        x: -800,
+        y: 24,
+        width: 800,
+        height: 480,
+    };
+    devices.save_floating_bounds(&both, bounds).unwrap();
+
+    source.set_snapshot(MonitorSnapshot(vec![primary.clone()]));
+    let one = wait_display(devices, |state| {
+        state
+            .target()
+            .and_then(|target| target.floating_monitors())
+            .is_some_and(|snapshot| snapshot.0.len() == 1)
+    })
+    .await;
+    let one = one.target().unwrap();
+    assert!(!one.same_floating_setup(&both));
+    assert_eq!(one.saved_floating_bounds(false), None);
+    assert_eq!(one.saved_floating_bounds(true), Some(bounds));
+    let smaller = FloatingBounds {
+        width: 640,
+        height: 360,
+        ..bounds
+    };
+    devices.save_floating_bounds(one, smaller).unwrap();
+
+    source.set_snapshot(MonitorSnapshot(vec![other, primary]));
+    let reordered = wait_display(devices, |state| {
+        state
+            .target()
+            .is_some_and(|target| target.same_floating_setup(&both))
+    })
+    .await;
+    assert_eq!(
+        reordered.target().unwrap().saved_floating_bounds(false),
+        Some(bounds)
+    );
+    let dirs = Dirs {
+        config: companion.data_dir().join("config"),
+    };
+    let stored = AppSettings::load(&dirs).unwrap().virtual_device.unwrap();
+    assert_eq!(stored.floating_bounds.len(), 2);
+    assert!(
+        stored
+            .floating_bounds
+            .values()
+            .any(|saved| *saved == smaller)
+    );
+    assert_eq!(serde_json::to_value(stored.display).unwrap(), "floating");
+}
 
 fn monitored_config(data: &std::path::Path, source: &FakeMonitorSource) -> Config {
     let mut config = Config::mock(data.into());

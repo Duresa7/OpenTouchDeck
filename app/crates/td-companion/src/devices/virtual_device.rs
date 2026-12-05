@@ -147,7 +147,7 @@ impl VirtualDevices {
         if self.devices.inner.stop.load(Ordering::Acquire) {
             return Err(VirtualDeviceError::Stopping);
         }
-        let monitor = self.displays.select(&display)?;
+        let (display, monitor_name) = self.displays.select(display)?;
         let mut bytes = [0; 6];
         getrandom::fill(&mut bytes).map_err(|_| VirtualDeviceError::Random)?;
         bytes[0] = (bytes[0] & !0b11) | 0b10;
@@ -158,13 +158,46 @@ impl VirtualDevices {
         let settings = VirtualDeviceSettings {
             id,
             name: name.into(),
-            display: VirtualDisplay::Monitor(monitor.id),
-            monitor_name: Some(monitor.friendly_name),
+            display,
+            monitor_name,
+            floating_bounds: Default::default(),
+            last_floating_setup: None,
             idle: Default::default(),
         };
         *configured = Some(self.register(settings.clone(), true)?);
         self.displays.refresh();
         Ok(settings)
+    }
+
+    /// Saves a new display choice and starts a new window session for the same Device.
+    /// Run off the UI thread.
+    pub fn set_display(
+        &self,
+        id: &str,
+        display: VirtualDisplay,
+    ) -> Result<VirtualDeviceSettings, VirtualDeviceError> {
+        let mut configured = self.configured.lock();
+        let state = matching(&mut configured, id)?;
+        if self.devices.inner.stop.load(Ordering::Acquire) {
+            return Err(VirtualDeviceError::Stopping);
+        }
+        if state.settings.display == display {
+            return Ok(state.settings.clone());
+        }
+        let (display, monitor_name) = self.displays.select(display)?;
+        if state.settings.display != display {
+            state.settings = AppSettings::set_virtual_display(
+                &self.dirs,
+                id,
+                &display,
+                monitor_name.as_deref(),
+            )?;
+            self.unlink(state);
+            state.display_watch.change_target();
+            self.displays.publish(VirtualDisplayState::Inactive);
+            self.displays.refresh();
+        }
+        Ok(state.settings.clone())
     }
 
     pub fn remove(&self, id: &str) -> Result<(), VirtualDeviceError> {
@@ -192,6 +225,27 @@ impl VirtualDevices {
 
     /// Links the Device once the window is ready for the current monitor session.
     pub fn display_ready(&self, target: &VirtualMonitor) -> Result<Deck, VirtualDeviceError> {
+        let bounds = target.bounds_px();
+        self.link_display(target, bounds.w, bounds.h, false)
+    }
+
+    /// Links the floating window at its measured physical client size.
+    pub fn floating_ready(
+        &self,
+        target: &VirtualMonitor,
+        width: u32,
+        height: u32,
+    ) -> Result<Deck, VirtualDeviceError> {
+        self.link_display(target, width, height, true)
+    }
+
+    fn link_display(
+        &self,
+        target: &VirtualMonitor,
+        width: u32,
+        height: u32,
+        floating: bool,
+    ) -> Result<Deck, VirtualDeviceError> {
         let id = target.device_id.as_str();
         let mut configured = self.configured.lock();
         let state = matching(&mut configured, id)?;
@@ -199,14 +253,12 @@ impl VirtualDevices {
         if inner.stop.load(Ordering::Acquire) {
             return Err(VirtualDeviceError::Stopping);
         }
-        if !self.displays.accepts(target) {
+        if target.floating_monitors().is_some() != floating || !self.displays.accepts(target) {
             return Err(VirtualDeviceError::DisplayChanged);
         }
         if let Some(deck) = &state.deck {
             return Ok(deck.clone());
         }
-        let bounds = target.bounds_px();
-        let (width, height) = (bounds.w, bounds.h);
         if width == 0 || height == 0 {
             return Err(VirtualDeviceError::InvalidDisplay);
         }
@@ -272,6 +324,9 @@ impl VirtualDevices {
         state.deck = Some(deck.clone());
         drop(reg);
         drop(old);
+        if floating {
+            self.note_floating_ready(state, (width, height));
+        }
         Ok(deck)
     }
 

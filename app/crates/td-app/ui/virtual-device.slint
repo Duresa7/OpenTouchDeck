@@ -11,6 +11,7 @@ export component VirtualWindow inherits Window {
     always-on-top: true;
     background: DeckTheme.bg;
 
+    in property <bool> floating;
     in property <[DeckTile]> tiles;
     in property <[image]> tile-images;
     in property <string> clock-text;
@@ -57,6 +58,38 @@ export component VirtualWindow inherits Window {
         tile: tile;
         unit: root.unit;
         tile-image: index < root.tile-images.length ? root.tile-images[index] : @image-url("");
+    }
+
+    if root.floating: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-width: 1px;
+        border-color: #ffffff24;
+        accessible-role: none;
+    }
+    if root.floating: grip := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 8px;
+        width: 36px;
+        height: 4px;
+        border-radius: 2px;
+        background: #ffffff73;
+        accessible-role: none;
+    }
+    if root.floating: corner := Rectangle {
+        x: parent.width - self.width;
+        y: parent.height - self.height;
+        width: 16px;
+        height: 16px;
+        accessible-role: none;
+        for offset in [2, 6, 10]: Rectangle {
+            x: 14px - offset * 1px;
+            y: offset * 1px;
+            width: 2px;
+            height: 2px;
+            background: #ffffff73;
+            accessible-role: none;
+        }
     }
 
     // The idle face, dimming and sleep cover all Page content.
