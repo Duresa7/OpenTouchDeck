@@ -33,11 +33,10 @@ pub fn screen_size(width: u32, height: u32) -> Option<ScreenSize> {
     if width == 0 || height == 0 {
         return None;
     }
-    let divisor = u64::from(width.max(height).max(4096));
-    let fit = |side| (u64::from(side) * 4096 / divisor).max(1) as u16;
+    let (w, h) = td_host::monitors::report_screen(width, height);
     Some(ScreenSize {
-        w: fit(width),
-        h: fit(height),
+        w: w as u16,
+        h: h as u16,
     })
 }
 
@@ -537,5 +536,16 @@ impl State {
                 serde_json::to_vec(&event).expect("events serialize"),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::screen_size;
+
+    #[test]
+    fn screen_size_rounds_like_the_monitor_report() {
+        let size = screen_size(5000, 3000).unwrap();
+        assert_eq!((size.w, size.h), (4096, 2458));
     }
 }
