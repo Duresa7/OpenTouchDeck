@@ -117,6 +117,10 @@ impl VirtualDevices {
             .map(|state| state.settings.clone())
     }
 
+    /// Configures the Virtual Device on `display`.
+    ///
+    /// Run it off the UI thread. It enumerates the monitors while holding the configuration
+    /// lock, so a slow enumeration also blocks the monitor watcher and window reports.
     pub fn add(
         &self,
         name: &str,
