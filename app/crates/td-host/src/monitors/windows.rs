@@ -60,41 +60,7 @@ impl MonitorSource for PlatformMonitorSource {
     fn snapshot(&self) -> Result<MonitorSnapshot, MonitorError> {
         let paths = active_paths()?;
         let desktop = desktop_monitors()?;
-        let mut monitors = Vec::new();
-        for path in paths {
-            if path.targetInfo.targetAvailable == 0 {
-                continue;
-            }
-            let source = source_name(&path)?;
-            let Some((handle, info)) = desktop
-                .iter()
-                .find(|(_, info)| wide_text(&info.szDevice).eq_ignore_ascii_case(&source))
-            else {
-                continue;
-            };
-            let target = target_name(&path)?;
-            let id = wide_text(&target.monitorDevicePath);
-            if id.is_empty() {
-                continue;
-            }
-            monitors.push(Monitor {
-                id: MonitorId::new(id),
-                friendly_name: friendly_name(&target, &source, monitors.len() + 1),
-                gdi_name: wide_text(&info.szDevice),
-                bounds_px: rect_px(info.monitorInfo.rcMonitor),
-                work_px: rect_px(info.monitorInfo.rcWork),
-                scale: scale_for(*handle)?,
-                orientation: match path.targetInfo.rotation {
-                    DISPLAYCONFIG_ROTATION_IDENTITY => Orientation::Deg0,
-                    DISPLAYCONFIG_ROTATION_ROTATE90 => Orientation::Deg90,
-                    DISPLAYCONFIG_ROTATION_ROTATE180 => Orientation::Deg180,
-                    DISPLAYCONFIG_ROTATION_ROTATE270 => Orientation::Deg270,
-                    _ => Orientation::Unknown,
-                },
-                primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
-            });
-        }
-        Ok(MonitorSnapshot(monitors))
+        collect_snapshot(&paths, |path, ordinal| monitor_for(path, &desktop, ordinal))
     }
 
     fn watch(&self, on_change: Box<dyn Fn() + Send + Sync>) -> Result<WatchGuard, MonitorError> {
@@ -121,6 +87,67 @@ impl MonitorSource for PlatformMonitorSource {
             }
         }))
     }
+}
+
+pub(super) fn collect_snapshot<P>(
+    paths: impl IntoIterator<Item = P>,
+    mut read_path: impl FnMut(P, usize) -> Result<Option<Monitor>, MonitorError>,
+) -> Result<MonitorSnapshot, MonitorError> {
+    let mut monitors = Vec::new();
+    let mut first_error = None;
+    for path in paths {
+        match read_path(path, monitors.len() + 1) {
+            Ok(Some(monitor)) => monitors.push(monitor),
+            Ok(None) => {}
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if monitors.is_empty()
+        && let Some(error) = first_error
+    {
+        return Err(error);
+    }
+    Ok(MonitorSnapshot(monitors))
+}
+
+fn monitor_for(
+    path: &DISPLAYCONFIG_PATH_INFO,
+    desktop: &[(HMONITOR, MONITORINFOEXW)],
+    ordinal: usize,
+) -> Result<Option<Monitor>, MonitorError> {
+    if path.targetInfo.targetAvailable == 0 {
+        return Ok(None);
+    }
+    let source = source_name(path)?;
+    let Some((handle, info)) = desktop
+        .iter()
+        .find(|(_, info)| wide_text(&info.szDevice).eq_ignore_ascii_case(&source))
+    else {
+        return Ok(None);
+    };
+    let target = target_name(path)?;
+    let id = wide_text(&target.monitorDevicePath);
+    if id.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Monitor {
+        id: MonitorId::new(id),
+        friendly_name: friendly_name(&target, &source, ordinal),
+        gdi_name: wide_text(&info.szDevice),
+        bounds_px: rect_px(info.monitorInfo.rcMonitor),
+        work_px: rect_px(info.monitorInfo.rcWork),
+        scale: scale_for(*handle)?,
+        orientation: match path.targetInfo.rotation {
+            DISPLAYCONFIG_ROTATION_IDENTITY => Orientation::Deg0,
+            DISPLAYCONFIG_ROTATION_ROTATE90 => Orientation::Deg90,
+            DISPLAYCONFIG_ROTATION_ROTATE180 => Orientation::Deg180,
+            DISPLAYCONFIG_ROTATION_ROTATE270 => Orientation::Deg270,
+            _ => Orientation::Unknown,
+        },
+        primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+    }))
 }
 
 fn active_paths() -> Result<Vec<DISPLAYCONFIG_PATH_INFO>, MonitorError> {

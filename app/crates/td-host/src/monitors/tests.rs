@@ -93,6 +93,27 @@ fn debouncer_coalesces_a_burst_until_the_last_event_settles() {
 }
 
 #[test]
+fn debouncer_fires_within_two_seconds_during_continuous_notifications() {
+    let start = Instant::now();
+    let at = |millis| start + Duration::from_millis(millis);
+    let mut debounce = Debouncer::default();
+
+    for millis in (0..2000).step_by(100) {
+        debounce.notify(at(millis));
+        assert!(!debounce.take_ready(at(millis)));
+    }
+    assert_eq!(debounce.deadline(), Some(at(2000)));
+    assert!(!debounce.take_ready(at(1999)));
+    debounce.notify(at(2000));
+    assert!(debounce.take_ready(at(2000)));
+    assert!(!debounce.take_ready(at(2000)));
+
+    debounce.notify(at(2100));
+    assert_eq!(debounce.deadline(), Some(at(2350)));
+    assert!(debounce.take_ready(at(2350)));
+}
+
+#[test]
 fn fake_publishes_the_new_snapshot_and_stops_on_guard_drop() {
     let source = FakeMonitorSource::new(MonitorSnapshot(vec![monitor("mock-touchscreen", 2)]));
     let observer = source.clone();
@@ -127,17 +148,47 @@ fn platform_source_reports_unsupported() {
 
 #[cfg(windows)]
 #[test]
+fn snapshot_skips_failed_paths_if_any_monitor_can_be_read() {
+    let first = monitor("mock-first", 1);
+    let last = monitor("mock-last", 2);
+    let failed_path = || {
+        Err(MonitorError::Platform {
+            operation: "GetDpiForMonitor",
+            code: -1,
+        })
+    };
+    let paths = [
+        Ok(Some(first.clone())),
+        failed_path(),
+        Ok(Some(last.clone())),
+    ];
+    let snapshot = windows::collect_snapshot(paths, |path, _| path).unwrap();
+    assert_eq!(snapshot.0, vec![first, last]);
+
+    let paths = [failed_path(), failed_path()];
+    assert!(matches!(
+        windows::collect_snapshot(paths, |path, _| path),
+        Err(MonitorError::Platform {
+            operation: "GetDpiForMonitor",
+            code: -1
+        })
+    ));
+}
+
+#[cfg(windows)]
+#[test]
 #[ignore = "requires an interactive Windows desktop with an active monitor"]
 fn windows_snapshot_smoke() {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError};
     use windows_sys::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
     };
 
     // SAFETY: this test process has no windows, so set the same awareness as td-app.
-    assert_ne!(
-        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) },
-        0
-    );
+    if unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } == 0 {
+        // SAFETY: GetLastError reads the failure code on this thread.
+        assert_eq!(unsafe { GetLastError() }, ERROR_ACCESS_DENIED);
+    }
     let snapshot = PlatformMonitorSource::default().snapshot().unwrap();
     assert!(!snapshot.0.is_empty());
     for monitor in snapshot.0 {

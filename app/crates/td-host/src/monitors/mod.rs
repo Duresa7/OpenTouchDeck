@@ -158,6 +158,9 @@ pub struct MonitorChanges<'a> {
     pub changed: Vec<&'a Monitor>,
 }
 
+/// Report arrivals, departures, and changes to bounds, scale, or orientation.
+/// Changes to `work_px`, `primary`, and `friendly_name` are deliberately ignored
+/// because the Virtual Device re-announces only when its screen geometry changes.
 pub fn changes<'a>(old: &'a MonitorSnapshot, new: &'a MonitorSnapshot) -> MonitorChanges<'a> {
     let mut diff = MonitorChanges::default();
     for monitor in &new.0 {
@@ -189,27 +192,30 @@ pub fn report_screen(w: u32, h: u32) -> (u32, u32) {
     (fit(w), fit(h))
 }
 
-/// A trailing-edge timer. Callers supply monotonic time so tests can advance it directly.
+/// A trailing-edge timer with a maximum wait. Callers supply monotonic time.
 #[derive(Debug, Default)]
 pub struct Debouncer {
-    deadline: Option<Instant>,
+    burst: Option<(Instant, Instant)>,
 }
 
 impl Debouncer {
     pub const QUIET_PERIOD: Duration = Duration::from_millis(250);
+    const MAX_WAIT: Duration = Duration::from_secs(2);
 
     pub fn notify(&mut self, now: Instant) {
-        self.deadline = Some(now + Self::QUIET_PERIOD);
+        let (_, last) = self.burst.get_or_insert((now, now));
+        *last = now;
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        self.deadline
+        self.burst
+            .map(|(first, last)| (first + Self::MAX_WAIT).min(last + Self::QUIET_PERIOD))
     }
 
-    /// Consume one settled burst. Further calls stay false until the next notification.
+    /// Consume one ready burst. Further calls stay false until the next notification.
     pub fn take_ready(&mut self, now: Instant) -> bool {
-        if self.deadline.is_some_and(|deadline| now >= deadline) {
-            self.deadline = None;
+        if self.deadline().is_some_and(|deadline| now >= deadline) {
+            self.burst = None;
             true
         } else {
             false
