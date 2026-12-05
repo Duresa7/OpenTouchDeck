@@ -42,6 +42,8 @@ pub enum VirtualDeviceError {
     Stopping,
     #[error("The operating system couldn't generate a Virtual Device id.")]
     Random,
+    #[error("The Virtual Device was removed, but its saved Layouts could not be deleted: {0}")]
+    LayoutCleanup(#[source] io::Error),
     #[error(transparent)]
     Storage(#[from] io::Error),
     #[error(transparent)]
@@ -136,7 +138,8 @@ impl VirtualDevices {
         };
         drop(entry);
         *configured = None;
-        Ok(())
+        td_virtual::remove_saved_layouts(&self.storage.join(id))
+            .map_err(VirtualDeviceError::LayoutCleanup)
     }
 
     /// Links the deck at the display's measured size, fitted to the protocol limits.

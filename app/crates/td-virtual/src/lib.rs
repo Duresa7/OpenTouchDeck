@@ -4,7 +4,7 @@ mod protocol;
 use parking_lot::Mutex;
 use std::{
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::Instant,
 };
@@ -55,6 +55,30 @@ fn slot_name(orientation: Orientation) -> &'static str {
     match orientation {
         Orientation::Landscape => "landscape",
         Orientation::Portrait => "portrait",
+    }
+}
+
+/// Removes the saved Layout slots of a disconnected deck.
+pub fn remove_saved_layouts(storage: &Path) -> io::Result<()> {
+    for orientation in [Orientation::Landscape, Orientation::Portrait] {
+        let path = storage.join(slot_name(orientation)).with_extension("json");
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    match fs::remove_dir(storage) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
 }
 

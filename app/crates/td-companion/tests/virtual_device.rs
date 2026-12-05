@@ -168,7 +168,21 @@ async fn virtual_device_send_tap_approval_and_restart() {
     );
     let deck = service.display_ready(&config.id, 1280, 720).unwrap();
     assert_eq!(deck.view().tiles[0].label, "Editor");
+    let storage = data.path().join("virtual-device");
+    let slots = storage.join(&config.id);
+    assert_eq!(std::fs::read(slots.join("landscape.json")).unwrap(), bytes);
+    let mut portrait = layout;
+    portrait.orientation = Orientation::Portrait;
+    std::fs::write(slots.join("portrait.json"), portrait.to_canonical_json()).unwrap();
+    let other = storage.join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("landscape.json"), b"other Device").unwrap();
     service.remove(&config.id).unwrap();
+    assert!(!slots.exists());
+    assert_eq!(
+        std::fs::read(other.join("landscape.json")).unwrap(),
+        b"other Device"
+    );
     assert!(handle.devices().get(&id).is_none());
     assert!(service.get().is_none());
     let saved: serde_json::Value =
