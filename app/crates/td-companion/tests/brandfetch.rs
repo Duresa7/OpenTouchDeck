@@ -18,7 +18,7 @@ use td_companion::{
             ApiKeyBody, ClientIdBody, ClientIdDelete, ClientIdPut, Get, KeyDelete, KeyPut, KeyTest,
         },
         jobs::List as JobList,
-        layouts::{Get as GetLayout, LastSeen, LayoutBody, LayoutPath, Push},
+        layouts::{LastSeen, LayoutBody, LayoutPath, Push},
     },
     jobs::{Job, JobState},
     testing::TestCompanion,
@@ -438,35 +438,19 @@ async fn a_changed_logo_is_offered_as_a_replacement_and_never_pushed() {
     let copy = td.call::<LastSeen>(path(), NoQuery, ()).await.unwrap();
     let tile = serde_json::to_value(&copy.layout).unwrap()["pages"][0]["tiles"][0].clone();
     assert_eq!(tile["asset"], format!("sha256:{old}"));
-
-    // Complete a Layout read inside the observation window, as the live worker can after a push.
-    let stored = td.call::<GetLayout>(path(), NoQuery, ()).await.unwrap();
-    assert_eq!(
-        stored.layout.to_canonical_json(),
-        layout.to_canonical_json()
-    );
-
-    // Layout reads and writes both use xfer.end. A write must open with layout.put or icon.put.
+    // The link's heartbeat (ping, then link.state) and the photo supervisor's clock and idle checks keep
+    // running; nothing else may reach the Device.
     let received = deck.received();
-    let writes: Vec<_> = received[sent..]
+    let pushed: Vec<_> = received[sent..]
         .iter()
-        .filter_map(|frame| frame["m"].as_str())
-        .filter(|method| {
-            matches!(
-                *method,
-                "layout.put"
-                    | "icon.put"
-                    | "icon.rm"
-                    | "v2.asset.put"
-                    | "v2.asset.end"
-                    | "v2.asset.delete"
+        .filter(|frame| {
+            !matches!(
+                frame["m"].as_str(),
+                Some("ping" | "link.state" | "v2.clock.set" | "v2.idle.get")
             )
         })
         .collect();
-    assert!(
-        writes.is_empty(),
-        "refresh sent Layout or Asset writes to the Device: {writes:?}"
-    );
+    assert!(pushed.is_empty(), "nothing went to the Device: {pushed:?}");
     assert!(
         deck.assets().contains_key(&old),
         "the Device keeps its Asset"
