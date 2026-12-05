@@ -240,6 +240,7 @@ fn settle(app: &App) {
 mod bluetooth;
 mod brandfetch;
 mod editor;
+mod editor_icons;
 mod firmware;
 mod icon_packs;
 mod integrations;
