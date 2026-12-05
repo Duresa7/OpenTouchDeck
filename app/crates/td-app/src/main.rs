@@ -199,7 +199,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mock_page = std::env::var("TOUCHDECK_MOCK_PAGE").ok();
     #[cfg(feature = "mock")]
     if let (Some(kinds), Some(serial)) = (
-        &mock,
+        &args.mock,
         mock_page
             .as_deref()
             .and_then(|page| page.strip_prefix("device:")),

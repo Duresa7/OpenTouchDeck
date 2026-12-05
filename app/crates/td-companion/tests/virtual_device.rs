@@ -6,14 +6,14 @@ use td_companion::{
     actions::ScriptAnswer,
     companion::{Change, Companion, Config},
     devices::{
-        Carrier, DeviceId, LinkState, VirtualDeviceError, VirtualDevices, VirtualDisplayState,
+        Carrier, DeviceId, LinkState, VirtualDeviceError, VirtualDisplayState,
         VirtualDisplayUnavailable,
     },
     jobs::JobState,
 };
 use td_core::{Orientation, app_dirs::Dirs, settings::VirtualDisplay};
 use td_host::{
-    monitors::{MonitorId, MonitorSnapshot, Orientation as Rotation},
+    monitors::{MonitorSnapshot, Orientation as Rotation},
     testing::FakeMonitorSource,
 };
 use td_link::xfer;
