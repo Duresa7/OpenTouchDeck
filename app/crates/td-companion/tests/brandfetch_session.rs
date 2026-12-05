@@ -464,6 +464,32 @@ async fn a_key_test_discards_its_result_after_an_http_key_change() {
     }
 }
 
+#[tokio::test]
+async fn an_http_key_test_reports_conflict_when_the_key_is_forgotten() {
+    use td_companion::{
+        api::NoQuery,
+        checkpoints::Checkpoint,
+        features::brandfetch::{KeyDelete, KeyTest},
+        testing::TestCompanion,
+    };
+    let td = TestCompanion::start().await;
+    td.brandfetch().save_key(ApiKey::from(KEY)).unwrap();
+    let points = td.checkpoints();
+    let at = Checkpoint::BeforeBrandfetchKeyRequest;
+    points.hold_once(at);
+    let release = ReleaseCheckpoint { points, at };
+    let request = td.request::<KeyTest>((), NoQuery, &());
+    let testing = tokio::spawn(request.send());
+    td.until(|_| points.waiting(at)).await;
+    assert!(!td.call::<KeyDelete>((), NoQuery, ()).await.unwrap().key_set);
+    drop(release);
+    let response = testing.await.unwrap().unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "brandfetch.key_changed");
+    assert!(!body.to_string().contains(KEY));
+}
+
 /// Outcomes come from the session in the order its operations ran. A Load held before it
 /// publishes busy finishes first, and the Save queued behind it is the outcome left.
 #[tokio::test]

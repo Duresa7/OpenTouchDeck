@@ -590,7 +590,18 @@ impl Endpoint for KeyTest {
     type Error = BrandfetchError;
     async fn handle(ctx: Ctx, _: Req<Self>) -> Result<Self::Ok, Self::Error> {
         blocking(move || {
-            ctx.brandfetch.test_key()?;
+            let revision = *ctx.brandfetch.0.key_revision.read();
+            let result = ctx.brandfetch.test_key_before_request(|| {
+                #[cfg(any(test, feature = "test-hooks"))]
+                let _ = ctx
+                    .checkpoints
+                    .pass(crate::checkpoints::Checkpoint::BeforeBrandfetchKeyRequest);
+            });
+            let current_revision = ctx.brandfetch.0.key_revision.read();
+            if revision != *current_revision {
+                return Err(BrandfetchError::KeyChanged);
+            }
+            result?;
             ctx.brandfetch.status(ctx.clock.unix_s())
         })
         .await?
