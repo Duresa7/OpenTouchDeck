@@ -1,9 +1,12 @@
+import { DeckLive, DeckLiveData, DeckLiveKind } from "deck-live.slint";
+
 export struct DeckTile {
     label: string,
     left: float,
     top: float,
     width: float,
     height: float,
+    live: DeckLiveData,
 }
 
 export component VirtualWindow inherits Window {
@@ -22,18 +25,26 @@ export component VirtualWindow inherits Window {
         y: tile.top * root.height;
         width: tile.width * root.width;
         height: tile.height * root.height;
-        background: #252d38;
+        background: tile.live.kind == DeckLiveKind.none ? #252d38 : transparent;
         border-radius: 8px;
         accessible-role: list-item;
         accessible-label: tile.label;
 
-        Text {
+        if tile.live.kind == DeckLiveKind.none: Text {
             text: tile.label;
             color: #f1f5fb;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
+        }
+
+        if tile.live.kind != DeckLiveKind.none: DeckLive {
+            width: parent.width;
+            height: parent.height;
+            label: tile.label;
+            value: tile.live;
+            unit: min(root.width, root.height) / 600;
         }
     }
 

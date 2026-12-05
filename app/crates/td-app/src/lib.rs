@@ -128,31 +128,7 @@ impl App {
     /// own screenshot service.
     #[cfg(feature = "mock")]
     pub fn snapshots(&self, dir: PathBuf) -> slint::Timer {
-        let timer = slint::Timer::default();
-        let weak = self.ui.as_weak();
-        timer.start(
-            slint::TimerMode::Repeated,
-            std::time::Duration::from_millis(200),
-            move || {
-                let request = dir.join("request");
-                let Ok(name) = std::fs::read_to_string(&request) else {
-                    return;
-                };
-                let _ = std::fs::remove_file(&request);
-                let Some(ui) = weak.upgrade() else { return };
-                match ui.window().take_snapshot() {
-                    Ok(image) => {
-                        let (width, height) = (image.width(), image.height());
-                        let path = dir.join(name.trim());
-                        if let Err(error) = write_png(&path, image.as_bytes(), width, height) {
-                            eprintln!("Open TouchDeck: snapshot failed: {error}");
-                        }
-                    }
-                    Err(error) => eprintln!("Open TouchDeck: snapshot failed: {error}"),
-                }
-            },
-        );
-        timer
+        snapshot_timer(self.ui.as_weak(), dir)
     }
 
     /// The handle that opens the window from any thread.
@@ -224,6 +200,37 @@ fn close_editors(screens: &screens::Screens, runtime: &tokio::runtime::Handle, l
             }
         }
     });
+}
+
+#[cfg(feature = "mock")]
+fn snapshot_timer<C: ComponentHandle + 'static>(
+    weak: slint::Weak<C>,
+    dir: PathBuf,
+) -> slint::Timer {
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(200),
+        move || {
+            let request = dir.join("request");
+            let Ok(name) = std::fs::read_to_string(&request) else {
+                return;
+            };
+            let _ = std::fs::remove_file(&request);
+            let Some(ui) = weak.upgrade() else { return };
+            match ui.window().take_snapshot() {
+                Ok(image) => {
+                    let (width, height) = (image.width(), image.height());
+                    let path = dir.join(name.trim());
+                    if let Err(error) = write_png(&path, image.as_bytes(), width, height) {
+                        eprintln!("Open TouchDeck: snapshot failed: {error}");
+                    }
+                }
+                Err(error) => eprintln!("Open TouchDeck: snapshot failed: {error}"),
+            }
+        },
+    );
+    timer
 }
 
 /// Writes RGBA pixels as a PNG.

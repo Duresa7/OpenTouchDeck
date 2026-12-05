@@ -209,6 +209,7 @@ impl Handle {
                 devices.clone(),
                 data,
                 mock,
+                clock.clone(),
             )),
             devices,
             events,

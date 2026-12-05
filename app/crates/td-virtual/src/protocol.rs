@@ -15,7 +15,7 @@ use td_link::{
     xfer::{LayoutState, crc32},
 };
 
-use crate::{Deck, State as DeckState, Stored, parse_slot, slot, slot_name};
+use crate::{Deck, State as DeckState, Stored, live, parse_slot, slot, slot_name};
 
 const LINK_TIMEOUT: Duration = Duration::from_secs(5);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -27,15 +27,20 @@ pub(crate) struct Link {
 
 impl td_link::Carrier for Link {
     fn split(self: Box<Self>) -> io::Result<(Box<dyn FrameReader>, Box<dyn FrameWriter>)> {
-        Ok((Box::new(Reader(self.input)), Box::new(Writer(self.deck))))
+        Ok((
+            Box::new(Reader(self.input, self.deck.clone())),
+            Box::new(Writer(self.deck)),
+        ))
     }
 }
 
-struct Reader(Receiver<Frame>);
+struct Reader(Receiver<Frame>, Deck);
 
 impl FrameReader for Reader {
     fn recv(&mut self) -> io::Result<Received> {
-        match self.0.recv_timeout(READ_TICK) {
+        let received = self.0.recv_timeout(READ_TICK);
+        self.1.0.state.lock().expire_live();
+        match received {
             Ok(frame) => Ok(Received::Items(vec![Item::Frame(frame)])),
             Err(RecvTimeoutError::Timeout) => Ok(Received::Items(Vec::new())),
             Err(RecvTimeoutError::Disconnected) => Ok(Received::Ended),
@@ -170,6 +175,14 @@ impl DeckState {
                 let Some(message) = request["m"].as_str() else {
                     return;
                 };
+                if message == live::MESSAGE && deck.protocol.proto == 2 {
+                    let fields = deck.set_live(bytes, &request);
+                    deck.send(Frame::message(
+                        Role::Response(seq),
+                        serde_json::to_vec(&fields).expect("replies serialize"),
+                    ));
+                    return;
+                }
                 let mut report_page = false;
                 let reply = if message == "xfer.end" {
                     Self::end(deck, &request, &mut report_page)
@@ -263,6 +276,8 @@ impl DeckState {
         self.protocol.proto = proto;
         self.protocol.transfer = None;
         self.target = None;
+        self.live.select();
+        self.publish_view();
         let mut reply = json!({
             "product":"touchdeck", "proto":proto, "protocols":[1,2],
             "version":env!("CARGO_PKG_VERSION"), "elf_sha256":"",
@@ -284,19 +299,21 @@ impl DeckState {
                 layout_bytes: UPLOAD_MAX as u32,
                 layout_schemas: vec![1, 2],
                 free_bytes: 0,
-                tile_kinds: vec!["static".into()],
+                tile_kinds: ["static", "graph", "bar", "now-playing"]
+                    .map(str::to_owned)
+                    .to_vec(),
                 asset_bytes: 1,
                 formats: vec!["tdi1".into()],
                 image: [0, 0],
                 gif_frames: 0,
                 gif_pixels: 0,
                 photo_bytes: 0,
-                live_hz: 0,
-                live_total_hz: 0,
-                series: 0,
-                text_bytes: 0,
-                streams: 0,
-                live_images: None,
+                live_hz: live::HZ,
+                live_total_hz: live::TOTAL_HZ,
+                series: live::SERIES,
+                text_bytes: live::TEXT_BYTES,
+                streams: live::TILE_STREAMS,
+                live_images: Some(live::IMAGES),
                 wifi: None,
             });
         }
@@ -379,6 +396,9 @@ impl DeckState {
             if saved.is_err() {
                 return refuse("storage", "Could not save the Layout");
             }
+        }
+        if put.orientation == deck.orientation {
+            deck.live.bind(&layout, Some(&put.data));
         }
         deck.slots[slot(put.orientation)] = Some(Stored {
             bytes: put.data,

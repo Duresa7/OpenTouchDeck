@@ -415,7 +415,11 @@ impl Router {
             return report;
         }
         let mut sweep_error = None;
-        if caps.live_images > 0 && !state.swept && state.cover_retry.is_none_or(|at| now >= at) {
+        if caps.live_images > 0
+            && !caps.image.contains(&0)
+            && !state.swept
+            && state.cover_retry.is_none_or(|at| now >= at)
+        {
             match state.covers.sweep(session) {
                 Ok(done) => {
                     state.swept = done;
@@ -923,9 +927,10 @@ fn read_active(
             }
             None => (td_virtual::builtin(orientation), live::BUILTIN.into(), None),
         };
+        let bindings = bindings(&layout);
         return Ok(Active {
             reference,
-            bindings: Vec::new(),
+            bindings,
             layout: Arc::new(layout),
             slots: vec![(orientation, slot)],
         });
