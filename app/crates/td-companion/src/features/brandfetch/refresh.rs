@@ -263,7 +263,13 @@ impl Brandfetch {
             .chain(book.replaced_by.values())
             .any(|id| !assets.has(id))
         {
-            assets.assets_to_keep()
+            match assets.assets_to_keep() {
+                Ok(kept) => kept,
+                Err(error) => {
+                    eprintln!("Companion: skipping Brandfetch provenance cleanup: {error}");
+                    return;
+                }
+            }
         } else {
             BTreeSet::new()
         };
@@ -498,6 +504,7 @@ mod tests {
         let clock = crate::clock::Clock::default();
         let assets = AssetStore::new(
             dir.path().join("assets"),
+            Some(dir.path().to_owned()),
             layouts.clone(),
             clock.clone(),
             quota,
@@ -648,8 +655,7 @@ mod tests {
     #[test]
     fn a_replacement_survives_eviction_while_a_draft_uses_the_logo_it_replaces() {
         for as_file in [false, true] {
-            let files = if as_file { 4 } else { 3 };
-            let r = rig_with_quota(files * td_host::icon_pack::FILE_BYTES as u64);
+            let r = rig_with_quota(4 * td_host::icon_pack::FILE_BYTES as u64);
             let first = pick_at(&r, "example.com", 0);
             let reference = if as_file {
                 let file = r.assets.get(&first).unwrap();
@@ -665,9 +671,9 @@ mod tests {
 
             r.clock.advance(Duration::from_secs(2 * 60 * 60));
             let trigger = r.assets.put(&packed_icon(2)).unwrap();
-            assert_eq!(r.assets.has(&first), as_file);
+            assert!(r.assets.has(&first));
             let last = r.assets.put(&packed_icon(3)).unwrap();
-            assert_eq!(r.assets.has(&first), as_file);
+            assert!(r.assets.has(&first));
 
             assert!(
                 r.assets.has(&second),

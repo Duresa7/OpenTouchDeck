@@ -89,15 +89,33 @@ pub enum PutError {
     Io(std::io::Error),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AssetsToKeepError {
+    #[error("couldn't list drafts in {}: {}", .path.display(), .source)]
+    ReadDir {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("couldn't read draft for Device {device}: {source}")]
+    OpenDraft {
+        device: String,
+        #[source]
+        source: crate::editor::EditorError,
+    },
+}
+
 /// Asset files: the built-in icons and the ones taken from programs, kept as
 /// `assets/<id>.bin`, the name the Device stores them under. Prepared Assets count against a
-/// byte quota. Past it, the least recently used Asset goes first, unless a stored Layout names
-/// it, an operation pinned it, or it was stored or read within [`ASSET_RECENT`]. A Brandfetch
-/// replacement stays while the Asset it replaces is named by a stored Layout or editor draft.
+/// byte quota. Past it, the least recently used Asset goes first, unless a stored Layout or
+/// editor draft names it, an operation pinned it, or it was stored or read within
+/// [`ASSET_RECENT`]. A Brandfetch replacement stays while the Asset it replaces is named by a
+/// stored Layout or editor draft.
 #[derive(Clone)]
 pub struct AssetStore {
     cache: td_host::icons::IconCache,
     dir: PathBuf,
+    data: Option<PathBuf>,
     layouts: LayoutStore,
     clock: Clock,
     quota: u64,
@@ -160,11 +178,18 @@ fn sweep_stale_temps(dir: &std::path::Path) {
 }
 
 impl AssetStore {
-    pub(crate) fn new(dir: PathBuf, layouts: LayoutStore, clock: Clock, quota: u64) -> Self {
+    pub(crate) fn new(
+        dir: PathBuf,
+        data: Option<PathBuf>,
+        layouts: LayoutStore,
+        clock: Clock,
+        quota: u64,
+    ) -> Self {
         sweep_stale_temps(&dir);
         Self {
             cache: td_host::icons::IconCache::new(dir.clone()),
             dir,
+            data,
             layouts,
             clock,
             quota,
@@ -217,28 +242,35 @@ impl AssetStore {
         let size = file.len() as u64;
         let mut stored: u64 = index.files.values().map(|e| e.bytes).sum();
         if stored + size > self.quota {
-            let named = self.assets_to_keep();
-            let recent =
-                |used: Used| matches!(used, Used::At(at) if now.duration_since(at) < ASSET_RECENT);
-            let mut sweep: Vec<_> = index
-                .files
-                .iter()
-                .filter(|(id, entry)| {
-                    !named.contains(*id) && !index.pins.contains_key(*id) && !recent(entry.used)
-                })
-                .map(|(id, entry)| (entry.used, id.clone()))
-                .collect();
-            sweep.sort();
-            for (_, old) in sweep {
-                if stored + size <= self.quota {
-                    break;
+            match self.assets_to_keep() {
+                Ok(named) => {
+                    let recent = |used: Used| matches!(used, Used::At(at) if now.duration_since(at) < ASSET_RECENT);
+                    let mut sweep: Vec<_> = index
+                        .files
+                        .iter()
+                        .filter(|(id, entry)| {
+                            !named.contains(*id)
+                                && !index.pins.contains_key(*id)
+                                && !recent(entry.used)
+                        })
+                        .map(|(id, entry)| (entry.used, id.clone()))
+                        .collect();
+                    sweep.sort();
+                    for (_, old) in sweep {
+                        if stored + size <= self.quota {
+                            break;
+                        }
+                        match std::fs::remove_file(self.path(&old)) {
+                            Err(e) if e.kind() != std::io::ErrorKind::NotFound => continue,
+                            _ => {}
+                        }
+                        if let Some(entry) = index.files.remove(&old) {
+                            stored -= entry.bytes;
+                        }
+                    }
                 }
-                match std::fs::remove_file(self.path(&old)) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => continue,
-                    _ => {}
-                }
-                if let Some(entry) = index.files.remove(&old) {
-                    stored -= entry.bytes;
+                Err(error) => {
+                    eprintln!("Companion: skipping Asset sweep: {error}");
                 }
             }
             if stored + size > self.quota {
@@ -302,47 +334,55 @@ impl AssetStore {
             let _ = file.set_modified(SystemTime::now());
         }
     }
-    fn data_dir(&self) -> Option<&std::path::Path> {
-        if self.dir.file_name().and_then(|name| name.to_str()) == Some("assets") {
-            self.dir.parent()
-        } else {
-            None
-        }
-    }
-    pub(crate) fn assets_to_keep(&self) -> BTreeSet<String> {
+    pub(crate) fn assets_to_keep(&self) -> Result<BTreeSet<String>, AssetsToKeepError> {
         let layouts = self.layouts.everything();
-        let mut referenced: BTreeSet<String> =
+        let mut kept: BTreeSet<String> =
             layouts.iter().flat_map(td_host::icons::asset_ids).collect();
-        let mut kept = referenced.clone();
         let mut file_ids: BTreeSet<_> = layouts
             .iter()
             .chain(&self.layouts.pushed().everything())
             .flat_map(td_host::icons::file_ids)
             .collect();
-        let mut draft_assets = BTreeSet::new();
-        if let Some(data) = self.data_dir() {
-            for entry in std::fs::read_dir(data.join("editor-drafts-v1"))
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let file = entry.file_name();
-                let Some(device) = file.to_str().and_then(|name| name.strip_suffix(".json")) else {
-                    continue;
-                };
-                let Ok(editor) = crate::editor::Editor::open(data.to_path_buf(), device) else {
-                    continue;
-                };
-                for orientation in [Orientation::Landscape, Orientation::Portrait] {
-                    if let Some(draft) = editor.draft(orientation) {
-                        draft_assets.extend(td_host::icons::asset_ids(draft.layout()));
-                        file_ids.extend(td_host::icons::file_ids(draft.layout()));
+        if let Some(data) = self.data.as_deref() {
+            let drafts_dir = data.join("editor-drafts-v1");
+            match std::fs::read_dir(&drafts_dir) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry.map_err(|source| AssetsToKeepError::ReadDir {
+                            path: drafts_dir.clone(),
+                            source,
+                        })?;
+                        let file = entry.file_name();
+                        let Some(device) =
+                            file.to_str().and_then(|name| name.strip_suffix(".json"))
+                        else {
+                            continue;
+                        };
+                        let editor = crate::editor::Editor::open(data.to_path_buf(), device)
+                            .map_err(|source| AssetsToKeepError::OpenDraft {
+                                device: device.to_owned(),
+                                source,
+                            })?;
+                        for orientation in [Orientation::Landscape, Orientation::Portrait] {
+                            if let Some(draft) = editor.draft(orientation) {
+                                kept.extend(td_host::icons::asset_ids(draft.layout()));
+                                file_ids.extend(td_host::icons::file_ids(draft.layout()));
+                            }
+                        }
                     }
+                }
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(AssetsToKeepError::ReadDir {
+                        path: drafts_dir,
+                        source,
+                    });
                 }
             }
         }
         let (replacements, file_assets) = self
-            .data_dir()
+            .data
+            .as_deref()
             .map(|data| {
                 crate::features::brandfetch::Brandfetch::asset_references_in(
                     &data.join("brandfetch"),
@@ -351,30 +391,19 @@ impl AssetStore {
                 )
             })
             .unwrap_or_default();
-        referenced.extend(file_assets.iter().cloned());
         kept.extend(file_assets);
-        let targets: BTreeSet<_> = replacements.values().cloned().collect();
-        for id in draft_assets {
-            if targets.contains(&id) {
-                kept.insert(id.clone());
-                referenced.insert(id);
-            } else if replacements.contains_key(&id) {
-                referenced.insert(id);
-            }
-        }
         loop {
-            let before = referenced.len();
+            let before = kept.len();
             for (old, new) in &replacements {
-                if referenced.contains(old) {
+                if kept.contains(old) && !kept.contains(new) {
                     kept.insert(new.clone());
-                    referenced.insert(new.clone());
                 }
             }
-            if referenced.len() == before {
+            if kept.len() == before {
                 break;
             }
         }
-        kept
+        Ok(kept)
     }
 }
 
@@ -397,11 +426,33 @@ mod quota {
         let clock = Clock::default();
         let assets = AssetStore::new(
             dir.path().join("assets"),
+            Some(dir.path().to_owned()),
             layouts.clone(),
             clock.clone(),
             files * ICON,
         );
         (dir, assets, layouts, clock)
+    }
+
+    fn save_draft(dir: &std::path::Path, device: &str, layout: Layout) {
+        let mut editor = crate::editor::Editor::open(dir.to_owned(), device).unwrap();
+        editor.start(layout).unwrap();
+        editor.persist().unwrap();
+    }
+
+    fn save_replacements(dir: &std::path::Path, pairs: &[(&str, &str)]) {
+        let map: serde_json::Map<String, serde_json::Value> = pairs
+            .iter()
+            .map(|(old, new)| {
+                (
+                    (*old).to_owned(),
+                    serde_json::Value::String((*new).to_owned()),
+                )
+            })
+            .collect();
+        let path = dir.join("brandfetch/provenance.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::json!({ "replaced_by": map }).to_string()).unwrap();
     }
 
     fn layout_using(id: &str) -> Layout {
@@ -485,7 +536,13 @@ mod quota {
         let (dir, assets, layouts, clock) = store(2);
         let old = assets.put(&icon(1)).unwrap();
         let used = assets.put(&icon(2)).unwrap();
-        let again = AssetStore::new(dir.path().join("assets"), layouts, clock.clone(), 2 * ICON);
+        let again = AssetStore::new(
+            dir.path().join("assets"),
+            Some(dir.path().to_owned()),
+            layouts,
+            clock.clone(),
+            2 * ICON,
+        );
         again.get(&used).unwrap();
         clock.advance(LATER);
         again.put(&icon(3)).unwrap();
@@ -514,6 +571,7 @@ mod quota {
         std::fs::create_dir(&nested).unwrap();
         let _assets = AssetStore::new(
             dir.path().to_owned(),
+            None,
             LayoutStore::new(dir.path().join("layouts")),
             Clock::default(),
             ICON,
@@ -547,7 +605,13 @@ mod quota {
 
         let layouts = LayoutStore::new(dir.path().join("layouts"));
         let clock = Clock::default();
-        let assets = AssetStore::new(assets_dir.clone(), layouts, clock, 2 * ICON);
+        let assets = AssetStore::new(
+            assets_dir.clone(),
+            Some(dir.path().to_owned()),
+            layouts,
+            clock,
+            2 * ICON,
+        );
 
         assert!(!stale_a.exists());
         assert!(!stale_b.exists());
@@ -562,5 +626,95 @@ mod quota {
             .map(|e| e.metadata().unwrap().len())
             .sum();
         assert_eq!(asset_bytes_on_disk, 2 * ICON);
+    }
+
+    #[test]
+    fn a_draft_keeps_its_asset_until_released() {
+        let (dir, assets, _, clock) = store(2);
+        let drafted = assets.put(&icon(1)).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let orphan = assets.put(&icon(2)).unwrap();
+        save_draft(dir.path(), "mock0001", layout_using(&drafted));
+        clock.advance(LATER);
+
+        let third = assets.put(&icon(3)).unwrap();
+        assert!(assets.has(&drafted));
+        assert!(!assets.has(&orphan));
+        assert!(assets.has(&third));
+        assert!(matches!(assets.put(&icon(4)), Err(PutError::Full { .. })));
+
+        std::fs::remove_file(dir.path().join("editor-drafts-v1/mock0001.json")).unwrap();
+        let fourth = assets.put(&icon(4)).unwrap();
+        assert!(!assets.has(&drafted));
+        assert!(assets.has(&third));
+        assert!(assets.has(&fourth));
+    }
+
+    #[test]
+    fn multi_hop_replacements_keep_the_whole_chain() {
+        let (dir, assets, _, clock) = store(4);
+        let a = assets.put(&icon(1)).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let b = assets.put(&icon(2)).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let c = assets.put(&icon(3)).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let orphan = assets.put(&icon(4)).unwrap();
+        save_draft(dir.path(), "mock0001", layout_using(&a));
+        save_replacements(
+            dir.path(),
+            &[(a.as_str(), b.as_str()), (b.as_str(), c.as_str())],
+        );
+        clock.advance(LATER);
+
+        let newest = assets.put(&icon(5)).unwrap();
+        assert!(assets.has(&a));
+        assert!(assets.has(&b));
+        assert!(assets.has(&c));
+        assert!(!assets.has(&orphan));
+        assert!(assets.has(&newest));
+        assert!(matches!(assets.put(&icon(6)), Err(PutError::Full { .. })));
+    }
+
+    #[test]
+    fn a_replacement_cycle_terminates_and_keeps_both() {
+        let (dir, assets, layouts, clock) = store(3);
+        let a = assets.put(&icon(1)).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let b = assets.put(&icon(2)).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let orphan = assets.put(&icon(3)).unwrap();
+        layouts.put("mock0001", &layout_using(&a)).unwrap();
+        save_replacements(
+            dir.path(),
+            &[(a.as_str(), b.as_str()), (b.as_str(), a.as_str())],
+        );
+        clock.advance(LATER);
+
+        let newest = assets.put(&icon(4)).unwrap();
+        assert!(assets.has(&a));
+        assert!(assets.has(&b));
+        assert!(!assets.has(&orphan));
+        assert!(assets.has(&newest));
+        assert!(matches!(assets.put(&icon(5)), Err(PutError::Full { .. })));
+    }
+
+    #[test]
+    fn an_unreadable_draft_defers_eviction() {
+        let (dir, assets, _, clock) = store(2);
+        let first = assets.put(&icon(1)).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let second = assets.put(&icon(2)).unwrap();
+        let drafts = dir.path().join("editor-drafts-v1");
+        std::fs::create_dir_all(&drafts).unwrap();
+        std::fs::write(drafts.join("mock0001.json"), b"{not valid json").unwrap();
+        clock.advance(LATER);
+
+        assert!(matches!(
+            assets.put(&icon(3)),
+            Err(PutError::Full { limit, actual }) if (limit, actual) == (2 * ICON, 3 * ICON)
+        ));
+        assert!(assets.has(&first));
+        assert!(assets.has(&second));
     }
 }
