@@ -53,6 +53,7 @@ struct Conn {
     clock: Option<(Instant, Option<i32>)>,
     worker: Option<u64>,
     /// The first clock set and idle read on this connection have come back, as tried.
+    #[cfg(any(test, feature = "test-hooks"))]
     synced: bool,
 }
 
@@ -65,6 +66,7 @@ impl Conn {
             idle_tried: None,
             clock: None,
             worker: None,
+            #[cfg(any(test, feature = "test-hooks"))]
             synced: false,
         }
     }
@@ -275,7 +277,10 @@ fn tick(inner: &Inner, weak: &Weak<Inner>) {
                 if idle.is_some() {
                     conn.idle = idle;
                 }
-                conn.synced = true;
+                #[cfg(any(test, feature = "test-hooks"))]
+                {
+                    conn.synced = true;
+                }
             }
         }
         let mut state = inner.state.lock();
