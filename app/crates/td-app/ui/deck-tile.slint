@@ -114,8 +114,9 @@ export component DeckTileView inherits DeckTileFrame {
     in property <image> tile-image;
     pressed: root.tile.pressed;
     modifier: root.tile.modifier;
-    accessible-role: root.tile.departing ? none : button;
-    accessible-label: root.tile.name;
+    // The role must be constant; a departing copy has no label, so it isn't announced.
+    accessible-role: button;
+    accessible-label: root.tile.departing ? "" : root.tile.name;
     opacity: root.tile.dimmed ? DeckTheme.dim-opacity : 1;
 
     property <bool> action-content: !root.tile.gif && root.tile.live.kind == DeckLiveKind.none;

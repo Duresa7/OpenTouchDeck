@@ -197,11 +197,13 @@ mod tests {
             &ui,
             &View {
                 screen: ScreenSize { w: 1920, h: 1080 },
+                online: true,
                 page: PageView {
                     index: 0,
                     count: 1,
                     title: "Desk".into(),
                     full_screen: false,
+                    bounce: 0,
                 },
                 tiles: Vec::new(),
                 modifiers: [ModState::Off; 4],
