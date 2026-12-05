@@ -35,16 +35,14 @@ async fn settled(
     view: &watch::Receiver<BluetoothView>,
     ready: impl Fn(&BluetoothView) -> bool,
 ) -> BluetoothView {
+    eventually(|| ready(&view.borrow()), "the session updated in time").await;
+    view.borrow().clone()
+}
+
+async fn eventually(ready: impl Fn() -> bool, what: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let current = view.borrow().clone();
-        if ready(&current) {
-            return current;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the session updated in time: {current:?}"
-        );
+    while !ready() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
         nap().await;
     }
 }
@@ -218,19 +216,25 @@ async fn polling_stops_after_close_timeout_and_last_clone_drop() {
 
     assert!(session.open_pairing().await);
     time::pause();
+    nap().await;
     let before = reads(&deck);
-    // The Session's timer expires even if the Device's last report still says open.
+    // The Device's window runs out and the Session's timer expires, though the last report said open.
+    deck.ble_window_expires();
     time::advance(Duration::from_millis(PAIRING_MS.into())).await;
-    let expired = until(&mut view, |view| {
+    let expired = settled(&view, |view| {
         view.pairing_window == BluetoothPairingWindow::Expired
     })
     .await;
     assert_eq!(expired.seconds_left, 0);
-    time::advance(Duration::from_secs(3)).await;
+    eventually(|| reads(&deck) == before + 1, "the expiry read ran").await;
+    for _ in 0..3 {
+        time::advance(POLL).await;
+        nap().await;
+    }
+    assert_eq!(reads(&deck), before + 1, "timeout stopped polling");
     assert_eq!(
-        reads(&deck),
-        before + 1,
-        "one expiry read ran, then timeout stopped polling"
+        session.view().pairing_window,
+        BluetoothPairingWindow::Expired
     );
     time::resume();
 
@@ -259,13 +263,14 @@ async fn a_host_added_just_before_expiry_appears() {
 
     assert!(session.open_pairing().await);
     time::pause();
+    nap().await;
     deck.add_ble_bond(TABLET, true, false);
     assert!(
         deck.ble_host_pairs(TABLET, true),
         "the mock Device closes its real-time window"
     );
     time::advance(Duration::from_millis(PAIRING_MS.into())).await;
-    let expired = until(&mut view, |view| {
+    let expired = settled(&view, |view| {
         view.pairing_window == BluetoothPairingWindow::Expired
             && view.hosts.iter().any(|host| host.address == TABLET)
     })

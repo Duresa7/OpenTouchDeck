@@ -586,6 +586,14 @@ impl MockDeck {
         state.ble.passkey = shown && state.ble.window_until.is_some();
     }
 
+    /// The pairing window runs out now, as on the Device after `PAIRING_MS`, which also takes the passkey down. Paused
+    /// test time doesn't move the mock's real-time window.
+    pub fn ble_window_expires(&self) {
+        let mut state = self.state();
+        state.ble.window_until = None;
+        state.ble.passkey = false;
+    }
+
     /// A host types the passkey and bonds inside the open window, which closes it. `false` when no window is open.
     pub fn ble_host_pairs(&self, address: &str, random: bool) -> bool {
         self.state().ble.host_pairs(address, random)
