@@ -358,6 +358,27 @@ async fn a_normal_device_needs_firmware_if_the_bundle_makes_the_block_visible() 
 }
 
 #[tokio::test]
+async fn an_open_session_follows_a_bundle_change() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_device("mocknormal").await;
+    let handle = td.handle();
+    let session = handle.bluetooth_session(&id);
+    assert!(!session.load().await);
+    assert_eq!(
+        session.view().problem,
+        Some(BluetoothProblem::NeedsFirmware)
+    );
+
+    handle.firmware().set_bundles(None, None);
+    assert!(!session.load().await);
+    assert_eq!(
+        session.view(),
+        BluetoothView::default(),
+        "the session asked for the bundle again"
+    );
+}
+
+#[tokio::test]
 async fn queued_writes_publish_in_order_and_failures_show_the_device_state() {
     let td = TestCompanion::start().await;
     let id = td.plug_radio_device(RADIO).await;

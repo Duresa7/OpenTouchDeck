@@ -2,8 +2,9 @@
 //! actor runs the link requests.
 use super::{
     BluetoothBond, BluetoothError, BluetoothStack, DeviceBluetooth, DeviceError, DeviceId,
-    Operations,
+    FirmwareChannel, Operations,
 };
+use crate::features::firmware::Firmware;
 use std::{
     sync::{Arc, OnceLock},
     time::Duration,
@@ -94,12 +95,13 @@ struct Request {
 struct Target {
     operations: Operations,
     id: DeviceId,
-    radio_bundle: bool,
+    /// Asked on each update, so a bundle change reaches an open session.
+    firmware: Firmware,
 }
 
 impl Target {
     fn shown(&self) -> bool {
-        self.radio_bundle
+        self.firmware.carries(FirmwareChannel::Radio)
             || self.operations.devices.get(&self.id).is_some_and(|device| {
                 device
                     .firmware
@@ -137,11 +139,11 @@ pub struct BluetoothSession {
 }
 
 impl BluetoothSession {
-    pub(crate) fn new(operations: Operations, id: DeviceId, radio_bundle: bool) -> Self {
+    pub(crate) fn new(operations: Operations, id: DeviceId, firmware: Firmware) -> Self {
         let target = Arc::new(Target {
             operations,
             id,
-            radio_bundle,
+            firmware,
         });
         let view = BluetoothView {
             shown: target.shown(),
