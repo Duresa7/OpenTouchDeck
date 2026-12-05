@@ -47,6 +47,11 @@ fn announcement(rig: &Rig, text: &str) -> ElementHandle {
 fn adding_group(rig: &Rig) {
     let title = "Adding a computer or phone";
     let group = rig.one(title, AccessibleRole::Groupbox);
+    let view = keyboard(rig);
+    assert_eq!(
+        group.accessible_description().as_deref(),
+        Some(view.adding_hint.as_str())
+    );
     assert_ne!(
         group.accessible_live_region(),
         Some(AccessibleLiveness::Polite)
@@ -59,8 +64,8 @@ fn adding_group(rig: &Rig) {
     assert!(
         group
             .query_descendants()
-            .match_accessible_role(AccessibleRole::Button)
-            .match_predicate(|element| element.accessible_label().as_deref() == Some("Stop adding"))
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label(format!("{} left", view.countdown))
             .find_first()
             .is_some()
     );
@@ -358,17 +363,60 @@ fn forget_all_and_turn_off_clear_the_last_adding_announcement() {
 }
 
 #[test]
+fn only_the_open_adding_window_has_an_accessible_group() {
+    const ADD: &str = "Add a computer or phone";
+    let rig = Rig::start(960.0);
+    radio_page(&rig);
+    turn_on(&rig);
+
+    rig.one(ADD, AccessibleRole::Button);
+    assert!(
+        rig.app
+            .ui
+            .root_element()
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Groupbox)
+            .match_predicate(|group| group.accessible_label().is_none_or(|label| label.is_empty()))
+            .match_descendants()
+            .match_accessible_role(AccessibleRole::Button)
+            .match_accessible_label(ADD)
+            .find_first()
+            .is_none(),
+        "the idle Add button has an unnamed group"
+    );
+    assert!(!rig.has("Adding a computer or phone"));
+
+    rig.press_when_enabled(ADD);
+    rig.until("the adding window", |r| keyboard(r).adding);
+    adding_group(&rig);
+}
+
+#[test]
 fn an_empty_adding_status_leaves_no_space_above_add() {
     let rig = Rig::start(960.0);
     radio_page(&rig);
     turn_on(&rig);
-    assert_eq!(keyboard(&rig).adding_status, "");
-    assert_eq!(announcement(&rig, "").size().height, 0.0);
-    let block = ElementHandle::find_by_element_type_name(&rig.app.ui, "AddKeyboardHost")
-        .next()
-        .expect("the Add block");
-    let add = rig.one("Add a computer or phone", AccessibleRole::Button);
-    assert_eq!(add.absolute_position().y, block.absolute_position().y);
+    for text_scale in [1.0, 2.25] {
+        look::apply(
+            &rig.app.ui,
+            &look::Look {
+                text_scale,
+                ..Default::default()
+            },
+        );
+        settle(&rig.app);
+        assert_eq!(keyboard(&rig).adding_status, "");
+        assert_eq!(announcement(&rig, "").size().height, 0.0, "{text_scale}x");
+        let block = ElementHandle::find_by_element_type_name(&rig.app.ui, "AddKeyboardHost")
+            .next()
+            .expect("the Add block");
+        let add = rig.one("Add a computer or phone", AccessibleRole::Button);
+        assert_eq!(
+            add.absolute_position().y,
+            block.absolute_position().y,
+            "{text_scale}x"
+        );
+    }
 }
 
 #[test]
