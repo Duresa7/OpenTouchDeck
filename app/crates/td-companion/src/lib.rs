@@ -11,6 +11,7 @@ pub mod editor;
 mod events;
 pub mod features;
 pub mod icon_packs;
+pub mod icon_picker;
 pub mod integrations;
 pub mod jobs;
 pub mod layouts;

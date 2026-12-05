@@ -1,3 +1,6 @@
+//! Prepare and serve Assets. The store's capacity check for picked icons is approximate.
+//! It counts the 64-hex Asset copy and excludes the 16-hex icon-cache file used by Device sends.
+
 use crate::{
     api::{ApiError, CommonError, Ctx, Endpoint, Feature, JobKind, NoQuery, Registration, Req},
     features::devices::DevicePath,
@@ -800,6 +803,71 @@ fn too_large_message(details: &serde_json::Value) -> &'static str {
         Some("gif_frames" | "source_frames") => "This GIF is too long. Choose a shorter GIF.",
         _ => "This GIF is too large. Choose a smaller GIF.",
     }
+}
+
+pub(crate) enum IconSource {
+    Builtin { id: String },
+    Pack { prefix: String, name: String },
+    Brandfetch(super::brandfetch::BrandfetchLogo),
+}
+
+pub(crate) fn start_icon(
+    ctx: &crate::companion::Handle,
+    pick: IconSource,
+) -> Result<Job, AssetError> {
+    let work = ctx.clone();
+    Ok(ctx
+        .jobs
+        .start::<RenderJob>(JobScope::Companion, true, move |job| {
+            let progress = |frames_done| RenderProgress {
+                frames_done,
+                frames_total: 1,
+            };
+            job.progress(&progress(0));
+            let local = !matches!(pick, IconSource::Brandfetch(_));
+            let file = match pick {
+                IconSource::Builtin { id } => icons::builtin()
+                    .iter()
+                    .find(|icon| icon.id == id)
+                    .ok_or(AssetError::NotFound)?
+                    .file
+                    .clone(),
+                IconSource::Pack { prefix, name } => {
+                    let image = work
+                        .packs
+                        .render(&prefix, &name, catalog::Options::default())
+                        .map_err(|e| AssetError::RenderFailed(e.to_string()))?;
+                    icon_pack::pack_any(&image)
+                }
+                IconSource::Brandfetch(logo) => {
+                    let asset = super::brandfetch::render(&work, logo, Fit::Contain, job)?;
+                    work.assets.get(&asset.id).ok_or(AssetError::NotFound)?
+                }
+            };
+            job.check()?;
+            if local {
+                work.assets.put(&file).map_err(stored)?;
+            }
+
+            // Send to Device looks up file: icons by their short id through the icon cache.
+            // Keep the full Asset for quota admission and Brandfetch provenance.
+            let id = icon_pack::icon_id(&file);
+            static CACHE_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+            let _write = CACHE_WRITE.lock();
+            job.check()?;
+            if work.assets.get(&id).is_none() {
+                let path = work.editor_root.join("assets").join(format!("{id}.bin"));
+                td_core::app_dirs::write_atomic(&path, &file).map_err(|_| CommonError::Internal)?;
+            }
+            job.progress(&progress(1));
+            Ok(AssetRef {
+                id,
+                kind: "tdi1".into(),
+                width: icon_pack::SIDE,
+                height: icon_pack::SIDE,
+                bytes: file.len() as u64,
+            })
+        })?)
 }
 
 /// Native and web GIF preparation share normalization, cancellation and store admission.

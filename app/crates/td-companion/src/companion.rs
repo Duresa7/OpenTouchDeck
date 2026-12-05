@@ -304,6 +304,9 @@ impl Handle {
     pub fn icon_packs(&self) -> crate::icon_packs::Service {
         crate::icon_packs::Service(self.clone())
     }
+    pub fn icon_picker(&self) -> crate::icon_picker::IconPickerSession {
+        crate::icon_picker::IconPickerSession::new(self.clone())
+    }
     pub fn integrations(&self) -> &crate::integrations::Service {
         &self.integrations
     }

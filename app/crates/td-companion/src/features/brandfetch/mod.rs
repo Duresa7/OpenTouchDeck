@@ -1,6 +1,5 @@
-//! Brandfetch logos with the user's own keys. The UI searches the Brand Search API itself with
-//! the client ID; the Companion keeps the client ID and the API key, turns a pick into an Asset
-//! through the Brand API, and refreshes each logo before Brandfetch's 30-day cache limit.
+//! Brandfetch search uses the person's client ID. The Companion fetches logos through the
+//! Brand API with the person's own API key.
 mod client;
 mod refresh;
 mod session;
@@ -10,6 +9,7 @@ pub use session::{
 
 use crate::{
     api::{ApiError, CommonError, Ctx, Endpoint, Feature, NoQuery, Registration, Req},
+    companion::Handle,
     features::assets::{self, AssetError, AssetRef, Fit, RenderJob, RenderProgress},
     jobs::{JobHandle, Stop},
 };
@@ -24,6 +24,8 @@ use td_host::{
 use ts_rs::TS;
 
 pub use client::{API_BASE, ApiKey, FILE_ORIGINS};
+#[cfg(test)]
+pub(crate) use client::{FixtureHttp, Http, Response};
 pub(crate) use refresh::run as refresh_loop;
 pub use refresh::{CALLS_PER_RUN, EXPIRE_AFTER_S, REFRESH_AFTER_S, REFRESH_TICK, RefreshReport};
 
@@ -74,6 +76,14 @@ pub struct BrandfetchLogo {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BrandfetchError {
+    #[error("Add your Brandfetch client ID in Settings, then retry.")]
+    NoClientId,
+    #[error("Too many Brandfetch searches. Try again in a few minutes.")]
+    RateLimited,
+    #[error("Brandfetch couldn't search for that. Try a shorter brand name.")]
+    BadQuery,
+    #[error("Can't reach Brandfetch. Check the internet connection, then retry.")]
+    Offline,
     #[error("Add your Brandfetch API key in Settings, then retry.")]
     NoKey,
     #[error("The Brandfetch API key changed during the test. Test the current key again.")]
@@ -100,6 +110,7 @@ pub enum BrandfetchError {
     Common(#[from] CommonError),
 }
 impl ApiError for BrandfetchError {
+    // Error codes emitted by the web endpoints. Brand Search runs through the native picker.
     const CODES: &'static [&'static str] = &[
         "brandfetch.no_key",
         "brandfetch.key_changed",
@@ -113,9 +124,10 @@ impl ApiError for BrandfetchError {
     ];
     fn status(&self) -> StatusCode {
         match self {
-            Self::NoKey | Self::KeyChanged => StatusCode::CONFLICT,
-            Self::KeyRefused | Self::Unavailable(_) => StatusCode::BAD_GATEWAY,
-            Self::Quota => StatusCode::TOO_MANY_REQUESTS,
+            Self::NoClientId | Self::NoKey | Self::KeyChanged => StatusCode::CONFLICT,
+            Self::KeyRefused | Self::Unavailable(_) | Self::Offline => StatusCode::BAD_GATEWAY,
+            Self::Quota | Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            Self::BadQuery => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::NoLogo => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -125,6 +137,10 @@ impl ApiError for BrandfetchError {
     }
     fn code(&self) -> &'static str {
         match self {
+            Self::NoClientId => "brandfetch.no_client_id",
+            Self::RateLimited => "brandfetch.rate_limited",
+            Self::BadQuery => "brandfetch.bad_query",
+            Self::Offline => "brandfetch.offline",
             Self::NoKey => "brandfetch.no_key",
             Self::KeyChanged => "brandfetch.key_changed",
             Self::KeyRefused => "brandfetch.key_refused",
@@ -145,7 +161,7 @@ impl ApiError for BrandfetchError {
     }
 }
 
-/// Where the Companion sends Brand API calls and which origins logo files may come from.
+/// Where the Companion sends Brandfetch API calls and which origins logo files may come from.
 #[derive(Clone)]
 struct Net {
     http: Arc<dyn client::Http>,
@@ -179,6 +195,13 @@ const KEY_FIELD: &str = "api_key";
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
     client_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandHit {
+    pub name: Option<String>,
+    pub domain: String,
+    pub brand_id: String,
 }
 
 impl Brandfetch {
@@ -232,6 +255,22 @@ impl Brandfetch {
     /// lets the UI reach Brandfetch only then.
     pub fn search_enabled(&self) -> bool {
         self.0.client_id.read().is_some()
+    }
+    /// Searches by brand or domain using the client ID. This blocking call never reads the key.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<BrandHit>, BrandfetchError> {
+        let client_id = self
+            .0
+            .client_id
+            .read()
+            .clone()
+            .ok_or(BrandfetchError::NoClientId)?;
+        let net = self.0.net.read().clone();
+        client::search(net.http.as_ref(), &net.base, &client_id, query, limit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_http(&self, http: Arc<dyn Http>) {
+        self.0.net.write().http = http;
     }
     /// Sends Brand API calls and logo downloads to `base` over real HTTP, for tests against a
     /// local server.
@@ -426,7 +465,7 @@ fn valid_key(key: &str) -> bool {
 
 /// Renders a Brandfetch logo as a Tile icon and records where it came from.
 pub(crate) fn render(
-    ctx: &Ctx,
+    ctx: &Handle,
     logo: BrandfetchLogo,
     fit: Fit,
     job: &JobHandle<RenderJob>,

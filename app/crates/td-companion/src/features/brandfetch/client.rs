@@ -1,8 +1,6 @@
-//! The Brand API call behind a pick: find the brand with the user's API key, choose its best
-//! logo, download that file and draw it as a 64x64 icon. Search never comes here; the UI calls
-//! the Brand Search API itself. The Companion never builds a Logo API address
-//! (`cdn.brandfetch.io/<domain>?c=`); it downloads only the `src` a Brand API answer gives.
-use super::{BrandfetchError, BrandfetchLogo, LogoTheme, LogoType};
+//! Search uses the client ID to find brands. A pick uses the API key to fetch a Brand API
+//! answer, then downloads one of its logo files and draws it as a 64x64 icon.
+use super::{BrandHit, BrandfetchError, BrandfetchLogo, LogoTheme, LogoType};
 use crate::features::assets::Fit;
 use image::RgbaImage;
 use serde::Deserialize;
@@ -114,6 +112,58 @@ impl Http for UreqHttp {
             body,
         })
     }
+}
+
+pub(super) fn search(
+    http: &dyn Http,
+    base: &str,
+    client_id: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<BrandHit>, BrandfetchError> {
+    let query = query.trim();
+    if query.chars().nth(1).is_none() || limit == 0 {
+        return Ok(vec![]);
+    }
+    // URL parsers resolve a standalone dot segment before sending the request.
+    if query == ".." {
+        return Err(BrandfetchError::BadQuery);
+    }
+    let encoded_query = url::form_urlencoded::byte_serialize(query.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    let url = format!("{base}/v2/search/{encoded_query}?c={client_id}&limit={limit}");
+    let response = http.get(&url, None).map_err(|_| BrandfetchError::Offline)?;
+    match response.status {
+        200 => {}
+        400 | 404 => return Err(BrandfetchError::BadQuery),
+        429 => return Err(BrandfetchError::RateLimited),
+        status => {
+            return Err(BrandfetchError::Unavailable(format!(
+                "Brandfetch answered {status}"
+            )));
+        }
+    }
+    let hits: Vec<serde_json::Value> = serde_json::from_slice(&response.body)
+        .map_err(|_| BrandfetchError::Unavailable("Brandfetch sent an unreadable answer".into()))?;
+    Ok(hits
+        .into_iter()
+        .filter_map(|hit| {
+            let text = |key: &str| {
+                hit.get(key)?
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            };
+            Some(BrandHit {
+                name: text("name"),
+                domain: text("domain")?,
+                brand_id: text("brandId")?,
+            })
+        })
+        .take(limit)
+        .collect())
 }
 
 /// A logo file as Brandfetch served it.
@@ -358,8 +408,7 @@ pub fn draw(original: &Original, logo: &BrandfetchLogo, fit: Fit) -> Result<Rgba
     ))
 }
 
-/// The Companion's answers in mock mode: a recorded Brand API answer shape for any brand and a
-/// small SVG per brand, so the demo and e2e runs never reach Brandfetch.
+/// The Companion's mock search results, Brand API answers and SVGs for demo and e2e runs.
 pub struct FixtureHttp;
 pub const FIXTURE_FILES: &str = "https://cdn.brandfetch.io/fixture";
 impl Http for FixtureHttp {
@@ -369,6 +418,14 @@ impl Http for FixtureHttp {
             reason: None,
             body,
         };
+        if url.starts_with(&format!("{API_BASE}/v2/search/")) {
+            return Ok(ok(br#"[
+                {"name":"Example Music","domain":"music.example","brandId":"id_fixture_music"},
+                {"name":"Example Mail","domain":"mail.example","brandId":"id_fixture_mail"},
+                {"name":null,"domain":"nameless.example","brandId":"id_fixture_nameless"}
+            ]"#
+            .to_vec()));
+        }
         if let Some(brand) = url.strip_prefix(&format!("{API_BASE}/v2/brands/")) {
             if bearer.is_none() {
                 return Ok(Response {
