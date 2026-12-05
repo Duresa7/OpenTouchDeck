@@ -1,5 +1,5 @@
-//! Prepare and serve Assets. The store's capacity check for picked icons is approximate.
-//! It counts the 64-hex Asset copy and excludes the 16-hex icon-cache file used by Device sends.
+//! Prepare and serve Assets. Both prepared Assets (`<64-hex>.bin`) and icon-cache copies
+//! (`<16-hex>.bin`) are stored through [`crate::store::AssetStore`] under the same byte quota.
 
 use crate::{
     api::{ApiError, CommonError, Ctx, Endpoint, Feature, JobKind, NoQuery, Registration, Req},
@@ -850,15 +850,9 @@ pub(crate) fn start_icon(
             }
 
             // Send to Device looks up file: icons by their short id through the icon cache.
-            // Keep the full Asset for quota admission and Brandfetch provenance.
-            let id = icon_pack::icon_id(&file);
-            static CACHE_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-            let _write = CACHE_WRITE.lock();
+            // Keep the full Asset for Brandfetch provenance.
             job.check()?;
-            if work.assets.get(&id).is_none() {
-                let path = work.editor_root.join("assets").join(format!("{id}.bin"));
-                td_core::app_dirs::write_atomic(&path, &file).map_err(|_| CommonError::Internal)?;
-            }
+            let id = work.assets.put_icon(&file).map_err(stored)?;
             job.progress(&progress(1));
             Ok(AssetRef {
                 id,

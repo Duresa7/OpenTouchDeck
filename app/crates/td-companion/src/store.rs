@@ -110,12 +110,13 @@ pub(crate) enum AssetsToKeepError {
     },
 }
 
-/// Asset files: the built-in icons and the ones taken from programs, kept as
-/// `assets/<id>.bin`, the name the Device stores them under. Prepared Assets count against a
-/// byte quota. Past it, the least recently used Asset goes first, unless a stored Layout or
-/// editor draft names it, an operation pinned it, or it was stored or read within
-/// [`ASSET_RECENT`]. A Brandfetch replacement stays while the Asset it replaces is named by a
-/// stored Layout or editor draft.
+/// Asset files: prepared Assets (`<64-hex>.bin`) and icon-cache copies (`<16-hex>.bin`), kept as
+/// `assets/<id>.bin`, the name the Device stores them under. Both kinds count against the same
+/// byte quota. Past it, the least recently used file goes first across both kinds, unless a
+/// stored Layout, pushed Layout, or editor draft names it, an operation pinned it, or it was
+/// stored or read within [`ASSET_RECENT`]. A Brandfetch replacement (and its short icon-cache
+/// copy) stays while the Asset it replaces is named by a stored Layout, pushed Layout, or editor
+/// draft.
 #[derive(Clone)]
 pub struct AssetStore {
     cache: td_host::icons::IconCache,
@@ -131,9 +132,33 @@ struct Index {
     files: HashMap<String, Entry>,
     pins: HashMap<String, usize>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    Asset,
+    Icon,
+}
 struct Entry {
+    kind: EntryKind,
     bytes: u64,
     used: Used,
+}
+pub(crate) struct KeptAssets {
+    pub(crate) assets: BTreeSet<String>,
+    pub(crate) icons: BTreeSet<String>,
+}
+impl KeptAssets {
+    fn contains(&self, kind: EntryKind, id: &str) -> bool {
+        match kind {
+            EntryKind::Asset => self.assets.contains(id),
+            EntryKind::Icon => self.icons.contains(id),
+        }
+    }
+}
+pub(crate) fn valid_icon_id(id: &str) -> bool {
+    id.len() == 16
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Used {
@@ -170,7 +195,7 @@ fn sweep_stale_temps(dir: &std::path::Path) {
             .and_then(|name| name.strip_suffix(".tmp"))
             .and_then(|name| name.split_once(".bin."))
             .is_some_and(|(id, pid)| {
-                td_link::asset::valid_asset_id(id)
+                (td_link::asset::valid_asset_id(id) || valid_icon_id(id))
                     && pid
                         .parse::<u32>()
                         .is_ok_and(|value| value.to_string() == pid)
@@ -206,24 +231,26 @@ impl AssetStore {
     }
     /// Blocking. The file for an id, from the built-in set or the store.
     pub fn get(&self, id: &str) -> Option<Vec<u8>> {
-        if td_link::asset::valid_asset_id(id) {
+        let bytes = if td_link::asset::valid_asset_id(id) {
             let bytes = std::fs::read(self.path(id)).ok()?;
             if td_link::asset::asset_id(&bytes) != id {
                 return None;
             }
-            let mut index = self.index.lock();
-            if let Some(entry) = self.load(&mut index).files.get_mut(id) {
-                entry.used = Used::At(self.clock.now());
-                self.touch(id);
-            }
-            return Some(bytes);
+            bytes
+        } else {
+            self.cache.get(id)?
+        };
+        let mut index = self.index.lock();
+        if let Some(entry) = self.load(&mut index).files.get_mut(id) {
+            entry.used = Used::At(self.clock.now());
+            self.touch(id);
         }
-        self.cache.get(id)
+        Some(bytes)
     }
-    /// Blocking. Whether the store holds a prepared Asset with this id. Unlike [`Self::get`],
-    /// it doesn't count as a use.
+    /// Blocking. Whether the store holds a prepared Asset or icon-cache copy with this id.
+    /// Unlike [`Self::get`], it doesn't count as a use.
     pub fn has(&self, id: &str) -> bool {
-        td_link::asset::valid_asset_id(id) && self.path(id).is_file()
+        (td_link::asset::valid_asset_id(id) || valid_icon_id(id)) && self.path(id).is_file()
     }
     /// Blocking. Validates and stores an Asset and returns its content hash.
     pub fn put(&self, file: &[u8]) -> Result<String, PutError> {
@@ -232,7 +259,21 @@ impl AssetStore {
         {
             return Err(PutError::Invalid);
         }
-        let id = td_link::asset::asset_id(file);
+        self.store_file(EntryKind::Asset, td_link::asset::asset_id(file), file)
+    }
+    /// Blocking. Validates and stores an icon-cache copy and returns its short icon id.
+    /// Built-in icons need no file on disk.
+    pub(crate) fn put_icon(&self, file: &[u8]) -> Result<String, PutError> {
+        if !td_host::icon_pack::is_icon(file) {
+            return Err(PutError::Invalid);
+        }
+        let id = td_host::icon_pack::icon_id(file);
+        if td_host::icons::builtin().iter().any(|icon| icon.id == id) {
+            return Ok(id);
+        }
+        self.store_file(EntryKind::Icon, id, file)
+    }
+    fn store_file(&self, kind: EntryKind, id: String, file: &[u8]) -> Result<String, PutError> {
         let now = self.clock.now();
         let mut guard = self.index.lock();
         let index = self.load(&mut guard);
@@ -254,7 +295,7 @@ impl AssetStore {
                         .files
                         .iter()
                         .filter(|(id, entry)| {
-                            !named.contains(*id)
+                            !named.contains(entry.kind, id)
                                 && !index.pins.contains_key(*id)
                                 && !recent(entry.used)
                         })
@@ -289,6 +330,7 @@ impl AssetStore {
         index.files.insert(
             id.clone(),
             Entry {
+                kind,
                 bytes: size,
                 used: Used::At(now),
             },
@@ -316,12 +358,20 @@ impl AssetStore {
                 let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".bin")) else {
                     continue;
                 };
-                if td_link::asset::valid_asset_id(id)
-                    && let Ok(meta) = entry.metadata()
+                let kind = if td_link::asset::valid_asset_id(id) {
+                    EntryKind::Asset
+                } else if valid_icon_id(id) {
+                    EntryKind::Icon
+                } else {
+                    continue;
+                };
+                if let Ok(meta) = entry.metadata()
+                    && meta.is_file()
                 {
                     files.insert(
                         id.to_owned(),
                         Entry {
+                            kind,
                             bytes: meta.len(),
                             used: Used::Before(meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
                         },
@@ -339,7 +389,7 @@ impl AssetStore {
             let _ = file.set_modified(SystemTime::now());
         }
     }
-    pub(crate) fn assets_to_keep(&self) -> Result<BTreeSet<String>, AssetsToKeepError> {
+    pub(crate) fn assets_to_keep(&self) -> Result<KeptAssets, AssetsToKeepError> {
         let layouts = self.layouts.everything();
         let pushed = self.layouts.pushed().everything();
         let mut kept: BTreeSet<String> = layouts
@@ -404,7 +454,7 @@ impl AssetStore {
                 }
             }
         }
-        let (replacements, file_assets) = self
+        let brandfetch = self
             .data
             .as_deref()
             .map(|data| {
@@ -417,10 +467,10 @@ impl AssetStore {
             .transpose()
             .map_err(|source| AssetsToKeepError::Provenance { source })?
             .unwrap_or_default();
-        kept.extend(file_assets);
+        kept.extend(brandfetch.referenced);
         loop {
             let before = kept.len();
-            for (old, new) in &replacements {
+            for (old, new) in &brandfetch.replaced_by {
                 if kept.contains(old) && !kept.contains(new) {
                     kept.insert(new.clone());
                 }
@@ -429,7 +479,15 @@ impl AssetStore {
                 break;
             }
         }
-        Ok(kept)
+        for id in &kept {
+            if let Some(icon) = brandfetch.icon_ids.get(id) {
+                file_ids.insert(icon.clone());
+            }
+        }
+        Ok(KeptAssets {
+            assets: kept,
+            icons: file_ids,
+        })
     }
 }
 
@@ -488,6 +546,20 @@ mod quota {
                 "pages":[{"kind":"grid","id":"main","title":"Main","rows":1,"cols":1,
                 "tiles":[{"id":"t0","label":"Kept","row":0,"col":0,"rowSpan":1,"colSpan":1,
                 "icon":null,"asset":format!("sha256:{id}"),"action":{"type":"none"}}]}]
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap()
+    }
+
+    fn layout_using_file(id: &str) -> Layout {
+        Layout::parse(
+            serde_json::json!({
+                "schema":2,"name":"Kept","orientation":"landscape",
+                "pages":[{"kind":"grid","id":"main","title":"Main","rows":1,"cols":1,
+                "tiles":[{"id":"t0","label":"Kept","row":0,"col":0,"rowSpan":1,"colSpan":1,
+                "icon":format!("file:{id}"),"asset":null,"action":{"type":"none"}}]}]
             })
             .to_string()
             .as_bytes(),
@@ -648,7 +720,6 @@ mod quota {
         let asset_bytes_on_disk: u64 = std::fs::read_dir(&assets_dir)
             .unwrap()
             .flatten()
-            .filter(|e| e.path() != cached_icon)
             .map(|e| e.metadata().unwrap().len())
             .sum();
         assert_eq!(asset_bytes_on_disk, 2 * ICON);
@@ -761,5 +832,60 @@ mod quota {
         ));
         assert!(assets.has(&first));
         assert!(assets.has(&second));
+    }
+
+    #[test]
+    fn an_old_unreferenced_icon_cache_copy_is_evicted_before_a_newer_asset() {
+        let (_dir, assets, _, clock) = store(2);
+        let old_icon = assets.put_icon(&icon(1)).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let newer_asset = assets.put(&icon(2)).unwrap();
+        clock.advance(LATER);
+
+        let newest = assets.put(&icon(3)).unwrap();
+        assert!(!assets.has(&old_icon));
+        assert!(assets.get(&old_icon).is_none());
+        assert!(assets.has(&newer_asset));
+        assert!(assets.has(&newest));
+    }
+
+    #[test]
+    fn an_icon_cache_copy_named_by_a_stored_layout_survives_the_sweep() {
+        let (_dir, assets, layouts, clock) = store(2);
+        let kept_icon = assets.put_icon(&icon(1)).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let orphan_asset = assets.put(&icon(2)).unwrap();
+        layouts
+            .put("mock0001", &layout_using_file(&kept_icon))
+            .unwrap();
+        clock.advance(LATER);
+
+        let newest = assets.put(&icon(3)).unwrap();
+        assert!(assets.has(&kept_icon));
+        assert!(!assets.has(&orphan_asset));
+        assert!(assets.has(&newest));
+        assert!(matches!(assets.put(&icon(4)), Err(PutError::Full { .. })));
+    }
+
+    #[test]
+    fn an_icon_cache_copy_named_only_by_a_draft_survives_the_sweep() {
+        let (dir, assets, _, clock) = store(2);
+        let drafted_icon = assets.put_icon(&icon(1)).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let orphan_asset = assets.put(&icon(2)).unwrap();
+        save_draft(dir.path(), "mock0001", layout_using_file(&drafted_icon));
+        clock.advance(LATER);
+
+        let third = assets.put(&icon(3)).unwrap();
+        assert!(assets.has(&drafted_icon));
+        assert!(!assets.has(&orphan_asset));
+        assert!(assets.has(&third));
+        assert!(matches!(assets.put(&icon(4)), Err(PutError::Full { .. })));
+
+        std::fs::remove_file(dir.path().join("editor-drafts-v1/mock0001.json")).unwrap();
+        let fourth = assets.put(&icon(4)).unwrap();
+        assert!(!assets.has(&drafted_icon));
+        assert!(assets.has(&third));
+        assert!(assets.has(&fourth));
     }
 }
