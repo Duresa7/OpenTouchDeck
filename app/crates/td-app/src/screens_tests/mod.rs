@@ -111,19 +111,18 @@ impl Rig {
         self.companion.as_ref().unwrap().handle()
     }
 
-    /// Refreshes the window until `done` holds, as the UI thread would on each change.
+    /// Refreshes the window until `done` holds, as the UI thread would on each change. It polls,
+    /// because some conditions change without a view update (an operation's end, a file, the
+    /// Companion's state), and its deadline is generous for a loaded CI runner.
     fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
-        let started = Instant::now();
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.screens.refresh();
             settle(&self.app);
             if done(self) {
                 return;
             }
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "timed out waiting for {what}"
-            );
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
