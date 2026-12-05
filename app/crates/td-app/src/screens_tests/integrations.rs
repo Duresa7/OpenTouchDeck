@@ -30,11 +30,20 @@ fn type_in(rig: &Rig, label: &str, text: &str) {
 /// Flips a switch once it takes input. While a flip is saving, the switch is disabled, and
 /// the Companion can report the new state a moment before the switch frees up.
 fn flip(rig: &Rig, name: &str) {
-    rig.until("the switch to be enabled", |r| {
-        r.one(name, AccessibleRole::Switch).accessible_enabled() == Some(true)
-    });
+    rig.until("the switch to be enabled", |r| switch_enabled(r, name));
     rig.one(name, AccessibleRole::Switch)
         .invoke_accessible_default_action();
+}
+
+fn switch_enabled(rig: &Rig, name: &str) -> bool {
+    rig.one(name, AccessibleRole::Switch).accessible_enabled() == Some(true)
+}
+
+fn wait_for_switch(rig: &Rig, id: &str, name: &str, on: bool) {
+    let state = if on { "on" } else { "off" };
+    rig.until(&format!("{name} to turn {state}"), |r| {
+        enabled(r, id) == on && checked(r, name) == on && switch_enabled(r, name)
+    });
 }
 
 fn checked(rig: &Rig, name: &str) -> bool {
@@ -166,7 +175,13 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
     assert_eq!(field.accessible_value().unwrap(), "");
     assert!(!rig.text_containing(KEY));
     save(&rig);
-    rig.until("connected", |r| page(r).header == "Running");
+    rig.until("connected with the saved key", |r| {
+        let page = page(r);
+        page.tone == "ok"
+            && page.header.starts_with("0 accounts · checked ")
+            && r.has("Management key: Saved")
+            && switch_enabled(r, "CLIProxyAPI")
+    });
     assert!(rig.has("Management key: Saved"));
     assert!(enabled(&rig, "cliproxyapi"));
     assert!(secret_set(&rig, "cliproxyapi", "management_key"));
@@ -183,13 +198,9 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
     // Off and on again from the list keep the address and the key.
     back(&rig);
     flip(&rig, "CLIProxyAPI");
-    rig.until("off", |r| {
-        !enabled(r, "cliproxyapi") && !checked(r, "CLIProxyAPI")
-    });
+    wait_for_switch(&rig, "cliproxyapi", "CLIProxyAPI", false);
     flip(&rig, "CLIProxyAPI");
-    rig.until("on", |r| {
-        enabled(r, "cliproxyapi") && checked(r, "CLIProxyAPI")
-    });
+    wait_for_switch(&rig, "cliproxyapi", "CLIProxyAPI", true);
 
     // Removed: the key forgotten, after a question, and the switch off.
     rig.press("CLIProxyAPI settings");
@@ -209,7 +220,7 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
     });
     rig.until("Finish setup", |r| page(r).header == "Finish setup");
     flip(&rig, "CLIProxyAPI");
-    rig.until("off", |r| !enabled(r, "cliproxyapi"));
+    wait_for_switch(&rig, "cliproxyapi", "CLIProxyAPI", false);
     back(&rig);
     let view = rig.handle().integrations().view("cliproxyapi").unwrap();
     assert!(!view.summary.enabled);
@@ -253,7 +264,9 @@ fn custom_sets_up_switches_and_is_removed() {
     rig.until("the header's secret", |r| !r.labelled("Auth").is_empty());
     type_in(&rig, "Auth", KEY);
     save(&rig);
-    rig.until("saved", |r| r.has("Auth: Saved") && enabled(r, "custom"));
+    rig.until("saved", |r| {
+        r.has("Auth: Saved") && enabled(r, "custom") && switch_enabled(r, "Custom")
+    });
     assert!(secret_set(&rig, "custom", "auth"));
     assert!(!rig.text_containing(KEY));
     // The saved sources come back pretty-printed, over several lines of the multi-line field.
@@ -266,18 +279,20 @@ fn custom_sets_up_switches_and_is_removed() {
 
     back(&rig);
     flip(&rig, "Custom");
-    rig.until("off", |r| !enabled(r, "custom") && !checked(r, "Custom"));
+    wait_for_switch(&rig, "custom", "Custom", false);
     flip(&rig, "Custom");
-    rig.until("on", |r| enabled(r, "custom") && checked(r, "Custom"));
+    wait_for_switch(&rig, "custom", "Custom", true);
 
     rig.press("Custom settings");
     rig.until("the page", |r| r.has("Auth: Saved"));
     rig.press("Forget the auth");
     rig.until("the question", |r| r.has("Forget the auth?"));
     rig.press("Forget");
-    rig.until("the secret to go", |r| !secret_set(r, "custom", "auth"));
+    rig.until("the secret to go", |r| {
+        !secret_set(r, "custom", "auth") && !r.has("Auth: Saved")
+    });
     flip(&rig, "Custom");
-    rig.until("off", |r| !enabled(r, "custom"));
+    wait_for_switch(&rig, "custom", "Custom", false);
     back(&rig);
     assert!(!checked(&rig, "Custom"));
 }
