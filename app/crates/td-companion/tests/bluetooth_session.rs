@@ -269,6 +269,7 @@ async fn a_host_added_just_before_expiry_appears() {
         deck.ble_host_pairs(TABLET, true),
         "the mock Device closes its real-time window"
     );
+    // One jump to the deadline wakes the worker once, so only the expiry read can see the new host.
     time::advance(Duration::from_millis(PAIRING_MS.into())).await;
     let expired = settled(&view, |view| {
         view.pairing_window == BluetoothPairingWindow::Expired
