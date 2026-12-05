@@ -177,6 +177,57 @@ async fn a_failed_primary_migration_keeps_the_deck_on_the_primary_monitor() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_remove_during_link_up_waits_and_then_ends_the_new_link() {
+    let data = tempfile::tempdir().unwrap();
+    let chosen = monitor("fixture-deck", 2, 1280, 720);
+    let source = FakeMonitorSource::new(MonitorSnapshot(vec![chosen.clone()]));
+    let companion = Companion::start(monitored_config(data.path(), &source))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let settings = devices
+        .add("Desk", VirtualDisplay::Monitor(chosen.id.clone()))
+        .unwrap();
+    let placed = target(devices).await;
+    let id = placed.device_id.clone();
+
+    let (paused, resume) = devices.hold_next_link_up();
+    let linking = {
+        let handle = handle.clone();
+        let placed = placed.clone();
+        tokio::task::spawn_blocking(move || handle.virtual_devices().display_ready(&placed))
+    };
+    tokio::task::spawn_blocking(move || paused.recv())
+        .await
+        .unwrap()
+        .expect("the link-up must reach its checkpoint");
+    // The link-up holds the configuration, so the remove queues behind it.
+    let removing = {
+        let handle = handle.clone();
+        let device = settings.id.clone();
+        tokio::task::spawn_blocking(move || handle.virtual_devices().remove(&device))
+    };
+    resume.send(()).unwrap();
+
+    let deck = linking.await.unwrap().expect("the held link-up completes");
+    removing.await.unwrap().unwrap();
+    assert!(devices.get().is_none());
+    assert_eq!(
+        *devices.observe_display().borrow(),
+        VirtualDisplayState::Inactive
+    );
+    assert!(handle.devices().session(&id).is_err());
+    assert!(matches!(
+        devices.display_ready(&placed),
+        Err(VirtualDeviceError::NotConfigured)
+    ));
+    drop(deck);
+    companion.shutdown().await;
+    assert_eq!(source.active_watchers(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn virtual_device_send_tap_approval_and_restart() {
     let data = tempfile::tempdir().unwrap();
     let dirs = Dirs {

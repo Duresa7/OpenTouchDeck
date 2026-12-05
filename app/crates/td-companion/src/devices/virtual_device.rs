@@ -70,6 +70,15 @@ pub struct VirtualDevices {
     storage: PathBuf,
     configured: Mutex<Option<Configured>>,
     displays: Displays,
+    #[cfg(any(test, feature = "test-hooks"))]
+    link_checkpoint: Mutex<Option<LinkCheckpoint>>,
+}
+
+/// Holds the next link-up after its handshake and before it registers the session.
+#[cfg(any(test, feature = "test-hooks"))]
+struct LinkCheckpoint {
+    reached: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
 }
 
 struct Configured {
@@ -98,6 +107,8 @@ impl VirtualDevices {
             storage: data.join("virtual-device"),
             configured: Mutex::new(None),
             displays: Displays::new(monitors),
+            #[cfg(any(test, feature = "test-hooks"))]
+            link_checkpoint: Mutex::default(),
         }
     }
 
@@ -218,6 +229,11 @@ impl VirtualDevices {
         if identity.protocol != 2 || identity.id.as_deref() != Some(id) {
             return Err(VirtualDeviceError::InvalidId);
         }
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(checkpoint) = self.link_checkpoint.lock().take() {
+            let _ = checkpoint.reached.send(());
+            let _ = checkpoint.release.recv();
+        }
         let mut reg = inner.reg.lock();
         if inner.stop.load(Ordering::Acquire) {
             return Err(VirtualDeviceError::Stopping);
@@ -239,6 +255,18 @@ impl VirtualDevices {
         drop(reg);
         drop(old);
         Ok(deck)
+    }
+
+    /// Pauses the next [`display_ready`](Self::display_ready) after its handshake. The first
+    /// receiver reports the pause; sending on the returned sender lets the link-up finish.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn hold_next_link_up(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached, paused) = std::sync::mpsc::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        *self.link_checkpoint.lock() = Some(LinkCheckpoint { reached, release });
+        (paused, resume)
     }
 
     /// The host lost its window. Leave the Device registered and end this session.
