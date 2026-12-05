@@ -1,10 +1,30 @@
-use td_companion::{icon_packs::IconPacksSession, testing::TestCompanion};
+use td_companion::{
+    icon_packs::{IconPacksSession, IconPacksView},
+    testing::TestCompanion,
+};
 use td_host::{
     catalog::{Error, Fetcher},
     testing::{listed, tarball},
 };
 
 const ICONS: &[u8] = br#"{"prefix":"mono","icons":{"star":{"body":"<path d=\"M0 0h16v16z\"/>"}}}"#;
+
+#[test]
+fn the_view_can_be_constructed_with_its_original_public_fields() {
+    let view = IconPacksView {
+        packs: Vec::new(),
+        enabled: Some(true),
+        loaded: true,
+        busy: false,
+        stage: None,
+        error: None,
+        installing: None,
+        picking: false,
+        retry: None,
+    };
+    assert!(view.loaded && view.retry.is_none());
+}
+
 struct Registry(Vec<u8>);
 impl Fetcher for Registry {
     fn fetch(&self, _: &str) -> Result<Vec<u8>, Error> {
@@ -250,6 +270,10 @@ async fn a_failed_remove_can_be_retried_but_a_failed_import_cannot() {
     let session = IconPacksSession::new(td.handle().icon_packs());
     assert!(session.remove("mono").await.is_err(), "not installed");
     assert_eq!(session.view().retry, Some(Retry::Remove("mono".into())));
+    assert!(
+        session.retry().await.unwrap().is_err(),
+        "the installed set is unchanged"
+    );
     assert!(session.import(b"invalid".to_vec()).await.is_err());
     assert!(session.view().error.is_some());
     assert_eq!(session.view().retry, None, "the same file would fail again");
@@ -436,11 +460,95 @@ async fn retry_skips_a_failure_that_was_replaced_while_it_waited() {
 }
 
 #[tokio::test]
-async fn retry_does_not_repeat_a_later_failure_of_the_same_operation() {
+async fn remove_retry_preserves_a_replacement_from_another_session() {
+    let (td, entered, answer) = gated().await;
+    let service = td.handle().icon_packs();
+    let page = IconPacksSession::new(service.clone());
+    let other = IconPacksSession::new(service.clone());
+    assert!(page.remove("mine").await.is_err());
+
+    let installer = other.clone();
+    let holder = tokio::spawn(async move { installer.install("mono").await });
+    started(entered).await;
+    let import = other.import(named("mine"));
+    let retry = page.retry();
+    tokio::pin!(import, retry);
+    assert!(futures_util::poll!(&mut import).is_pending());
+    assert!(futures_util::poll!(&mut retry).is_pending());
+    answer.send(false).unwrap();
+    assert!(holder.await.unwrap().is_err());
+    import.await.unwrap();
+    let outcome = retry.await;
+    assert!(
+        service
+            .list()
+            .await
+            .unwrap()
+            .iter()
+            .any(|p| p.prefix == "mine")
+    );
+    assert!(outcome.is_none(), "a stale remove must not run");
+    let view = page.view();
+    assert!(view.retry.is_none() && view.error.is_none());
+    assert!(view.packs.iter().any(|p| p.prefix == "mine"));
+}
+
+#[tokio::test]
+async fn picker_failure_publishes_after_an_in_flight_retry() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    use td_companion::icon_packs::Error as PacksError;
+
     let (td, entered, answer) = gated().await;
     let page = IconPacksSession::new(td.handle().icon_packs());
-    assert!(page.remove("mine").await.is_err(), "not installed");
-    let first = page.view().failures;
+    answer.send(false).unwrap();
+    assert!(page.install("mono").await.is_err());
+    let entered = started(entered).await;
+
+    let (opened_tx, opened_rx) = mpsc::channel();
+    let (fail_tx, fail_rx) = mpsc::channel();
+    let fail_rx = Mutex::new(fail_rx);
+    let importer = page.clone();
+    let mut import = tokio::spawn(async move {
+        importer
+            .import_file(Arc::new(move || {
+                opened_tx.send(()).unwrap();
+                fail_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+                Err("The file dialog failed.".into())
+            }))
+            .await
+    });
+    started(opened_rx).await;
+
+    let retrying = page.clone();
+    let retry = tokio::spawn(async move { retrying.retry().await });
+    started(entered).await;
+    fail_tx.send(()).unwrap();
+    let published_early = tokio::time::timeout(Duration::from_millis(500), &mut import).await;
+    answer.send(false).unwrap();
+    assert!(retry.await.unwrap().unwrap().is_err());
+
+    assert!(
+        published_early.is_err(),
+        "the picker published while Retry held the gate"
+    );
+    assert!(import.await.unwrap().is_err());
+    let view = page.view();
+    assert!(matches!(view.error.as_deref(), Some(PacksError::File(_))));
+    assert!(!view.picking && view.retry.is_none());
+}
+
+#[tokio::test]
+async fn retry_does_not_repeat_a_later_failure_of_the_same_operation() {
+    use std::sync::Arc;
+
+    let (td, entered, answer) = gated().await;
+    let page = IconPacksSession::new(td.handle().icon_packs());
+    let first = page.remove("mine").await.unwrap_err();
 
     let other = IconPacksSession::new(td.handle().icon_packs());
     let holder = tokio::spawn(async move { other.install("mono").await });
@@ -454,13 +562,17 @@ async fn retry_does_not_repeat_a_later_failure_of_the_same_operation() {
     answer.send(true).unwrap();
     holder.await.unwrap().unwrap();
 
-    assert!(again.await.is_err());
-    assert_eq!(page.view().failures, first + 1);
+    let second = again.await.unwrap_err();
+    assert_eq!(first.to_string(), second.to_string());
+    assert!(!Arc::ptr_eq(&first, &second));
     assert!(
         retry.await.is_none(),
         "Retry was for the first failure, not the second"
     );
-    assert_eq!(page.view().failures, first + 1, "nothing ran again");
+    assert!(
+        Arc::ptr_eq(&page.view().error.unwrap(), &second),
+        "nothing ran again"
+    );
 }
 
 #[tokio::test]
@@ -480,12 +592,7 @@ async fn a_dropped_import_still_closes_its_dialog_and_imports() {
     });
     let importer = session.clone();
     let task = tokio::spawn(async move { importer.import_file(file).await });
-    let opened_rx = tokio::task::spawn_blocking(move || {
-        opened_rx.recv().unwrap();
-        opened_rx
-    })
-    .await
-    .unwrap();
+    let opened_rx = started(opened_rx).await;
     assert!(session.view().picking);
 
     // A second import while the dialog is open opens none.

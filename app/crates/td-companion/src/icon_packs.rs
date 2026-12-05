@@ -1,6 +1,9 @@
 //! Typed Icon pack operations shared by native sessions and the legacy API.
 use crate::companion::Handle;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 pub use td_host::packs::{PackAuthor, PackError, PackInfo, PackLicense, PackOrigin, PackStage};
 use tokio::sync::{OwnedMutexGuard, watch};
 
@@ -169,12 +172,11 @@ impl Service {
     }
 
     pub async fn import(&self, bytes: Vec<u8>) -> Result<PackInfo> {
-        self.run(None, move |s| Ok(s.0.packs.import(&bytes)?)).await
+        self.run(None, move |s| s.import_blocking(&bytes)).await
     }
     pub async fn remove(&self, prefix: &str) -> Result<()> {
         let prefix = prefix.to_owned();
-        self.run(None, move |s| Ok(s.0.packs.remove(&prefix)?))
-            .await
+        self.run(None, move |s| s.remove_blocking(&prefix)).await
     }
 
     pub async fn install(&self, prefix: &str) -> Result<PackInfo> {
@@ -183,6 +185,27 @@ impl Service {
             Ok(s.install_blocking(&prefix, &|_| {}, &|| false)?)
         })
         .await
+    }
+
+    // Reads and writes of the installed-set revision happen under the operation gate.
+    fn revision(&self) -> u64 {
+        self.0.icon_packs_revision.load(Ordering::Relaxed)
+    }
+
+    fn packs_changed(&self) {
+        self.0.icon_packs_revision.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn import_blocking(&self, bytes: &[u8]) -> std::result::Result<PackInfo, Error> {
+        let pack = self.0.packs.import(bytes)?;
+        self.packs_changed();
+        Ok(pack)
+    }
+
+    fn remove_blocking(&self, prefix: &str) -> std::result::Result<(), Error> {
+        self.0.packs.remove(prefix)?;
+        self.packs_changed();
+        Ok(())
     }
 
     /// Shared with the legacy Job, which already runs on a blocking worker.
@@ -195,9 +218,16 @@ impl Service {
         if self.0.shutdown_requested() || cancelled() {
             return Err(PackError::Cancelled);
         }
-        self.0.packs.install(prefix, stage, &|| {
-            self.0.shutdown_requested() || cancelled()
-        })
+        self.0.packs.install(
+            prefix,
+            &|step| {
+                if step == PackStage::Done {
+                    self.packs_changed();
+                }
+                stage(step);
+            },
+            &|| self.0.shutdown_requested() || cancelled(),
+        )
     }
 }
 
@@ -217,15 +247,12 @@ pub struct IconPacksView {
     /// What [`IconPacksSession::retry`] repeats: the operation behind `error`, when it can be
     /// repeated as it was. None after a success, and after a failed import or switch.
     pub retry: Option<Retry>,
-    /// How many operations have failed. Retry repeats only the failure it saw, not a later one.
-    pub failures: u64,
 }
 
 impl IconPacksView {
     fn fail(&mut self, error: Arc<Error>, again: Option<Retry>) {
         self.error = Some(error);
         self.retry = again;
-        self.failures += 1;
     }
 }
 
@@ -268,12 +295,15 @@ pub fn pick_file() -> std::result::Result<Option<Vec<u8>>, String> {
 pub struct IconPacksSession {
     service: Service,
     view: watch::Sender<IconPacksView>,
+    // The installed set a failed remove referred to. Accessed under the operation gate.
+    remove_retry_revision: Arc<AtomicU64>,
 }
 impl IconPacksSession {
     pub fn new(service: Service) -> Self {
         Self {
             service,
             view: watch::channel(IconPacksView::default()).0,
+            remove_retry_revision: Arc::default(),
         }
     }
     pub fn view(&self) -> IconPacksView {
@@ -300,12 +330,16 @@ impl IconPacksSession {
     }
     async fn remove_under(&self, gate: Option<OwnedMutexGuard<()>>, prefix: &str) -> Result<()> {
         let prefix = prefix.to_owned();
+        let revision = self.remove_retry_revision.clone();
         self.service
             .run_as(
                 gate,
                 Some(self.view.clone()),
                 Kind::Change(Some(Retry::Remove(prefix.clone()))),
-                move |s| Ok(s.0.packs.remove(&prefix)?),
+                move |s| {
+                    revision.store(s.revision(), Ordering::Relaxed);
+                    s.remove_blocking(&prefix)
+                },
             )
             .await
     }
@@ -327,6 +361,11 @@ impl IconPacksSession {
                 Ok(Err(text)) => Err(Arc::new(Error::File(text))),
                 Err(_) => Err(Arc::new(Error::Worker)),
             };
+            let _gate = if picked.is_err() {
+                Some(session.service.lock().await)
+            } else {
+                None
+            };
             session.view.send_modify(|v| {
                 v.picking = false;
                 if let Err(error) = &picked {
@@ -342,21 +381,35 @@ impl IconPacksSession {
         .map_err(|_| Arc::new(Error::Worker))?
     }
     /// Repeats the operation in the view's `retry`. None when there is nothing to repeat, or
-    /// when that failure has been replaced by the time the operation's turn comes.
+    /// when the failure has been replaced or the installed set has changed since a failed remove.
     pub async fn retry(&self) -> Option<Result<()>> {
-        let seen = {
+        let (action, seen_error) = {
             let view = self.view.borrow();
-            (view.retry.clone()?, view.failures)
+            (view.retry.clone()?, view.error.clone()?)
         };
         let gate = self.service.lock().await;
         {
             // Operations publish under the gate, so the view is settled now.
             let view = self.view.borrow();
-            if view.retry.as_ref() != Some(&seen.0) || view.failures != seen.1 {
+            if !view
+                .error
+                .as_ref()
+                .is_some_and(|error| Arc::ptr_eq(error, &seen_error))
+            {
                 return None;
             }
         }
-        Some(match seen.0 {
+        if matches!(action, Retry::Remove(_))
+            && self.remove_retry_revision.load(Ordering::Relaxed) != self.service.revision()
+        {
+            self.view.send_modify(|v| {
+                v.error = None;
+                v.retry = None;
+            });
+            let _ = self.load_under(Some(gate)).await;
+            return None;
+        }
+        Some(match action {
             Retry::Load => self.load_under(Some(gate)).await,
             Retry::Install(prefix) => self.install_under(Some(gate), &prefix).await.map(|_| ()),
             Retry::Remove(prefix) => self.remove_under(Some(gate), &prefix).await,
@@ -364,9 +417,7 @@ impl IconPacksSession {
     }
     pub async fn import(&self, bytes: Vec<u8>) -> Result<PackInfo> {
         self.service
-            .run(Some(self.view.clone()), move |s| {
-                Ok(s.0.packs.import(&bytes)?)
-            })
+            .run(Some(self.view.clone()), move |s| s.import_blocking(&bytes))
             .await
     }
     pub async fn set_enabled(&self, on: bool) -> Result<()> {
