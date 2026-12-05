@@ -20,7 +20,7 @@ use std::{
     time::Instant,
 };
 use td_core::{
-    Event, Frame, KeyEngine, Layout, ModState, Orientation, Role,
+    Event, Frame, InputPhase, KeyEngine, Layout, ModState, Orientation, Role,
     layout::{Action, Page, Tile, TileRender},
     live::{PixelRect, ScreenSize, cell_rect},
 };
@@ -105,7 +105,7 @@ pub struct TileView {
     /// The label, or what the Tile does when it has none.
     pub name: String,
     pub icon: TileIcon,
-    /// A finger is down on this Tile and has not left the slop radius.
+    /// A finger is down on the Tile frame and has not left the slop radius.
     pub pressed: bool,
     pub modifier: ModifierLook,
     /// Launch, Open, Command and Widget Tiles fade while the Companion is offline.
@@ -247,6 +247,8 @@ impl Deck {
             })),
             idle,
             target: None,
+            bar: None,
+            input: live::InputMailbox::default(),
             pager: pages::Pager::new(pages::Config::for_screen(screen), 1),
             clock,
             slide_until: None,
@@ -291,6 +293,10 @@ impl Deck {
 
     pub fn pointer_down(&self, x: i32, y: i32) {
         let mut state = self.0.state.lock();
+        if state.bar.is_some() {
+            state.cancel_live_input();
+        }
+        state.expire_live();
         let now = (state.clock)();
         let caught = state.slide_until.take().is_some_and(|until| now < until);
         if !state.begin_touch() {
@@ -300,13 +306,31 @@ impl Deck {
         }
         state.pager.press(x, y);
         state.target = if caught { None } else { state.hit(x, y) };
+        if let Some(tile) = state.target
+            && let Some(live::Hit::Bar(bar)) = state.live_hit(tile, (x, y))
+        {
+            state.bar = Some(bar);
+            state.target = None;
+        }
         state.publish_view();
     }
 
-    /// A finger that leaves the slop radius presses nothing; one that travels the swipe
-    /// distance sideways changes the Page at once, as the Firmware's pager does.
+    /// Updates the captured bar drag or passes the movement to the Page's pager.
     pub fn pointer_move(&self, x: i32, y: i32) {
-        self.0.state.lock().pointer_move(x, y);
+        let mut state = self.0.state.lock();
+        if state.bar.is_some() {
+            state.expire_live();
+        }
+        let slop = state.pager.slop();
+        if let Some(bar) = &mut state.bar {
+            if let Some(value) = bar.move_to(x, y, slop) {
+                let tile = bar.tile;
+                state.queue_input(tile, InputPhase::Move, value);
+                state.publish_view();
+            }
+            return;
+        }
+        state.pointer_move(x, y);
     }
 
     pub fn pointer_cancel(&self) {
@@ -314,12 +338,22 @@ impl Deck {
         state.end_touch();
         state.pager.release();
         state.target = None;
+        state.cancel_live_input();
         state.publish_view();
     }
 
     pub fn pointer_up(&self, x: i32, y: i32) {
         let mut state = self.0.state.lock();
         state.end_touch();
+        state.expire_live();
+        if let Some(bar) = state.bar.take() {
+            state.pager.release();
+            if let Some(value) = bar.finger {
+                state.queue_input(bar.tile, InputPhase::End, value);
+            }
+            state.publish_view();
+            return;
+        }
         // The lift point counts as the last move, so a drag whose moves were missed is no tap.
         state.pointer_move(x, y);
         let tap = state.pager.release();
@@ -330,40 +364,30 @@ impl Deck {
         if !tap || state.hit(x, y) != Some(target) {
             return;
         }
-        let (page, tiles) = state.page();
+        if let Some(live::Hit::Part(part)) = state.live_hit(target, state.pager.origin()) {
+            state.emit_press(target, Some(part));
+            return;
+        }
+        let (_, tiles) = state.page();
         let tile = &tiles[target];
         let online = state.online();
         if dim_when_offline(&tile.action) && !online {
             return;
         }
-        let kind = match &tile.action {
+        match &tile.action {
             Action::Page { page } => {
                 let page = page.clone();
                 state.goto(&page);
-                return;
             }
             action @ (Action::Key { .. } | Action::Mod { .. } | Action::Consumer { .. }) => {
                 let action = action.clone();
                 state.press_key(&action);
-                return;
             }
-            _ if state.output.is_none() || !state.protocol.online() => return,
-            Action::Launch { .. } => "launch",
-            Action::Open { .. } => "open",
-            Action::Command { .. } => "command",
-            _ => return,
-        };
-        let seq = state.seq.wrapping_add(1);
-        let event = Event::Press {
-            page: page.into(),
-            tile: tile.id.clone(),
-            kind: kind.into(),
-            part: None,
-            seq,
-            t: state.uptime(),
-        };
-        state.seq = seq;
-        state.emit(event);
+            Action::Launch { .. } | Action::Open { .. } | Action::Command { .. } => {
+                state.emit_press(target, None);
+            }
+            _ => {}
+        }
     }
 
     /// Ends the link and disables input from any remaining window handles.
@@ -371,6 +395,7 @@ impl Deck {
         let _sending = self.0.sending.lock();
         let mut state = self.0.state.lock();
         state.target = None;
+        state.cancel_live_input();
         state.output = None;
         state.pager.release();
         state.expire_live();
@@ -415,6 +440,8 @@ struct State {
     view: watch::Sender<Arc<View>>,
     idle: idle::Idle,
     target: Option<usize>,
+    bar: Option<live::BarDrag>,
+    input: live::InputMailbox,
     pager: pages::Pager,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
     slide_until: Option<Instant>,
@@ -451,9 +478,40 @@ impl State {
             .position(|tile| tile.rect.contains(x, y))
     }
 
+    fn emit_press(&mut self, index: usize, part: Option<&str>) {
+        if !self.online() {
+            return;
+        }
+        let (page, tiles) = self.page();
+        let tile = &tiles[index];
+        let kind = match &tile.action {
+            Action::Key { .. } => "key",
+            Action::Mod { .. } => "mod",
+            Action::Consumer { .. } => "consumer",
+            Action::Page { .. } => "page",
+            Action::None => "none",
+            Action::Launch { .. } => "launch",
+            Action::Open { .. } => "open",
+            Action::Command { .. } => "command",
+            Action::Widget { .. } => "widget",
+        };
+        let seq = self.seq.wrapping_add(1);
+        let event = Event::Press {
+            page: page.into(),
+            tile: tile.id.clone(),
+            kind: kind.into(),
+            part: part.map(str::to_owned),
+            seq,
+            t: self.uptime(),
+        };
+        self.seq = seq;
+        self.emit(event);
+    }
+
     /// Shows a new Layout from its first Page, as the Firmware's pager starts on Page 0.
     fn show_layout(&mut self) {
         self.target = None;
+        self.cancel_live_input();
         self.slide_until = None;
         self.bounce = 0;
         let config = pages::Config::for_screen(self.screen);
@@ -467,7 +525,15 @@ impl State {
 
     fn expire_live(&mut self) {
         let online = self.online();
-        if self.live.expire(online) || self.view.borrow().online != online {
+        let changed = self.live.expire(online);
+        let bar_stale = self
+            .bar
+            .as_ref()
+            .is_some_and(|bar| !online || !self.live.bar_is_fresh(self.pager.index(), bar.tile));
+        if bar_stale {
+            self.cancel_live_input();
+        }
+        if changed || bar_stale || self.view.borrow().online != online {
             self.publish_view();
         }
     }
@@ -513,6 +579,7 @@ impl State {
     fn publish_view(&self) {
         let layout = self.layout();
         let index = self.pager.index();
+        let control = self.control_look();
         let assets = self.assets.lock();
         let tiles = match &layout.pages[index] {
             Page::Grid {
@@ -535,7 +602,13 @@ impl State {
                     }),
                     label: tile.label.clone(),
                     render: tile.render,
-                    live: self.live.views(index, position),
+                    live: self.live.views(
+                        index,
+                        position,
+                        control
+                            .filter(|(tile, _)| *tile == position)
+                            .map(|(_, look)| look),
+                    ),
                     asset: tile.asset.clone().or_else(|| {
                         tile.icon
                             .as_ref()
@@ -545,7 +618,7 @@ impl State {
                     gif: tile.render == Some(TileRender::Gif),
                     name: tiles::accessible_name(tile),
                     icon: TileIcon::of(tile),
-                    pressed: self.target == Some(position),
+                    pressed: self.target == Some(position) && control.is_none(),
                     modifier: self.modifier_look(&tile.action),
                     dim_when_offline: dim_when_offline(&tile.action),
                 })

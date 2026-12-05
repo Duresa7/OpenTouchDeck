@@ -52,6 +52,7 @@ impl FrameReader for Reader {
         {
             deck.sync_idle();
             deck.expire_live();
+            deck.flush_input();
         }
         match received {
             Ok(frame) => Ok(Received::Items(vec![Item::Frame(frame)])),
@@ -116,6 +117,10 @@ impl State {
     }
 
     pub fn reports_pages(&self) -> bool {
+        self.v2_selected()
+    }
+
+    pub(super) fn v2_selected(&self) -> bool {
         self.proto == 2
     }
 
@@ -242,6 +247,7 @@ impl DeckState {
             deck.protocol.proto = 0;
             deck.reset_transfer();
             deck.target = None;
+            deck.cancel_live_input();
         }
         if deck
             .protocol
@@ -284,6 +290,7 @@ impl DeckState {
                     return;
                 };
                 if message == live::MESSAGE && deck.protocol.proto == 2 {
+                    deck.expire_live();
                     let fields = deck.set_live(bytes, &request);
                     deck.send(Frame::message(
                         Role::Response(seq),
@@ -402,6 +409,7 @@ impl DeckState {
         self.reset_transfer();
         self.protocol.photo_end = None;
         self.target = None;
+        self.cancel_live_input();
         self.pager.release();
         self.live.select();
         self.sync_idle();

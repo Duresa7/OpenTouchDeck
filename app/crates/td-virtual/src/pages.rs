@@ -79,6 +79,14 @@ impl Pager {
         self.index
     }
 
+    pub(super) fn origin(&self) -> (i32, i32) {
+        self.origin
+    }
+
+    pub(super) fn slop(&self) -> u32 {
+        self.config.slop.unsigned_abs()
+    }
+
     #[cfg(test)]
     pub fn press_state(&self) -> Press {
         self.press

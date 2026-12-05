@@ -6,9 +6,9 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use td_core::{
-    Layout,
-    layout::{Page, StreamType, TileRender},
-    live::{LiveValue, VALUE_MAX},
+    Event, InputPhase, Layout,
+    layout::{Page, StreamType, Tile, TileRender},
+    live::{LiveValue, PixelRect, ScreenSize, VALUE_MAX, bar_layout, now_playing_layout},
 };
 use td_link::live::{BUILTIN, LiveSet, TTL_MAX_MS, TTL_MIN_MS, layout_ref};
 
@@ -28,6 +28,105 @@ pub struct LiveStreamView {
     pub stale: bool,
     // The Firmware keeps a rolling series even when the stream receives individual numbers.
     number_history: VecDeque<f64>,
+    // The view pairs a pressed control with the live stream that enables it.
+    control: Option<ControlLook>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum ControlLook {
+    Part(&'static str),
+    Bar(Option<f64>),
+}
+
+impl super::TileView {
+    /// The live control held by the pointer, if any.
+    pub fn pressed_part(&self) -> Option<&'static str> {
+        self.live.iter().find_map(|stream| match stream.control? {
+            ControlLook::Part(part) => Some(part),
+            ControlLook::Bar(_) => Some("value"),
+        })
+    }
+
+    /// The bar level under the finger after the drag crosses the slop threshold.
+    pub fn drag_level(&self) -> Option<f64> {
+        self.live.iter().find_map(|stream| match stream.control? {
+            ControlLook::Part(_) => None,
+            ControlLook::Bar(value) => value,
+        })
+    }
+}
+
+pub(super) enum Hit {
+    Part(&'static str),
+    Bar(BarDrag),
+}
+
+pub(super) struct BarDrag {
+    pub tile: usize,
+    pub finger: Option<f64>,
+    origin: (i32, i32),
+    left: f64,
+    width: f64,
+}
+
+impl BarDrag {
+    pub(super) fn move_to(&mut self, x: i32, y: i32, slop: u32) -> Option<f64> {
+        if self.finger.is_none() && x.abs_diff(self.origin.0).max(y.abs_diff(self.origin.1)) <= slop
+        {
+            return None;
+        }
+        let value = ((f64::from(x) - self.left) / self.width).clamp(0.0, 1.0);
+        self.finger = Some(value);
+        Some(value)
+    }
+}
+
+// The Firmware's single pending input. Moves replace one another at 20 Hz, and an end
+// replaces a pending move and bypasses the interval (td_link_core/td_input.c).
+#[derive(Default)]
+pub(super) struct InputMailbox {
+    pending: Option<Event>,
+    last_sent: Option<Instant>,
+    seq: u32,
+}
+
+impl InputMailbox {
+    fn put(&mut self, page: String, tile: String, phase: InputPhase, value: f64, t: u64) {
+        self.seq = self.seq.wrapping_add(1);
+        self.pending = Some(Event::Input {
+            page,
+            tile,
+            stream: "value".into(),
+            phase,
+            value: (value * 10_000.0).round() / 10_000.0,
+            seq: self.seq,
+            t,
+        });
+    }
+
+    fn take(&mut self, now: Instant) -> Option<Event> {
+        let end = matches!(
+            self.pending.as_ref()?,
+            Event::Input {
+                phase: InputPhase::End,
+                ..
+            }
+        );
+        if !end
+            && self
+                .last_sent
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(50))
+        {
+            return None;
+        }
+        self.last_sent = Some(now);
+        self.pending.take()
+    }
+
+    fn cancel(&mut self) {
+        self.pending = None;
+        self.last_sent = None;
+    }
 }
 
 impl LiveStreamView {
@@ -132,12 +231,95 @@ impl Live {
         }
     }
 
-    pub fn views(&self, page: usize, tile: usize) -> Vec<LiveStreamView> {
+    pub fn views(
+        &self,
+        page: usize,
+        tile: usize,
+        control: Option<ControlLook>,
+    ) -> Vec<LiveStreamView> {
         self.slots
             .iter()
             .filter(|slot| slot.page == page && slot.tile == tile)
-            .filter_map(|slot| slot.update.as_ref().map(|update| update.view.clone()))
+            .filter_map(|slot| {
+                let mut view = slot.update.as_ref()?.view.clone();
+                let control_stream = match control {
+                    Some(ControlLook::Part("mute") | ControlLook::Bar(_)) => "value",
+                    Some(ControlLook::Part(_)) => "state",
+                    None => return Some(view),
+                };
+                if slot.id == control_stream {
+                    view.control = control;
+                }
+                Some(view)
+            })
             .collect()
+    }
+
+    fn fresh(&self, page: usize, tile: usize, id: &str) -> Option<&LiveValue> {
+        let update = self
+            .slots
+            .iter()
+            .find(|slot| slot.page == page && slot.tile == tile && slot.id == id)?
+            .update
+            .as_ref()?;
+        (!update.view.stale).then_some(&update.view.value)
+    }
+
+    pub(super) fn bar_is_fresh(&self, page: usize, tile: usize) -> bool {
+        self.fresh(page, tile, "value").is_some()
+    }
+
+    fn hit(
+        &self,
+        location: (usize, usize),
+        tile: &Tile,
+        rect: PixelRect,
+        screen: ScreenSize,
+        point: (i32, i32),
+    ) -> Option<Hit> {
+        let (page, index) = location;
+        let unit = f64::from(screen.w.min(screen.h)) / 600.0;
+        let (w, h) = (f64::from(rect.w) / unit, f64::from(rect.h) / unit);
+        let x = ((f64::from(point.0) - f64::from(rect.x)) / unit).floor() as i32;
+        let y = ((f64::from(point.1) - f64::from(rect.y)) / unit).floor() as i32;
+        match tile.render {
+            Some(TileRender::Bar) => {
+                let has_mute = tile
+                    .streams
+                    .as_ref()
+                    .is_some_and(|streams| streams.contains_key("muted"));
+                let layout = bar_layout(w as u16, h as u16, has_mute);
+                match layout.zone_at(x, y, self.bar_is_fresh(page, index), tile.input)? {
+                    "value" => {
+                        let pad = f64::from(layout.track.x) * unit;
+                        Some(Hit::Bar(BarDrag {
+                            tile: index,
+                            finger: None,
+                            origin: point,
+                            left: f64::from(rect.x) + pad,
+                            width: f64::from(rect.w) - 2.0 * pad,
+                        }))
+                    }
+                    part => Some(Hit::Part(part)),
+                }
+            }
+            Some(TileRender::NowPlaying) => {
+                let state = match self.fresh(page, index, "state")? {
+                    LiveValue::Number(value) => *value,
+                    LiveValue::Series(values) => *values.last()?,
+                    _ => return None,
+                };
+                let state = match state {
+                    1.0 => 1,
+                    2.0 => 2,
+                    _ => return None,
+                };
+                now_playing_layout(w as u16, h as u16)
+                    .part_at(x, y, state)
+                    .map(Hit::Part)
+            }
+            _ => None,
+        }
     }
 
     pub fn expire(&mut self, online: bool) -> bool {
@@ -205,6 +387,7 @@ impl Live {
                 value,
                 stale: false,
                 number_history,
+                control: None,
             },
             arrived: now,
             ttl_ms: set.ttl_ms,
@@ -351,6 +534,51 @@ fn check_value(value: &LiveValue, render: Option<TileRender>, stream: &str) -> R
 }
 
 impl super::State {
+    pub(super) fn live_hit(&self, index: usize, point: (i32, i32)) -> Option<Hit> {
+        if !self.online() || !self.protocol.v2_selected() {
+            return None;
+        }
+        let tile = self.page().1.get(index)?;
+        let rect = self.view.borrow().tiles.get(index)?.rect;
+        self.live
+            .hit((self.pager.index(), index), tile, rect, self.screen, point)
+    }
+
+    pub(super) fn control_look(&self) -> Option<(usize, ControlLook)> {
+        if let Some(bar) = &self.bar {
+            return Some((bar.tile, ControlLook::Bar(bar.finger)));
+        }
+        let target = self.target?;
+        match self.live_hit(target, self.pager.origin())? {
+            Hit::Part(part) => Some((target, ControlLook::Part(part))),
+            Hit::Bar(_) => None,
+        }
+    }
+
+    pub(super) fn cancel_live_input(&mut self) {
+        if self.bar.take().is_some() {
+            self.pager.release();
+        }
+        self.input.cancel();
+    }
+
+    pub(super) fn queue_input(&mut self, index: usize, phase: InputPhase, value: f64) {
+        let (page, tiles) = self.page();
+        let (page, tile) = (page.to_owned(), tiles[index].id.clone());
+        let t = self.uptime();
+        self.input.put(page, tile, phase, value, t);
+        self.flush_input();
+    }
+
+    pub(super) fn flush_input(&mut self) {
+        if self.online()
+            && self.protocol.v2_selected()
+            && let Some(event) = self.input.take((self.clock)())
+        {
+            self.emit(event);
+        }
+    }
+
     pub fn set_live(&mut self, bytes: &[u8], request: &Value) -> Value {
         let mut reply = self
             .apply_live(bytes, request)
