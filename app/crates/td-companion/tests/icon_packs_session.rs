@@ -558,15 +558,15 @@ async fn picker_failure_publishes_after_an_in_flight_retry() {
     )
     .await
     .is_ok_and(|result| result.is_ok());
-    let published_early = import.is_finished();
+    let published_early = import.is_finished() || page.view().error.is_some();
     answer.send(false).unwrap();
     assert!(retry.await.unwrap().unwrap().is_err());
 
-    assert!(closed, "the dialog should close while Retry holds the gate");
     assert!(
         !published_early,
         "the picker published while Retry held the gate"
     );
+    assert!(closed, "the dialog should close while Retry holds the gate");
     assert!(import.await.unwrap().is_err());
     let view = page.view();
     assert!(matches!(view.error.as_deref(), Some(PacksError::File(_))));
