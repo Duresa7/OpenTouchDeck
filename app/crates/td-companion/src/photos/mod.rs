@@ -52,6 +52,8 @@ struct Conn {
     idle_tried: Option<Instant>,
     clock: Option<(Instant, Option<i32>)>,
     worker: Option<u64>,
+    /// The first clock set and idle read on this connection have come back, as tried.
+    synced: bool,
 }
 
 impl Conn {
@@ -63,6 +65,7 @@ impl Conn {
             idle_tried: None,
             clock: None,
             worker: None,
+            synced: false,
         }
     }
 }
@@ -146,6 +149,27 @@ impl PhotoFrames {
         }
         state.folders = folders;
         Ok(())
+    }
+
+    /// Whether the clock set and idle read that follow a connection have come back. A Device
+    /// with neither a clock nor a photo frame has nothing to sync.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn synced(&self, id: &DeviceId) -> bool {
+        let Some(device) = self.inner.devices.get(id) else {
+            return false;
+        };
+        let LinkState::Connected { since_ms, .. } = device.link else {
+            return false;
+        };
+        if supports(device.capabilities.as_ref()) == (false, false) {
+            return true;
+        }
+        self.inner
+            .state
+            .lock()
+            .conns
+            .get(id)
+            .is_some_and(|conn| conn.since_ms == since_ms && conn.synced)
     }
 
     /// Records idle settings the Device just reported or stored.
@@ -251,6 +275,7 @@ fn tick(inner: &Inner, weak: &Weak<Inner>) {
                 if idle.is_some() {
                     conn.idle = idle;
                 }
+                conn.synced = true;
             }
         }
         let mut state = inner.state.lock();
