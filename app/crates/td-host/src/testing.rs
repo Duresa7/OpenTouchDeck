@@ -35,6 +35,16 @@ impl FakeMonitorSource {
         }
     }
 
+    pub fn active_watchers(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .watchers
+            .iter()
+            .filter(|watcher| watcher.strong_count() != 0)
+            .count()
+    }
+
     /// Replace the desktop snapshot before invoking each watcher.
     pub fn set_snapshot(&self, snapshot: MonitorSnapshot) {
         let callbacks = {

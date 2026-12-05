@@ -37,6 +37,14 @@ impl Rig {
 
     /// As [`Rig::start`], with `prepare` run on the Companion before the window connects.
     fn start_with(width: f32, prepare: impl FnOnce(&td_companion::companion::Handle)) -> Self {
+        Self::start_configured(width, |_| {}, prepare)
+    }
+
+    fn start_configured(
+        width: f32,
+        configure: impl FnOnce(&mut Config),
+        prepare: impl FnOnce(&td_companion::companion::Handle),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -45,6 +53,7 @@ impl Rig {
             .unwrap();
         let mut config = Config::mock(dir.path().join("data"));
         config.devices = td_companion::devices::Config::mock(None);
+        configure(&mut config);
         let companion = runtime.block_on(Companion::start(config)).unwrap();
         let handle = companion.handle();
         let ports = handle.devices().mock().unwrap().0.clone();

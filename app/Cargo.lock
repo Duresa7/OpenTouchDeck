@@ -6220,6 +6220,7 @@ dependencies = [
  "slint-build",
  "td-companion",
  "td-core",
+ "td-host",
  "td-link",
  "td-updater",
  "td-virtual",

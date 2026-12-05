@@ -31,6 +31,7 @@
 pub use crate::events::Change;
 use crate::{clock::Clock, events::Events};
 use std::{path::PathBuf, sync::Arc, time::Duration};
+use td_host::monitors::{MonitorSource, PlatformMonitorSource};
 pub use tokio::sync::broadcast::error::RecvError;
 
 /// Construction inputs that survive deletion of the local web adapter.
@@ -39,6 +40,7 @@ pub struct Config {
     pub devices: crate::devices::Config,
     pub mock: bool,
     pub asset_store_bytes: u64,
+    pub monitors: Arc<dyn MonitorSource>,
 }
 impl Config {
     pub fn real(data: PathBuf) -> Self {
@@ -47,6 +49,7 @@ impl Config {
             data,
             mock: false,
             asset_store_bytes: crate::store::ASSET_STORE_BYTES,
+            monitors: Arc::<PlatformMonitorSource>::default(),
         }
     }
     #[cfg(any(test, feature = "test-hooks"))]
@@ -56,6 +59,7 @@ impl Config {
             data,
             mock: true,
             asset_store_bytes: crate::store::ASSET_STORE_BYTES,
+            monitors: Arc::<PlatformMonitorSource>::default(),
         }
     }
 }
@@ -111,6 +115,7 @@ impl Handle {
         data: &std::path::Path,
         asset_store_bytes: u64,
         grants: Arc<dyn crate::actions::GrantStore>,
+        monitors: Arc<dyn MonitorSource>,
     ) -> Self {
         let events = Events::default();
         let clock = Clock::default();
@@ -209,6 +214,7 @@ impl Handle {
                 devices.clone(),
                 data,
                 mock,
+                monitors,
             )),
             devices,
             events,
@@ -336,6 +342,7 @@ pub struct Companion {
     handle: Handle,
     maintenance: tokio::task::JoinHandle<()>,
     brandfetch: tokio::task::JoinHandle<()>,
+    displays: tokio::task::JoinHandle<()>,
 }
 impl Companion {
     pub async fn start(config: Config) -> std::io::Result<Self> {
@@ -345,7 +352,13 @@ impl Companion {
                 config.data.join("allowed-actions.json"),
             ));
             (
-                Handle::new(config.mock, &config.data, config.asset_store_bytes, grants),
+                Handle::new(
+                    config.mock,
+                    &config.data,
+                    config.asset_store_bytes,
+                    grants,
+                    config.monitors,
+                ),
                 config.devices,
             )
         })
@@ -373,10 +386,17 @@ impl Companion {
             work,
             crate::features::brandfetch::REFRESH_TICK,
         ));
+        let displays = tokio::spawn(
+            handle
+                .virtual_devices
+                .clone()
+                .watch_displays(handle.shutdown.subscribe()),
+        );
         Self {
             handle,
             maintenance,
             brandfetch,
+            displays,
         }
     }
     pub fn handle(&self) -> Handle {
@@ -394,6 +414,7 @@ impl Companion {
         self.handle.stop_workers();
         let _ = (&mut self.maintenance).await;
         let _ = (&mut self.brandfetch).await;
+        let _ = (&mut self.displays).await;
         let handle = self.handle.clone();
         let _ = tokio::task::spawn_blocking(move || {
             handle.actions.wait_stopped();

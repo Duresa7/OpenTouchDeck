@@ -162,7 +162,13 @@ impl TestCompanion {
         let mut handle = tokio::task::spawn_blocking(move || {
             let grants = grants
                 .unwrap_or_else(|| Arc::new(FileGrants::new(path.join("allowed-actions.json"))));
-            crate::companion::Handle::new(true, &path, asset_store_bytes, grants)
+            crate::companion::Handle::new(
+                true,
+                &path,
+                asset_store_bytes,
+                grants,
+                Arc::new(td_host::testing::FakeMonitorSource::default()),
+            )
         })
         .await
         .unwrap();

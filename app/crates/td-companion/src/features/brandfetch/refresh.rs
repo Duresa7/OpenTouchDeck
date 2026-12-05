@@ -564,6 +564,7 @@ mod tests {
             Arc::new(crate::actions::FileGrants::new(
                 r.dir.path().join("allowed.json"),
             )),
+            config.monitors,
         );
         handle.brandfetch = r.bf.clone();
         handle.clock.advance(Duration::from_secs(

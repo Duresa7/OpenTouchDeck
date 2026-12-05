@@ -15,10 +15,34 @@ pub struct AppSettings {
     pub virtual_device: Option<VirtualDeviceSettings>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// A persistent platform monitor identifier, stored verbatim.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MonitorId(String);
+
+impl MonitorId {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for MonitorId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Windows device paths can contain hardware identifiers.
+        f.write_str("MonitorId(..)")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VirtualDisplay {
+    /// Legacy settings and the mock launcher resolve this to a monitor before use.
     Primary,
+    Monitor(MonitorId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +50,8 @@ pub struct VirtualDeviceSettings {
     pub id: String,
     pub name: String,
     pub display: VirtualDisplay,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_name: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -103,6 +129,36 @@ impl AppSettings {
             } else {
                 fields.remove("virtual_device");
             }
+            Ok(())
+        })
+    }
+
+    /// Migrates only the display fields of the same legacy Virtual Device.
+    pub fn migrate_virtual_display(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        monitor: &MonitorId,
+        name: &str,
+    ) -> std::io::Result<Self> {
+        Self::edit(dirs, |fields| {
+            let device = fields
+                .get_mut("virtual_device")
+                .and_then(Value::as_object_mut)
+                .filter(|device| {
+                    device.get("id").and_then(Value::as_str) == Some(id)
+                        && device.get("display").and_then(Value::as_str) == Some("primary")
+                })
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        "The Virtual Device settings changed.",
+                    )
+                })?;
+            device.insert(
+                "display".into(),
+                serde_json::to_value(VirtualDisplay::Monitor(monitor.clone()))?,
+            );
+            device.insert("monitor_name".into(), Value::String(name.into()));
             Ok(())
         })
     }

@@ -23,6 +23,7 @@ serde_json.workspace = true
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "unstable-winit-030"] }
 td-companion = { path = "../td-companion" }
 td-core.workspace = true
+td-host.workspace = true
 td-updater = { path = "../td-updater" }
 td-virtual.workspace = true
 semver = "1"
