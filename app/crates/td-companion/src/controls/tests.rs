@@ -99,8 +99,9 @@ impl Running {
     fn drain_device_events(&self) {
         let marker = json!({"m": "test.checkpoint"});
         let mut events = self.events.subscribe();
-        // Retained Device events precede the marker. A full queue can drop the marker too.
+        // Retained Device events precede the marker.
         wait("the Device event queue drains", || {
+            // Re-emit the marker each poll because overflow can drop it.
             self.deck.emit_value(&marker);
             while let Ok(change) = events.try_recv() {
                 if matches!(change, Change::DeviceEvent(event) if event.event == marker) {
@@ -246,8 +247,15 @@ fn a_drag_sets_the_bound_integration_stream_and_logs_once_per_gesture() {
                 && [0.2, 0.4, 0.5, 0.6].contains(value)),
         "{sets:?}"
     );
-    wait("the gesture logs", || !td.log().is_empty());
-    assert_eq!(td.log(), [entry("volume", "ok", GESTURE_DONE)]);
+    wait("the first gesture logs", || !td.log().is_empty());
+    td.drag("volume", &[0.7, 0.8]);
+    wait("the second gesture is set", || td.last_set() == Some(0.8));
+    // The worker finishes logging both gesture ends before it handles this move.
+    td.deck
+        .emit_input("media", "volume", "value", InputPhase::Move, 0.9);
+    wait("the follow-up move is set", || td.last_set() == Some(0.9));
+    let ok = entry("volume", "ok", GESTURE_DONE);
+    assert_eq!(td.log(), [ok.clone(), ok]);
 }
 
 #[test]
@@ -538,9 +546,11 @@ fn a_hung_control_and_part_flood_do_not_block_ordinary_taps() {
     *td.media.act_release.lock() = Some(held_act);
     let (release_part, held_part) = mpsc::channel();
     *execution.part_release.lock() = Some(held_part);
+    let dispatched = Instant::now();
     td.deck
         .emit_press_part("media", "playing", "widget", "next");
     wait("the control starts", || !td.media.acts.lock().is_empty());
+    let started = Instant::now();
     for _ in 0..50 {
         td.deck
             .emit_press_part("media", "playing", "widget", "next");
@@ -556,11 +566,22 @@ fn a_hung_control_and_part_flood_do_not_block_ordinary_taps() {
         td.log()
             .contains(&entry("playing", "failed", "The player didn't respond."))
     });
+    let timed_out = Instant::now();
+    // The timeout can start before the test observes the control call.
+    assert!(
+        timed_out - dispatched >= ACT_TIMEOUT,
+        "the call timed out early"
+    );
+    assert!(
+        timed_out - started < ACT_TIMEOUT + Duration::from_secs(8),
+        "the call timed out late"
+    );
     td.wait_for_tap_lane();
     let LinkState::Connected { since_ms, .. } = td.devices.get(&td.id).unwrap().link else {
         panic!("the Device must still be connected");
     };
     // Exercise the in-flight check after the tap lane has timed out the held call.
+    assert!(execution.active.lock().contains(DEVICE));
     execution.part(
         &td.id,
         since_ms,
@@ -572,6 +593,9 @@ fn a_hung_control_and_part_flood_do_not_block_ordinary_taps() {
     );
     assert_eq!(td.media.acts.lock().len(), 1);
     drop(release_act);
+    wait("the held call clears the in-flight check", || {
+        !execution.active.lock().contains(DEVICE)
+    });
 }
 #[test]
 fn a_cached_forged_layout_cannot_replace_the_companions_binding() {
