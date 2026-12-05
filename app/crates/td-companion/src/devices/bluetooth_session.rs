@@ -2,8 +2,9 @@
 //! actor runs the link requests.
 use super::{
     BluetoothBond, BluetoothError, BluetoothStack, DeviceBluetooth, DeviceError, DeviceId,
-    Operations,
+    FirmwareChannel, Operations,
 };
+use crate::features::firmware::Firmware;
 use std::{
     sync::{Arc, OnceLock},
     time::Duration,
@@ -14,6 +15,7 @@ use tokio::{
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_POLL_FAILURES: u8 = 3;
 const MAX_READ_RETRY: Duration = Duration::from_secs(30);
 // The Firmware's TD_BLE_BONDS_MAX. A valid link reply supplies its own limit.
 const DEFAULT_HOSTS_MAX: u32 = 4;
@@ -93,12 +95,13 @@ struct Request {
 struct Target {
     operations: Operations,
     id: DeviceId,
-    radio_bundle: bool,
+    /// Asked on each update, so a bundle change reaches an open session.
+    firmware: Firmware,
 }
 
 impl Target {
     fn shown(&self) -> bool {
-        self.radio_bundle
+        self.firmware.carries(FirmwareChannel::Radio)
             || self.operations.devices.get(&self.id).is_some_and(|device| {
                 device
                     .firmware
@@ -136,11 +139,11 @@ pub struct BluetoothSession {
 }
 
 impl BluetoothSession {
-    pub(crate) fn new(operations: Operations, id: DeviceId, radio_bundle: bool) -> Self {
+    pub(crate) fn new(operations: Operations, id: DeviceId, firmware: Firmware) -> Self {
         let target = Arc::new(Target {
             operations,
             id,
-            radio_bundle,
+            firmware,
         });
         let view = BluetoothView {
             shown: target.shown(),
@@ -170,7 +173,8 @@ impl BluetoothSession {
                 target: self.inner.target.clone(),
                 watch: self.inner.view.clone(),
                 pairing_until: None,
-                poll_failed: false,
+                hold_expired: false,
+                poll_failures: 0,
                 read_retry: None,
             };
             tokio::spawn(worker.run(receive));
@@ -211,7 +215,10 @@ struct Worker {
     target: Arc<Target>,
     watch: watch::Sender<BluetoothView>,
     pairing_until: Option<Instant>,
-    poll_failed: bool,
+    /// Set during the read made when the window expires, so the view keeps saying Expired.
+    hold_expired: bool,
+    /// Consecutive failed polls; polling while Starting gives up after MAX_POLL_FAILURES.
+    poll_failures: u8,
     read_retry: Option<ReadRetry>,
 }
 
@@ -241,11 +248,17 @@ impl Worker {
 
     async fn wait_for_poll(&self) {
         let next = Instant::now() + POLL_INTERVAL;
+        let starting = self.watch.borrow().stack == Some(BluetoothStack::Starting);
+        let below_failure_limit = self.poll_failures < MAX_POLL_FAILURES;
         if let Some(until) = self.pairing_until {
             time::sleep_until(until.min(next)).await;
-        } else if let Some(retry) = &self.read_retry {
+        } else if let Some(retry) = self
+            .read_retry
+            .as_ref()
+            .filter(|_| !starting || below_failure_limit)
+        {
             time::sleep_until(retry.at).await;
-        } else if !self.poll_failed && self.watch.borrow().stack == Some(BluetoothStack::Starting) {
+        } else if starting && below_failure_limit {
             time::sleep_until(next).await;
         } else {
             std::future::pending::<()>().await;
@@ -260,6 +273,9 @@ impl Worker {
             && view.pairing_window == BluetoothPairingWindow::Expired
         {
             self.read_retry = None;
+            self.hold_expired = true;
+            self.update(BluetoothCommand::Read, true).await;
+            self.hold_expired = false;
         } else if self
             .read_retry
             .as_ref()
@@ -295,19 +311,25 @@ impl Worker {
         match result {
             Ok(state) => {
                 let retried = self.read_retry.take().is_some();
-                if self.poll_failed || retried {
+                if self.poll_failures > 0 || retried {
                     view.problem = None;
                 }
-                self.poll_failed = false;
+                self.poll_failures = 0;
                 if state.state == BluetoothStack::Failed {
                     view.problem = Some(radio_problem());
+                } else if view.problem == Some(radio_problem()) {
+                    view.problem = None;
                 }
                 self.apply_state(&mut view, state);
                 self.publish(&mut view);
                 true
             }
             Err(error) => {
-                self.poll_failed = poll;
+                self.poll_failures = if poll {
+                    self.poll_failures.saturating_add(1)
+                } else {
+                    0
+                };
                 if let Some(state) = error.state() {
                     self.apply_state(&mut view, state.clone());
                     self.read_retry = None;
@@ -357,6 +379,8 @@ impl Worker {
             .then(|| Instant::now() + Duration::from_millis(state.pairing_ms.into()));
         view.pairing_window = if state.pairing {
             BluetoothPairingWindow::Open
+        } else if self.hold_expired {
+            BluetoothPairingWindow::Expired
         } else {
             BluetoothPairingWindow::Closed
         };

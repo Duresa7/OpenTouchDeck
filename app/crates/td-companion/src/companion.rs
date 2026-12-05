@@ -282,8 +282,7 @@ impl Handle {
         crate::devices::BluetoothSession::new(
             self.device_operations.clone(),
             id.clone(),
-            self.firmware
-                .carries(crate::devices::FirmwareChannel::Radio),
+            self.firmware.clone(),
         )
     }
     pub fn icon_packs(&self) -> crate::icon_packs::Service {

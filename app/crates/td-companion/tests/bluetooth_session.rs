@@ -13,7 +13,10 @@ use tokio::{sync::watch, time};
 // Documentation-only addresses from RFC 7042.
 const PHONE: &str = "00:00:5e:00:53:01";
 const LAPTOP: &str = "00:00:5e:00:53:02";
+const TABLET: &str = "00:00:5e:00:53:05";
 const RADIO: &str = "mockradio";
+/// Paused time that passes the worker's next poll. Timer deadlines round up to the next millisecond.
+const POLL: Duration = Duration::from_millis(1010);
 
 async fn until(
     view: &mut watch::Receiver<BluetoothView>,
@@ -24,6 +27,42 @@ async fn until(
         .expect("the session updated in time")
         .expect("the session is still open")
         .clone()
+}
+
+/// Waits in real time for `ready` while paused time stands still. A running blocking task keeps paused time from
+/// auto-advancing, so a reply from the mock Device's thread can't race a timer.
+async fn settled(
+    view: &watch::Receiver<BluetoothView>,
+    ready: impl Fn(&BluetoothView) -> bool,
+) -> BluetoothView {
+    eventually(|| ready(&view.borrow()), "the session updated in time").await;
+    view.borrow().clone()
+}
+
+async fn eventually(ready: impl Fn() -> bool, what: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        nap().await;
+    }
+}
+
+/// Awaits `work` while paused time stands still.
+async fn still<T>(work: impl std::future::Future<Output = T>) -> T {
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut work => return done,
+            () = nap() => {}
+        }
+    }
+}
+
+async fn nap() {
+    tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
+        .await
+        .expect("the nap finished");
 }
 
 fn reads(deck: &MockDeck) -> usize {
@@ -52,7 +91,7 @@ async fn an_unanswered_first_read_retries_with_backoff_on_the_same_usb_link() {
     let handle = td.handle();
     let link = td.device(&id).unwrap().link;
     let session = handle.bluetooth_session(&id);
-    let mut view = session.subscribe();
+    let view = session.subscribe();
 
     // Delay the first reply past the request timeout and make the first retry's reply invalid.
     deck.delay_replies(Duration::from_millis(3200));
@@ -61,23 +100,23 @@ async fn an_unanswered_first_read_retries_with_backoff_on_the_same_usb_link() {
     assert_eq!(session.view().stack, None);
     deck.delay_replies(Duration::ZERO);
     deck.set_ble_capability(Some(0));
-    time::sleep(Duration::from_millis(500)).await;
+    time::pause();
+    time::advance(Duration::from_millis(500)).await;
+    nap().await;
     assert_eq!(reads(&deck), 1, "the first retry waits");
-    time::timeout(Duration::from_secs(3), async {
-        while reads(&deck) == 1 {
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the worker retried the read");
+    time::advance(Duration::from_millis(510)).await;
+    eventually(|| reads(&deck) == 2, "the worker retried the read").await;
     // Wait for the Device actor to finish the invalid reply before restoring valid replies.
-    handle.devices().call(&id, |_| ()).await.unwrap();
+    still(handle.devices().call(&id, |_| ())).await.unwrap();
     assert_eq!(session.view().problem, Some(BluetoothProblem::ReadFailed));
     deck.set_ble_capability(Some(4));
-    time::sleep(Duration::from_millis(1250)).await;
+    time::advance(Duration::from_millis(1250)).await;
+    nap().await;
     assert_eq!(reads(&deck), 2, "the second retry waits longer");
 
-    let ready = until(&mut view, |view| view.stack == Some(BluetoothStack::Off)).await;
+    time::advance(Duration::from_millis(760)).await;
+    let ready = settled(&view, |view| view.stack == Some(BluetoothStack::Off)).await;
+    time::resume();
     assert_eq!(reads(&deck), 3);
     assert_eq!(ready.problem, None);
     assert_eq!(td.device(&id).unwrap().link, link);
@@ -125,10 +164,19 @@ async fn a_host_added_on_the_device_appears_and_can_be_forgotten() {
     assert_eq!(open.hosts_max, 4);
     assert!((1..=PAIRING_MS.div_ceil(1000)).contains(&open.seconds_left));
     deck.ble_show_passkey(true);
-    let ticking = until(&mut view, |view| {
-        view.seconds_left < open.seconds_left && view.showing_passkey
-    })
-    .await;
+    time::pause();
+    let open_seconds_left = open.seconds_left;
+    let mut ticking_view = view.clone();
+    let ticking = tokio::spawn(async move {
+        until(&mut ticking_view, |view| {
+            view.seconds_left < open_seconds_left && view.showing_passkey
+        })
+        .await
+    });
+    tokio::task::yield_now().await;
+    time::advance(Duration::from_secs(1)).await;
+    time::resume();
+    let ticking = ticking.await.expect("the countdown observer finished");
     assert_eq!(ticking.pairing_window, BluetoothPairingWindow::Open);
 
     assert!(deck.ble_host_pairs(PHONE, false));
@@ -180,16 +228,26 @@ async fn polling_stops_after_close_timeout_and_last_clone_drop() {
 
     assert!(session.open_pairing().await);
     time::pause();
+    nap().await;
     let before = reads(&deck);
-    // The Session's timer expires even if the Device's last report still says open.
+    // The Device's window runs out and the Session's timer expires, though the last report said open.
+    deck.ble_window_expires();
     time::advance(Duration::from_millis(PAIRING_MS.into())).await;
-    let expired = until(&mut view, |view| {
+    let expired = settled(&view, |view| {
         view.pairing_window == BluetoothPairingWindow::Expired
     })
     .await;
     assert_eq!(expired.seconds_left, 0);
-    time::advance(Duration::from_secs(3)).await;
-    assert_eq!(reads(&deck), before, "timeout stopped polling");
+    eventually(|| reads(&deck) == before + 1, "the expiry read ran").await;
+    for _ in 0..3 {
+        time::advance(POLL).await;
+        nap().await;
+    }
+    assert_eq!(reads(&deck), before + 1, "timeout stopped polling");
+    assert_eq!(
+        session.view().pairing_window,
+        BluetoothPairingWindow::Expired
+    );
     time::resume();
 
     assert!(session.open_pairing().await);
@@ -204,6 +262,34 @@ async fn polling_stops_after_close_timeout_and_last_clone_drop() {
             .expect("the polling worker released the view")
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_host_added_just_before_expiry_appears() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_radio_device(RADIO).await;
+    let deck = td.deck(RADIO);
+    let session = td.handle().bluetooth_session(&id);
+    let mut view = session.subscribe();
+    turn_on(&session, &mut view).await;
+
+    assert!(session.open_pairing().await);
+    time::pause();
+    nap().await;
+    deck.add_ble_bond(TABLET, true, false);
+    assert!(
+        deck.ble_host_pairs(TABLET, true),
+        "the mock Device closes its real-time window"
+    );
+    // One jump to the deadline wakes the worker once, so only the expiry read can see the new host.
+    time::advance(Duration::from_millis(PAIRING_MS.into())).await;
+    let expired = settled(&view, |view| {
+        view.pairing_window == BluetoothPairingWindow::Expired
+            && view.hosts.iter().any(|host| host.address == TABLET)
+    })
+    .await;
+    assert_eq!(expired.seconds_left, 0);
+    time::resume();
 }
 
 #[tokio::test]
@@ -290,6 +376,27 @@ async fn a_normal_device_needs_firmware_if_the_bundle_makes_the_block_visible() 
 }
 
 #[tokio::test]
+async fn an_open_session_follows_a_bundle_change() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_device("mocknormal").await;
+    let handle = td.handle();
+    let session = handle.bluetooth_session(&id);
+    assert!(!session.load().await);
+    assert_eq!(
+        session.view().problem,
+        Some(BluetoothProblem::NeedsFirmware)
+    );
+
+    handle.firmware().set_bundles(None, None);
+    assert!(!session.load().await);
+    assert_eq!(
+        session.view(),
+        BluetoothView::default(),
+        "the session asked for the bundle again"
+    );
+}
+
+#[tokio::test]
 async fn queued_writes_publish_in_order_and_failures_show_the_device_state() {
     let td = TestCompanion::start().await;
     let id = td.plug_radio_device(RADIO).await;
@@ -307,4 +414,65 @@ async fn queued_writes_publish_in_order_and_failures_show_the_device_state() {
     assert!(!failed.busy);
     assert_eq!(failed.stack, Some(BluetoothStack::Failed));
     assert!(matches!(failed.problem, Some(BluetoothProblem::Other(_))));
+}
+
+#[tokio::test]
+async fn polling_a_starting_stack_stops_after_three_failed_reads() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_radio_device(RADIO).await;
+    let deck = td.deck(RADIO);
+    let session = td.handle().bluetooth_session(&id);
+    deck.ble_hold_start(true);
+    assert!(session.set_enabled(true).await);
+    assert_eq!(session.view().stack, Some(BluetoothStack::Starting));
+
+    time::pause();
+    nap().await;
+    let before = reads(&deck);
+    // An invalid reply fails each read but leaves the stack Starting.
+    deck.set_ble_capability(Some(0));
+    for _ in 0..40 {
+        time::advance(POLL).await;
+        nap().await;
+    }
+    assert_eq!(reads(&deck), before + 3, "polling gave up");
+    let stopped = session.view();
+    assert_eq!(stopped.stack, Some(BluetoothStack::Starting));
+    assert_eq!(stopped.problem, Some(BluetoothProblem::ReadFailed));
+    time::resume();
+}
+
+#[tokio::test]
+async fn a_recovered_stack_clears_its_problem() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_radio_device(RADIO).await;
+    let deck = td.deck(RADIO);
+    let session = td.handle().bluetooth_session(&id);
+    let mut view = session.subscribe();
+    turn_on(&session, &mut view).await;
+    // The open window keeps the worker polling while the stack fails and recovers.
+    assert!(session.open_pairing().await);
+    let sent = deck.received().len();
+
+    time::pause();
+    // Let the worker arm its next poll before time moves.
+    nap().await;
+    deck.set_ble_failed(true);
+    time::advance(POLL).await;
+    let failed = settled(&view, |view| view.stack == Some(BluetoothStack::Failed)).await;
+    assert!(matches!(failed.problem, Some(BluetoothProblem::Other(_))));
+    assert_eq!(failed.pairing_window, BluetoothPairingWindow::Open);
+
+    deck.set_ble_failed(false);
+    time::advance(POLL).await;
+    let recovered = settled(&view, |view| view.stack == Some(BluetoothStack::On)).await;
+    assert_eq!(recovered.problem, None, "a poll cleared the problem");
+    assert_eq!(recovered.pairing_window, BluetoothPairingWindow::Open);
+    assert!(
+        deck.received()[sent..]
+            .iter()
+            .all(|request| request["m"] == "ble.state"),
+        "no command was sent"
+    );
+    time::resume();
 }
