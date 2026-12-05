@@ -24,12 +24,25 @@ struct Registry {
     archive: Vec<u8>,
     broken: Arc<AtomicBool>,
     attempts: Arc<AtomicUsize>,
+    held_retry: Option<HeldRetry>,
+}
+struct HeldRetry {
+    entered: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
 }
 impl Fetcher for Registry {
     fn fetch(&self, _: &str) -> Result<Vec<u8>, Error> {
-        self.attempts.fetch_add(1, Ordering::SeqCst);
+        let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(held) = self.held_retry.as_ref().filter(|_| attempt == 2) {
+            held.entered.send(()).unwrap();
+            held.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }
         if self.broken.load(Ordering::SeqCst) {
-            Err(Error::Fetch("offline".into()))
+            Err(Error::Fetch(format!("offline on attempt {attempt}")))
         } else {
             Ok(self.archive.clone())
         }
@@ -38,12 +51,16 @@ impl Fetcher for Registry {
 
 /// A window offering one pack, Mono, from a registry that fails while `broken` holds.
 fn with_mono(width: f32, broken: bool) -> (Rig, Arc<AtomicBool>) {
-    let (rig, broken, _) = counting(width, broken);
+    let (rig, broken, _) = counting(width, broken, None);
     (rig, broken)
 }
 
 /// As [`with_mono`], with the number of downloads tried so far.
-fn counting(width: f32, broken: bool) -> (Rig, Arc<AtomicBool>, Arc<AtomicUsize>) {
+fn counting(
+    width: f32,
+    broken: bool,
+    held_retry: Option<HeldRetry>,
+) -> (Rig, Arc<AtomicBool>, Arc<AtomicUsize>) {
     let archive = archive();
     let broken = Arc::new(AtomicBool::new(broken));
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -56,6 +73,7 @@ fn counting(width: f32, broken: bool) -> (Rig, Arc<AtomicBool>, Arc<AtomicUsize>
             archive,
             broken: broken.clone(),
             attempts: attempts.clone(),
+            held_retry,
         }),
     );
     (rig, broken, attempts)
@@ -196,21 +214,42 @@ fn the_switch_is_stored_and_the_row_says_when_it_is_off() {
 
 #[test]
 fn a_failed_download_shows_the_problem_and_retry_installs_it() {
-    let (rig, broken, attempts) = counting(960.0, true);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (rig, broken, attempts) = counting(
+        960.0,
+        true,
+        Some(HeldRetry {
+            entered: entered_tx,
+            release: Mutex::new(release_rx),
+        }),
+    );
     open_page(&rig);
     assert!(!rig.has("Retry"), "nothing has failed");
 
     rig.press("Download Mono");
-    rig.until("the problem", |r| r.has("Retry"));
+    rig.until("the first failed download", |r| {
+        r.has("Retry") && r.text_containing("offline on attempt 1")
+    });
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert!(rig.text_containing("Mono wasn't installed. The Icon pack didn't download"));
     assert!(installed(&rig).is_empty());
 
-    // Still offline: the problem and Retry stay once the second download has been tried.
+    // Wait for the second failure to render before letting the registry succeed.
     rig.press_when_enabled("Retry");
-    rig.until("the second attempt to fail", |r| {
-        attempts.load(Ordering::SeqCst) == 2 && r.has("Retry") && !disabled(r, "Retry")
-    });
+    let second_failure_rendered = |r: &Rig| {
+        r.text_containing("offline on attempt 2") && r.has("Retry") && !disabled(r, "Retry")
+    };
+    entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    // The window still shows the first failure until the UI refreshes.
+    let accepted_first_failure = second_failure_rendered(&rig);
+    release_tx.send(()).unwrap();
+    assert!(
+        !accepted_first_failure,
+        "the first failure must not satisfy the second wait"
+    );
+    rig.until("the second attempt to fail", second_failure_rendered);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
     assert!(rig.text_containing("Mono wasn't installed."));
 
     broken.store(false, Ordering::SeqCst);
@@ -218,6 +257,7 @@ fn a_failed_download_shows_the_problem_and_retry_installs_it() {
     rig.until("the pack to install", |r| r.has("Remove Mono"));
     assert!(!rig.has("Retry"));
     assert!(!rig.text_containing("wasn't installed"));
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
     assert_eq!(installed(&rig), ["mono"]);
 }
 
@@ -255,13 +295,13 @@ fn import_reads_the_file_the_person_chooses() {
     });
     assert!(!rig.has("Retry"));
 
-    let named = |prefix: &str| {
+    let named = |prefix: &str, name: &str| {
         format!(
-            r#"{{"prefix":"{prefix}","info":{{"name":"My Icons"}},"icons":{{"star":{{"body":"<path d=\"M0 0h16v16z\"/>"}}}}}}"#
+            r#"{{"prefix":"{prefix}","info":{{"name":"{name}"}},"icons":{{"star":{{"body":"<path d=\"M0 0h16v16z\"/>"}}}}}}"#
         )
         .into_bytes()
     };
-    let mine = named("mine");
+    let mine = named("mine", "My Icons");
     rig.screens
         .set_pack_picker(Arc::new(move || Ok(Some(mine.clone()))));
     rig.press_when_enabled("Import a pack file");
@@ -275,7 +315,7 @@ fn import_reads_the_file_the_person_chooses() {
     assert_eq!(installed(&rig), ["mine"]);
 
     // A second pack with the same name: each button names its own, by prefix.
-    let yours = named("yours");
+    let yours = named("yours", "My Icons");
     rig.screens
         .set_pack_picker(Arc::new(move || Ok(Some(yours.clone()))));
     rig.press_when_enabled("Import a pack file");
@@ -283,14 +323,25 @@ fn import_reads_the_file_the_person_chooses() {
         r.has("Remove My Icons (mine)") && r.has("Remove My Icons (yours)")
     });
     assert!(!rig.has("Remove My Icons"));
-    assert_eq!(
-        rig.one("Your packs", AccessibleRole::List)
-            .accessible_item_count(),
-        Some(2)
-    );
+    let third = named("third", "My Icons (mine)");
+    rig.screens
+        .set_pack_picker(Arc::new(move || Ok(Some(third.clone()))));
+    rig.press_when_enabled("Import a pack file");
+    rig.until("all three imports", |r| {
+        r.one("Your packs", AccessibleRole::List)
+            .accessible_item_count()
+            == Some(3)
+    });
+    rig.one("Remove My Icons (mine)", AccessibleRole::Button);
+    rig.one("Remove My Icons (yours)", AccessibleRole::Button);
+    rig.one("Remove My Icons (mine) (third)", AccessibleRole::Button);
     rig.press_when_enabled("Remove My Icons (mine)");
-    rig.until("one left", |r| r.has("Remove My Icons"));
-    assert_eq!(installed(&rig), ["yours"]);
+    rig.until("the other two packs to remain", |r| {
+        r.one("Your packs", AccessibleRole::List)
+            .accessible_item_count()
+            == Some(2)
+    });
+    assert_eq!(installed(&rig), ["third", "yours"]);
 }
 
 #[test]

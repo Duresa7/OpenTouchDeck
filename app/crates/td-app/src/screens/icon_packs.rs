@@ -127,11 +127,11 @@ fn line(view: &IconPacksView) -> String {
     if !view.loaded {
         return ABOUT.into();
     }
-    let installed: Vec<&str> = view
+    let installed: Vec<String> = view
         .packs
         .iter()
         .filter(|p| p.installed)
-        .map(|p| p.name.as_str())
+        .map(|p| shown_name(view, p))
         .collect();
     let packs = if installed.is_empty() {
         format!("None installed. {ABOUT}")
@@ -145,11 +145,11 @@ fn line(view: &IconPacksView) -> String {
     }
 }
 
-fn name_of<'a>(view: &'a IconPacksView, prefix: &'a str) -> &'a str {
+fn name_of(view: &IconPacksView, prefix: &str) -> String {
     view.packs
         .iter()
         .find(|p| p.prefix == prefix)
-        .map_or(prefix, |p| p.name.as_str())
+        .map_or_else(|| prefix.to_owned(), |p| shown_name(view, p))
 }
 
 /// What went wrong, naming the pack when there is one, and the raw cause behind it.
@@ -171,16 +171,22 @@ fn problem(view: &IconPacksView) -> (String, String) {
     (text, detail)
 }
 
-/// The pack's name, with its prefix when another pack has the same name, so each row, and each
-/// button screen readers name after it, can be told apart: "My Icons (mine)".
+/// Append the prefix when the raw name matches another pack's raw or suffixed name.
+/// Prefixes are unique and contain no parentheses, so suffixed names can't collide.
 fn shown_name(view: &IconPacksView, pack: &PackInfo) -> String {
-    let same = |other: &PackInfo| other.name.trim().eq_ignore_ascii_case(pack.name.trim());
-    let shared = view
-        .packs
-        .iter()
-        .any(|other| other.prefix != pack.prefix && same(other));
+    let name = pack.name.trim();
+    let suffix = name.strip_suffix(')').and_then(|s| s.rsplit_once(" ("));
+    let shared = view.packs.iter().any(|other| {
+        let other_name = other.name.trim();
+        other.prefix != pack.prefix
+            && (name.eq_ignore_ascii_case(other_name)
+                || suffix.is_some_and(|(base, prefix)| {
+                    base.eq_ignore_ascii_case(other_name)
+                        && prefix.eq_ignore_ascii_case(&other.prefix)
+                }))
+    });
     if shared {
-        format!("{} ({})", pack.name, pack.prefix)
+        format!("{name} ({})", pack.prefix)
     } else {
         pack.name.clone()
     }
@@ -440,6 +446,30 @@ mod tests {
         assert_eq!(item(&view, &view.packs[0]).name, "Mono");
         assert_eq!(item(&view, &view.packs[1]).name, "My Icons (mine)");
         assert_eq!(item(&view, &view.packs[2]).name, "My Icons (yours)");
+    }
+
+    #[test]
+    fn the_summary_and_problems_use_the_disambiguated_names() {
+        let mut view = IconPacksView {
+            packs: vec![
+                pack("mine", "My Icons", true),
+                pack("yours", "My Icons", true),
+            ],
+            loaded: true,
+            error: Some(Arc::new(Error::Pack(PackError::NotFound))),
+            retry: Some(Retry::Install("mine".into())),
+            ..Default::default()
+        };
+        let install = problem(&view).0;
+        view.retry = Some(Retry::Remove("yours".into()));
+        assert_eq!(
+            (line(&view), install, problem(&view).0),
+            (
+                "2 installed: My Icons (mine), My Icons (yours)".into(),
+                "My Icons (mine) wasn't installed. No Icon pack or icon with that name.".into(),
+                "My Icons (yours) wasn't removed. No Icon pack or icon with that name.".into(),
+            )
+        );
     }
 
     #[test]
