@@ -2,8 +2,9 @@ name: main
 
 # After a merge, reruns the checks its changed paths need. These runs save the caches that pull requests restore.
 # Run it by hand from the Actions tab to run every check on a branch before it merges.
-# A scheduled run checks main twice a week. GitHub drops a cache nobody has read for seven days, and every restore
-# resets that clock, so a quiet week no longer leaves the next pull request to build from nothing.
+# A scheduled run checks main twice a week. GitHub drops a cache nobody has read for seven days, and each restore
+# resets that clock for the entry it reads, so a quiet week doesn't leave the next pull request without its caches.
+# GitHub can still drop entries when the repository's caches outgrow their storage limit.
 on:
   push:
     branches: [main]
