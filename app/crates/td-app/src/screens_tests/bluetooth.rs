@@ -65,7 +65,9 @@ fn adding_group(rig: &Rig) {
         group
             .query_descendants()
             .match_accessible_role(AccessibleRole::Text)
-            .match_accessible_label(format!("{} left", view.countdown))
+            .match_predicate(move |text| {
+                text.accessible_label().as_deref() == Some(format!("{} left", view.countdown).as_str())
+            })
             .find_first()
             .is_some()
     );
@@ -376,13 +378,12 @@ fn only_the_open_adding_window_has_an_accessible_group() {
             .root_element()
             .query_descendants()
             .match_accessible_role(AccessibleRole::Groupbox)
-            .match_predicate(|group| group.accessible_label().is_none_or(|label| label.is_empty()))
             .match_descendants()
             .match_accessible_role(AccessibleRole::Button)
-            .match_accessible_label(ADD)
+            .match_predicate(|button| button.accessible_label().as_deref() == Some(ADD))
             .find_first()
             .is_none(),
-        "the idle Add button has an unnamed group"
+        "the idle Add button sits in a group"
     );
     assert!(!rig.has("Adding a computer or phone"));
 

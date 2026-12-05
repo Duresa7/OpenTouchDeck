@@ -269,15 +269,13 @@ component Waiting inherits Rectangle {
     }
 }
 
-// Add and Stop share a button so closing the window preserves keyboard focus.
+// Add and Stop share a button so closing the window preserves keyboard focus. The named group
+// exists only while adding, so the idle Add button sits in no unnamed group; `accessible-role`
+// must be constant, so the group is the inner element rather than this one.
 component AddKeyboardHost inherits Rectangle {
     in property <BluetoothKeyboardView> view;
     property <bool> adding: view.adding;
     property <string> adding-title: "Adding a computer or phone";
-
-    accessible-role: groupbox;
-    accessible-label: self.adding ? self.adding-title : "";
-    accessible-description: self.adding ? self.view.adding-hint : "";
 
     border-radius: 6px;
     border-width: self.adding ? 1px : 0px;
@@ -298,28 +296,34 @@ component AddKeyboardHost inherits Rectangle {
             wrap: word-wrap;
         }
 
-        if root.adding: VerticalLayout {
-            spacing: 6px;
-            Text {
-                accessible-role: none;
-                text: root.adding-title;
-                font-size: Theme.body;
-                font-weight: Theme.semibold;
-                color: Theme.text;
-                wrap: word-wrap;
-            }
+        if root.adding: Rectangle {
+            accessible-role: groupbox;
+            accessible-label: root.adding-title;
+            accessible-description: root.view.adding-hint;
 
-            Text {
-                accessible-role: text;
-                accessible-label: self.text + " left";
-                text: root.view.countdown;
-                font-size: Theme.body;
-                color: Theme.text;
-                wrap: word-wrap;
-            }
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    accessible-role: none;
+                    text: root.adding-title;
+                    font-size: Theme.body;
+                    font-weight: Theme.semibold;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
 
-            Hint {
-                text: root.view.adding-hint;
+                Text {
+                    accessible-role: text;
+                    accessible-label: self.text + " left";
+                    text: root.view.countdown;
+                    font-size: Theme.body;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+
+                Hint {
+                    text: root.view.adding-hint;
+                }
             }
         }
 
