@@ -19,7 +19,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # One job for each system: fmt, clippy and every test. They share one build, so nothing is compiled twice.
+  # Lints and tests run in parallel on each system to take clippy off the critical path.
+  # Clippy uses its own cache so its check artifacts never compete with test artifacts for the same entry.
+  # A clippy failure fails the calling rust job, so the pull request gate still fails.
   rust:
     name: ${{ matrix.os }}
     strategy:
@@ -38,8 +40,28 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           cache: ${{ inputs.cache }}
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace -- -D warnings
       # Eight test threads on the four-core runners: most tests wait on timeouts rather than use the CPU, and
       # cargo runs each test binary in turn, so each one lasts as long as its slowest tests.
       - run: cargo test --workspace -- --test-threads=8
+
+  clippy:
+    name: clippy ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache: ${{ inputs.cache }}
+          cache-key: rust-clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace -- -D warnings
