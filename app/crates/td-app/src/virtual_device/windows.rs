@@ -55,6 +55,8 @@ pub(super) async fn run(
         return Ok(());
     };
     let bounds = monitor(config.display)?;
+    #[cfg(feature = "mock")]
+    let bounds = super::snapshot::sized(bounds);
     let width = u32::try_from(bounds.right - bounds.left)?;
     let height = u32::try_from(bounds.bottom - bounds.top)?;
     let ui = CREATING.with(|creating| {
@@ -79,6 +81,8 @@ pub(super) async fn run(
         })
         .await?;
     let mut views = show_linked(&ui, link, || place(hwnd, bounds, companion.actions()))?;
+    #[cfg(feature = "mock")]
+    let _snapshots = super::snapshot::watch(&ui);
 
     loop {
         let change = tokio::select! {

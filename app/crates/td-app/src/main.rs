@@ -6,7 +6,9 @@
 //! board whose Firmware install starts at once, so setup opens). Mock builds accept every
 //! Firmware install on their own. For screenshots, `TOUCHDECK_MOCK_PAGE` opens `setup`,
 //! `settings` or `device:<id>` first, `TOUCHDECK_TEXT_SCALE` sets the text size, and
-//! `TOUCHDECK_SNAPSHOT_DIR` saves the window to `<dir>/<name>` when `<dir>/request` names a file.
+//! `TOUCHDECK_SNAPSHOT_DIR` saves the window to `<dir>/<name>` when `<dir>/request` names a file,
+//! and the Virtual Device's deck window when `<dir>/deck-request` does; `TOUCHDECK_VIRTUAL_SIZE`
+//! (`WIDTHxHEIGHT`) sizes the deck window instead of its monitor.
 //! `--packaged` marks an installed copy, as Start at sign-in runs it.
 //! `TOUCHDECK_APP_DATA_DIR` moves the app data folder, as it does for the Companion.
 //!

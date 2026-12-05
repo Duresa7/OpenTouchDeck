@@ -2,6 +2,8 @@ use td_companion::companion::Handle;
 
 #[cfg(any(windows, test))]
 mod label;
+#[cfg(all(windows, feature = "mock"))]
+mod snapshot;
 #[cfg(any(windows, test))]
 mod tiles;
 #[cfg(windows)]
