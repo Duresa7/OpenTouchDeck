@@ -9,7 +9,8 @@ import { SettingsPage, PcSettings, DeviceEntry, DevicePage, PairedApp } from "se
 import { CloseNotice } from "close-notice.slint";
 import { EditorScreen, EditorState, EditorFocus, FilmPage, ThumbTile, CanvasTile, CanvasCell, DropTarget, EditorDevice } from "editor.slint";
 import { IntegrationsPage, Integrations, IntegrationRow, IntegrationField, IntegrationSecret, IntegrationPage, DeliveryProblem, UsageAccount } from "integrations.slint";
-import { TableCell } from "controls.slint";
+import { Choice, TableCell } from "controls.slint";
+import { VirtualAdd, VirtualForm } from "virtual-add.slint";
 import { IconPacks } from "icon-packs.slint";
 import { EditorTools, ToolbarState, EditorField, PresetChoice } from "editor-toolbar.slint";
 export { EditorTools, ToolbarState, EditorField, PresetChoice }
@@ -20,6 +21,7 @@ export { DeckLiveData, DeckLiveKind } from "deck-live.slint";
 export { Theme, ContrastColors, DeviceRow, Tone, Component, BoardCard, SetupLater, Wizard, PcSettings, DeviceEntry, DevicePage, PairedApp, EditorState, EditorFocus, FilmPage, ThumbTile, CanvasTile, CanvasCell, DropTarget, EditorDevice }
 export { Integrations, IntegrationRow, IntegrationField, IntegrationSecret, IntegrationPage, DeliveryProblem, UsageAccount, TableCell, IconPacks, Brandfetch }
 export { BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost } from "settings.slint";
+export { Choice, VirtualAdd, VirtualForm }
 
 export enum Page { home, layout, setup, settings, integrations, about }
 
@@ -98,6 +100,18 @@ export component AppWindow inherits Window {
     callback cancel-firmware();
     callback switch-build();
     callback restart-device();
+
+    in property <VirtualAdd> virtual-add;
+    in-out property <bool> adding-virtual;
+    in property <VirtualForm> virtual-form;
+    in property <[Choice]> add-displays;
+    in property <[Choice]> add-layouts;
+    callback add-virtual();
+    callback add-name-edited(string);
+    callback add-display(string);
+    callback add-layout(string);
+    callback add-confirm();
+    callback add-cancel();
 
     // The Layout editor.
     in property <EditorState> editor;
@@ -221,6 +235,10 @@ export component AppWindow inherits Window {
 
             if root.page == Page.home: HomePage {
                 devices: root.devices;
+                virtual-add: root.virtual-add;
+                add-virtual => {
+                    root.add-virtual();
+                }
             }
             if root.page == Page.layout: EditorScreen {
                 editor: root.editor;
@@ -342,6 +360,29 @@ export component AppWindow inherits Window {
                 device: root.device-page;
                 paired: root.paired-apps;
                 after-choices: root.after-choices;
+                virtual-add: root.virtual-add;
+                adding-virtual <=> root.adding-virtual;
+                virtual-form: root.virtual-form;
+                add-displays: root.add-displays;
+                add-layouts: root.add-layouts;
+                add-virtual => {
+                    root.add-virtual();
+                }
+                add-name-edited(text) => {
+                    root.add-name-edited(text);
+                }
+                add-display(value) => {
+                    root.add-display(value);
+                }
+                add-layout(value) => {
+                    root.add-layout(value);
+                }
+                add-confirm => {
+                    root.add-confirm();
+                }
+                add-cancel => {
+                    root.add-cancel();
+                }
                 confirming-forget-all <=> root.confirming-forget-all;
                 confirming-build <=> root.confirming-build;
                 set-start(on) => {

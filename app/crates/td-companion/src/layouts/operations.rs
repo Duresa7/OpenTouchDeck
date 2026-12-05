@@ -70,6 +70,10 @@ impl Operations {
             .map(|layout| LayoutLastSeen { layout })
             .ok_or(LastSeenError::NotFound)
     }
+    /// Keeps a Layout on this PC without recording a Pushed copy. Run off the UI thread.
+    pub fn remember(&self, device: &str, layout: &Layout) -> std::io::Result<()> {
+        self.ctx.layouts.put(device, layout)
+    }
     pub async fn push(
         &self,
         device: String,

@@ -1,0 +1,158 @@
+import { ActionButton, ButtonPair, Card, Choice, Choices, GroupTitle, Hint, InfoBar, PageTitle, SettingBlock, Severity, TextField } from "controls.slint";
+
+export struct VirtualAdd {
+    shown: bool,
+    enabled: bool,
+    note: string,
+}
+
+export struct VirtualForm {
+    name: string,
+    name-problem: string,
+    display: string,
+    layout: string,
+    monitors-problem: string,
+    busy: bool,
+    error: string,
+    error-detail: string,
+}
+
+// A card of settings rows under its heading.
+export component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 8px;
+    padding-top: 8px;
+    GroupTitle {
+        text: root.title;
+    }
+
+    Card {
+        VerticalLayout {
+            @children
+        }
+    }
+}
+
+export component VirtualDeviceEntry inherits SettingBlock {
+    in property <VirtualAdd> add;
+    callback add-virtual();
+    title: "Virtual Device";
+    description: root.add.note;
+
+    HorizontalLayout {
+        alignment: start;
+        ActionButton {
+            text: "Add Virtual Device";
+            enabled: root.add.enabled;
+            description: root.add.note;
+            clicked => {
+                root.add-virtual();
+            }
+        }
+    }
+}
+
+export component AddVirtualDevice inherits VerticalLayout {
+    in property <VirtualForm> form;
+    in property <[Choice]> add-displays;
+    in property <[Choice]> add-layouts;
+    callback add-name-edited(string);
+    callback add-display(string);
+    callback add-layout(string);
+    callback add-confirm();
+    callback add-cancel();
+    spacing: 12px;
+
+    // The Settings page supplies its BackToSettings breadcrumb.
+    @children
+
+    PageTitle {
+        text: "Add Virtual Device";
+    }
+
+    Hint {
+        text: "A Virtual Device is a Device this PC draws on a touchscreen monitor. It gets its own Layout.";
+    }
+
+    Group {
+        title: "Name";
+        SettingBlock {
+            first: true;
+            problem: root.form.name-problem;
+            TextField {
+                label: "Name";
+                value: root.form.name;
+                invalid: root.form.name-problem != "";
+                description: root.form.name-problem;
+                enabled: !root.form.busy;
+                commit-on-leave: false;
+                edited(text) => {
+                    root.add-name-edited(text);
+                }
+                accepted(text) => {
+                    root.add-name-edited(text);
+                    root.add-confirm();
+                }
+                init => {
+                    self.focus();
+                }
+            }
+        }
+    }
+
+    Group {
+        title: "Screen";
+        SettingBlock {
+            first: true;
+            title: "Shows on";
+            Choices {
+                label: "Shows on";
+                choices: root.add-displays;
+                value: root.form.display;
+                enabled: !root.form.busy;
+                chose(value) => {
+                    root.add-display(value);
+                }
+            }
+            if root.form.monitors-problem != "": InfoBar {
+                text: root.form.monitors-problem;
+                severity: Severity.info;
+            }
+        }
+    }
+
+    Group {
+        title: "Layout";
+        SettingBlock {
+            first: true;
+            title: "Starting Layout";
+            Choices {
+                label: "Starting Layout";
+                choices: root.add-layouts;
+                value: root.form.layout;
+                enabled: !root.form.busy;
+                chose(value) => {
+                    root.add-layout(value);
+                }
+            }
+        }
+    }
+
+    if root.form.error != "": InfoBar {
+        severity: Severity.error;
+        text: root.form.error;
+        details: root.form.error-detail;
+    }
+
+    ButtonPair {
+        first: root.form.busy ? "Adding…" : "Add Virtual Device";
+        second: "Cancel";
+        enabled: !root.form.busy;
+        first-clicked => {
+            root.add-confirm();
+        }
+        second-clicked => {
+            root.add-cancel();
+        }
+    }
+}
