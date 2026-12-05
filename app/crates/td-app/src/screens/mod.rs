@@ -55,6 +55,8 @@ mod virtual_page;
 pub(crate) use bluetooth::keyboard_view;
 pub(crate) use editor::CLOSE_LIMIT;
 #[cfg(test)]
+pub(crate) use editor::approval_text;
+#[cfg(test)]
 pub(crate) use editor::{MAX_PAGES, drop_target, failure_text, map, problem_text};
 
 pub(crate) use settings::{FolderPicker, scheme};

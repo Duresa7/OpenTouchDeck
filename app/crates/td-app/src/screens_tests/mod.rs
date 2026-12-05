@@ -241,6 +241,7 @@ mod bluetooth;
 mod brandfetch;
 mod editor;
 mod editor_approvals;
+mod editor_icons;
 mod firmware;
 mod icon_packs;
 mod integrations;
