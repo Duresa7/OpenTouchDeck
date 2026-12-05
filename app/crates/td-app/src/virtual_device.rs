@@ -1,5 +1,8 @@
 use td_companion::companion::Handle;
 
+#[cfg(any(windows, test))]
+mod live;
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -60,6 +63,7 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
             top: tile.rect.y as f32 / height,
             width: f32::from(tile.rect.w) / width,
             height: f32::from(tile.rect.h) / height,
+            live: live::render(tile, view.screen),
         })
         .collect();
     ui.set_tiles(slint::ModelRc::new(slint::VecModel::from(tiles)));

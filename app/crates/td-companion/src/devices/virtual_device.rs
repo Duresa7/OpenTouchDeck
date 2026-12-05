@@ -55,6 +55,7 @@ pub struct VirtualDevices {
     devices: DeviceManager,
     dirs: Dirs,
     storage: PathBuf,
+    clock: crate::clock::Clock,
     configured: Mutex<Option<Configured>>,
 }
 
@@ -65,7 +66,12 @@ struct Configured {
 }
 
 impl VirtualDevices {
-    pub(crate) fn new(devices: DeviceManager, data: &Path, mock: bool) -> Self {
+    pub(crate) fn new(
+        devices: DeviceManager,
+        data: &Path,
+        mock: bool,
+        clock: crate::clock::Clock,
+    ) -> Self {
         Self {
             devices,
             dirs: if mock {
@@ -76,6 +82,7 @@ impl VirtualDevices {
                 Dirs::current()
             },
             storage: data.join("virtual-device"),
+            clock,
             configured: Mutex::new(None),
         }
     }
@@ -154,11 +161,13 @@ impl VirtualDevices {
         let mut configured = self.configured.lock();
         let state = matching(&mut configured, id)?;
         self.unlink(state);
-        let (deck, carrier) = Deck::open(
+        let clock = self.clock.clone();
+        let (deck, carrier) = Deck::open_with_clock(
             id.into(),
             state.settings.name.clone(),
             screen,
             Some(self.storage.join(id)),
+            move || clock.now(),
         )?;
         let (session, incoming) = Session::over(
             carrier,

@@ -1,6 +1,8 @@
 //! The Virtual Device's screen, input and frame-level link.
+mod live;
 mod protocol;
 
+pub use live::LiveStreamView;
 use parking_lot::Mutex;
 use std::{
     fs, io,
@@ -10,7 +12,7 @@ use std::{
 };
 use td_core::{
     Event, Frame, Layout, Orientation, Role,
-    layout::{Action, Page, Tile},
+    layout::{Action, Page, Tile, TileRender},
     live::{PixelRect, ScreenSize, cell_rect},
 };
 use tokio::sync::watch;
@@ -83,13 +85,15 @@ pub fn remove_saved_layouts(storage: &Path) -> io::Result<()> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct TileView {
     pub rect: PixelRect,
     pub label: String,
+    pub render: Option<TileRender>,
+    pub live: Vec<LiveStreamView>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct View {
     pub screen: ScreenSize,
     pub tiles: Vec<TileView>,
@@ -114,6 +118,17 @@ impl Deck {
         screen: ScreenSize,
         storage: Option<PathBuf>,
     ) -> io::Result<(Self, Box<dyn td_link::Carrier>)> {
+        Self::open_with_clock(id, name, screen, storage, Instant::now)
+    }
+
+    /// Open with the host's monotonic clock for Live value arrival and expiry.
+    pub fn open_with_clock(
+        id: String,
+        name: String,
+        screen: ScreenSize,
+        storage: Option<PathBuf>,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+    ) -> io::Result<(Self, Box<dyn td_link::Carrier>)> {
         let orientation = orientation(u32::from(screen.w), u32::from(screen.h));
         let mut slots = [None, None];
         if let Some(dir) = &storage {
@@ -128,6 +143,13 @@ impl Deck {
                 }
             }
         }
+        let builtin = builtin(orientation);
+        let mut live = live::Live::new(clock);
+        if let Some(stored) = &slots[slot(orientation)] {
+            live.bind(&stored.layout, Some(&stored.bytes));
+        } else {
+            live.bind(&builtin, None);
+        }
         let (output, input) = mpsc::channel();
         let mut state = State {
             id,
@@ -136,7 +158,8 @@ impl Deck {
             orientation,
             storage,
             slots,
-            builtin: builtin(orientation),
+            builtin,
+            live,
             view: watch::Sender::new(Arc::new(View {
                 screen,
                 tiles: Vec::new(),
@@ -155,9 +178,11 @@ impl Deck {
         Ok((deck.clone(), Box::new(protocol::Link { deck, input })))
     }
 
-    /// The snapshot shares its allocation until the on-screen Layout changes.
+    /// The snapshot shares its allocation until on-screen content changes.
     pub fn view(&self) -> Arc<View> {
-        self.0.state.lock().view.borrow().clone()
+        let mut state = self.0.state.lock();
+        state.expire_live();
+        state.view.borrow().clone()
     }
 
     /// Starts at the current view and receives the latest snapshot when it changes.
@@ -209,6 +234,7 @@ impl Deck {
         let mut state = self.0.state.lock();
         state.target = None;
         state.output = None;
+        state.expire_live();
     }
 }
 
@@ -233,6 +259,7 @@ struct State {
     storage: Option<PathBuf>,
     slots: [Option<Stored>; 2],
     builtin: Layout,
+    live: live::Live,
     view: watch::Sender<Arc<View>>,
     target: Option<usize>,
     seq: u32,
@@ -267,13 +294,27 @@ impl State {
 
     fn refresh(&mut self) {
         self.target = None;
+        self.publish_view();
+    }
+
+    fn expire_live(&mut self) {
+        if self
+            .live
+            .expire(self.output.is_some() && self.protocol.online())
+        {
+            self.publish_view();
+        }
+    }
+
+    fn publish_view(&self) {
         let layout = self.layout();
         let tiles = match &layout.pages[0] {
             Page::Grid {
                 rows, cols, tiles, ..
             } => tiles
                 .iter()
-                .map(|tile| TileView {
+                .enumerate()
+                .map(|(index, tile)| TileView {
                     rect: cell_rect(
                         self.screen,
                         layout.full_screen,
@@ -287,6 +328,8 @@ impl State {
                         h: 0,
                     }),
                     label: tile.label.clone(),
+                    render: tile.render,
+                    live: self.live.views(0, index),
                 })
                 .collect(),
             Page::Dashboard { .. } => Vec::new(),
