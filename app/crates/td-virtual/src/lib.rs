@@ -320,12 +320,12 @@ impl Deck {
                 state.goto(&page);
                 return;
             }
-            _ if state.output.is_none() || !state.protocol.online() => return,
             action @ (Action::Key { .. } | Action::Mod { .. } | Action::Consumer { .. }) => {
                 let action = action.clone();
                 state.press_key(&action);
                 return;
             }
+            _ if state.output.is_none() || !state.protocol.online() => return,
             Action::Launch { .. } => "launch",
             Action::Open { .. } => "open",
             Action::Command { .. } => "command",
