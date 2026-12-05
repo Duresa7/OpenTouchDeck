@@ -31,6 +31,7 @@ use ts_rs::TS;
 pub use client::{API_BASE, ApiKey, FILE_ORIGINS};
 #[cfg(test)]
 pub(crate) use client::{FixtureHttp, Http, Response};
+pub(crate) use refresh::AssetReferences;
 pub use refresh::RefreshReport;
 
 /// Which kind of logo a pick asks for, in Brandfetch's words.

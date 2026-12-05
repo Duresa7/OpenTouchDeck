@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     features::assets::{self, Fit},
-    store::AssetStore,
+    store::{AssetStore, valid_icon_id},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -117,11 +117,11 @@ fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn valid_icon_id(id: &str) -> bool {
-    id.len() == 16
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+#[derive(Default)]
+pub(crate) struct AssetReferences {
+    pub(crate) replaced_by: BTreeMap<String, String>,
+    pub(crate) referenced: BTreeSet<String>,
+    pub(crate) icon_ids: BTreeMap<String, String>,
 }
 
 /// A missing file is an empty book. Only valid ids can name files.
@@ -167,12 +167,12 @@ impl Brandfetch {
         self.originals()
             .join(format!("{sha}.{}", format.extension()))
     }
-    /// Replacement edges and Brandfetch Assets named by short icon ids in Layouts or drafts.
+    /// Replacement edges, Brandfetch Assets named by short icon ids, and recorded short icon ids.
     pub(crate) fn asset_references_in(
         dir: &Path,
         asset_dir: &Path,
         file_ids: &BTreeSet<String>,
-    ) -> io::Result<(BTreeMap<String, String>, BTreeSet<String>)> {
+    ) -> io::Result<AssetReferences> {
         let path = dir.join("provenance.json");
         let book = match read_book_path(&path) {
             Ok(book) => book,
@@ -201,7 +201,11 @@ impl Brandfetch {
                 })
                 .collect()
         };
-        Ok((book.replaced_by, referenced))
+        Ok(AssetReferences {
+            replaced_by: book.replaced_by,
+            referenced,
+            icon_ids: book.icon_ids,
+        })
     }
     fn read_book(&self) -> Book {
         read_book_path(&self.book_path()).unwrap_or_default()
@@ -277,7 +281,7 @@ impl Brandfetch {
             .any(|id| !assets.has(id))
         {
             match assets.assets_to_keep() {
-                Ok(kept) => kept,
+                Ok(kept) => kept.assets,
                 Err(error) => {
                     eprintln!("Companion: skipping Brandfetch provenance cleanup: {error}");
                     return;
@@ -290,9 +294,7 @@ impl Brandfetch {
         let present = |id: &str| {
             assets.has(id)
                 || kept.contains(id)
-                || icon_ids
-                    .get(id)
-                    .is_some_and(|icon| assets.get(icon).is_some())
+                || icon_ids.get(id).is_some_and(|icon| assets.has(icon))
         };
         book.logos.retain(|id, _| present(id));
         book.replaced_by.retain(|_, new| present(new));
@@ -317,7 +319,6 @@ impl Brandfetch {
             (self.key()?.ok_or(BrandfetchError::NoKey)?, *revision)
         };
         let net = self.0.net.read().clone();
-        let cache = IconCache::new(asset_dir.to_owned());
         let logos = {
             let _book = self.0.book.lock();
             let mut book = read_book_path(&self.book_path()).map_err(provenance_error)?;
@@ -328,10 +329,12 @@ impl Brandfetch {
                 if book
                     .icon_ids
                     .get(target)
-                    .is_some_and(|icon| cache.get(icon).is_none())
+                    .is_some_and(|icon| !assets.has(icon))
                     && let Some(file) = assets.get(target)
                 {
-                    cache.put(&file).map_err(BrandfetchError::Store)?;
+                    assets
+                        .put_icon(&file)
+                        .map_err(|error| storage_error(assets::stored(error)))?;
                 }
             }
             if !book.logos.is_empty() || self.book_path().exists() {
@@ -343,7 +346,7 @@ impl Brandfetch {
                 let in_use = assets.assets_to_keep().map_err(storage_error)?;
                 book.logos
                     .into_iter()
-                    .filter(|(id, _)| in_use.contains(id))
+                    .filter(|(id, _)| in_use.assets.contains(id))
                     .collect()
             }
         };
@@ -368,8 +371,8 @@ impl Brandfetch {
             if *self.0.key_revision.read() != revision {
                 return Err(BrandfetchError::KeyChanged);
             }
-            let result = original
-                .and_then(|original| self.refresh_logo(assets, &cache, &asset, &record, &original));
+            let result =
+                original.and_then(|original| self.refresh_logo(assets, &asset, &record, &original));
             match result {
                 Ok(Some(changed)) => {
                     report.refreshed += 1;
@@ -385,7 +388,6 @@ impl Brandfetch {
     fn refresh_logo(
         &self,
         assets: &AssetStore,
-        cache: &IconCache,
         asset: &str,
         record: &Record,
         original: &Original,
@@ -410,9 +412,11 @@ impl Brandfetch {
                 .map_err(|error| storage_error(assets::stored(error)))?;
             let icon = icon_pack::icon_id(&file);
             if (new != asset || book.replaced_by.values().any(|target| target == asset))
-                && cache.get(&icon).is_none()
+                && !assets.has(&icon)
             {
-                cache.put(&file).map_err(BrandfetchError::Store)?;
+                assets
+                    .put_icon(&file)
+                    .map_err(|error| storage_error(assets::stored(error)))?;
             }
             book.icon_ids.insert(new.clone(), icon);
             new
@@ -614,7 +618,7 @@ mod tests {
     #[test]
     fn a_replacement_survives_eviction_until_the_layout_it_replaces_is_gone() {
         for as_file in [false, true] {
-            let r = rig_with_quota(4 * td_host::icon_pack::FILE_BYTES as u64);
+            let r = rig_with_quota(5 * td_host::icon_pack::FILE_BYTES as u64);
             let first = pick(&r, "example.com");
             let reference = if as_file {
                 let file = r.assets.get(&first).unwrap();
@@ -659,7 +663,7 @@ mod tests {
     #[test]
     fn a_replacement_survives_eviction_while_a_draft_uses_the_logo_it_replaces() {
         for as_file in [false, true] {
-            let r = rig_with_quota(4 * td_host::icon_pack::FILE_BYTES as u64);
+            let r = rig_with_quota(5 * td_host::icon_pack::FILE_BYTES as u64);
             let first = pick(&r, "example.com");
             let reference = if as_file {
                 let file = r.assets.get(&first).unwrap();
