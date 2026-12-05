@@ -558,6 +558,12 @@ impl MockDeck {
         self.state().ble.start_fails = fail;
     }
 
+    /// Makes the running stack report `failed`, or recover, without a request, as a controller fault that clears
+    /// itself. An open window stays open, so a polling app keeps reading.
+    pub fn set_ble_failed(&self, failed: bool) {
+        self.state().ble.failed = failed;
+    }
+
     /// Holds the host unsynced, so Bluetooth keeps answering `starting`; `false` lets it sync before the next request.
     /// Without a hold the host syncs between requests, so `ble.set true` answers `starting` and the next request `on`.
     pub fn ble_hold_start(&self, hold: bool) {

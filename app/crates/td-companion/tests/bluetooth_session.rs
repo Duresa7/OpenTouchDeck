@@ -15,6 +15,8 @@ const PHONE: &str = "00:00:5e:00:53:01";
 const LAPTOP: &str = "00:00:5e:00:53:02";
 const TABLET: &str = "00:00:5e:00:53:05";
 const RADIO: &str = "mockradio";
+/// Paused time that passes the worker's next poll. Timer deadlines round up to the next millisecond.
+const POLL: Duration = Duration::from_millis(1010);
 
 async fn until(
     view: &mut watch::Receiver<BluetoothView>,
@@ -25,6 +27,32 @@ async fn until(
         .expect("the session updated in time")
         .expect("the session is still open")
         .clone()
+}
+
+/// Waits in real time for `ready` while paused time stands still. A running blocking task keeps paused time from
+/// auto-advancing, so a reply from the mock Device's thread can't race a timer.
+async fn settled(
+    view: &watch::Receiver<BluetoothView>,
+    ready: impl Fn(&BluetoothView) -> bool,
+) -> BluetoothView {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let current = view.borrow().clone();
+        if ready(&current) {
+            return current;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session updated in time: {current:?}"
+        );
+        nap().await;
+    }
+}
+
+async fn nap() {
+    tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
+        .await
+        .expect("the nap finished");
 }
 
 fn reads(deck: &MockDeck) -> usize {
@@ -355,22 +383,31 @@ async fn a_recovered_stack_clears_its_problem() {
     let id = td.plug_radio_device(RADIO).await;
     let deck = td.deck(RADIO);
     let session = td.handle().bluetooth_session(&id);
-    let results = tokio::join!(biased; session.set_enabled(true), session.set_enabled(false));
-    assert_eq!(results, (true, true));
-    assert!(!deck.ble_enabled());
-    assert_eq!(session.view().stack, Some(BluetoothStack::Off));
+    let mut view = session.subscribe();
+    turn_on(&session, &mut view).await;
+    // The open window keeps the worker polling while the stack fails and recovers.
+    assert!(session.open_pairing().await);
+    let sent = deck.received().len();
 
-    deck.fail_ble_start(true);
-    assert!(!session.set_enabled(true).await);
-    assert_eq!(session.view().stack, Some(BluetoothStack::Failed));
-    assert!(matches!(
-        session.view().problem,
-        Some(BluetoothProblem::Other(_))
-    ));
+    time::pause();
+    // Let the worker arm its next poll before time moves.
+    nap().await;
+    deck.set_ble_failed(true);
+    time::advance(POLL).await;
+    let failed = settled(&view, |view| view.stack == Some(BluetoothStack::Failed)).await;
+    assert!(matches!(failed.problem, Some(BluetoothProblem::Other(_))));
+    assert_eq!(failed.pairing_window, BluetoothPairingWindow::Open);
 
-    deck.fail_ble_start(false);
-    assert!(session.set_enabled(true).await);
-    let recovered = session.view();
-    assert_ne!(recovered.stack, Some(BluetoothStack::Failed));
-    assert_eq!(recovered.problem, None);
+    deck.set_ble_failed(false);
+    time::advance(POLL).await;
+    let recovered = settled(&view, |view| view.stack == Some(BluetoothStack::On)).await;
+    assert_eq!(recovered.problem, None, "a poll cleared the problem");
+    assert_eq!(recovered.pairing_window, BluetoothPairingWindow::Open);
+    assert!(
+        deck.received()[sent..]
+            .iter()
+            .all(|request| request["m"] == "ble.state"),
+        "no command was sent"
+    );
+    time::resume();
 }
