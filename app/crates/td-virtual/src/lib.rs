@@ -1,4 +1,5 @@
 //! The Virtual Device's screen, input and frame-level link.
+mod keys;
 mod protocol;
 
 use parking_lot::Mutex;
@@ -9,7 +10,7 @@ use std::{
     time::Instant,
 };
 use td_core::{
-    Event, Frame, Layout, Orientation, Role,
+    Event, Frame, KeyEngine, Layout, ModState, Orientation, Role,
     layout::{Action, Page, Tile},
     live::{PixelRect, ScreenSize, cell_rect},
 };
@@ -93,6 +94,8 @@ pub struct TileView {
 pub struct View {
     pub screen: ScreenSize,
     pub tiles: Vec<TileView>,
+    /// Modifier Tile states in HID bit order: Ctrl, Shift, Alt, Win.
+    pub modifiers: [ModState; 4],
 }
 
 /// A display host's handle to the deck. A new display connection has its own carrier.
@@ -140,9 +143,11 @@ impl Deck {
             view: watch::Sender::new(Arc::new(View {
                 screen,
                 tiles: Vec::new(),
+                modifiers: [ModState::Off; 4],
             })),
             target: None,
             seq: 0,
+            keys: KeyEngine::new(),
             started: Instant::now(),
             protocol: protocol::State::default(),
             output: Some(output),
@@ -155,7 +160,7 @@ impl Deck {
         Ok((deck.clone(), Box::new(protocol::Link { deck, input })))
     }
 
-    /// The snapshot shares its allocation until the on-screen Layout changes.
+    /// The snapshot shares its allocation until the screen view changes.
     pub fn view(&self) -> Arc<View> {
         self.0.state.lock().view.borrow().clone()
     }
@@ -179,12 +184,18 @@ impl Deck {
         let Some(target) = state.target.take() else {
             return;
         };
-        if state.hit(x, y) != Some(target) || !state.protocol.online() {
+        if state.hit(x, y) != Some(target) || state.output.is_none() || !state.protocol.online() {
             return;
         }
         let (page, tiles) = state.page();
         let tile = &tiles[target];
-        let kind = match tile.action {
+        let action = &tile.action;
+        let kind = match action {
+            Action::Key { .. } | Action::Mod { .. } | Action::Consumer { .. } => {
+                let action = action.clone();
+                state.press_key(&action);
+                return;
+            }
             Action::Launch { .. } => "launch",
             Action::Open { .. } => "open",
             Action::Command { .. } => "command",
@@ -236,6 +247,7 @@ struct State {
     view: watch::Sender<Arc<View>>,
     target: Option<usize>,
     seq: u32,
+    keys: KeyEngine,
     started: Instant,
     protocol: protocol::State,
     output: Option<mpsc::Sender<Frame>>,
@@ -294,6 +306,7 @@ impl State {
         let view = View {
             screen: self.screen,
             tiles,
+            modifiers: self.modifiers(),
         };
         self.view.send_if_modified(|current| {
             if **current == view {
