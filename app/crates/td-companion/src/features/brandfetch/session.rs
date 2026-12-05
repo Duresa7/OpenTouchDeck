@@ -160,7 +160,13 @@ impl BrandfetchSession {
     /// Saving never tests the key. Cancellation lets this bounded request finish and publish.
     pub async fn test_key(&self) -> Result<(), BrandfetchError> {
         self.run(Operation::TestKey, |inner| {
-            inner.handle.brandfetch().test_key()
+            inner.handle.brandfetch().test_key_before_request(|| {
+                #[cfg(any(test, feature = "test-hooks"))]
+                let _ = inner
+                    .handle
+                    .checkpoints
+                    .pass(crate::checkpoints::Checkpoint::BeforeBrandfetchKeyRequest);
+            })
         })
         .await
     }
@@ -198,7 +204,7 @@ impl BrandfetchSession {
                 .checkpoints
                 .pass(crate::checkpoints::Checkpoint::BrandfetchOperation);
             let brandfetch = inner.handle.brandfetch();
-            let revision = brandfetch.key_revision();
+            let revision = *brandfetch.0.key_revision.read();
             inner.view.send_modify(|view| {
                 view.busy = Some(operation);
                 view.problem = None;
@@ -207,7 +213,16 @@ impl BrandfetchSession {
                 }
             });
             let result = work(&inner);
-            if operation == Operation::TestKey {
+            // Endpoint key writes take the write lock. Keep this revision current through
+            // readback and publication, without holding a lock during the network request.
+            let current_revision = brandfetch.0.key_revision.read();
+            let stale_test = operation == Operation::TestKey && revision != *current_revision;
+            let result = if stale_test {
+                Err(BrandfetchError::KeyChanged)
+            } else {
+                result
+            };
+            if operation == Operation::TestKey && !stale_test {
                 *inner.tested.lock() = Some(revision);
             }
             let snapshot = brandfetch
@@ -229,7 +244,6 @@ impl BrandfetchSession {
                 }));
             let seq = inner.finished.fetch_add(1, Ordering::AcqRel) + 1;
             let tested = *inner.tested.lock();
-            let revision = brandfetch.key_revision();
             inner.view.send_modify(|view| {
                 if let Ok((status, settings)) = snapshot {
                     view.loaded = true;
@@ -248,12 +262,14 @@ impl BrandfetchSession {
                 }
                 view.busy = None;
                 view.problem = result.as_ref().err().map(Problem::from);
-                if operation == Operation::TestKey {
+                if stale_test {
+                    view.test_result = KeyTestResult::NotTested;
+                } else if operation == Operation::TestKey {
                     view.test_result = match work_problem {
                         None => KeyTestResult::Passed,
                         Some(problem) => KeyTestResult::Failed(problem),
                     };
-                } else if tested != Some(revision) {
+                } else if tested != Some(*current_revision) {
                     // The key changed since the test, here or in another window.
                     view.test_result = KeyTestResult::NotTested;
                 }

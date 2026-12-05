@@ -20,6 +20,8 @@ pub enum Checkpoint {
     IntegrationsPublish,
     /// A Brandfetch session operation holds the operation gate and hasn't published busy yet.
     BrandfetchOperation,
+    /// Test key captured its key and is about to ask the Brand API.
+    BeforeBrandfetchKeyRequest,
 }
 
 #[derive(Default)]

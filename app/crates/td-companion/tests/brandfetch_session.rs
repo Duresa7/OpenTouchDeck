@@ -7,6 +7,17 @@ use td_core::app_dirs::Dirs;
 
 const KEY: &str = "fixture-private-brandfetch-value";
 
+struct ReleaseCheckpoint<'a> {
+    points: &'a td_companion::checkpoints::Checkpoints,
+    at: td_companion::checkpoints::Checkpoint,
+}
+
+impl Drop for ReleaseCheckpoint<'_> {
+    fn drop(&mut self) {
+        self.points.release(self.at, false);
+    }
+}
+
 #[tokio::test]
 async fn save_test_and_forget_both_values_without_exposing_the_key() {
     let mut td = InProcessCompanion::start().await;
@@ -402,6 +413,57 @@ async fn a_test_result_is_cleared_when_the_key_changes_elsewhere() {
     td.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_key_test_discards_its_result_after_an_http_key_change() {
+    use td_companion::{
+        api::NoQuery,
+        checkpoints::Checkpoint,
+        features::brandfetch::{ApiKeyBody, KeyDelete, KeyPut},
+        testing::TestCompanion,
+    };
+    let td = TestCompanion::start().await;
+    let session = BrandfetchSession::new(
+        td.handle(),
+        Dirs {
+            config: td.data_dir().join("config"),
+        },
+    );
+    let points = td.checkpoints();
+    let at = Checkpoint::BeforeBrandfetchKeyRequest;
+    for replace in [true, false] {
+        session.save_key(ApiKey::from(KEY)).await.unwrap();
+        points.hold_once(at);
+        let release = ReleaseCheckpoint { points, at };
+        let testing = tokio::spawn({
+            let session = session.clone();
+            async move { session.test_key().await }
+        });
+        td.until(|_| points.waiting(at)).await;
+        assert_eq!(session.view().test_result, KeyTestResult::Testing);
+        let status = if replace {
+            td.call::<KeyPut>(
+                (),
+                NoQuery,
+                ApiKeyBody {
+                    value: "fixture-replacement-value".into(),
+                },
+            )
+            .await
+        } else {
+            td.call::<KeyDelete>((), NoQuery, ()).await
+        }
+        .unwrap();
+        assert_eq!(status.key_set, replace);
+        drop(release);
+        let result = testing.await.unwrap();
+        let view = session.view();
+        assert_eq!(view.test_result, KeyTestResult::NotTested);
+        assert_eq!(view.key_set, replace);
+        assert!(matches!(result, Err(BrandfetchError::KeyChanged)));
+        assert!(!format!("{view:?} {result:?}").contains(KEY));
+    }
+}
+
 /// Outcomes come from the session in the order its operations ran. A Load held before it
 /// publishes busy finishes first, and the Save queued behind it is the outcome left.
 #[tokio::test]
@@ -418,33 +480,35 @@ async fn outcomes_are_published_in_the_order_the_operations_ran() {
     session.load().await.unwrap();
     let first = session.view().outcome.unwrap().seq;
 
-    let points = td.checkpoints().clone();
-    points.hold_once(Checkpoint::BrandfetchOperation);
+    let points = td.checkpoints();
+    let at = Checkpoint::BrandfetchOperation;
+    points.hold_once(at);
+    let release = ReleaseCheckpoint { points, at };
     let load = tokio::spawn({
         let session = session.clone();
         async move { session.load().await }
     });
     timeout(Duration::from_secs(5), async {
-        while !points.waiting(Checkpoint::BrandfetchOperation) {
+        while !points.waiting(at) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .unwrap();
     assert_eq!(session.view().busy, None, "held before busy is published");
-    let save = tokio::spawn({
-        let session = session.clone();
-        async move { session.save_client_id("not a client id".into()).await }
-    });
     // The Save waits for the gate the held Load keeps.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!save.is_finished());
-    points.release(Checkpoint::BrandfetchOperation, false);
-    load.await.unwrap().unwrap();
-    assert!(matches!(
-        save.await.unwrap(),
-        Err(BrandfetchError::Common(_))
-    ));
+    let save = session.save_client_id("not a client id".into());
+    tokio::pin!(save);
+    assert!(futures_util::poll!(save.as_mut()).is_pending());
+    drop(release);
+    let completed = timeout(Duration::from_secs(5), load).await;
+    // Let the runtime shut down even if the guard failed to release the worker.
+    points.release(at, false);
+    completed
+        .expect("the release guard unblocks Load")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(save.await, Err(BrandfetchError::Common(_))));
     assert_eq!(
         session.view().outcome,
         Some(Outcome {
