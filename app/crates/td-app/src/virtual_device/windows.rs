@@ -96,9 +96,14 @@ pub(super) async fn run(
                     eprintln!("Open TouchDeck: Virtual Device: {error}");
                     let handle = companion.clone();
                     let target = target.clone();
-                    let _ = runtime
+                    if let Err(error) = runtime
                         .spawn_blocking(move || handle.virtual_devices().display_lost(&target))
-                        .await?;
+                        .await
+                    {
+                        eprintln!(
+                            "Open TouchDeck: Virtual Device: display_lost task failed: {error}"
+                        );
+                    }
                 }
             }
         } else {
@@ -110,13 +115,25 @@ pub(super) async fn run(
                 biased;
                 Some((target, bounds)) = current.saves.recv() => {
                     let handle = companion.clone();
-                    let saved = runtime
-                        .spawn_blocking(move || handle.virtual_devices().save_floating_bounds(&target, bounds))
-                        .await?;
-                    if let Err(error) = saved
-                        && !matches!(error, VirtualDeviceError::NotConfigured)
+                    match runtime
+                        .spawn_blocking(move || {
+                            handle
+                                .virtual_devices()
+                                .save_floating_bounds(&target, bounds)
+                        })
+                        .await
                     {
-                        eprintln!("Open TouchDeck: couldn't save the floating window bounds: {error}");
+                        Ok(Ok(_)) | Ok(Err(VirtualDeviceError::NotConfigured)) => {}
+                        Ok(Err(error)) => {
+                            eprintln!(
+                                "Open TouchDeck: couldn't save the floating window bounds: {error}"
+                            );
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "Open TouchDeck: couldn't save the floating window bounds: {error}"
+                            );
+                        }
                     }
                 }
                 changed = displays.changed() => {
@@ -411,6 +428,7 @@ struct Placement {
 }
 
 fn register_repin_message() -> windows::core::Result<u32> {
+    // SAFETY: `windows::core::w!` produces a valid static NUL-terminated UTF-16 string.
     let message = unsafe {
         RegisterWindowMessageW(windows::core::w!(
             "io.github.duresa7.touchdeck.VirtualDevice.Repin"
@@ -437,8 +455,12 @@ fn deck_style(style: u32, floating: bool) -> u32 {
 }
 
 fn subclass(hwnd: HWND, placement: &Rc<Placement>) -> windows::core::Result<()> {
+    // SAFETY: `hwnd` is a live window owned by this UI thread (still hidden). On success,
+    // `Rc::into_raw` leaks one `Rc<Placement>` reference for the subclass data; `deck_proc`
+    // borrows it while the subclass is installed and frees it with `Rc::from_raw` in
+    // `WM_NCDESTROY`. `&corners` is a valid, aligned `DWM_WINDOW_CORNER_PREFERENCE` with its
+    // exact byte size for `DwmSetWindowAttribute`.
     unsafe {
-        // The window is still hidden and owned by this UI thread.
         SetWindowSubclass(hwnd, Some(deck_proc), 1, Rc::as_ptr(placement) as usize).ok()?;
         let _ = Rc::into_raw(placement.clone());
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
@@ -464,6 +486,8 @@ fn subclass(hwnd: HWND, placement: &Rc<Placement>) -> windows::core::Result<()> 
 }
 
 fn pin(hwnd: HWND, bounds: RectPx, flags: SET_WINDOW_POS_FLAGS) -> windows::core::Result<()> {
+    // SAFETY: `hwnd` is a live window handle owned by this UI thread, and `HWND_TOPMOST` is a
+    // valid Win32 sentinel handle.
     unsafe {
         SetWindowPos(
             hwnd,
@@ -479,12 +503,16 @@ fn pin(hwnd: HWND, bounds: RectPx, flags: SET_WINDOW_POS_FLAGS) -> windows::core
 
 fn window_rect(hwnd: HWND) -> windows::core::Result<RectPx> {
     let mut rect = RECT::default();
+    // SAFETY: `hwnd` is a live window handle owned by this UI thread and `&mut rect` is a valid
+    // writable `RECT`.
     unsafe { GetWindowRect(hwnd, &mut rect)? };
     Ok(from_rect(rect))
 }
 
 fn client_size(hwnd: HWND) -> windows::core::Result<(u32, u32)> {
     let mut rect = RECT::default();
+    // SAFETY: `hwnd` is a live window handle owned by this UI thread and `&mut rect` is a valid
+    // writable `RECT`.
     unsafe { GetClientRect(hwnd, &mut rect)? };
     let rect = from_rect(rect);
     Ok((rect.w, rect.h))
@@ -513,6 +541,8 @@ fn work_area(monitor: HMONITOR) -> windows::core::Result<RectPx> {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
+    // SAFETY: `monitor` is a valid `HMONITOR` from `MonitorFromPoint`/`MonitorFromWindow`, and
+    // `&mut info` is a writable `MONITORINFO` with `cbSize` set to `size_of::<MONITORINFO>()`.
     unsafe { GetMonitorInfoW(monitor, &mut info).ok()? };
     Ok(from_rect(info.rcWork))
 }
@@ -533,6 +563,8 @@ fn work_areas(
         .map(|monitor| (monitor.work_px, monitor.scale))
         .collect();
     if work.is_empty() {
+        // SAFETY: `MonitorFromPoint` takes a value `POINT` and `MONITOR_DEFAULTTOPRIMARY` always
+        // returns a valid `HMONITOR` for the primary monitor.
         let primary = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
         work.push((work_area(primary)?, fallback_scale));
     }
@@ -545,6 +577,8 @@ fn hit_test(hwnd: HWND, ui: &slint::Weak<VirtualWindow>, coords: LPARAM) -> Opti
         x: i32::from(coords.0 as i16),
         y: i32::from((coords.0 >> 16) as i16),
     };
+    // SAFETY: `hwnd` is the live window passed to `deck_proc` on the UI thread, and `&mut point`
+    // is a valid writable `POINT`.
     unsafe { ScreenToClient(hwnd, &mut point).ok().ok()? };
     if point.x < 0 || point.y < 0 || point.x as u32 >= w || point.y as u32 >= h {
         return Some(LRESULT(HTNOWHERE as isize));
@@ -636,6 +670,9 @@ unsafe extern "system" fn deck_proc(
     id: usize,
     data: usize,
 ) -> LRESULT {
+    // SAFETY: `subclass` leaked one `Rc<Placement>` with `Rc::into_raw` as `data` for this
+    // subclass on the UI thread; it remains valid until `WM_NCDESTROY` removes the subclass and
+    // reclaims it with `Rc::from_raw`.
     let placement = unsafe { &*(data as *const Placement) };
     match message {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -661,9 +698,12 @@ unsafe extern "system" fn deck_proc(
             return LRESULT(0);
         }
         WM_GETMINMAXINFO if placement.floating => {
+            // SAFETY: `hwnd` is the live window receiving `WM_GETMINMAXINFO` on the UI thread.
             let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
             if let Ok(work) = work_area(monitor) {
                 let (min_w, min_h) = minimum_size(placement.scale());
+                // SAFETY: Windows guarantees that `lparam` points to a valid, writable
+                // `MINMAXINFO` for the duration of `WM_GETMINMAXINFO`.
                 let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
                 limits.ptMinTrackSize.x = work.w.min(min_w) as i32;
                 limits.ptMinTrackSize.y = work.h.min(min_h) as i32;
@@ -693,6 +733,8 @@ unsafe extern "system" fn deck_proc(
                 .notify_display_change();
             if message == WM_DPICHANGED && !placement.floating {
                 // Let winit apply its DPI update first, then restore the physical monitor bounds.
+                // SAFETY: `hwnd` is the live window receiving `WM_DPICHANGED` on the UI thread,
+                // and `repin_message` is a registered window message with no pointer payloads.
                 let _ = unsafe {
                     PostMessageW(Some(hwnd), placement.repin_message, WPARAM(0), LPARAM(0))
                 };
@@ -704,7 +746,8 @@ unsafe extern "system" fn deck_proc(
             return LRESULT(0);
         }
         WM_WINDOWPOSCHANGING => {
-            // The message carries a live, writable WINDOWPOS for the duration of this call.
+            // SAFETY: Windows guarantees that `lparam` points to a live, writable `WINDOWPOS` for
+            // the duration of `WM_WINDOWPOSCHANGING`.
             let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
             pos.flags |= SWP_NOACTIVATE;
             keep_approval_above(
@@ -716,19 +759,30 @@ unsafe extern "system" fn deck_proc(
             );
         }
         WM_STYLECHANGING if wparam.0 as i32 == GWL_EXSTYLE.0 => {
+            // SAFETY: Windows guarantees that `lparam` points to a valid, writable `STYLESTRUCT`
+            // for the duration of `WM_STYLECHANGING`.
             let style = unsafe { &mut *(lparam.0 as *mut STYLESTRUCT) };
             style.styleNew = deck_ex_style(style.styleNew);
         }
         WM_STYLECHANGING if wparam.0 as i32 == GWL_STYLE.0 => {
+            // SAFETY: Windows guarantees that `lparam` points to a valid, writable `STYLESTRUCT`
+            // for the duration of `WM_STYLECHANGING`.
             let style = unsafe { &mut *(lparam.0 as *mut STYLESTRUCT) };
             style.styleNew = deck_style(style.styleNew, placement.floating);
         }
         WM_NCDESTROY => {
+            // SAFETY: `hwnd`, `deck_proc`, and `id` identify the active subclass installed on this
+            // UI thread by `subclass`.
             let _ = unsafe { RemoveWindowSubclass(hwnd, Some(deck_proc), id) };
+            // SAFETY: `data` is the `Rc<Placement>` leaked via `Rc::into_raw` in `subclass`.
+            // `WM_NCDESTROY` is the final message for `hwnd`, the subclass was just removed, and
+            // `placement` is not used again, so this frees the leaked reference once.
             drop(unsafe { Rc::from_raw(data as *const Placement) });
         }
         _ => {}
     }
+    // SAFETY: `hwnd`, `message`, `wparam`, and `lparam` are the live parameters passed to
+    // `deck_proc` by Windows on the UI thread.
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
