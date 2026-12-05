@@ -79,6 +79,22 @@ impl Link {
         }
     }
 
+    fn feed_volume(&self, n: u32, ttl_ms: u32, level: f64) {
+        set_live(
+            &self.session,
+            &LiveSet {
+                layout: &self.reference,
+                page: "media",
+                tile: "volume",
+                stream: "value",
+                n,
+                ttl_ms,
+                value: &LiveValue::Number(level),
+            },
+        )
+        .unwrap();
+    }
+
     fn event(&self) -> Value {
         match self.incoming.recv_timeout(WAIT) {
             Ok(Incoming::Event(event)) => event,
@@ -98,6 +114,47 @@ impl Link {
         self.deck.pointer_down(rect.x + x, rect.y + y);
         self.deck.pointer_up(rect.x + x, rect.y + y);
     }
+
+    fn volume_point(&self, x: i32) -> (i32, i32) {
+        let rect = self.deck.view().tiles[0].rect;
+        (rect.x + x, rect.y + i32::from(rect.h) - 34)
+    }
+
+    fn drag_volume_to(&self, x: i32) -> (i32, i32) {
+        let (down, y) = self.volume_point(80);
+        let (x, _) = self.volume_point(x);
+        self.deck.pointer_down(down, y);
+        self.deck.pointer_move(x, y);
+        let event = self.event();
+        assert_eq!(event["m"], "v2.input");
+        assert_eq!(event["phase"], "move");
+        assert_eq!(self.deck.view().tiles[0].pressed_part(), Some("value"));
+        (x, y)
+    }
+
+    fn assert_volume_drag_reset(&self) {
+        let view = self.deck.view();
+        assert_eq!(view.tiles[0].pressed_part(), None);
+        assert_eq!(view.tiles[0].drag_level(), None);
+        let (x, y) = self.volume_point(238);
+        self.deck.pointer_move(x, y);
+        self.deck.pointer_up(x, y);
+        self.assert_quiet();
+
+        let (down, _) = self.volume_point(80);
+        self.deck.pointer_down(down, y);
+        self.deck.pointer_move(down + 10, y);
+        assert_eq!(self.deck.view().tiles[0].pressed_part(), None);
+        self.assert_quiet();
+        self.deck.pointer_move(x, y);
+        let event = self.event();
+        assert_eq!(event["m"], "v2.input");
+        assert_eq!(event["phase"], "move");
+        assert_eq!(event["seq"], 2);
+        assert_eq!(event["value"], 0.5);
+        self.deck.pointer_up(x, y);
+        assert_eq!(self.event()["phase"], "end");
+    }
 }
 
 #[test]
@@ -107,15 +164,18 @@ fn a_bar_drag_maps_the_track_and_clamps_like_the_firmware() {
     let rect = link.deck.view().tiles[0].rect;
     let y = rect.y + i32::from(rect.h) - 34;
     link.deck.pointer_down(rect.x + 80, y);
+    assert_eq!(link.deck.view().tiles[0].pressed_part(), None);
     // A contact inside slop has no effect. The track starts at 20 and spans 436 px.
     link.deck.pointer_move(rect.x + 70, y);
+    assert_eq!(link.deck.view().tiles[0].pressed_part(), None);
     link.assert_quiet();
     for (ms, x, value, seq) in [
         (0, 20, 0.0, 1),
         (50, 238, 0.5, 3),
         (100, 456, 1.0, 4),
         (150, 500, 1.0, 5),
-        (200, -10, 0.0, 6),
+        (200, 21, 0.0023, 6),
+        (250, -10, 0.0, 7),
     ] {
         if ms == 50 {
             // The pending move is replaced by the midpoint and flushed when the interval opens.
@@ -135,15 +195,94 @@ fn a_bar_drag_maps_the_track_and_clamps_like_the_firmware() {
         assert_eq!(event["phase"], "move");
         assert_eq!(event["seq"], seq);
         assert_eq!(event["value"], value);
+        assert_eq!(link.deck.view().tiles[0].pressed_part(), Some("value"));
     }
 
     link.deck.pointer_up(rect.x + 238, y);
     let end = link.event();
     assert_eq!(end["m"], "v2.input");
     assert_eq!(end["phase"], "end");
-    assert_eq!(end["seq"], 7);
+    assert_eq!(end["seq"], 8);
     assert_eq!(end["value"], 0.0);
     link.assert_quiet();
+}
+
+#[test]
+fn a_released_bar_holds_its_level_until_confirmation_or_timeout() {
+    let link = Link::open();
+    link.feed_volume(1, 4_000, 0.4);
+    let (x, y) = link.drag_volume_to(238);
+    link.deck.pointer_up(x, y);
+    assert_eq!(link.event()["phase"], "end");
+    assert_eq!(link.deck.view().tiles[0].pressed_part(), None);
+    assert_eq!(link.deck.view().tiles[0].drag_level(), Some(0.5));
+
+    link.elapsed.store(50, Ordering::Relaxed);
+    link.feed_volume(2, 4_000, 0.3);
+    assert_eq!(link.deck.view().tiles[0].drag_level(), Some(0.5));
+    link.elapsed.store(1_000, Ordering::Relaxed);
+    link.feed_volume(3, 4_000, 0.51);
+    assert_eq!(link.deck.view().tiles[0].drag_level(), None);
+
+    let (x, y) = link.drag_volume_to(20);
+    link.deck.pointer_up(x, y);
+    assert_eq!(link.event()["phase"], "end");
+    link.elapsed.store(2_499, Ordering::Relaxed);
+    assert_eq!(link.deck.view().tiles[0].drag_level(), Some(0.0));
+    link.elapsed.store(2_500, Ordering::Relaxed);
+    let view = link.deck.view();
+    assert_eq!(view.tiles[0].drag_level(), None);
+    assert_eq!(view.tiles[0].live[0].value, LiveValue::Number(0.51));
+    assert!(!view.tiles[0].live[0].stale);
+}
+
+#[test]
+fn canceling_the_pointer_resets_a_volume_drag_without_an_end() {
+    let link = Link::open();
+    link.feed_volume(1, 1_000, 0.4);
+    link.drag_volume_to(238);
+    link.deck.pointer_cancel();
+    link.assert_volume_drag_reset();
+}
+
+#[test]
+fn selecting_the_protocol_again_resets_a_volume_drag() {
+    let link = Link::open();
+    link.feed_volume(1, 1_000, 0.4);
+    link.drag_volume_to(238);
+    link.session.identity(WAIT).unwrap();
+    assert_eq!(link.event()["m"], "v2.page");
+
+    // Restore the value so the reset cannot just hide an active drag.
+    link.feed_volume(1, 1_000, 0.4);
+    link.assert_volume_drag_reset();
+}
+
+#[test]
+fn replacing_the_layout_resets_a_volume_drag() {
+    let mut link = Link::open();
+    link.feed_volume(1, 1_000, 0.4);
+    link.drag_volume_to(238);
+    let mut layout = Layout::parse(MEDIA).unwrap();
+    layout.name = "Replacement".into();
+    xfer::put_layout(&link.session, layout.orientation, &layout).unwrap();
+    assert_eq!(link.event()["m"], "v2.page");
+
+    link.reference = layout_ref(&layout.to_canonical_json());
+    link.feed_volume(1, 1_000, 0.4);
+    link.assert_volume_drag_reset();
+}
+
+#[test]
+fn a_stale_volume_value_resets_the_drag() {
+    let link = Link::open();
+    link.feed_volume(1, 1_000, 0.4);
+    link.drag_volume_to(238);
+    link.elapsed.store(1_000, Ordering::Relaxed);
+    assert!(link.deck.view().tiles[0].live[0].stale);
+
+    link.feed_volume(2, 1_000, 0.4);
+    link.assert_volume_drag_reset();
 }
 
 #[test]
