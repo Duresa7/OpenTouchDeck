@@ -202,7 +202,7 @@ fn close_editors(screens: &screens::Screens, runtime: &tokio::runtime::Handle, l
     });
 }
 
-/// Writes RGBA pixels as a PNG.
+/// Polls for a snapshot request file and captures the window when it appears.
 #[cfg(feature = "mock")]
 fn snapshot_timer<C: ComponentHandle + 'static>(
     dir: PathBuf,
@@ -236,6 +236,7 @@ fn snapshot_timer<C: ComponentHandle + 'static>(
     timer
 }
 
+/// Writes RGBA pixels as a PNG.
 #[cfg(feature = "mock")]
 fn write_png(path: &std::path::Path, rgba: &[u8], width: u32, height: u32) -> std::io::Result<()> {
     let file = std::io::BufWriter::new(std::fs::File::create(path)?);
