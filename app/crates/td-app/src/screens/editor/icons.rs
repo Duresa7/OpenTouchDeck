@@ -19,12 +19,36 @@ use tokio::sync::{mpsc, oneshot};
 
 #[derive(Default)]
 pub(super) struct Icons {
-    connection: OnceCell<(IconPickerSession, mpsc::UnboundedSender<Request>)>,
+    connection: OnceCell<Connection>,
     open: Cell<bool>,
     shown: RefCell<Option<IconPickerView>>,
     hits: Rc<VecModel<IconHit>>,
     pick: RefCell<Option<Pick>>,
     images: RefCell<HashMap<String, Option<Image>>>,
+    loading: RefCell<HashMap<String, PendingLoad>>,
+}
+
+struct Connection {
+    session: IconPickerSession,
+    requests: mpsc::UnboundedSender<Request>,
+    runtime: tokio::runtime::Handle,
+}
+
+struct DecodedIcon {
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+struct PendingLoad {
+    result: oneshot::Receiver<Option<DecodedIcon>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for PendingLoad {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 enum Request {
@@ -43,8 +67,8 @@ struct Pick {
 
 impl Icons {
     fn send(&self, request: Request) {
-        if let Some((_, sender)) = self.connection.get() {
-            let _ = sender.send(request);
+        if let Some(connection) = self.connection.get() {
+            let _ = connection.requests.send(request);
         }
     }
 
@@ -52,6 +76,40 @@ impl Icons {
         self.pick.borrow_mut().take();
         if self.open.replace(false) {
             self.send(Request::Close);
+        }
+    }
+
+    fn forget_image(&self, id: &str) {
+        self.images.borrow_mut().remove(id);
+        self.loading.borrow_mut().remove(id);
+    }
+
+    /// Moves completed background icon decodes into the UI-thread image cache.
+    pub(super) fn drain_loaded(&self) {
+        let mut loading = self.loading.borrow_mut();
+        if loading.is_empty() {
+            return;
+        }
+        let mut finished = Vec::new();
+        loading.retain(|id, pending| match pending.result.try_recv() {
+            Ok(decoded) => {
+                finished.push((id.clone(), decoded));
+                false
+            }
+            Err(oneshot::error::TryRecvError::Empty) => true,
+            Err(oneshot::error::TryRecvError::Closed) => {
+                finished.push((id.clone(), None));
+                false
+            }
+        });
+        drop(loading);
+        if finished.is_empty() {
+            return;
+        }
+        let mut images = self.images.borrow_mut();
+        for (id, decoded) in finished {
+            let image = decoded.map(|icon| rgba_image(&icon.rgba, icon.width, icon.height));
+            images.insert(id, image);
         }
     }
 
@@ -73,17 +131,35 @@ impl Icons {
 
     pub(super) fn file_image(&self, icon: &str) -> Option<Image> {
         let id = icon.strip_prefix("file:")?;
-        let mut images = self.images.borrow_mut();
-        if let Some(image) = images.get(id) {
+        if let Some(image) = self.images.borrow().get(id) {
             return image.clone();
         }
-        let (session, _) = self.connection.get()?;
-        let image = session
-            .icon_file(icon)
-            .and_then(|file| td_host::deck_assets::decode_tdi1(&file).ok())
-            .map(|rgba| rgba_image(rgba.as_raw(), rgba.width(), rgba.height()));
-        images.insert(id.into(), image.clone());
-        image
+        let mut loading = self.loading.borrow_mut();
+        if loading.contains_key(id) {
+            return None;
+        }
+        let connection = self.connection.get()?;
+        let (reply, result) = oneshot::channel();
+        let session = connection.session.clone();
+        let icon = icon.to_owned();
+        let task = connection.runtime.spawn_blocking(move || {
+            let decoded = session
+                .icon_file(&icon)
+                .and_then(|file| td_host::deck_assets::decode_tdi1(&file).ok())
+                .map(|rgba| {
+                    let width = rgba.width();
+                    let height = rgba.height();
+                    DecodedIcon {
+                        rgba: rgba.into_raw(),
+                        width,
+                        height,
+                    }
+                });
+            let _ = reply.send(decoded);
+            wake();
+        });
+        loading.insert(id.to_owned(), PendingLoad { result, task });
+        None
     }
 }
 
@@ -126,7 +202,11 @@ impl Screens {
         let (sender, requests) = mpsc::unbounded_channel();
         self.watch("icon-picker".into(), session.subscribe());
         self.spawn(run(session.clone(), requests));
-        let _ = icons.connection.set((session, sender));
+        let _ = icons.connection.set(Connection {
+            session,
+            requests: sender,
+            runtime: self.runtime.clone(),
+        });
 
         let picker = ui.global::<IconPicker>();
         picker.set_hits(ModelRc::from(icons.hits.clone()));
@@ -224,10 +304,10 @@ impl Screens {
         if !icons.open.get() {
             return;
         }
-        let Some((session, _)) = icons.connection.get() else {
+        let Some(connection) = icons.connection.get() else {
             return;
         };
-        let view = session.view();
+        let view = connection.session.view();
         if picker.get_source() != source_name(view.source)
             || picker.get_query().trim() != view.query
             || icons.shown.borrow().as_ref() == Some(&view)
@@ -272,7 +352,7 @@ impl Screens {
         }
         // Preparing the Asset may have filled an earlier miss for the same file.
         if let Some(id) = file.strip_prefix("file:") {
-            icons.images.borrow_mut().remove(id);
+            icons.forget_image(id);
         }
         let same_tile = view.tile.as_deref() == Some(pick.tile.as_str());
         worker.dispatch(Command::Edit(Edit::Renderer {

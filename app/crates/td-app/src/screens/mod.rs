@@ -247,6 +247,13 @@ impl Screens {
         screens.wire_integrations(ui);
         screens.wire_icon_packs(ui);
         screens.wire_brandfetch(ui);
+        on!(&screens, ui, on_page_changed, |s| {
+            if let Some(ui) = s.ui.upgrade() {
+                s.leave_virtual_add(&ui);
+                let device = s.device(&ui.get_settings_device());
+                s.refresh_bluetooth(&ui, device.as_ref());
+            }
+        });
         #[cfg(windows)]
         on!(&screens, ui, on_install_update, |screens| {
             let handle = screens.handle.clone();

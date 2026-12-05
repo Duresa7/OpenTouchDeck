@@ -328,7 +328,7 @@ impl Screens {
         let device = devices.iter().find(|d| selected == d.id.as_str());
         let virtual_device = device.filter(|d| d.carrier == Some(Carrier::Virtual));
         let virtual_page = self.refresh_virtual_page(ui, virtual_device);
-        self.refresh_bluetooth(ui, device.filter(|d| d.carrier != Some(Carrier::Virtual)));
+        self.refresh_bluetooth(ui, device);
         if selected.is_empty() {
             return;
         }

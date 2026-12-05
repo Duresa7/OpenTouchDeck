@@ -63,12 +63,6 @@ impl Screens {
     pub(super) fn wire_bluetooth(self: &Rc<Self>, ui: &AppWindow) {
         let keyboard = ui.global::<BluetoothKeyboard>();
         keyboard.set_hosts(ModelRc::from(self.models.hosts.clone()));
-        on!(self, ui, on_page_changed, |s| {
-            if let Some(ui) = s.ui.upgrade() {
-                let device = s.device(&ui.get_settings_device());
-                s.refresh_bluetooth(&ui, device.as_ref());
-            }
-        });
         on!(self, keyboard, on_set_on, |s, on: bool| {
             if let Some((session, _)) = s.keyboard() {
                 // Only Turn off clears the status: Turn on keeps the last Add outcome readable.
@@ -138,9 +132,20 @@ impl Screens {
         }
     }
 
-    /// Follows the open Device page, or drops the session when none is open.
+    #[cfg(test)]
+    pub(crate) fn subscribe_bluetooth(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<BluetoothView>> {
+        self.keyboard
+            .borrow()
+            .as_ref()
+            .map(|k| k.session.subscribe())
+    }
+
+    /// Follows the open physical Device page, or drops the session when none is open.
     pub(crate) fn refresh_bluetooth(&self, ui: &AppWindow, device: Option<&DeviceSummary>) {
-        let device = device.filter(|_| ui.get_page() == Page::Settings);
+        let device = device
+            .filter(|d| ui.get_page() == Page::Settings && d.carrier != Some(Carrier::Virtual));
         let global = ui.global::<BluetoothKeyboard>();
         let mut slot = self.keyboard.borrow_mut();
         if slot
