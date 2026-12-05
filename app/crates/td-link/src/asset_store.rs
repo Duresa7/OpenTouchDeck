@@ -121,7 +121,8 @@ impl AssetStore {
             return Err(AssetReason::Args);
         }
         let format_limit = match format {
-            AssetFormat::Tdi1 => self.max_asset_bytes,
+            // Matches td_link_files.c td_link_asset_put, which refuses an oversized TDI1 with size at put.
+            AssetFormat::Tdi1 => icon_pack::FILE_BYTES,
             AssetFormat::Gif => self.gif.as_ref().ok_or(AssetReason::Format)?.max_bytes,
             AssetFormat::Jpeg => {
                 self.jpeg.ok_or(AssetReason::Format)?;

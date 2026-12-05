@@ -151,22 +151,18 @@ fn asset_refusals_release_space_and_keep_failed_end_retryable() {
 }
 
 #[test]
-fn an_oversized_tdi1_is_refused_at_end_and_releases_space() {
+fn td_link_asset_put_refuses_an_oversized_tdi1_with_size() {
     let bytes = ICON_BYTES + 1;
     let mut store = AssetStore::new(bytes, FILE_BYTES + 1, None, None);
     let before = store.stat();
     let mut data = icon(255);
     data.push(0);
     let id = asset_id(&data);
-    let opened = store.put(&id, bytes, AssetFormat::Tdi1).unwrap();
-    assert!(!opened.present);
-    let xfer = opened.xfer.unwrap();
-    assert_eq!(store.stat().reserved_bytes, bytes);
-    send(&mut store, xfer, &data);
-    assert_eq!(store.end(xfer), Err(AssetReason::Format));
-    assert_eq!(store.stat().free_bytes, before.free_bytes);
-    assert_eq!(store.stat().reserved_bytes, 0);
-    assert!(store.list(None).unwrap().items.is_empty());
+    assert_eq!(
+        store.put(&id, bytes, AssetFormat::Tdi1),
+        Err(AssetReason::Size)
+    );
+    assert_eq!(store.stat(), before);
 }
 
 #[test]
