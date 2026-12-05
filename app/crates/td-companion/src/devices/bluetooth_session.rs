@@ -14,6 +14,7 @@ use tokio::{
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_READ_RETRY: Duration = Duration::from_secs(30);
 // The Firmware's TD_BLE_BONDS_MAX. A valid link reply supplies its own limit.
 const DEFAULT_HOSTS_MAX: u32 = 4;
 
@@ -21,6 +22,7 @@ const DEFAULT_HOSTS_MAX: u32 = 4;
 pub enum BluetoothProblem {
     UsbOnly,
     NeedsFirmware,
+    ReadFailed,
     Other(String),
 }
 
@@ -165,6 +167,7 @@ impl BluetoothSession {
                 watch: self.inner.view.clone(),
                 pairing_until: None,
                 poll_failed: false,
+                read_retry: None,
             };
             tokio::spawn(worker.run(receive));
             send
@@ -205,6 +208,12 @@ struct Worker {
     watch: watch::Sender<BluetoothView>,
     pairing_until: Option<Instant>,
     poll_failed: bool,
+    read_retry: Option<ReadRetry>,
+}
+
+struct ReadRetry {
+    at: Instant,
+    delay: Duration,
 }
 
 impl Worker {
@@ -230,6 +239,8 @@ impl Worker {
         let next = Instant::now() + POLL_INTERVAL;
         if let Some(until) = self.pairing_until {
             time::sleep_until(until.min(next)).await;
+        } else if let Some(retry) = &self.read_retry {
+            time::sleep_until(retry.at).await;
         } else if !self.poll_failed && self.watch.borrow().stack == Some(BluetoothStack::Starting) {
             time::sleep_until(next).await;
         } else {
@@ -241,11 +252,14 @@ impl Worker {
         let mut view = self.watch.borrow().clone();
         let before = view.pairing_window;
         self.publish(&mut view);
-        if (before, view.pairing_window)
-            != (
-                BluetoothPairingWindow::Open,
-                BluetoothPairingWindow::Expired,
-            )
+        if before == BluetoothPairingWindow::Open
+            && view.pairing_window == BluetoothPairingWindow::Expired
+        {
+            self.read_retry = None;
+        } else if self
+            .read_retry
+            .as_ref()
+            .is_none_or(|retry| Instant::now() >= retry.at)
         {
             self.update(Command::Read, true).await;
         }
@@ -256,6 +270,7 @@ impl Worker {
         view.shown = self.target.shown();
         if !view.shown {
             self.pairing_until = None;
+            self.read_retry = None;
             self.publish(&mut BluetoothView::default());
             return false;
         }
@@ -265,11 +280,16 @@ impl Worker {
             self.publish(&mut view);
         }
 
+        let read = matches!(command, Command::Read);
+        if read && !poll {
+            self.read_retry = None;
+        }
         let result = self.target.run(command).await;
         view.busy = false;
         match result {
             Ok(state) => {
-                if self.poll_failed {
+                let retried = self.read_retry.take().is_some();
+                if self.poll_failed || retried {
                     view.problem = None;
                 }
                 self.poll_failed = false;
@@ -284,6 +304,7 @@ impl Worker {
                 self.poll_failed = poll;
                 if let Some(state) = error.state() {
                     self.apply_state(&mut view, state.clone());
+                    self.read_retry = None;
                 }
                 if matches!(
                     error,
@@ -295,12 +316,28 @@ impl Worker {
                     )
                 ) {
                     self.pairing_until = None;
+                    self.read_retry = None;
                     view = BluetoothView {
                         shown: true,
                         ..BluetoothView::default()
                     };
                 }
-                view.problem = Some(problem(&error));
+                view.problem = Some(if read && retryable_read(&error) {
+                    let delay = self
+                        .read_retry
+                        .as_ref()
+                        .map_or(POLL_INTERVAL, |retry| (retry.delay * 2).min(MAX_READ_RETRY));
+                    self.read_retry = Some(ReadRetry {
+                        at: Instant::now() + delay,
+                        delay,
+                    });
+                    BluetoothProblem::ReadFailed
+                } else {
+                    if read {
+                        self.read_retry = None;
+                    }
+                    problem(&error)
+                });
                 self.publish(&mut view);
                 false
             }
@@ -345,6 +382,15 @@ impl Worker {
             true
         });
     }
+}
+
+fn retryable_read(error: &BluetoothError) -> bool {
+    matches!(
+        error,
+        BluetoothError::Device(
+            DeviceError::Timeout | DeviceError::Link { .. } | DeviceError::UnknownOutcome { .. }
+        )
+    )
 }
 
 fn radio_problem() -> BluetoothProblem {

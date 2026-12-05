@@ -216,12 +216,14 @@ pub(crate) fn keyboard_view(
     let editable = reachable && !view.busy && view.stack.is_some();
     let adding = reachable && view.pairing_window == BluetoothPairingWindow::Open;
     let off = || format!("Off. Turn it on to type on a computer or phone with {name}.");
+    let read_error = || format!("Couldn't reach {name}. Check that it's plugged in, then retry.");
     let status = if !live {
         format!("Plug in {name} to change its Bluetooth keyboard.")
     } else if !reachable {
         format!("Plug in {name} with a USB cable to change its Bluetooth keyboard.")
     } else {
         match view.stack {
+            None if view.problem == Some(BluetoothProblem::ReadFailed) => read_error(),
             None => "Reading…".into(),
             Some(_) if !view.enabled => off(),
             Some(BluetoothStack::Off) => off(),
@@ -245,6 +247,7 @@ pub(crate) fn keyboard_view(
         }
     };
     let problem = match &view.problem {
+        Some(BluetoothProblem::ReadFailed) if reachable && view.stack.is_some() => read_error(),
         // A failed start is already the status.
         Some(BluetoothProblem::Other(text))
             if reachable && view.stack != Some(BluetoothStack::Failed) =>
@@ -432,6 +435,27 @@ mod tests {
             keyboard_view(&other, "Desk", true, true, false).problem,
             "The Device didn't answer."
         );
+    }
+
+    #[test]
+    fn a_failed_first_read_shows_the_connection_error() {
+        let view = keyboard_view(
+            &BluetoothView {
+                shown: true,
+                problem: Some(BluetoothProblem::ReadFailed),
+                ..BluetoothView::default()
+            },
+            "Desk",
+            true,
+            true,
+            false,
+        );
+        assert_eq!(
+            view.status,
+            "Couldn't reach Desk. Check that it's plugged in, then retry."
+        );
+        assert_eq!(view.problem, "");
+        assert!(!view.switch_enabled);
     }
 
     #[test]
