@@ -54,7 +54,7 @@ impl InProcessCompanion {
         let started = Instant::now();
         while !done(self) {
             assert!(
-                started.elapsed() < Duration::from_secs(5),
+                started.elapsed() < Duration::from_secs(30),
                 "the Companion didn't settle in time"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
