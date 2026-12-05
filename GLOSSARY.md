@@ -7,8 +7,12 @@ A touchscreen deck for your desk, and the desktop app that designs and drives it
 ### Hardware
 
 **Device**:
-One physical Open TouchDeck. It has a name the user gives it, a hardware identity that never changes, and its own Layout.
-_Avoid_: deck, your deck, board
+One Open TouchDeck that shows a Layout and runs its Tiles: a board running the Firmware, or a Virtual Device. It has a name the user gives it, an identity that never changes, and its own Layout. Say "board" or "Virtual Device" only when the kind matters.
+_Avoid_: deck, your deck
+
+**Virtual Device**:
+A Device that the Companion draws on a touchscreen monitor attached to the PC, full screen on a monitor the person picks or in a floating window. It speaks the same link as a board over an in-memory Carrier, and the PC draws its screen (ADR 0014). One per PC.
+_Avoid_: soft deck, screen deck, emulator
 
 **New board**:
 A board connected to the computer that doesn't run Open TouchDeck Firmware yet. It becomes a Device once Firmware is installed and it's named.
@@ -25,7 +29,7 @@ The background program on the user's computer that runs the Devices, Integration
 _Avoid_: daemon, service, backend, host
 
 **Carrier**:
-How the Companion reaches a Device: USB today, Wi-Fi and Bluetooth later. Every carrier moves the same link frames, so everything the Companion does with a Device works the same on each.
+How the Companion reaches a Device: USB today, Wi-Fi and Bluetooth later, and an in-memory Carrier inside the Companion for a Virtual Device. Every carrier moves the same link frames, so everything the Companion does with a Device works the same on each.
 _Avoid_: transport, connection type
 
 ### Layout
@@ -70,7 +74,7 @@ _Avoid_: source, plugin
 ### Connections
 
 **Carrier**:
-The way a Device and the Companion reach each other: USB, Wi-Fi or Bluetooth. A Device keeps the same identity on every Carrier and uses one at a time.
+The way a Device and the Companion reach each other: USB, Wi-Fi or Bluetooth, or in memory for a Virtual Device. A Device keeps the same identity on every Carrier and uses one at a time.
 _Avoid_: transport, connection type
 
 **Pairing**:

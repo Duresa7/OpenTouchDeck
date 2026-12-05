@@ -1,5 +1,7 @@
 # The Firmware draws live Tiles; the computer never streams frames
 
+Amended by ADR 0014 on 2026-12-05: for a Virtual Device, the PC draws the screen. Boards keep this decision.
+
 The Companion never renders the Device's screen and streams it over USB. Instead:
 
 - **Icons, images and GIFs** are resized by the Companion to the Device's Tile size, stored on the Device, and played by the Firmware.
