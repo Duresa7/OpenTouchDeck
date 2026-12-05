@@ -106,18 +106,37 @@ impl Assets {
         assets.store.limit_jpeg_size(screen.w, screen.h);
         if let Some(directory) = &assets.icon_directory {
             for entry in files(directory)? {
-                let entry = entry?;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        eprintln!("Virtual Device: skipping unreadable icon entry: {error}");
+                        continue;
+                    }
+                };
                 let name = entry.file_name();
                 let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".bin")) else {
                     continue;
                 };
-                if !valid_icon_id(id) || !entry.file_type()?.is_file() {
+                if !valid_icon_id(id) {
                     continue;
                 }
+                match entry.file_type() {
+                    Ok(kind) if kind.is_file() => {}
+                    Ok(_) => continue,
+                    Err(error) => {
+                        eprintln!("Virtual Device: skipping icon {id}.bin: {error}");
+                        continue;
+                    }
+                }
                 let mut bytes = Vec::new();
-                File::open(entry.path())?
-                    .take(icon_pack::FILE_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)?;
+                let read = File::open(entry.path()).and_then(|file| {
+                    file.take(icon_pack::FILE_BYTES as u64 + 1)
+                        .read_to_end(&mut bytes)
+                });
+                if let Err(error) = read {
+                    eprintln!("Virtual Device: skipping icon {id}.bin: {error}");
+                    continue;
+                }
                 if icon_pack::is_icon(&bytes) && icon_pack::icon_id(&bytes) == id {
                     assets.icons.insert(id.into(), bytes.into());
                     if assets.icons.len() == ICON_CAPACITY {
