@@ -127,7 +127,8 @@ fn valid_icon_id(id: &str) -> bool {
 /// A missing file is an empty book. Only valid ids can name files.
 fn read_book_path(path: &Path) -> io::Result<Book> {
     let mut book: Book = match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Book::default(),
         Err(error) => return Err(error),
     };
@@ -171,8 +172,19 @@ impl Brandfetch {
         dir: &Path,
         asset_dir: &Path,
         file_ids: &BTreeSet<String>,
-    ) -> (BTreeMap<String, String>, BTreeSet<String>) {
-        let book = read_book_path(&dir.join("provenance.json")).unwrap_or_default();
+    ) -> io::Result<(BTreeMap<String, String>, BTreeSet<String>)> {
+        let path = dir.join("provenance.json");
+        let book = match read_book_path(&path) {
+            Ok(book) => book,
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                eprintln!(
+                    "Companion: ignoring invalid Brandfetch provenance in {}: {error}",
+                    path.display()
+                );
+                Book::default()
+            }
+            Err(error) => return Err(error),
+        };
         let referenced = if file_ids.is_empty() {
             BTreeSet::new()
         } else {
@@ -189,7 +201,7 @@ impl Brandfetch {
                 })
                 .collect()
         };
-        (book.replaced_by, referenced)
+        Ok((book.replaced_by, referenced))
     }
     fn read_book(&self) -> Book {
         read_book_path(&self.book_path()).unwrap_or_default()

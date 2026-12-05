@@ -81,18 +81,27 @@ impl AssetStore {
             Err(error) => return Err(error),
         };
         for entry in entries.into_iter().flatten() {
-            let entry = entry?;
+            let Ok(entry) = entry else {
+                continue;
+            };
             let name = entry.file_name();
             let Some(id) = name.to_str().filter(|id| valid_asset_id(id)) else {
                 continue;
             };
-            if self.assets.contains_key(id) || !entry.file_type()?.is_file() {
+            if self.assets.contains_key(id) || !entry.file_type().is_ok_and(|t| t.is_file()) {
                 continue;
             }
+            let Ok(file) = File::open(entry.path()) else {
+                continue;
+            };
             let mut data = Vec::new();
-            File::open(entry.path())?
+            if file
                 .take(self.max_asset_bytes as u64 + 1)
-                .read_to_end(&mut data)?;
+                .read_to_end(&mut data)
+                .is_err()
+            {
+                continue;
+            }
             let Some(format) = AssetFormat::sniff(&data) else {
                 continue;
             };

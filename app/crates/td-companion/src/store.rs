@@ -103,6 +103,11 @@ pub(crate) enum AssetsToKeepError {
         #[source]
         source: crate::editor::EditorError,
     },
+    #[error("couldn't read Brandfetch provenance: {source}")]
+    Provenance {
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// Asset files: the built-in icons and the ones taken from programs, kept as
@@ -362,11 +367,26 @@ impl AssetStore {
                         else {
                             continue;
                         };
-                        let editor = crate::editor::Editor::open(data.to_path_buf(), device)
-                            .map_err(|source| AssetsToKeepError::OpenDraft {
-                                device: device.to_owned(),
-                                source,
-                            })?;
+                        let editor = match crate::editor::Editor::open(data.to_path_buf(), device) {
+                            Ok(editor) => editor,
+                            Err(crate::editor::EditorError::Io(source))
+                                if !matches!(
+                                    source.kind(),
+                                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                                ) =>
+                            {
+                                return Err(AssetsToKeepError::OpenDraft {
+                                    device: device.to_owned(),
+                                    source: crate::editor::EditorError::Io(source),
+                                });
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "Companion: ignoring unusable draft for Device {device}: {error}"
+                                );
+                                continue;
+                            }
+                        };
                         for orientation in [Orientation::Landscape, Orientation::Portrait] {
                             if let Some(draft) = editor.draft(orientation) {
                                 kept.extend(td_host::icons::asset_ids(draft.layout()));
@@ -394,6 +414,8 @@ impl AssetStore {
                     &file_ids,
                 )
             })
+            .transpose()
+            .map_err(|source| AssetsToKeepError::Provenance { source })?
             .unwrap_or_default();
         kept.extend(file_assets);
         loop {
@@ -704,14 +726,33 @@ mod quota {
     }
 
     #[test]
-    fn an_unreadable_draft_defers_eviction() {
+    fn an_invalid_draft_does_not_block_eviction() {
         let (dir, assets, _, clock) = store(2);
         let first = assets.put(&icon(1)).unwrap();
         clock.advance(Duration::from_secs(1));
         let second = assets.put(&icon(2)).unwrap();
         let drafts = dir.path().join("editor-drafts-v1");
         std::fs::create_dir_all(&drafts).unwrap();
-        std::fs::write(drafts.join("mock0001.json"), b"{not valid json").unwrap();
+        std::fs::write(
+            drafts.join("mock0001.json"),
+            format!(r#"{{"broken":"sha256:{first}""#),
+        )
+        .unwrap();
+        clock.advance(LATER);
+
+        let third = assets.put(&icon(3)).unwrap();
+        assert!(!assets.has(&first));
+        assert!(assets.has(&second));
+        assert!(assets.has(&third));
+    }
+
+    #[test]
+    fn an_unreadable_drafts_folder_defers_eviction() {
+        let (dir, assets, _, clock) = store(2);
+        let first = assets.put(&icon(1)).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let second = assets.put(&icon(2)).unwrap();
+        std::fs::write(dir.path().join("editor-drafts-v1"), b"not a directory").unwrap();
         clock.advance(LATER);
 
         assert!(matches!(
