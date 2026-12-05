@@ -1,5 +1,9 @@
 //! The Virtual Device's screen, input and frame-level link.
+mod pages;
 mod protocol;
+mod tiles;
+
+pub use tiles::{ModifierLook, Symbol, TileIcon};
 
 use parking_lot::Mutex;
 use std::{
@@ -87,11 +91,28 @@ pub fn remove_saved_layouts(storage: &Path) -> io::Result<()> {
 pub struct TileView {
     pub rect: PixelRect,
     pub label: String,
+    /// The label, or what the Tile does when it has none.
+    pub name: String,
+    pub icon: TileIcon,
+    /// A finger is down on this Tile and has not left the slop radius.
+    pub pressed: bool,
+    pub modifier: ModifierLook,
+}
+
+/// The Page on screen, its title and the pager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageView {
+    pub index: usize,
+    pub count: usize,
+    pub title: String,
+    /// A full-screen Layout draws no title and no pager.
+    pub full_screen: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct View {
     pub screen: ScreenSize,
+    pub page: PageView,
     pub tiles: Vec<TileView>,
 }
 
@@ -139,15 +160,22 @@ impl Deck {
             builtin: builtin(orientation),
             view: watch::Sender::new(Arc::new(View {
                 screen,
+                page: PageView {
+                    index: 0,
+                    count: 0,
+                    title: String::new(),
+                    full_screen: false,
+                },
                 tiles: Vec::new(),
             })),
             target: None,
+            pager: pages::Pager::new(pages::Config::for_screen(screen), 1),
             seq: 0,
             started: Instant::now(),
             protocol: protocol::State::default(),
             output: Some(output),
         };
-        state.refresh();
+        state.show_layout();
         let deck = Self(Arc::new(Connection {
             state: Mutex::new(state),
             sending: Mutex::new(()),
@@ -167,24 +195,45 @@ impl Deck {
 
     pub fn pointer_down(&self, x: i32, y: i32) {
         let mut state = self.0.state.lock();
+        state.pager.press(x, y);
         state.target = state.hit(x, y);
+        state.refresh();
+    }
+
+    /// A finger that leaves the slop radius presses nothing; one that travels the swipe
+    /// distance sideways changes the Page at once, as the Firmware's pager does.
+    pub fn pointer_move(&self, x: i32, y: i32) {
+        self.0.state.lock().pointer_move(x, y);
     }
 
     pub fn pointer_cancel(&self) {
-        self.0.state.lock().target = None;
+        let mut state = self.0.state.lock();
+        state.pager.release();
+        state.target = None;
+        state.refresh();
     }
 
     pub fn pointer_up(&self, x: i32, y: i32) {
         let mut state = self.0.state.lock();
+        // The lift point counts as the last move, so a drag whose moves were missed is no tap.
+        state.pointer_move(x, y);
+        let tap = state.pager.release();
         let Some(target) = state.target.take() else {
             return;
         };
-        if state.hit(x, y) != Some(target) || !state.protocol.online() {
+        state.refresh();
+        if !tap || state.hit(x, y) != Some(target) {
             return;
         }
         let (page, tiles) = state.page();
         let tile = &tiles[target];
-        let kind = match tile.action {
+        let kind = match &tile.action {
+            Action::Page { page } => {
+                let page = page.clone();
+                state.goto(&page);
+                return;
+            }
+            _ if !state.protocol.online() => return,
             Action::Launch { .. } => "launch",
             Action::Open { .. } => "open",
             Action::Command { .. } => "command",
@@ -235,6 +284,7 @@ struct State {
     builtin: Layout,
     view: watch::Sender<Arc<View>>,
     target: Option<usize>,
+    pager: pages::Pager,
     seq: u32,
     started: Instant,
     protocol: protocol::State,
@@ -251,7 +301,7 @@ impl State {
     }
 
     fn page(&self) -> (&str, &[Tile]) {
-        match &self.layout().pages[0] {
+        match &self.layout().pages[self.pager.index()] {
             Page::Grid { id, tiles, .. } => (id, tiles),
             Page::Dashboard { id, .. } => (id, &[]),
         }
@@ -265,15 +315,55 @@ impl State {
             .position(|tile| tile.rect.contains(x, y))
     }
 
-    fn refresh(&mut self) {
+    /// Shows a new Layout from its first Page, as the Firmware's pager starts on Page 0.
+    fn show_layout(&mut self) {
         self.target = None;
+        let config = pages::Config::for_screen(self.screen);
+        self.pager = pages::Pager::new(config, self.layout().pages.len());
+        self.refresh();
+    }
+
+    fn pointer_move(&mut self, x: i32, y: i32) {
+        let moved = self.pager.move_to(x, y);
+        if moved.press != pages::Press::Tap && self.target.take().is_some() {
+            self.refresh();
+        }
+        if moved.changed.is_some() {
+            self.page_changed();
+        }
+    }
+
+    /// A Page Tile's jump. Nothing happens for an unknown Page or the one on screen.
+    fn goto(&mut self, page: &str) {
+        let Some(index) = self.layout().pages.iter().position(|p| p.id() == page) else {
+            return;
+        };
+        if index != self.pager.index() && self.pager.goto(index) {
+            self.page_changed();
+        }
+    }
+
+    /// Every Page change reaches the Companion as `v2.page` (ADR 0008).
+    fn page_changed(&mut self) {
+        self.target = None;
+        self.refresh();
+        if self.protocol.reports_pages() {
+            self.emit(Event::Page {
+                page: self.page().0.into(),
+            });
+        }
+    }
+
+    fn refresh(&mut self) {
         let layout = self.layout();
-        let tiles = match &layout.pages[0] {
+        let index = self.pager.index();
+        let tiles = match &layout.pages[index] {
             Page::Grid {
                 rows, cols, tiles, ..
             } => tiles
                 .iter()
-                .map(|tile| TileView {
+                .enumerate()
+                .map(|(position, tile)| TileView {
                     rect: cell_rect(
                         self.screen,
                         layout.full_screen,
@@ -287,12 +377,23 @@ impl State {
                         h: 0,
                     }),
                     label: tile.label.clone(),
+                    name: tiles::accessible_name(tile),
+                    icon: TileIcon::of(tile),
+                    pressed: self.target == Some(position),
+                    modifier: ModifierLook::Off,
                 })
                 .collect(),
             Page::Dashboard { .. } => Vec::new(),
         };
+        let (Page::Grid { title, .. } | Page::Dashboard { title, .. }) = &layout.pages[index];
         let view = View {
             screen: self.screen,
+            page: PageView {
+                index,
+                count: layout.pages.len(),
+                title: title.clone(),
+                full_screen: layout.full_screen,
+            },
             tiles,
         };
         self.view.send_if_modified(|current| {

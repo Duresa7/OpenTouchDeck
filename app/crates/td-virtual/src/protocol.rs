@@ -95,6 +95,10 @@ impl State {
         self.proto != 0 && self.last_rx.is_some_and(|rx| rx.elapsed() < LINK_TIMEOUT)
     }
 
+    pub fn reports_pages(&self) -> bool {
+        self.proto == 2
+    }
+
     fn next_xfer(&mut self) -> u8 {
         self.last_xfer = self.last_xfer % u8::MAX + 1;
         self.last_xfer
@@ -385,7 +389,7 @@ impl DeckState {
             layout,
         });
         if put.orientation == deck.orientation {
-            deck.refresh();
+            deck.show_layout();
             *report_page = true;
         }
         Ok(json!(deck.layout_state()))
