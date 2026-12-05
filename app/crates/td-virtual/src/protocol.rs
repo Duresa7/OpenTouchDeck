@@ -148,44 +148,6 @@ enum Transfer {
     Get(Get),
 }
 
-#[test]
-fn duplicate_asset_chunk_refreshes_the_upload_deadline() {
-    let (deck, _carrier) = Deck::open(
-        "020000000001".into(),
-        "Desk".into(),
-        td_core::live::ScreenSize { w: 800, h: 480 },
-        None,
-    )
-    .unwrap();
-    let mut deck = deck.0.state.lock();
-    let start = Instant::now();
-    deck.protocol.proto = 2;
-    deck.protocol.last_rx = Some(start);
-    DeckState::asset_request(
-        &mut deck,
-        "v2.asset.put",
-        &json!({
-            "id": "0".repeat(64), "bytes": 2 * CHUNK_DATA_MAX, "format": "tdi1"
-        }),
-    )
-    .unwrap();
-    let chunk = Frame {
-        role: Role::Request(1),
-        body: Body::Chunk {
-            xfer: deck.protocol.last_xfer,
-            idx: 0,
-            data: vec![0; CHUNK_DATA_MAX],
-        },
-    };
-    DeckState::receive(&mut deck, &chunk, start);
-    let duplicate_at = start + TRANSFER_TIMEOUT / 2;
-    DeckState::receive(&mut deck, &chunk, duplicate_at);
-    assert_eq!(
-        deck.protocol.transfer.as_ref().unwrap().expires(),
-        duplicate_at + TRANSFER_TIMEOUT
-    );
-}
-
 impl Transfer {
     fn expires(&self) -> Instant {
         match self {
@@ -332,8 +294,8 @@ impl DeckState {
                 if left != 0 && *idx == put.next && data.len() == left.min(CHUNK_DATA_MAX) {
                     put.data.extend_from_slice(data);
                     put.next += 1;
-                    put.progress = now;
                 }
+                put.progress = now;
                 let next = put.next;
                 deck.send(Frame {
                     role: Role::Response(seq),
@@ -706,4 +668,47 @@ impl DeckState {
 
 fn chunk_seq(index: u16) -> u8 {
     (index % u16::from(u8::MAX)) as u8 + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_asset_chunk_refreshes_the_upload_deadline() {
+        let (deck, _carrier) = Deck::open(
+            "020000000001".into(),
+            "Desk".into(),
+            td_core::live::ScreenSize { w: 800, h: 480 },
+            None,
+        )
+        .unwrap();
+        let mut deck = deck.0.state.lock();
+        let start = Instant::now();
+        deck.protocol.proto = 2;
+        deck.protocol.last_rx = Some(start);
+        DeckState::asset_request(
+            &mut deck,
+            "v2.asset.put",
+            &json!({
+                "id": "0".repeat(64), "bytes": 2 * CHUNK_DATA_MAX, "format": "tdi1"
+            }),
+        )
+        .unwrap();
+        let chunk = Frame {
+            role: Role::Request(1),
+            body: Body::Chunk {
+                xfer: deck.protocol.last_xfer,
+                idx: 0,
+                data: vec![0; CHUNK_DATA_MAX],
+            },
+        };
+        DeckState::receive(&mut deck, &chunk, start);
+        let duplicate_at = start + TRANSFER_TIMEOUT / 2;
+        DeckState::receive(&mut deck, &chunk, duplicate_at);
+        assert_eq!(
+            deck.protocol.transfer.as_ref().unwrap().expires(),
+            duplicate_at + TRANSFER_TIMEOUT
+        );
+    }
 }

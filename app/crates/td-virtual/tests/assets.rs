@@ -30,6 +30,18 @@ fn icon() -> Vec<u8> {
 }
 
 #[test]
+fn asset_stat_refuses_an_extra_id_field() {
+    let (_, session) = open();
+    session.identity(WAIT).unwrap();
+    let reply = session
+        .call(&json!({"m": "v2.asset.stat", "id": "0".repeat(64)}), WAIT)
+        .unwrap();
+    assert!(!reply.ok);
+    assert_eq!(reply.fields["reason"], "args");
+    assert_eq!(reply.fields["error"], "Invalid request fields");
+}
+
+#[test]
 fn assets_round_trip_over_the_virtual_link() {
     let (deck, session) = open();
     let caps = session.identity(WAIT).unwrap().capabilities.unwrap();
@@ -55,12 +67,6 @@ fn assets_round_trip_over_the_virtual_link() {
     assert!(!oversized.ok);
     assert_eq!(oversized.fields["reason"], "size");
     assert_eq!(oversized.fields["error"], "Asset too large");
-    let unknown = session
-        .call(&json!({"m": "v2.asset.stat", "id": id}), WAIT)
-        .unwrap();
-    assert!(!unknown.ok);
-    assert_eq!(unknown.fields["reason"], "args");
-    assert_eq!(unknown.fields["error"], "Invalid request fields");
     assert_eq!(asset::asset_space(&session).unwrap(), empty);
 
     let report = asset::put_asset(&session, &icon, AssetFormat::Tdi1).unwrap();

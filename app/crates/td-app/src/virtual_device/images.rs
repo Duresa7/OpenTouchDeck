@@ -11,7 +11,7 @@ use td_virtual::{Deck, View};
 use tokio::{
     runtime::Handle,
     sync::watch,
-    task::{Id, JoinSet},
+    task::{AbortHandle, Id, JoinSet},
 };
 
 use crate::VirtualWindow;
@@ -66,29 +66,47 @@ enum Loaded {
     Present(Option<Decoded>),
 }
 
+impl Source {
+    fn load(&self, deck: &Deck) -> Loaded {
+        match deck.asset(&self.reference) {
+            Some(bytes) => Loaded::Present(decode(self, &bytes)),
+            None => Loaded::Missing,
+        }
+    }
+}
+
 #[derive(Default)]
 struct DecodeJobs {
     tasks: JoinSet<Loaded>,
-    sources: HashMap<Id, Source>,
+    sources: HashMap<Id, (Source, AbortHandle)>,
 }
 
 impl DecodeJobs {
-    fn queue(&mut self, runtime: &Handle, deck: &Deck, pending: &mut HashSet<Source>) {
+    fn abort_hidden(&self, visible: &HashSet<Source>) {
+        for (source, task) in self.sources.values() {
+            if !visible.contains(source) {
+                // A blocking decode that already started counts toward the cap until joined.
+                task.abort();
+            }
+        }
+    }
+
+    fn queue(
+        &mut self,
+        runtime: &Handle,
+        pending: &mut HashSet<Source>,
+        load: &(impl Fn(&Source) -> Loaded + Clone + Send + 'static),
+    ) {
         pending.retain(|source| {
-            if self.sources.values().any(|running| running == source) {
+            if self.tasks.len() >= 3 || self.sources.values().any(|(running, _)| running == source)
+            {
                 // Retry a missing Asset if the view changed during its lookup.
                 return true;
             }
-            let deck = deck.clone();
+            let load = load.clone();
             let lookup = source.clone();
-            let task = self.tasks.spawn_blocking_on(
-                move || match deck.asset(&lookup.reference) {
-                    Some(bytes) => Loaded::Present(decode(&lookup, &bytes)),
-                    None => Loaded::Missing,
-                },
-                runtime,
-            );
-            self.sources.insert(task.id(), source.clone());
+            let task = self.tasks.spawn_blocking_on(move || load(&lookup), runtime);
+            self.sources.insert(task.id(), (source.clone(), task));
             false
         });
     }
@@ -98,7 +116,7 @@ impl DecodeJobs {
             Ok(done) => done,
             Err(error) => (error.id(), Loaded::Missing),
         };
-        let source = self.sources.remove(&id)?;
+        let (source, _) = self.sources.remove(&id)?;
         match loaded {
             Loaded::Present(image) => Some((source, image)),
             Loaded::Missing => None,
@@ -239,6 +257,7 @@ impl Images {
         let (wake, mut work) = watch::channel(());
         let current = state.clone();
         let task = slint::spawn_local(async move {
+            let load = move |source: &Source| source.load(&deck);
             let mut jobs = DecodeJobs::default();
             let mut pending = HashSet::new();
             loop {
@@ -246,6 +265,7 @@ impl Images {
                     changed = work.changed() => {
                         if changed.is_err() { break; }
                         pending = current.borrow().pending();
+                        jobs.abort_hidden(&pending);
                     }
                     loaded = jobs.next(), if !jobs.tasks.is_empty() => {
                         if let Some((source, image)) = loaded {
@@ -255,7 +275,7 @@ impl Images {
                         }
                     }
                 }
-                jobs.queue(&runtime, &deck, &mut pending);
+                jobs.queue(&runtime, &mut pending, &load);
             }
         })?;
         Ok(Self {

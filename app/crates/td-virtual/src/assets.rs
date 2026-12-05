@@ -320,11 +320,13 @@ impl State {
                     ("v2.asset.put", Busy) => "Another transfer is open",
                     ("v2.asset.put", Full) => "Not enough free space",
                     ("v2.asset.put", Format) => {
-                        if request["format"]
-                            .as_str()
-                            .and_then(AssetFormat::parse)
-                            .is_some()
-                        {
+                        if request["id"].as_str().is_some_and(|id| {
+                            deck.assets
+                                .lock()
+                                .store
+                                .get(&format!("sha256:{id}"))
+                                .is_some()
+                        }) {
                             "Asset differs from the stored one"
                         } else {
                             "Unsupported Asset format"
