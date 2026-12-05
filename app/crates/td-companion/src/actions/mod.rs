@@ -155,6 +155,9 @@ struct State {
     serial: u64,
     load_failed: bool,
 }
+#[cfg(any(test, feature = "test-hooks"))]
+type TestLauncher = Arc<dyn Fn(&ActionSpec) -> std::io::Result<u32> + Send + Sync>;
+
 struct Inner {
     controls: OnceLock<Arc<crate::controls::DeviceControls>>,
     state: Mutex<State>,
@@ -165,12 +168,16 @@ struct Inner {
     links: Links,
     grants: Arc<dyn GrantStore>,
     prompter: Arc<dyn ApprovalPrompter>,
+    #[cfg(windows)]
+    native: Arc<NativePrompter>,
     stopped: AtomicBool,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     starting: Mutex<()>,
     running: AtomicUsize,
     #[cfg(any(test, feature = "test-hooks"))]
     fake: Option<Arc<FakePrompter>>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    launcher: Mutex<Option<TestLauncher>>,
 }
 #[derive(Clone)]
 pub struct Actions(Arc<Inner>);
@@ -188,7 +195,19 @@ impl Actions {
             Ok(allowed) => state.allowed = allowed,
             Err(_) => state.load_failed = true,
         }
-        let prompter: Arc<dyn ApprovalPrompter> = Arc::new(NativePrompter::default());
+        let native = NativePrompter::default();
+        #[cfg(windows)]
+        let native = {
+            let devices = devices.clone();
+            native.with_virtual_deck(move || {
+                devices
+                    .summaries()
+                    .iter()
+                    .any(|device| device.carrier == Some(crate::devices::Carrier::Virtual))
+            })
+        };
+        let native = Arc::new(native);
+        let prompter: Arc<dyn ApprovalPrompter> = native.clone();
         #[cfg(any(test, feature = "test-hooks"))]
         let fake = (mock && std::env::var_os("TOUCHDECK_NATIVE_APPROVALS").is_none())
             .then(|| Arc::new(FakePrompter::default()));
@@ -205,12 +224,16 @@ impl Actions {
             links,
             grants,
             prompter,
+            #[cfg(windows)]
+            native,
             stopped: AtomicBool::new(false),
             worker: Mutex::new(None),
             starting: Mutex::new(()),
             running: AtomicUsize::new(0),
             #[cfg(any(test, feature = "test-hooks"))]
             fake,
+            #[cfg(any(test, feature = "test-hooks"))]
+            launcher: Mutex::new(None),
         });
         let weak = Arc::downgrade(&inner);
         devices.action_handler(Arc::new(move |device, event| {
@@ -232,6 +255,12 @@ impl Actions {
             }
         }));
         Self(inner)
+    }
+
+    /// The HWND of the current topmost approval, for placing the Virtual Device below it.
+    #[cfg(windows)]
+    pub fn topmost_approval_window(&self) -> Option<isize> {
+        self.0.native.topmost_window()
     }
     pub(crate) fn stop(&self) {
         self.0.stopped.store(true, Ordering::SeqCst);
@@ -350,6 +379,25 @@ impl Actions {
     pub fn prompted(&self) -> Vec<String> {
         self.0.fake.as_ref().map(|f| f.texts()).unwrap_or_default()
     }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn set_test_launcher(
+        &self,
+        launch: impl Fn(&ActionSpec) -> std::io::Result<u32> + Send + Sync + 'static,
+    ) {
+        *self.0.launcher.lock() = Some(Arc::new(launch));
+    }
+
+    fn launch(&self, spec: &ActionSpec) -> std::io::Result<u32> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            let launcher = self.0.launcher.lock().clone();
+            if let Some(launch) = launcher {
+                return launch(spec);
+            }
+        }
+        td_host::actions::launch(&spec.program, &spec.args, &spec.cwd)
+    }
     fn logged(
         &self,
         request: &ApprovalRequest,
@@ -385,20 +433,35 @@ impl Actions {
         page: &str,
         tile: &str,
     ) -> Result<Option<(Tile, prompt::Context)>, String> {
-        let shown = session
-            .layout_state(Duration::from_secs(2))
-            .map_err(|e| format!("The Device didn't report its Layout: {e}"))?;
-        let bytes = match shown.source.as_str() {
-            "builtin" => include_bytes!("../../../../../schema/examples/builtin.json").to_vec(),
-            "storage" => {
-                td_link::xfer::get_layout(session, shown.orientation)
-                    .map_err(|e| format!("The Device's Layout couldn't be read: {e}"))?
-                    .data
+        let orientation = self
+            .0
+            .devices
+            .get(device)
+            .as_ref()
+            .and_then(crate::devices::virtual_orientation);
+        let layout = if let Some(orientation) = orientation {
+            match crate::layouts::read_stored(session, orientation)
+                .map_err(|e| format!("The Device's Layout couldn't be read: {e}"))?
+            {
+                Some(report) => Layout::parse(&report.data),
+                None => Ok(td_virtual::builtin(orientation)),
             }
-            _ => return Ok(None),
+        } else {
+            let shown = session
+                .layout_state(Duration::from_secs(2))
+                .map_err(|e| format!("The Device didn't report its Layout: {e}"))?;
+            let bytes = match shown.source.as_str() {
+                "builtin" => include_bytes!("../../../../../schema/examples/builtin.json").to_vec(),
+                "storage" => {
+                    td_link::xfer::get_layout(session, shown.orientation)
+                        .map_err(|e| format!("The Device's Layout couldn't be read: {e}"))?
+                        .data
+                }
+                _ => return Ok(None),
+            };
+            Layout::parse(&bytes)
         };
-        let layout =
-            Layout::parse(&bytes).map_err(|_| "The Device's Layout isn't valid.".to_owned())?;
+        let layout = layout.map_err(|_| "The Device's Layout isn't valid.".to_owned())?;
         let Some(found) = td_host::actions::find_tile(&layout, page, tile) else {
             return Ok(None);
         };
@@ -657,8 +720,7 @@ impl Actions {
             }
             let spec = &request.spec;
             let result = match spec.kind.as_str() {
-                "launch" => td_host::actions::launch(&spec.program, &spec.args, &spec.cwd)
-                    .map(|pid| ("started", Some(pid), None)),
+                "launch" => actions.launch(spec).map(|pid| ("started", Some(pid), None)),
                 "open" => td_host::actions::open(&spec.program).map(|()| ("opened", None, None)),
                 _ => {
                     let child = td_host::actions::command(&spec.command())

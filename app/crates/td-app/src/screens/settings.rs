@@ -4,7 +4,7 @@ use slint::SharedString;
 use std::{rc::Rc, sync::Arc};
 use td_companion::{
     devices::{
-        DeviceId, DeviceSummary, Forgetting, LinkState, NoticeKind, PairingsSession,
+        Carrier, DeviceId, DeviceSummary, Forgetting, LinkState, NoticeKind, PairingsSession,
         PhotoFramePatch, Restart, SettingsSession, duration_label, offers_pairings,
         orientation_name, orientation_of, over_usb, start_after_choices,
     },
@@ -230,7 +230,9 @@ impl Screens {
     }
 
     fn open_device(&self, id: &str) {
-        if let Some(device) = self.device(id) {
+        if let Some(device) = self.device(id)
+            && device.carrier != Some(Carrier::Virtual)
+        {
             let settings = self.settings(&device.id);
             let pairings = self.pairings(&device.id);
             self.spawn(async move {
@@ -351,6 +353,15 @@ impl Screens {
     }
 
     fn device_page(&self, ui: &AppWindow, device: &DeviceSummary) -> DevicePage {
+        if device.carrier == Some(Carrier::Virtual) {
+            return DevicePage {
+                virtual_device: true,
+                id: device.id.as_str().into(),
+                name: device.name.as_deref().unwrap_or("Virtual Device").into(),
+                status: home::status(&device.link, device.carrier).0.into(),
+                ..Default::default()
+            };
+        }
         let settings = self.settings(&device.id);
         let view = settings.view();
         let task = self.task(Target::Device(device.id.clone())).view();
@@ -461,6 +472,7 @@ impl Screens {
         let notice = view.notice.clone();
 
         DevicePage {
+            virtual_device: false,
             id: device.id.as_str().into(),
             name: name.as_str().into(),
             status: home::status(&device.link, device.carrier).0.into(),

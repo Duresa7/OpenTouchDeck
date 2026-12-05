@@ -38,6 +38,7 @@ export struct PairedApp {
 
 // One Device's settings page.
 export struct DevicePage {
+    virtual-device: bool,
     id: string,
     name: string,
     status: string,
@@ -439,7 +440,7 @@ export component SettingsPage inherits ScrollingPage {
             severity: Severity.info;
         }
 
-        Group {
+        if !root.device.virtual-device: Group {
             title: "General";
             SettingBlock {
                 first: true;
@@ -487,7 +488,7 @@ export component SettingsPage inherits ScrollingPage {
             }
         }
 
-        Group {
+        if !root.device.virtual-device: Group {
             title: "Screen";
             if root.device.photo-needs != "": SettingBlock {
                 first: true;
@@ -613,7 +614,7 @@ export component SettingsPage inherits ScrollingPage {
             }
         }
 
-        Group {
+        if !root.device.virtual-device: Group {
             title: "Firmware";
             SettingBlock {
                 first: true;

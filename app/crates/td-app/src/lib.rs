@@ -34,6 +34,7 @@ mod home;
 mod look;
 pub mod prefs;
 mod screens;
+mod virtual_device;
 mod window;
 
 pub use look::init_platform;
@@ -186,6 +187,7 @@ impl App {
 
         window::restore(&self.ui, &self.state);
         self.ui.show()?;
+        let _deck = virtual_device::start(companion.clone(), runtime.clone())?;
         // Slint creates the platform window once the event loop runs, so what needs its handle
         // (the saved monitor check, the app icon, Mica) waits for it here.
         let (weak, state) = (self.ui.as_weak(), self.state.clone());
