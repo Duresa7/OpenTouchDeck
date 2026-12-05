@@ -30,7 +30,10 @@ fn layout_bytes_and_taps_cross_a_real_frame_session() {
         Ok(Incoming::Event(json!({"m":"v2.page","page":"fkeys"})))
     );
     assert_eq!(
-        session.call(&unsupported, WAIT).unwrap().fields["reason"],
+        session
+            .call(&json!({"m":"v2.unknown"}), WAIT)
+            .unwrap()
+            .fields["reason"],
         "unsupported"
     );
     let unknown = session.call(&json!({"m":"unknown"}), WAIT).unwrap();

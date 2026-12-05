@@ -133,6 +133,7 @@ fn asset_refusals_release_space_and_keep_failed_end_retryable() {
     let xfer = open(&mut store, &id);
     send(&mut store, xfer, &icon(255));
     assert_eq!(store.end(xfer), Err(AssetReason::Hash));
+    store.abort_upload();
     assert_eq!(store.end(xfer), Err(AssetReason::Hash));
     assert!(store.list(None).unwrap().items.is_empty());
     assert_eq!(store.stat().free_bytes, ICON_BYTES);
@@ -144,6 +145,8 @@ fn asset_refusals_release_space_and_keep_failed_end_retryable() {
     assert_eq!(store.end(xfer), Err(AssetReason::State));
     send(&mut store, next, &malformed);
     assert_eq!(store.end(next), Err(AssetReason::Format));
+    store.bulk_opened();
+    assert_eq!(store.end(next), Err(AssetReason::State));
     let cancelled = open(&mut store, &id);
     store.abort_upload();
     assert_eq!(store.end(cancelled), Err(AssetReason::State));

@@ -158,15 +158,8 @@ fn push(
             .validate_sinks(sinks)
             .map_err(|e| LayoutError::Invalid(issues(e)))?;
         check_animations(ctx, device, layout)?;
-        // Virtual Devices in this slice draw the labels in the Layout alone. Their file
-        // references stay in the Layout for later, and the engine has no Asset messages yet.
-        let virtual_device = summary.carrier == Some(crate::devices::Carrier::Virtual);
-        let mut assets = if virtual_device {
-            AssetSync::default()
-        } else {
-            send_missing_assets(ctx, session, layout, job)?
-        };
-        if layout.schema == 2 && !virtual_device {
+        let mut assets = send_missing_assets(ctx, session, layout, job)?;
+        if layout.schema == 2 {
             let wanted = td_host::icons::asset_ids(layout);
             let (summary, _) = ctx.links.connected(device)?;
             if !summary.capabilities.as_ref().is_some_and(|c| {

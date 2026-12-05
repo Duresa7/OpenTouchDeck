@@ -274,3 +274,123 @@ fn a_photo_waits_for_a_layout_but_a_layout_replaces_a_photo_and_waking_cancels_i
     );
     assert!(rig.call(layout_put).ok);
 }
+
+fn transfer_rig() -> Rig {
+    let rig = Rig::open(DeckIdleSettings {
+        photo_frame_enabled: true,
+        photo_timeout_s: 10,
+        ..Default::default()
+    });
+    let layout = crate::builtin(Orientation::Landscape);
+    xfer::put_layout(&rig.session, Orientation::Landscape, &layout).unwrap();
+    rig.at(10_000);
+    rig
+}
+
+fn bulk_put(message: &str, data: &[u8]) -> Value {
+    match message {
+        "v2.photo.put" => json!({"m":message,"bytes":data.len(),"sha256":asset_id(data)}),
+        "v2.asset.put" => {
+            json!({"m":message,"bytes":data.len(),"id":asset_id(data),"format":"jpeg"})
+        }
+        _ => unreachable!("expected a photo or Asset upload"),
+    }
+}
+
+fn opened(reply: td_core::Reply) -> u8 {
+    assert!(reply.ok, "{reply:?}");
+    reply.fields["xfer"].as_u64().unwrap().try_into().unwrap()
+}
+
+fn assert_refused(reply: td_core::Reply, reason: &str) {
+    assert!(!reply.ok, "{reply:?}");
+    assert_eq!(reply.fields["reason"], reason);
+}
+
+const BULK: [(&str, &str); 2] = [
+    ("v2.photo.put", "v2.photo.end"),
+    ("v2.asset.put", "v2.asset.end"),
+];
+
+fn assert_replaces_upload_and_replay(replacement: Value) {
+    let data = jpeg();
+    for (put, end) in BULK {
+        for finished in [false, true] {
+            let rig = transfer_rig();
+            let xfer = opened(rig.call(bulk_put(put, &data)));
+            let end = json!({"m":end,"xfer":xfer});
+            if finished {
+                {
+                    let transfer = rig.session.transfer().unwrap();
+                    for (index, chunk) in data.chunks(td_core::frame::CHUNK_DATA_MAX).enumerate() {
+                        transfer
+                            .send_chunk(xfer, index.try_into().unwrap(), chunk)
+                            .unwrap();
+                    }
+                }
+                let first = rig.call(end.clone());
+                assert!(first.ok, "{first:?}");
+                let replay = rig.call(end.clone());
+                assert!(replay.ok, "{replay:?}");
+                assert_eq!(replay.fields, first.fields);
+            } else {
+                assert_refused(rig.call(end.clone()), "incomplete");
+            }
+
+            assert_ne!(opened(rig.call(replacement.clone())), xfer);
+            assert_refused(rig.call(end), "state");
+            assert_eq!(
+                td_link::asset::asset_space(&rig.session)
+                    .unwrap()
+                    .reserved_bytes,
+                0
+            );
+        }
+    }
+}
+
+#[test]
+fn layout_put_replaces_open_uploads_and_clears_end_replays() {
+    assert_replaces_upload_and_replay(
+        json!({"m":"layout.put","orientation":"landscape","bytes":1,"crc32":0}),
+    );
+}
+
+#[test]
+fn icon_put_replaces_open_uploads_and_clears_end_replays() {
+    assert_replaces_upload_and_replay(
+        json!({"m":"icon.put","id":"0000000000000001","bytes":xfer::ICON_BYTES,"crc32":0}),
+    );
+}
+
+#[test]
+fn layout_get_replaces_open_uploads_and_clears_end_replays() {
+    assert_replaces_upload_and_replay(json!({"m":"layout.get","orientation":"landscape"}));
+}
+
+#[test]
+fn invalid_layout_get_keeps_the_open_upload() {
+    let data = jpeg();
+    for (put, end) in BULK {
+        let rig = transfer_rig();
+        let xfer = opened(rig.call(bulk_put(put, &data)));
+        for orientation in ["sideways", "portrait"] {
+            let reply = rig.call(json!({"m":"layout.get","orientation":orientation}));
+            assert!(!reply.ok, "{reply:?}");
+            assert_refused(rig.call(json!({"m":end,"xfer":xfer})), "incomplete");
+        }
+    }
+}
+
+#[test]
+fn photo_and_asset_put_refuse_an_occupied_transfer_slot() {
+    let data = jpeg();
+    for (put, end) in BULK {
+        let rig = transfer_rig();
+        let xfer = opened(rig.call(bulk_put(put, &data)));
+        for (other, _) in BULK {
+            assert_refused(rig.call(bulk_put(other, &data)), "busy");
+        }
+        assert_refused(rig.call(json!({"m":end,"xfer":xfer})), "incomplete");
+    }
+}

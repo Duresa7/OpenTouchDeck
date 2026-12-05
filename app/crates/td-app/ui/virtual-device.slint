@@ -1,3 +1,4 @@
+import { DeckGif } from "deck-gif.slint";
 import { DeckLive, DeckLiveData, DeckLiveKind } from "deck-live.slint";
 import { DeckOverlays } from "deck-overlays.slint";
 
@@ -8,6 +9,7 @@ export struct DeckTile {
     width: float,
     height: float,
     live: DeckLiveData,
+    gif: bool,
 }
 
 export component VirtualWindow inherits Window {
@@ -17,6 +19,7 @@ export component VirtualWindow inherits Window {
     background: #101318;
 
     in property <[DeckTile]> tiles;
+    in property <[image]> tile-images;
     in property <string> clock-text;
     in property <image> idle-photo;
     in property <float> idle-photo-width;
@@ -27,7 +30,7 @@ export component VirtualWindow inherits Window {
     callback touch-up(float, float);
     callback touch-cancel();
 
-    for tile in root.tiles: Rectangle {
+    for tile[index] in root.tiles: Rectangle {
         x: tile.left * root.width;
         y: tile.top * root.height;
         width: tile.width * root.width;
@@ -36,8 +39,17 @@ export component VirtualWindow inherits Window {
         border-radius: 8px;
         accessible-role: list-item;
         accessible-label: tile.label;
+        property <image> tile-image: index < root.tile-images.length ? root.tile-images[index] : @image-url("");
 
-        if tile.live.kind == DeckLiveKind.none: Text {
+        if tile.gif: DeckGif {
+            width: parent.width;
+            height: parent.height;
+            frame: parent.tile-image;
+            label: tile.label;
+            border-radius: parent.border-radius;
+        }
+
+        if !tile.gif && tile.live.kind == DeckLiveKind.none: Text {
             text: tile.label;
             color: #f1f5fb;
             horizontal-alignment: center;

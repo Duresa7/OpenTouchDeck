@@ -1,9 +1,11 @@
 //! The Virtual Device's screen, input and frame-level link.
+mod assets;
 mod idle;
 mod keys;
 mod live;
 mod protocol;
 
+pub use assets::gif_decode_limits;
 pub use idle::{IdleView, Overlay, Photo};
 pub use live::LiveStreamView;
 use parking_lot::Mutex;
@@ -74,6 +76,7 @@ pub fn remove_saved_layouts(storage: &Path) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
+    assets::remove_saved(storage)?;
     match fs::remove_dir(storage) {
         Ok(()) => Ok(()),
         Err(error)
@@ -94,6 +97,8 @@ pub struct TileView {
     pub label: String,
     pub render: Option<TileRender>,
     pub live: Vec<LiveStreamView>,
+    pub asset: Option<String>,
+    pub gif: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -186,6 +191,10 @@ impl Deck {
             live.bind(&builtin, None);
         }
         let (output, input) = mpsc::channel();
+        let assets = Arc::new(Mutex::new(assets::Assets::open(
+            storage.as_deref(),
+            screen,
+        )?));
         let mut state = State {
             id,
             name,
@@ -207,6 +216,7 @@ impl Deck {
             keys: KeyEngine::new(),
             started: Instant::now(),
             protocol: protocol::State::default(),
+            assets,
             output: Some(output),
         };
         state.refresh();
@@ -227,6 +237,12 @@ impl Deck {
     /// Starts at the current view and receives the latest snapshot when it changes.
     pub fn subscribe_view(&self) -> watch::Receiver<Arc<View>> {
         self.0.state.lock().view.subscribe()
+    }
+
+    /// Returns shared encoded bytes for a `sha256:` Asset or a legacy `file:` icon.
+    pub fn asset(&self, reference: &str) -> Option<Arc<[u8]>> {
+        let assets = self.0.state.lock().assets.clone();
+        assets.lock().get(reference)
     }
 
     pub fn pointer_down(&self, x: i32, y: i32) {
@@ -287,6 +303,7 @@ impl Deck {
         state.output = None;
         state.expire_live();
         state.sync_idle();
+        state.assets.lock().store.abort_upload();
     }
 }
 
@@ -319,6 +336,7 @@ struct State {
     keys: KeyEngine,
     started: Instant,
     protocol: protocol::State,
+    assets: Arc<Mutex<assets::Assets>>,
     output: Option<mpsc::Sender<Frame>>,
 }
 
@@ -384,6 +402,13 @@ impl State {
                     label: tile.label.clone(),
                     render: tile.render,
                     live: self.live.views(0, index),
+                    asset: tile.asset.clone().or_else(|| {
+                        tile.icon
+                            .as_ref()
+                            .filter(|icon| icon.starts_with("file:"))
+                            .cloned()
+                    }),
+                    gif: tile.render == Some(TileRender::Gif),
                 })
                 .collect(),
             Page::Dashboard { .. } => Vec::new(),

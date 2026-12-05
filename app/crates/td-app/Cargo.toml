@@ -16,6 +16,7 @@ description = "Open TouchDeck 2.0: the Companion and its native Slint window in 
 mock = ["td-companion/test-hooks", "dep:png"]
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 open = "5"
 png = { version = "0.17", optional = true }
 serde.workspace = true
@@ -23,6 +24,7 @@ serde_json.workspace = true
 slint = { version = "=1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "unstable-winit-030"] }
 td-companion = { path = "../td-companion" }
 td-core.workspace = true
+td-host.workspace = true
 td-updater = { path = "../td-updater" }
 td-virtual.workspace = true
 semver = "1"
@@ -40,6 +42,7 @@ embed-resource = "3"
 slint-build = "=1.18.1"
 
 [dev-dependencies]
+gif = { version = "0.14", default-features = false, features = ["std", "raii_no_panic"] }
 i-slint-backend-testing = "=1.18.1"
 tempfile = "3"
 # The Setup and Settings tests run on mock Devices.

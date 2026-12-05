@@ -13,12 +13,12 @@ use td_core::{
     Body, Event, Frame, Item, Orientation, Role, frame::CHUNK_DATA_MAX, layout::UPLOAD_MAX,
 };
 use td_link::{
-    Capabilities, FrameReader, FrameWriter, Outbound, READ_TICK, Received, SendWindow,
+    AssetReason, Capabilities, FrameReader, FrameWriter, Outbound, READ_TICK, Received, SendWindow,
     photo::PHOTO_BYTES_MAX,
-    xfer::{LayoutState, crc32},
+    xfer::{ICON_BYTES, LayoutState, crc32},
 };
 
-use crate::{Deck, State as DeckState, Stored, live, parse_slot, slot, slot_name};
+use crate::{Deck, State as DeckState, Stored, assets, live, parse_slot, slot, slot_name};
 
 const LINK_TIMEOUT: Duration = Duration::from_secs(5);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -115,8 +115,26 @@ impl State {
     }
 
     fn next_xfer(&mut self) -> u8 {
-        self.last_xfer = self.last_xfer % u8::MAX + 1;
+        self.last_xfer = self.peek_xfer();
         self.last_xfer
+    }
+
+    fn peek_xfer(&self) -> u8 {
+        self.last_xfer % u8::MAX + 1
+    }
+
+    pub(super) fn available_xfer(&self) -> Option<u8> {
+        self.transfer.is_none().then(|| self.peek_xfer())
+    }
+
+    pub(super) fn finish_asset(&mut self, id: u8) -> bool {
+        if matches!(self.transfer, Some(Transfer::Put(Put { id: open, target: PutTarget::Asset, .. })) if open == id)
+        {
+            self.transfer = None;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -143,7 +161,7 @@ struct Put {
     progress: Instant,
 }
 
-enum PutTarget {
+pub(super) enum PutTarget {
     Layout {
         orientation: Orientation,
         crc32: u32,
@@ -152,6 +170,11 @@ enum PutTarget {
         sha256: String,
         entry: u64,
     },
+    Icon {
+        id: String,
+        crc32: u32,
+    },
+    Asset,
 }
 
 struct Get {
@@ -183,7 +206,7 @@ impl DeckState {
         deck.sync_idle();
         if !deck.protocol.online() {
             deck.protocol.proto = 0;
-            deck.protocol.transfer = None;
+            deck.reset_transfer();
             deck.target = None;
         }
         let now = Instant::now();
@@ -193,7 +216,7 @@ impl DeckState {
             .as_ref()
             .is_some_and(|transfer| transfer.expires() <= now)
         {
-            deck.protocol.transfer = None;
+            deck.reset_transfer();
         }
         deck.protocol.last_rx = Some(now);
         match (frame.role, &frame.body) {
@@ -223,6 +246,9 @@ impl DeckState {
                     }
                     "v2.photo.put" if deck.protocol.proto == 2 => deck.begin_photo(&request),
                     "v2.photo.end" if deck.protocol.proto == 2 => Self::end_photo(deck, &request),
+                    _ if message.starts_with("v2.asset.") && deck.protocol.proto == 2 => {
+                        Self::asset_request(deck, message, &request)
+                    }
                     _ => deck.request(message, &request, &mut report_page),
                 };
                 let ok = reply.is_ok();
@@ -243,10 +269,26 @@ impl DeckState {
                 }
             }
             (Role::Request(seq), Body::Chunk { xfer, idx, data }) => {
+                let assets = deck.assets.clone();
                 let Some(Transfer::Put(put)) = &mut deck.protocol.transfer else {
                     return;
                 };
                 if *xfer != put.id {
+                    return;
+                }
+                if matches!(put.target, PutTarget::Asset) {
+                    if let Some(body @ Body::Ack { next, .. }) =
+                        assets.lock().store.chunk(*xfer, *idx, data)
+                    {
+                        if next > put.next {
+                            put.next = next;
+                            put.progress = now;
+                        }
+                        deck.send(Frame {
+                            role: Role::Response(seq),
+                            body,
+                        });
+                    }
                     return;
                 }
                 let left = put.bytes - put.data.len();
@@ -281,6 +323,8 @@ impl DeckState {
             "ping" => Ok(json!({"t":self.uptime(),"n":request["n"]})),
             "layout.put" => self.begin_put(request),
             "layout.get" => self.begin_get(request),
+            "icon.list" => Ok(self.assets.lock().list_icons(request)),
+            "icon.put" => self.begin_icon(request),
             _ if message.starts_with("v2.") && self.protocol.proto != 2 => {
                 refuse("not-negotiated", "Select protocol 2 first")
             }
@@ -304,7 +348,7 @@ impl DeckState {
             Some(_) => return refuse("args", "Invalid protocol selector"),
         };
         self.protocol.proto = proto;
-        self.protocol.transfer = None;
+        self.reset_transfer();
         self.protocol.photo_end = None;
         self.target = None;
         self.live.select();
@@ -322,7 +366,7 @@ impl DeckState {
             reply["id"] = json!(self.id);
             reply["name"] = json!(self.name);
             reply["caps"] = json!(Capabilities {
-                anim: None,
+                anim: Some(assets::animation()),
                 ble_hid: None,
                 screen,
                 grid: [8, 8],
@@ -330,9 +374,10 @@ impl DeckState {
                 tiles: 64,
                 layout_bytes: UPLOAD_MAX as u32,
                 layout_schemas: vec![1, 2],
-                free_bytes: 0,
+                free_bytes: self.assets.lock().store.stat().free_bytes as u32,
                 tile_kinds: [
                     "static",
+                    "gif",
                     "graph",
                     "bar",
                     "now-playing",
@@ -341,11 +386,14 @@ impl DeckState {
                 ]
                 .map(str::to_owned)
                 .to_vec(),
-                asset_bytes: 1,
-                formats: vec!["tdi1".into()],
-                image: [0, 0],
-                gif_frames: 0,
-                gif_pixels: 0,
+                asset_bytes: assets::MAX_BYTES,
+                formats: assets::FORMATS
+                    .into_iter()
+                    .map(|format| format.name().into())
+                    .collect(),
+                image: assets::image_size(self.screen),
+                gif_frames: assets::GIF_FRAMES,
+                gif_pixels: assets::GIF_PIXELS,
                 photo_bytes: PHOTO_BYTES_MAX as u32,
                 live_hz: live::HZ,
                 live_total_hz: live::TOTAL_HZ,
@@ -366,22 +414,48 @@ impl DeckState {
         if !(1..=UPLOAD_MAX).contains(&args.bytes) {
             return refuse("size", "Invalid Layout size");
         }
-        self.begin_upload(
+        let id = self.begin_upload(
             args.bytes,
             PutTarget::Layout {
                 orientation: args.orientation,
                 crc32: args.crc32,
             },
-        )
+        );
+        Ok(json!({"xfer":id}))
     }
 
-    fn begin_upload(&mut self, bytes: usize, target: PutTarget) -> Reply {
-        if matches!(target, PutTarget::Photo { .. }) {
-            if self.protocol.transfer.is_some() {
-                return refuse("busy", "Another transfer is open");
-            }
+    fn begin_icon(&mut self, request: &Value) -> Reply {
+        let Some(id) = request["id"]
+            .as_str()
+            .filter(|id| assets::valid_icon_id(id))
+        else {
+            return refuse("args", "Invalid icon id");
+        };
+        let Some(crc32) = request["crc32"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+        else {
+            return refuse("args", "Invalid icon CRC");
+        };
+        if request["bytes"].as_u64() != Some(ICON_BYTES as u64) {
+            return refuse("size", "Invalid icon size");
+        }
+        let xfer = self.begin_upload(
+            ICON_BYTES,
+            PutTarget::Icon {
+                id: id.into(),
+                crc32,
+            },
+        );
+        Ok(json!({"xfer":xfer}))
+    }
+
+    pub(super) fn begin_upload(&mut self, bytes: usize, target: PutTarget) -> u8 {
+        if matches!(target, PutTarget::Asset) {
+            // AssetStore cleared its replay when it reserved this upload.
+            self.protocol.photo_end = None;
         } else {
-            self.replace_transfer();
+            self.clear_end_replays();
         }
         let id = self.protocol.next_xfer();
         self.protocol.transfer = Some(Transfer::Put(Put {
@@ -392,13 +466,24 @@ impl DeckState {
             next: 0,
             progress: Instant::now(),
         }));
-        Ok(json!({"xfer":id}))
+        id
     }
 
-    /// Closes any open transfer, as the Firmware's buffered Layout transfers do.
-    fn replace_transfer(&mut self) {
-        self.protocol.transfer = None;
+    fn reset_transfer(&mut self) {
+        if matches!(
+            self.protocol.transfer.take(),
+            Some(Transfer::Put(Put {
+                target: PutTarget::Asset,
+                ..
+            }))
+        ) {
+            self.assets.lock().store.abort_upload();
+        }
+    }
+
+    fn clear_end_replays(&mut self) {
         self.protocol.photo_end = None;
+        self.assets.lock().store.bulk_opened();
     }
 
     fn begin_get(&mut self, request: &Value) -> Reply {
@@ -412,7 +497,7 @@ impl DeckState {
             );
         };
         let (bytes, crc32) = (stored.bytes.len(), crc32(&stored.bytes));
-        self.replace_transfer();
+        self.clear_end_replays();
         let id = self.protocol.next_xfer();
         self.protocol.transfer = Some(Transfer::Get(Get {
             id,
@@ -434,26 +519,48 @@ impl DeckState {
             Some(Transfer::Get(get)) => Some(get.id),
             Some(Transfer::Put(Put {
                 id,
-                target: PutTarget::Layout { .. },
+                target: PutTarget::Layout { .. } | PutTarget::Icon { .. },
                 ..
             })) => Some(*id),
+            Some(Transfer::Put(Put {
+                id: open,
+                target: PutTarget::Asset,
+                ..
+            })) if *open == id => {
+                return refuse("transfer", "End an Asset with v2.asset.end");
+            }
             _ => None,
         };
         if current != Some(id) {
             return refuse("transfer", "no transfer with that xfer");
         }
         let Some(Transfer::Put(Put {
-            target:
-                PutTarget::Layout {
-                    orientation,
-                    crc32: expected_crc,
-                },
+            target,
             data,
             bytes,
             ..
         })) = deck.protocol.transfer.take()
         else {
             return Ok(json!({}));
+        };
+        let (orientation, expected_crc) = match target {
+            PutTarget::Layout { orientation, crc32 } => (orientation, crc32),
+            PutTarget::Icon {
+                id,
+                crc32: expected_crc,
+            } => {
+                if data.len() != bytes || crc32(&data) != expected_crc {
+                    return refuse("crc", "Incomplete transfer or CRC mismatch");
+                }
+                let assets = deck.assets.clone();
+                if let Err(error) = MutexGuard::unlocked(deck, || assets.lock().save_icon(id, data))
+                {
+                    return refuse("storage", error);
+                }
+                deck.view.send_modify(|_| {});
+                return Ok(json!({}));
+            }
+            PutTarget::Photo { .. } | PutTarget::Asset => unreachable!("matched a v1 upload"),
         };
         if data.len() != bytes || crc32(&data) != expected_crc {
             return refuse("crc", "incomplete Layout or crc32 mismatch");
@@ -464,6 +571,18 @@ impl DeckState {
         };
         if layout.schema == 2 && deck.protocol.proto != 2 {
             return refuse("not-negotiated", "Select protocol 2 for a schema 2 Layout");
+        }
+        let admission = deck.assets.lock().check_layout(&layout);
+        if let Err(reason) = admission {
+            // Matches the Firmware: only the animation budget carries a reason.
+            return if reason == AssetReason::Size {
+                refuse(
+                    "size",
+                    "This Page has too many animations. Remove an animated Tile.",
+                )
+            } else {
+                refuse("", "Layout references an absent or incompatible Asset")
+            };
         }
         if let Some(dir) = &deck.storage {
             let path = dir.join(slot_name(orientation)).with_extension("json");

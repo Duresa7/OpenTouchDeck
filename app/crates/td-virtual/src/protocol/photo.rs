@@ -31,17 +31,17 @@ impl DeckState {
                 json!({"reason":"rate","error":"The next picture is not due yet","retry_ms":retry_ms}),
             );
         }
-        let reply = self.begin_upload(
+        if self.protocol.transfer.is_some() {
+            return refuse("busy", "Another transfer is open");
+        }
+        let id = self.begin_upload(
             args.bytes,
             PutTarget::Photo {
                 sha256: args.sha256.into(),
                 entry,
             },
         );
-        if reply.is_ok() {
-            self.protocol.photo_end = None;
-        }
-        reply
+        Ok(json!({"xfer":id}))
     }
 
     pub(crate) fn cancel_photo_if_needed(&mut self) {
