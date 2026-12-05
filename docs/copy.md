@@ -1564,7 +1564,6 @@ Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). In 
 | Switch, 2.0 | Brandfetch logos |
 | List line, 2.0 | Brand logos in the icon picker, with your own Brandfetch keys. |
 | List line, on without both keys, 2.0 | Finish setup |
-| List line, logos expired, 2.0 | 1 logo needs picking again; {n} logos need picking again |
 | Reading | Reading the Brandfetch settings… |
 | Keys heading | Keys |
 | Client ID label | Client ID |
@@ -1586,15 +1585,16 @@ Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). In 
 | Forget confirm, API key | Forget the API key? Picking Brandfetch logos stops until you add it again. |
 | Logos heading | Logos on this PC |
 | Logo count, none | No Brandfetch logos yet |
-| Logo count, all fresh | {n} logo, all up to date; {n} logos, all up to date |
-| Logo count, some due | {n} logos; 1 needs a refresh; {n} logos; {m} need a refresh |
-| Refresh line | Each logo is fetched again from day 25, so no cached copy is older than 30 days. |
-| Expired line | {n} went 30 days without a refresh, so this PC deleted their cached copy. Their Tiles keep showing them; pick them again to refresh them. |
+| Logo count | {n} logo; {n} logos |
+| Refresh logos button | Refresh logos |
+| Refresh logos description | Gets each logo you picked again with your API key. Tiles that use one offer the new version in the Layout editor. |
+| Terms note | Logos come from Brandfetch through your own API key, so your Brandfetch terms apply. |
+| Storage note | Logos you pick are saved on this PC and on your Devices, like files you download yourself. They don't expire. |
 | Stored note heading | How the key is stored |
-| Stored note | The API key is stored in {keychain}, never in a file. Open TouchDeck never shows it again and sends it only to Brandfetch's Brand API, when you pick a logo, test the key or a logo is refreshed. |
+| Stored note | The API key is stored in {keychain}, never in a file. Open TouchDeck never shows it again and sends it only to Brandfetch's Brand API, when you pick a logo, test the key or refresh logos. |
 | Notes heading | Good to know |
-| Notes | You use your own Brandfetch account and keys. Open TouchDeck ships none. / Logos stay the trademarks of their brand owners. / Brandfetch lets apps keep a logo for 30 days. This PC fetches each one again before then; the free developer plan includes about 100 Brand API requests. |
-| Notes, 2.0 | You use your own Brandfetch account and keys. Open TouchDeck ships none. / The client ID searches for logos. The API key downloads the logo you pick. / A free Brandfetch account comes with 100 Brand API requests in total, not each month. Each pick and each refresh uses one; Test key doesn't. / Logos stay the trademarks of their owners. / This PC fetches each logo again before it is 30 days old, and deletes its cached copy at 30 days if it can't. |
+| Notes | You use your own Brandfetch account and keys. Open TouchDeck ships none. / Logos stay the trademarks of their brand owners. / A free Brandfetch account comes with 100 Brand API requests in total, not each month. Each pick and each logo refresh uses one; Test key doesn't. |
+| Notes, 2.0 | You use your own Brandfetch account and keys. Open TouchDeck ships none. / The client ID searches for logos. The API key downloads the logo you pick. / A free Brandfetch account comes with 100 Brand API requests in total, not each month. Each pick and each logo refresh uses one; Test key doesn't. / Logos stay the trademarks of their owners. |
 | Portal link | Get a client ID and API key from Brandfetch |
 | Portal link target, 2.0 | https://developers.brandfetch.com/dashboard/keys |
 | Settings couldn't be read | Couldn't read the Brandfetch settings. Restart Open TouchDeck, then retry. |
@@ -1621,6 +1621,7 @@ Shown only while a client ID is saved.
 | Element | String |
 | --- | --- |
 | Section title | Brandfetch |
+| Caption | Logos come from Brandfetch through your own API key, so your Brandfetch terms apply. |
 | Cell, accessible name | {name}, Brandfetch |
 | Cell tooltip | {name} · Brandfetch |
 | A result without a name | Its domain stands in for {name} |
