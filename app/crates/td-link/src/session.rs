@@ -558,6 +558,12 @@ impl Drop for Transfer<'_> {
     }
 }
 
+#[cfg(test)]
+pub(crate) enum TransferCheckpoint {
+    Acquired,
+    Waiting,
+}
+
 /// One link session over one [`Carrier`]. Replies match requests by `seq`, everything
 /// else arrives on the [`Incoming`] channel, and a `ping` every 2 seconds proves the deck
 /// is still there. Closing or dropping the session joins its threads, which releases
@@ -567,6 +573,8 @@ pub struct Session {
     console: Mutex<()>,
     stop: Mutex<Option<Sender<()>>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    #[cfg(test)]
+    transfer_checkpoint: Option<Box<dyn Fn(TransferCheckpoint) + Send + Sync>>,
 }
 
 impl Session {
@@ -627,6 +635,8 @@ impl Session {
                 console: Mutex::new(()),
                 stop: Mutex::new(Some(stop)),
                 threads: Mutex::new(threads),
+                #[cfg(test)]
+                transfer_checkpoint: None,
             },
             events,
         ))
@@ -656,6 +666,14 @@ impl Session {
         self.shared.call(name, payload, timeout)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_transfer_checkpoint(
+        &mut self,
+        checkpoint: impl Fn(TransferCheckpoint) + Send + Sync + 'static,
+    ) {
+        self.transfer_checkpoint = Some(Box::new(checkpoint));
+    }
+
     /// Waits up to ten seconds for the session's transfer, waking on release or close.
     /// The guard owns admission through begin, chunks and completion on every Carrier.
     pub fn transfer(&self) -> Result<Transfer<'_>, LinkError> {
@@ -666,6 +684,10 @@ impl Session {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(LinkError::Timeout(wait));
+            }
+            #[cfg(test)]
+            if let Some(checkpoint) = &self.transfer_checkpoint {
+                checkpoint(TransferCheckpoint::Waiting);
             }
             slot = self.shared.xfer_ready.wait_timeout(slot, left).unwrap().0;
         }
@@ -694,12 +716,19 @@ impl Session {
         }
         let (sink, frames) = mpsc::sync_channel(TRANSFER_CAPACITY);
         *slot = Some(sink);
-        Ok(Transfer {
+        let transfer = Transfer {
             session: self,
             frames,
             unfinished: false,
             deadline: Cell::new(None),
-        })
+        };
+        #[cfg(test)]
+        if let Some(checkpoint) = &self.transfer_checkpoint {
+            // Keep the transfer claimed while allowing the next caller to reach the wait.
+            drop(slot);
+            checkpoint(TransferCheckpoint::Acquired);
+        }
+        Ok(transfer)
     }
 
     pub fn hello(&self, timeout: Duration) -> Result<Hello, LinkError> {

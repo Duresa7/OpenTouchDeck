@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn mock_page_opens_the_requested_radio_device() {
+    let rig = Rig::start(960.0);
+    rig.plug("mock0001", BoardKind::Device);
+    rig.ports
+        .board("mock0002", BoardKind::DeviceRadio)
+        .add_net_pairing([0x21; 16], "Laptop");
+    rig.plug("mock0002", BoardKind::DeviceRadio);
+
+    rig.app.open_page("device:mock0002");
+    assert_eq!(rig.app.ui.get_page(), Page::Settings);
+    assert_eq!(rig.app.ui.get_settings_device(), "mock0002");
+    rig.until("the radio Device's paired apps", |r| r.has("Forget Laptop"));
+}
+
+#[test]
 fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
     let rig = Rig::start(960.0);
     rig.plug("mock0001", BoardKind::Device);

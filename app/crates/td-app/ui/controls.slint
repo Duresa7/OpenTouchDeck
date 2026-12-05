@@ -172,6 +172,8 @@ export component ActionButton inherits Rectangle {
 export component Link inherits Rectangle {
     in property <string> text;
     in property <string> url;
+    // What screen readers call it, when the words alone aren't enough ("Mono licence").
+    in property <string> label: self.text;
     callback open(string);
 
     forward-focus: keys;
@@ -181,7 +183,7 @@ export component Link inherits Rectangle {
         // Only the words take clicks, as in a browser, and screen readers see the same bounds.
         target := Rectangle {
             accessible-role: button;
-            accessible-label: root.text;
+            accessible-label: root.label;
             accessible-description: root.url;
             accessible-action-default => {
                 root.open(root.url);

@@ -2,8 +2,8 @@
 use std::time::Duration;
 use td_companion::{
     devices::{
-        BluetoothPairingWindow, BluetoothProblem, BluetoothSession, BluetoothStack, BluetoothView,
-        Carrier,
+        BluetoothCommand, BluetoothPairingWindow, BluetoothProblem, BluetoothSession,
+        BluetoothStack, BluetoothView, Carrier,
     },
     testing::TestCompanion,
 };
@@ -43,6 +43,68 @@ async fn turn_on(session: &BluetoothSession, view: &mut watch::Receiver<Bluetoot
             .await
             .enabled
     );
+}
+
+#[tokio::test]
+async fn an_unanswered_first_read_retries_with_backoff_on_the_same_usb_link() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_radio_device(RADIO).await;
+    let deck = td.deck(RADIO);
+    let handle = td.handle();
+    let link = td.device(&id).unwrap().link;
+    let session = handle.bluetooth_session(&id);
+    let mut view = session.subscribe();
+
+    // Delay the first reply past the request timeout and make the first retry's reply invalid.
+    deck.delay_replies(Duration::from_millis(3200));
+    assert!(!session.load().await);
+    assert_eq!(session.view().problem, Some(BluetoothProblem::ReadFailed));
+    assert_eq!(session.view().stack, None);
+    deck.delay_replies(Duration::ZERO);
+    deck.set_ble_capability(Some(0));
+    time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(reads(&deck), 1, "the first retry waits");
+    time::timeout(Duration::from_secs(3), async {
+        while reads(&deck) == 1 {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the worker retried the read");
+    // Wait for the Device actor to finish the invalid reply before restoring valid replies.
+    handle.devices().call(&id, |_| ()).await.unwrap();
+    assert_eq!(session.view().problem, Some(BluetoothProblem::ReadFailed));
+    deck.set_ble_capability(Some(4));
+    time::sleep(Duration::from_millis(1250)).await;
+    assert_eq!(reads(&deck), 2, "the second retry waits longer");
+
+    let ready = until(&mut view, |view| view.stack == Some(BluetoothStack::Off)).await;
+    assert_eq!(reads(&deck), 3);
+    assert_eq!(ready.problem, None);
+    assert_eq!(td.device(&id).unwrap().link, link);
+}
+
+#[tokio::test]
+async fn in_progress_view_identifies_the_command_and_its_target() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_radio_device(RADIO).await;
+    let deck = td.deck(RADIO);
+    let session = td.handle().bluetooth_session(&id);
+    let mut view = session.subscribe();
+    turn_on(&session, &mut view).await;
+    deck.add_ble_bond(PHONE, false, false);
+    deck.add_ble_bond(LAPTOP, false, false);
+    deck.delay_replies(Duration::from_millis(250));
+
+    let (forgot, busy) = tokio::join!(session.forget(PHONE), until(&mut view, |v| v.busy));
+    assert!(forgot);
+    assert_eq!(busy.running, Some(BluetoothCommand::Forget(PHONE.into())));
+    assert_eq!(session.view().running, None);
+
+    let (forgot, busy) = tokio::join!(session.forget_all(), until(&mut view, |v| v.busy));
+    assert!(forgot);
+    assert_eq!(busy.running, Some(BluetoothCommand::ForgetAll));
+    assert_eq!(session.view().running, None);
 }
 
 #[tokio::test]

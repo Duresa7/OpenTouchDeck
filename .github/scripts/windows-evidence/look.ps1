@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-Screenshots of td-app's Home and About pages in light, dark, a contrast theme and 200% text
-size, one at the minimum width, and the UI Automation tree of both pages.
+Screenshots and UI Automation evidence for Home, About, Integrations, CLIProxyAPI, Icon packs,
+Brandfetch and radio Device settings. Captures light, dark, a contrast theme and 225% text.
 
 .DESCRIPTION
 Runs td-app with two mock Devices and changes each Windows setting the way Settings does: the
@@ -31,12 +31,22 @@ $facts = [ordered]@{ captures = [ordered]@{}; changes = [ordered]@{}; restarts =
 $app = $null
 $hwnd = $null
 $starts = 0
+$looks = 'light', 'dark', 'contrast', 'text-225'
+$m4Pages = [ordered]@{
+    'integrations'      = @{ route = 'integrations'; title = 'Integrations'; ready = 'CLIProxyAPI settings' }
+    'cliproxyapi'       = @{ route = 'integration:cliproxyapi'; title = 'CLIProxyAPI'; ready = 'Management key' }
+    'icon-packs'        = @{ route = 'icon-packs'; title = 'Icon packs'; ready = '' }
+    'brandfetch'        = @{ route = 'brandfetch'; title = 'Brandfetch logos'; ready = '' }
+    'device'            = @{ route = 'device:mock0001'; title = 'Mock Device mock0001'; ready = 'Forget Laptop' }
+}
 
-function Start-Look {
+function Start-Look([string]$Page) {
     $script:starts++
-    $script:app = Start-App $Exe @('--mock-devices', '2') $data (Join-Path $Out "logs/look-stderr-$script:starts.txt")
+    $arguments = if ($Page -like 'device:*') { '--mock', 'radio' } else { '--mock-devices', '2' }
+    $env:TOUCHDECK_MOCK_PAGE = $Page
+    $script:app = Start-App $Exe $arguments $data (Join-Path $Out "logs/look-stderr-$script:starts.txt")
     $script:hwnd = Wait-AppWindow $script:app
-    Start-Sleep -Seconds 3
+    if (-not $Page) { Start-Sleep -Seconds 3 }
 }
 
 function Restart-Look {
@@ -64,6 +74,126 @@ function Save-Pages([string]$Label, [string[]]$Pages = @('Home', 'About')) {
         }
     }
     if ($Pages.Count -gt 1) { [void](Select-Page $hwnd 'Home') }
+}
+
+function Save-Uia([string]$Name, $Nodes) {
+    Write-Utf8 (Join-Path $uia "$Name.txt") (Format-UiaTree $Nodes)
+    Write-Json (Join-Path $uia "$Name.json") $Nodes
+}
+
+function Test-M4Uia([string]$PageName, [string]$Capture, $Nodes) {
+    Add-Check "uia-$Capture" "Interactive controls in $Capture have distinct names, roles and states" {
+        $types = 'Button', 'CheckBox', 'ComboBox', 'Edit', 'Hyperlink', 'RadioButton', 'Slider', 'Spinner', 'SplitButton'
+        $controls = @($Nodes | Select-Object -Skip 1 | Where-Object {
+            $_.focusable -or $_.type -in $types -or $_.password -or
+                $_.patterns -contains 'Invoke' -or $_.patterns -contains 'Toggle'
+        })
+        $problems = @(
+            foreach ($control in $controls) {
+                if (-not $control.name.Trim() -or $control.name.Trim() -in 'Forget', 'Install') {
+                    "missing or generic name '$($control.name)' ($($control.type) @ $($control.bounds))"
+                }
+                if (($control.localizedType -eq 'switch' -or $control.type -eq 'CheckBox' -or $control.patterns -contains 'Toggle') -and
+                        ($control.type -notin 'Button', 'CheckBox' -or $control['toggle'] -notin 'On', 'Off', 'Indeterminate')) {
+                    "wrong toggle type or missing state for '$($control.name)'"
+                }
+                if ($control.type -eq 'RadioButton' -and -not $control.Contains('selected')) {
+                    "missing selection state for '$($control.name)'"
+                }
+                if ($control.patterns -contains 'Invoke' -and $control.type -notin 'Button', 'Hyperlink', 'SplitButton', 'MenuItem', 'ListItem') {
+                    "unexpected $($control.type) type for an invokable control named '$($control.name)'"
+                }
+                if ($control.password -or $control.name -in 'Management key', 'API key') {
+                    if ($control.type -ne 'Edit' -or -not $control.password -or $control['passwordValue'] -notin 'empty', 'unavailable') {
+                        "wrong password role or value exposed/unreadable for '$($control.name)'"
+                    }
+                }
+            }
+            $controls | Group-Object { $_.name.Trim() } | Where-Object { $_.Count -gt 1 } |
+                ForEach-Object { "duplicate name '$($_.Name)' ($($_.Count) controls)" }
+        )
+        # Check known controls against their roles and the fresh mock's toggle state.
+        $expected = switch ($PageName) {
+            'integrations' { @{ name = 'CLIProxyAPI settings'; type = 'Button' }; @{ name = 'CLIProxyAPI'; type = 'Button'; toggle = 'Off' } }
+            'cliproxyapi'  { @{ name = 'Management key'; type = 'Edit' }; @{ name = 'CLIProxyAPI'; type = 'Button'; toggle = 'Off' } }
+            'device'       { @{ name = 'Forget Laptop'; type = 'Button' }; @{ name = 'Photo frame'; type = 'Button'; toggle = 'Off' } }
+            default        { @{ name = 'Integrations'; type = 'Button' } }
+        }
+        foreach ($rule in $expected) {
+            $found = @($controls | Where-Object { $_.name -eq $rule.name -and $_.type -eq $rule.type })
+            if ($found.Count -ne 1 -or ($rule.ContainsKey('toggle') -and $found[0]['toggle'] -ne $rule.toggle)) {
+                $problems += "expected one $($rule.type) named '$($rule.name)'$(if ($rule.ContainsKey('toggle')) { " with toggle $($rule.toggle)" })"
+            }
+        }
+        $passwords = @($controls | Where-Object { $_.password })
+        @{
+            pass = $controls.Count -gt 0 -and $problems.Count -eq 0
+            detail = "$($controls.Count) interactive controls, $($passwords.Count) password fields" +
+                $(if ($problems.Count) { '. ' + ($problems -join '; ') } else { '' })
+        }
+    }
+}
+
+function Save-Wireless([string]$Capture, $Panel) {
+    # Focus scrolls the page to the control without changing either switch or Pairing state.
+    $control = Find-UiaByName $Panel 'Bluetooth keyboard' 'Button'
+    if (-not $control) { $control = Find-UiaByName $Panel 'Forget Laptop' 'Button' }
+    if (-not $control) { throw 'No Wireless control to bring into view.' }
+    $control.SetFocus()
+    $rect = Get-Rect $hwnd
+    $visible = Wait-Until {
+        $bounds = $control.Current.BoundingRectangle
+        -not $bounds.IsEmpty -and $bounds.Top -ge $rect.y -and $bounds.Bottom -le ($rect.y + $rect.height)
+    } 3
+    if (-not $visible) { throw 'The Wireless control did not scroll into view.' }
+    Start-Sleep -Milliseconds 300
+    Save-Window (Join-Path $shots "$Capture.png") $hwnd
+    $facts.captures[$Capture] = [ordered]@{
+        file = "screenshots/$Capture.png"; window = $rect; pageSelected = $true
+        inFront = [TouchDeckEvidence.Native]::GetForegroundWindow() -eq $hwnd
+        focusedControl = $control.Current.Name
+    }
+}
+
+function Save-M4Pages([string]$Label) {
+    # Each page starts at the top without driving off-screen navigation at large text sizes.
+    # Stop Home first so only one copy owns the window and the tray icon.
+    Stop-App $app
+    foreach ($name in $m4Pages.Keys) {
+        $page = $m4Pages[$name]
+        $capture = "$Label-$name"
+        $script:app = $null
+        try {
+            Start-Look $page.route
+            $panel = Wait-Until {
+                $candidate = Find-UiaByName (Get-UiaElement $hwnd) $page.title 'Pane'
+                if ($candidate -and (-not $page.ready -or (Find-UiaByName $candidate $page.ready $null))) { $candidate }
+            } 10
+            if (-not $panel) { throw "Did not find the $($page.title) page with its expected content." }
+            $front = Enter-Window $hwnd
+            $rect = Get-Rect $hwnd
+            [void][TouchDeckEvidence.Native]::SetCursorPos($rect.x + [int]($rect.width / 2), $rect.y + 14)
+            Start-Sleep -Milliseconds 500
+            Save-Window (Join-Path $shots "$capture.png") $hwnd
+            $facts.captures[$capture] = [ordered]@{
+                file = "screenshots/$capture.png"; window = $rect; inFront = $front; pageSelected = $true
+            }
+            if ($Label -in 'light', 'text-225') {
+                Save-Uia $capture (Get-UiaTree (Get-UiaElement $hwnd))
+                Test-M4Uia $name $capture (Get-UiaTree $panel)
+            }
+            if ($name -eq 'device') { Save-Wireless "$capture-wireless" $panel }
+        } catch {
+            Write-Warning "$($capture): $($_.Exception.Message)"
+            if (-not $facts.captures.Contains($capture)) {
+                $facts.captures[$capture] = [ordered]@{ inFront = $false; pageSelected = $false }
+            }
+            $facts.captures[$capture].error = $_.Exception.Message
+        } finally {
+            Stop-App $app
+        }
+    }
+    Start-Look
 }
 
 function Get-Brightness {
@@ -108,6 +238,13 @@ function Set-TextScale([int]$Percent) {
     if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key | Out-Null }
     Set-ItemProperty -LiteralPath $key -Name TextScaleFactor -Value $Percent -Type DWord
     [void][TouchDeckEvidence.Native]::BroadcastSettingChange('Accessibility')
+}
+
+function Get-SystemTextScale {
+    try {
+        $settings = [Windows.UI.ViewManagement.UISettings, Windows.UI.ViewManagement, ContentType = WindowsRuntime]::new()
+        $settings.TextScaleFactor
+    } catch { Write-Warning "UISettings.TextScaleFactor could not be read: $($_.Exception.Message)" }
 }
 
 function Get-SystemColors {
@@ -155,8 +292,12 @@ function Set-Contrast([bool]$On) {
 }
 
 try {
+    # Use the system settings and fresh mock configuration for every capture.
+    Remove-Item Env:TOUCHDECK_TEXT_SCALE, Env:TOUCHDECK_CONFIG_DIR -ErrorAction SilentlyContinue
     Hide-OtherWindows
+    if (Test-ContrastOn) { [void](Set-Contrast $false) }
     Set-ColorMode $true
+    Set-TextScale 100
     Start-Sleep -Seconds 2
     Start-Look
 
@@ -167,8 +308,7 @@ try {
         [void](Select-Page $hwnd $page)
         $nodes = Get-UiaTree (Get-UiaElement $hwnd)
         $name = $page.ToLower()
-        Write-Utf8 (Join-Path $uia "$name.txt") (Format-UiaTree $nodes)
-        Write-Json (Join-Path $uia "$name.json") $nodes
+        Save-Uia $name $nodes
         Add-Check "uia-$name" "Every focusable control on $page has an accessible name" {
             $unnamed = Get-UnnamedFocusable $nodes
             $focusable = @($nodes | Where-Object { $_.focusable })
@@ -193,6 +333,7 @@ try {
     if ($backdrop -eq 2 -and $facts.captures['light-home'].pixels.navigationPaneLow -eq '#f3f3f3') {
         $facts.mica += ' DWM accepted Mica and drew its flat fallback colour, with no wallpaper tint: this machine has no GPU, so it cannot show the Mica look.'
     }
+    Save-M4Pages 'light'
 
     # ---- dark -----------------------------------------------------------------------------------
     Set-ColorMode $false
@@ -201,6 +342,7 @@ try {
         followedLive = Wait-Followed 'dark' { (Get-Brightness) -lt ($lightBrightness - 60) } 'ImmersiveColorSet'
     }
     Save-Pages 'dark'
+    Save-M4Pages 'dark'
     Set-ColorMode $true
     $facts.changes.light = [ordered]@{
         method       = 'the same values = 1'
@@ -211,21 +353,38 @@ try {
     $contrast = Set-Contrast $true
     $contrast.followedLive = Wait-Followed 'contrast' { (Get-Brightness) -lt ($lightBrightness - 60) } $null
     $facts.changes.contrastOn = $contrast
+    Add-Check 'contrast-theme' 'Windows enabled a contrast theme and changed its system colours' {
+        @{
+            pass = $contrast.on -and $contrast.colorsChanged
+            detail = "theme $($contrast.theme), high contrast on $($contrast.on), colours changed $($contrast.colorsChanged)"
+        }
+    }
     Save-Pages 'contrast'
+    Save-M4Pages 'contrast'
     $contrast = Set-Contrast $false
     Set-ColorMode $true
     $contrast.followedLive = Wait-Followed 'contrast-off' { (Get-Brightness) -gt ($lightBrightness - 30) } $null
     $facts.changes.contrastOff = $contrast
 
-    # ---- text size 200% -------------------------------------------------------------------------
+    # ---- text size 225% -------------------------------------------------------------------------
     $height = Get-NavItemHeight
-    Set-TextScale 200
-    $facts.changes.textScale200 = [ordered]@{
-        method       = 'HKCU\Software\Microsoft\Accessibility\TextScaleFactor = 200, WM_SETTINGCHANGE "Accessibility"'
-        followedLive = Wait-Followed 'text-200' { (Get-NavItemHeight) -gt $height } 'Accessibility'
+    Set-TextScale 225
+    $facts.changes.textScale225 = [ordered]@{
+        method       = 'HKCU\Software\Microsoft\Accessibility\TextScaleFactor = 225, WM_SETTINGCHANGE "Accessibility"'
+        followedLive = Wait-Followed 'text-225' { (Get-NavItemHeight) -gt $height } 'Accessibility'
         navigationItemHeightBefore = $height; navigationItemHeightAfter = (Get-NavItemHeight)
+        systemTextScaleFactor = Get-SystemTextScale
     }
-    Save-Pages 'text-200'
+    Add-Check 'text-scale-225' 'Windows reports 225% text and the app uses a taller navigation item' {
+        $change = $facts.changes.textScale225
+        $scale = if ($null -eq $change.systemTextScaleFactor) { 'unavailable' } else { $change.systemTextScaleFactor }
+        @{
+            pass = $change.systemTextScaleFactor -eq 2.25 -and $change.navigationItemHeightAfter -gt $height
+            detail = "UISettings.TextScaleFactor $scale, navigation item $height to $($change.navigationItemHeightAfter) px"
+        }
+    }
+    Save-Pages 'text-225'
+    Save-M4Pages 'text-225'
 
     # ---- the minimum width ----------------------------------------------------------------------
     # Drags the right border as far left as it goes, with the mouse. Windows stops at the
@@ -240,9 +399,9 @@ try {
         [void][TouchDeckEvidence.Native]::GetClientRect($hwnd, [ref]$client)
         $client.Right - $client.Left
     }
-    $narrow200 = Set-NarrowWindow
-    Save-Pages 'min-width-text-200' @('Home')
-    Save-Pages 'min-width-text-200' @('About')
+    $narrow225 = Set-NarrowWindow
+    Save-Pages 'min-width-text-225' @('Home')
+    Save-Pages 'min-width-text-225' @('About')
 
     Set-TextScale 100
     $facts.changes.textScale100 = [ordered]@{
@@ -252,15 +411,20 @@ try {
     $narrow = Set-NarrowWindow
     Save-Pages 'min-width' @('Home')
     $dpi = [TouchDeckEvidence.Native]::GetDpiForSystem()
-    $facts.minimumWidth = [ordered]@{ clientWidthPixels = $narrow; clientWidthAtText200 = $narrow200; systemDpi = $dpi; expectedEffectivePixels = 500 }
+    $facts.minimumWidth = [ordered]@{ clientWidthPixels = $narrow; clientWidthAtText225 = $narrow225; systemDpi = $dpi; expectedEffectivePixels = 500 }
     Add-Check 'min-width' 'The window stops shrinking at about 500 effective pixels' {
         $effective = $narrow * 96 / $dpi
         @{ pass = $effective -ge 495 -and $effective -le 505; detail = "client width $narrow px at $dpi DPI" }
     }
 
-    Add-Check 'screenshots' 'Home and About were captured in light, dark, a contrast theme and 200% text, and Home at the minimum width' {
-        $wanted = 'light-home', 'light-about', 'dark-home', 'dark-about', 'contrast-home', 'contrast-about', 'text-200-home', 'text-200-about', 'min-width-home'
-        $missing = @($wanted | Where-Object { -not (Test-Path (Join-Path $shots "$_.png")) })
+    Add-Check 'screenshots' 'Home, About and the M4 pages were captured in all four looks' {
+        $wanted = @(
+            foreach ($look in $looks) {
+                foreach ($page in @('home', 'about') + @($m4Pages.Keys) + @('device-wireless')) { "$look-$page" }
+            }
+            'min-width-home', 'min-width-text-225-home', 'min-width-text-225-about'
+        )
+        $missing = @($wanted | Where-Object { -not $facts.captures.Contains($_) -or -not (Test-Path (Join-Path $shots "$_.png")) })
         $behind = @($facts.captures.Keys | Where-Object { -not $facts.captures[$_].inFront })
         # A page that did not open would be saved under the other page's name.
         $wrongPage = @($facts.captures.Keys | Where-Object { -not $facts.captures[$_].pageSelected })

@@ -373,14 +373,18 @@ Shown only for a Device whose Firmware has the Bluetooth keyboard (the radio bui
 | Adding countdown | {m:ss}, read as "{m:ss} left" |
 | Adding hint | Open Bluetooth on the computer or phone and choose {device}. {device} shows a 6-digit code; type it on the computer or phone. |
 | Adding button | Stop adding |
+| Adding stopped | Stopped adding. |
+| Computer or phone added | A computer or phone was added. |
+| Adding expired | No computer or phone was added in time. |
 | Full | {device} keeps {n} computers and phones. Forget one to add another. |
 | Keyboard host list name (screen readers) | Keyboard hosts |
 | Keyboard host row | {address}, then Connected or Not connected |
-| Forget button | Forget, read as "Forget {address}"; in progress Forgetting… |
+| Forget button | Forget, read as "Forget {address}"; in progress Forgetting…, read as "Forgetting {address}…" |
 | Forget all button | Forget all |
 | Forget all confirm title | Forget every computer and phone? |
 | Forget all confirm body | Each one needs a new code from {device} to be added again. |
 | Forget all confirm buttons | Cancel, Forget all; in progress Forgetting… |
+| After forgetting | To add that computer or phone again, first remove {device} in its Bluetooth settings. Windows: Settings > Bluetooth & devices, then Remove device. Linux: the Bluetooth settings, or bluetoothctl remove. |
 | Error, off | Turn on the Bluetooth keyboard first. |
 | Error, starting | Bluetooth is still starting on {device}. Try again in a moment. |
 | Error, didn't start | Bluetooth didn't start on {device}. Restart {device} to try again. |
@@ -1545,7 +1549,7 @@ A connected Device whose Companion reports `control_layout` as `no-pushed-copy` 
 
 ## Brandfetch logos
 
-Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). `{keychain}` is "Windows Credential Manager" on Windows, "your system keychain (GNOME Keyring or KWallet)" on Linux and "your system keychain" elsewhere, as in the Secret field hint. The Field buttons, the empty field and the Forget confirm follow the Integrations Secret field.
+Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). In 2.0 the settings are a page of their own under Integrations, Icons (#397); the rows marked 2.0 replace the 1.x rows above them there. `{keychain}` is "Windows Credential Manager" on Windows, "your system keychain (GNOME Keyring or KWallet)" on Linux and "your system keychain" elsewhere, as in the Secret field hint. The Field buttons, the empty field and the Forget confirm follow the Integrations Secret field.
 
 ### Settings, Brandfetch logos
 
@@ -1556,16 +1560,27 @@ Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). `{k
 | Settings entry, off | Off. Add your own Brandfetch keys to search brand logos. |
 | Section title | Brandfetch logos |
 | Lede | Search brand logos in the icon picker with your own Brandfetch account. It stays off until you add a client ID. |
+| Lede, 2.0 | Search brand logos in the icon picker with your own Brandfetch account. Turning it off keeps your keys. |
+| Switch, 2.0 | Brandfetch logos |
+| List line, 2.0 | Brand logos in the icon picker, with your own Brandfetch keys. |
+| List line, on without both keys, 2.0 | Finish setup |
+| List line, logos expired, 2.0 | 1 logo needs picking again; {n} logos need picking again |
 | Reading | Reading the Brandfetch settings… |
 | Keys heading | Keys |
 | Client ID label | Client ID |
 | Client ID hint | Turns on logo search in the icon picker. Searches go from this window straight to Brandfetch. Adding or forgetting it reloads the window. |
+| Client ID hint, 2.0 | Turns on logo search in the icon picker. Searches go from this window straight to Brandfetch. |
+| Client ID buttons, 2.0 | Save, Forget (named "Save the client ID" and "Forget the client ID" for screen readers) |
 | API key label | API key |
 | API key hint | Turns a picked logo into a Tile icon. Each pick uses one Brand API request; Test key is free. |
 | Field, empty | Not set |
 | API key, saved | Set |
 | Field buttons | Save, Cancel, Replace, Forget |
+| API key, saved, 2.0 | Saved, with Replace and Forget, as the Integrations Secret field |
+| API key field hint, 2.0 | Paste the API key from the Brandfetch developer portal. Enter saves. |
+| API key buttons, 2.0 | Save, and Keep the saved one while replacing ("Save the API key", "Keep the saved API key") |
 | Test key button | Test key |
+| Test key, in progress | Testing… (the button); Testing the key… (the result line) |
 | Test key worked | Brandfetch accepted the key. |
 | Forget confirm, client ID | Forget the client ID? Logo search stops until you add it again. |
 | Forget confirm, API key | Forget the API key? Picking Brandfetch logos stops until you add it again. |
@@ -1579,7 +1594,9 @@ Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). `{k
 | Stored note | The API key is stored in {keychain}, never in a file. Open TouchDeck never shows it again and sends it only to Brandfetch's Brand API, when you pick a logo, test the key or a logo is refreshed. |
 | Notes heading | Good to know |
 | Notes | You use your own Brandfetch account and keys. Open TouchDeck ships none. / Logos stay the trademarks of their brand owners. / Brandfetch lets apps keep a logo for 30 days. This PC fetches each one again before then; the free developer plan includes about 100 Brand API requests. |
+| Notes, 2.0 | You use your own Brandfetch account and keys. Open TouchDeck ships none. / The client ID searches for logos. The API key downloads the logo you pick. / A free Brandfetch account comes with 100 Brand API requests in total, not each month. Each pick and each refresh uses one; Test key doesn't. / Logos stay the trademarks of their owners. / This PC fetches each logo again before it is 30 days old, and deletes its cached copy at 30 days if it can't. |
 | Portal link | Get a client ID and API key from Brandfetch |
+| Portal link target, 2.0 | https://developers.brandfetch.com/dashboard/keys |
 | Settings couldn't be read | Couldn't read the Brandfetch settings. Restart Open TouchDeck, then retry. |
 | Companion unreachable | Can't reach the Companion. Check that Open TouchDeck is running in the tray, then retry. |
 | Client ID rejected (`request.invalid`) | That doesn't look like a client ID. Copy it from the Brandfetch developer portal. |

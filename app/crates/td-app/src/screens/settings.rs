@@ -142,6 +142,7 @@ impl Screens {
                 });
             }
         });
+        self.wire_bluetooth(ui);
     }
 
     fn settings(&self, id: &DeviceId) -> SettingsSession {
@@ -314,10 +315,12 @@ impl Screens {
         }
 
         let selected = ui.get_settings_device();
+        let device = devices.iter().find(|d| selected == d.id.as_str());
+        self.refresh_bluetooth(ui, device);
         if selected.is_empty() {
             return;
         }
-        let Some(device) = devices.iter().find(|d| selected == d.id.as_str()) else {
+        let Some(device) = device else {
             // The Device is gone: back to the list.
             ui.set_settings_device(SharedString::new());
             ui.set_confirming_forget_all(false);

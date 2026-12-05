@@ -432,31 +432,61 @@ mod tests {
     }
     #[test]
     fn an_update_waits_for_a_transfer_already_running_on_the_session() {
+        use crate::session::TransferCheckpoint;
+        use std::sync::{Mutex, mpsc};
+
         let mut mock = crate::MockDeck::new();
-        let (session, _incoming) = Connector::connect(&mut mock).unwrap();
+        let (mut session, _incoming) = Connector::connect(&mut mock).unwrap();
         let layout =
             td_core::Layout::parse(include_bytes!("../../../../schema/examples/dev.json")).unwrap();
         crate::xfer::put_layout(&session, td_core::Orientation::Landscape, &layout).unwrap();
-        mock.lose_sent_chunks([0, 0]);
-        std::thread::scope(|scope| {
-            let reading =
-                scope.spawn(|| crate::xfer::get_layout(&session, td_core::Orientation::Landscape));
-            let end = Instant::now() + Duration::from_secs(5);
-            while !mock.received().iter().any(|r| r["m"] == "layout.get") {
-                assert!(Instant::now() < end, "the Layout read started");
-                std::thread::sleep(Duration::from_millis(5));
+        let safety_timeout = Duration::from_secs(15);
+        let (read_acquired, wait_for_read) = mpsc::channel();
+        let (resume_read, read_release) = mpsc::channel();
+        let (update_waiting, wait_for_update) = mpsc::channel();
+        let read_release = Mutex::new(Some(read_release));
+        session.set_transfer_checkpoint(move |checkpoint| match checkpoint {
+            TransferCheckpoint::Acquired => {
+                let Some(release) = read_release.lock().unwrap().take() else {
+                    return;
+                };
+                read_acquired.send(()).unwrap();
+                release
+                    .recv_timeout(safety_timeout)
+                    .expect("the test releases the Layout read");
             }
-            let session = &session;
-            let mut connector = mock.clone();
+            TransferCheckpoint::Waiting => {
+                let _ = update_waiting.send(());
+            }
+        });
+
+        let session = &session;
+        let probe = &mock;
+        std::thread::scope(move |scope| {
+            let reading = scope
+                .spawn(move || crate::xfer::get_layout(session, td_core::Orientation::Landscape));
+            wait_for_read
+                .recv_timeout(safety_timeout)
+                .expect("the Layout read acquires the transfer");
+            let mut connector = probe.clone();
             let update = scope.spawn(move || {
-                run_session(session, &mut connector, &bundle(), limits(), &mut |_| {})
+                run_session(
+                    session,
+                    &mut connector,
+                    &bundle(),
+                    Deadlines::default(),
+                    &mut |_| {},
+                )
             });
-            std::thread::sleep(Duration::from_millis(100));
+            wait_for_update
+                .recv_timeout(safety_timeout)
+                .expect("the update reaches the transfer wait");
             assert!(
                 !update.is_finished(),
                 "the update waits for the Layout read"
             );
-            assert!(!mock.received().iter().any(|r| r["m"] == "update.begin"));
+            assert!(!probe.received().iter().any(|r| r["m"] == "update.begin"));
+            resume_read.send(()).unwrap();
             assert_eq!(
                 reading.join().unwrap().unwrap().data,
                 layout.to_canonical_json()
@@ -486,10 +516,16 @@ mod tests {
     fn rollback_is_distinct_from_success() {
         let mut mock = crate::MockDeck::new();
         mock.update_mode("rollback");
+        // The mock completes the reboot on the first reconnect, without an unplug interval.
+        let deadlines = Deadlines {
+            gone: Duration::ZERO,
+            ..Deadlines::default()
+        };
         assert_eq!(
-            run(&mut mock, None, &bundle(), limits(), &mut |_| {}),
+            run(&mut mock, None, &bundle(), deadlines, &mut |_| {}),
             Err("rolled back".into())
         );
+        assert_eq!(mock.reboots(), 1);
     }
     fn real_limits() -> Deadlines {
         Deadlines {

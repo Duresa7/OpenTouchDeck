@@ -30,7 +30,11 @@
 //! ```
 pub use crate::events::Change;
 use crate::{clock::Clock, events::Events};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicU64},
+    time::Duration,
+};
 pub use tokio::sync::broadcast::error::RecvError;
 
 /// Construction inputs that survive deletion of the local web adapter.
@@ -39,6 +43,13 @@ pub struct Config {
     pub devices: crate::devices::Config,
     pub mock: bool,
     pub asset_store_bytes: u64,
+    /// The Icon pack list and where its tarballs download from, instead of the bundled list
+    /// and the npm registry.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub icon_packs: Option<(
+        Vec<td_host::packs::Curated>,
+        Box<dyn td_host::catalog::Fetcher>,
+    )>,
 }
 impl Config {
     pub fn real(data: PathBuf) -> Self {
@@ -47,6 +58,8 @@ impl Config {
             data,
             mock: false,
             asset_store_bytes: crate::store::ASSET_STORE_BYTES,
+            #[cfg(any(test, feature = "test-hooks"))]
+            icon_packs: None,
         }
     }
     #[cfg(any(test, feature = "test-hooks"))]
@@ -56,6 +69,7 @@ impl Config {
             data,
             mock: true,
             asset_store_bytes: crate::store::ASSET_STORE_BYTES,
+            icon_packs: None,
         }
     }
 }
@@ -76,6 +90,7 @@ pub struct Snapshot {
 pub struct Handle {
     pub(crate) editor_root: PathBuf,
     pub(crate) icon_packs_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) icon_packs_revision: Arc<AtomicU64>,
     pub(crate) editor_gif_sources:
         Arc<parking_lot::Mutex<std::collections::BTreeMap<String, crate::editor::GifSource>>>,
     updates: crate::updates::Updates,
@@ -173,6 +188,7 @@ impl Handle {
         Self {
             editor_root: data.to_path_buf(),
             icon_packs_gate: Arc::default(),
+            icon_packs_revision: Arc::default(),
             editor_gif_sources: Default::default(),
             updates: Default::default(),
             actions,
@@ -347,10 +363,18 @@ impl Companion {
             let grants = Arc::new(crate::actions::FileGrants::new(
                 config.data.join("allowed-actions.json"),
             ));
-            (
-                Handle::new(config.mock, &config.data, config.asset_store_bytes, grants),
-                config.devices,
-            )
+            #[allow(unused_mut)]
+            let mut handle =
+                Handle::new(config.mock, &config.data, config.asset_store_bytes, grants);
+            #[cfg(any(test, feature = "test-hooks"))]
+            if let Some((curated, fetcher)) = config.icon_packs {
+                handle.packs = Arc::new(td_host::packs::Packs::with_list(
+                    config.data.join("packs"),
+                    fetcher,
+                    curated,
+                ));
+            }
+            (handle, config.devices)
         })
         .await
         .map_err(std::io::Error::other)?;

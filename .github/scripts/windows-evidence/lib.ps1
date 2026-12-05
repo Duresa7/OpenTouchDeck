@@ -626,6 +626,7 @@ function ConvertTo-UiaNode($Element, [int]$Depth) {
     $node = [ordered]@{
         depth       = $Depth
         type        = $(if ($type) { $type.ProgrammaticName -replace '^ControlType\.', '' } else { '' })
+        localizedType = [string](Get-UiaProperty $Element 'LocalizedControlType')
         name        = [string](Get-UiaProperty $Element 'Name')
         description = [string](Get-UiaProperty $Element 'HelpText')
         automationId = [string](Get-UiaProperty $Element 'AutomationId')
@@ -635,6 +636,7 @@ function ConvertTo-UiaNode($Element, [int]$Depth) {
         enabled     = [bool](Get-UiaProperty $Element 'IsEnabled')
         offscreen   = [bool](Get-UiaProperty $Element 'IsOffscreen')
         control     = [bool](Get-UiaProperty $Element 'IsControlElement')
+        password    = [bool](Get-UiaProperty $Element 'IsPassword')
         bounds      = $(if ($rect -and -not $rect.IsEmpty) { '{0},{1} {2}x{3}' -f [int]$rect.X, [int]$rect.Y, [int]$rect.Width, [int]$rect.Height } else { '' })
         patterns    = $patterns
     }
@@ -647,6 +649,27 @@ function ConvertTo-UiaNode($Element, [int]$Depth) {
             $node.selected = [bool]$pattern.Current.IsSelected
         }
     } catch { }
+    if ($node.password) {
+        # Record whether UIA exposes a value. Never write the value itself to evidence.
+        try {
+            $pattern = $null
+            $node.passwordValue = if (-not $Element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+                'unavailable'
+            } elseif ([string]::IsNullOrEmpty($pattern.Current.Value)) {
+                'empty'
+            } else {
+                'exposed'
+            }
+        } catch {
+            # Some providers refuse password value reads. Keep unexpected errors visible.
+            $cause = $_.Exception.GetBaseException()
+            $node.passwordValue = if ($cause -is [UnauthorizedAccessException] -or $cause.HResult -eq 0x80040204) {
+                'unavailable'
+            } else {
+                'read failed'
+            }
+        }
+    }
     $node
 }
 
@@ -685,6 +708,7 @@ function Format-UiaTree($Nodes) {
         if ($node.offscreen) { $parts += 'offscreen' }
         if ($node.Contains('selected')) { $parts += "selected=$($node.selected)" }
         if ($node.Contains('toggle')) { $parts += "toggle=$($node.toggle)" }
+        if ($node.password) { $parts += "password value=$($node.passwordValue)" }
         if ($node.patterns.Count) { $parts += '[{0}]' -f ($node.patterns -join ',') }
         if ($node.bounds) { $parts += "@ $($node.bounds)" }
         ('  ' * $node.depth) + ($parts -join ' ')
