@@ -108,6 +108,8 @@ async fn an_unanswered_first_read_retries_with_backoff_on_the_same_usb_link() {
     eventually(|| reads(&deck) == 2, "the worker retried the read").await;
     // Wait for the Device actor to finish the invalid reply before restoring valid replies.
     still(handle.devices().call(&id, |_| ())).await.unwrap();
+    // Let the worker take the failed read before time moves on.
+    tokio::task::yield_now().await;
     assert_eq!(session.view().problem, Some(BluetoothProblem::ReadFailed));
     deck.set_ble_capability(Some(4));
     time::advance(Duration::from_millis(1250)).await;
