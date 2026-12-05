@@ -111,3 +111,16 @@ fn layout_bytes_and_taps_cross_a_real_frame_session() {
         Ok(Incoming::Closed(_))
     ));
 }
+
+#[test]
+fn malformed_unicode_in_a_request_gets_the_firmwares_field_error() {
+    let screen = screen_size(800, 480).unwrap();
+    let (_deck, carrier) = Deck::open("020000000001".into(), "Desk".into(), screen, None).unwrap();
+    let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+    let payload = br#"{"m":"v2.idle.get","bad":"\ud800"}"#.to_vec();
+
+    let reply = session.call_payload("v2.idle.get", payload, WAIT).unwrap();
+    assert!(!reply.ok);
+    assert_eq!(reply.fields["reason"], "args");
+    assert_eq!(reply.fields["error"], "Invalid request fields");
+}

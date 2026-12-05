@@ -55,6 +55,7 @@ pub enum VirtualDeviceError {
     Stopping,
     #[error("The operating system couldn't generate a Virtual Device id.")]
     Random,
+    /// The Virtual Device was removed, but its Layout files couldn't be deleted.
     #[error("The Virtual Device was removed, but its saved Layouts could not be deleted: {0}")]
     LayoutCleanup(#[source] io::Error),
     #[error(transparent)]
@@ -213,6 +214,8 @@ impl VirtualDevices {
         Ok(state.settings.clone())
     }
 
+    /// Removes the Virtual Device. `LayoutCleanup` means it was removed, but its Layout files
+    /// couldn't be deleted.
     pub fn remove(&self, id: &str) -> Result<(), VirtualDeviceError> {
         let mut configured = self.configured.lock();
         let state = matching(&mut configured, id)?;
@@ -398,7 +401,11 @@ impl VirtualDevices {
             drop(reg);
             if save {
                 // A scan may have claimed this id while settings were being saved.
-                AppSettings::set_virtual_device(&self.dirs, Some(&settings.id), None)?;
+                if let Err(error) =
+                    AppSettings::set_virtual_device(&self.dirs, Some(&settings.id), None)
+                {
+                    eprintln!("Companion: couldn't roll back the Virtual Device settings: {error}");
+                }
             }
             return Err(VirtualDeviceError::InvalidId);
         }

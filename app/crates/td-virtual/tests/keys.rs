@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::mpsc::RecvTimeoutError, time::Duration};
 use td_core::{ModState, Orientation};
 use td_link::{Incoming, IncomingReceiver, Session, SessionConfig, xfer};
 use td_virtual::{Deck, screen_size};
@@ -34,6 +34,30 @@ fn expect_key(incoming: &IncomingReceiver, seq: u32, mods: u8, usage: u8) {
             json!({"m":"key.report","seq":seq+1,"type":"kbd","mods":0,"keys":[]}),
         ],
     );
+}
+
+#[test]
+fn offline_taps_toggle_modifiers_and_spend_report_sequences() {
+    let screen = screen_size(800, 480).unwrap();
+    let (deck, carrier) = Deck::open("020000000001".into(), "Desk".into(), screen, None).unwrap();
+    let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+
+    tap(&deck, 12);
+    assert_eq!(deck.view().modifiers[1], ModState::OneShot);
+    tap(&deck, 0);
+    assert_eq!(deck.view().modifiers, [ModState::Off; 4]);
+    assert_eq!(
+        incoming.recv_timeout(Duration::from_millis(60)),
+        Err(RecvTimeoutError::Timeout)
+    );
+
+    assert_eq!(session.identity(WAIT).unwrap().protocol, 2);
+    assert_eq!(
+        incoming.recv_timeout(WAIT).unwrap(),
+        Incoming::Event(json!({"m":"v2.page","page":"fkeys"}))
+    );
+    tap(&deck, 0);
+    expect_key(&incoming, 3, 0, 58);
 }
 
 #[test]
