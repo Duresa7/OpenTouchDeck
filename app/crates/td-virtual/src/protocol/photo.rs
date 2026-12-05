@@ -14,13 +14,13 @@ impl DeckState {
             sha256: &'a str,
         }
         let Ok(args) = PhotoPut::deserialize(request) else {
-            return refuse("args", "Invalid photo.put arguments");
+            return refuse("args", "Invalid request fields");
         };
         if !valid_asset_id(args.sha256) {
-            return refuse("args", "Invalid SHA-256");
+            return refuse("args", "Invalid request fields");
         }
         if !(1..=PHOTO_BYTES_MAX).contains(&args.bytes) {
-            return refuse("size", "Invalid photo size");
+            return refuse("size", "A picture is 1 to 131072 bytes");
         }
         let Some(entry) = self.idle.photo_entry() else {
             return refuse("idle", "The Device is awake or the photo frame is off");
@@ -64,7 +64,7 @@ impl DeckState {
             .filter(|id| *id != 0)
             .filter(|_| request.as_object().is_some_and(|fields| fields.len() == 2))
         else {
-            return refuse("args", "Invalid photo.end arguments");
+            return refuse("args", "Invalid request fields");
         };
         let Some(Transfer::Put(put)) = &deck.protocol.transfer else {
             return deck.photo_end_reply(id);

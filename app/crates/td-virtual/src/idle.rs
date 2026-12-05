@@ -370,7 +370,7 @@ fn decode(
     if asset_id(data) != sha256 {
         return Err(("hash", "SHA-256 differs"));
     }
-    let format = |_| ("format", "Invalid JPEG");
+    let format = |_| ("format", "Not a baseline JPEG");
     let decoder = JpegDecoder::new(Cursor::new(data)).map_err(format)?;
     let (width, height) = decoder.dimensions();
     if width > u32::from(screen.w) || height > u32::from(screen.h) {
