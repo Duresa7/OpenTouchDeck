@@ -53,4 +53,5 @@ td-link.workspace = true
 flate2 = "1"
 gif = { version = "0.14", default-features = false, features = ["std"] }
 td-companion = { path = ".", features = ["test-hooks"] }
+tokio = { version = "1", features = ["test-util"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

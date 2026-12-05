@@ -262,6 +262,18 @@ impl Handle {
     pub fn device_operations(&self) -> &crate::devices::Operations {
         &self.device_operations
     }
+    /// The Bluetooth keyboard for an open Device page. Drop its session when the page closes.
+    pub fn bluetooth_session(
+        &self,
+        id: &crate::devices::DeviceId,
+    ) -> crate::devices::BluetoothSession {
+        crate::devices::BluetoothSession::new(
+            self.device_operations.clone(),
+            id.clone(),
+            self.firmware
+                .carries(crate::devices::FirmwareChannel::Radio),
+        )
+    }
     pub fn icon_packs(&self) -> crate::icon_packs::Service {
         crate::icon_packs::Service(self.clone())
     }

@@ -3,12 +3,21 @@
 //! thread that owns its link session. Blocking `td-link` work never runs on the async runtime:
 //! probes run on the scan thread and requests on each Device's actor thread.
 mod actor;
+mod bluetooth;
+mod bluetooth_session;
 mod error;
 mod name;
 mod operations;
 mod pairings_session;
 mod settings;
 mod settings_session;
+pub use bluetooth::{
+    BluetoothAdvertising, BluetoothBond, BluetoothError, BluetoothForgotten, BluetoothStack,
+    DeviceBluetooth,
+};
+pub use bluetooth_session::{
+    BluetoothPairingWindow, BluetoothProblem, BluetoothSession, BluetoothView,
+};
 pub use error::DeviceError;
 pub use name::{NAME_BYTES, NameProblem, name_problem};
 pub use operations::Operations;
