@@ -122,7 +122,7 @@ export component DeckTileView inherits DeckTileFrame {
     property <image> icon-image: root.tile.departing ? root.tile.image : root.tile-image;
     property <bool> has-image: root.icon-image.width > 0;
     property <bool> has-icon: root.has-image || root.tile.symbol != "";
-    // The label font's line height, which a caption under an icon is.
+    // The caption displays the first wrapped line prepared in Rust.
     property <float> caption-h: 30;
     property <float> icon-h: root.has-image ? DeckTheme.image-icon-size : DeckTheme.icon-line-height;
     property <length> icon-dy: -(root.caption-h + DeckTheme.media-gap) / 2 * root.unit;

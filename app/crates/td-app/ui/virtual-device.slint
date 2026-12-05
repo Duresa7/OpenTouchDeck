@@ -49,11 +49,17 @@ export component VirtualWindow inherits Window {
         unit: root.unit;
     }
 
+    in property <int> page-bounce;
+    callback page-slide-finished();
+
     pages := DeckPageStrip {
         width: root.width;
         height: root.height;
         page: root.page-count > 0 ? root.page-index : -1;
         touch-pressed: touch.pressed;
+        bounce: root.page-bounce;
+        unit: root.unit;
+        slide-finished => { root.page-slide-finished(); }
 
         for tile[index] in root.tiles: DeckTileView {
             x: tile.left * root.width + (tile.departing ? pages.departing-x : 0px);

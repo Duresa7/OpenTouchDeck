@@ -1,16 +1,30 @@
 //! Turns the engine's view into the deck window's Tiles, title and pager.
 use super::label;
 use crate::{DeckTile, VirtualWindow};
-use slint::{Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use td_virtual::{ModifierLook, TileIcon, TileView, View};
 
 pub(super) fn render(ui: &VirtualWindow, view: &View) {
+    if ui.get_page_count() == 0 {
+        let weak = ui.as_weak();
+        ui.on_page_slide_finished(move || {
+            if let Some(ui) = weak.upgrade() {
+                let rows = ui.get_tiles();
+                if let Some(model) = rows.as_any().downcast_ref::<VecModel<DeckTile>>() {
+                    while let Some(last) = model.row_count().checked_sub(1) {
+                        if !model.row_data(last).is_some_and(|row| row.departing) {
+                            break;
+                        }
+                        model.remove(last);
+                    }
+                }
+            }
+        });
+    }
     ui.set_screen_w(f32::from(view.screen.w));
     ui.set_screen_h(f32::from(view.screen.h));
     ui.set_page_title(view.page.title.as_str().into());
     let page_changed = ui.get_page_index() != view.page.index as i32;
-    ui.set_page_index(view.page.index as i32);
-    ui.set_page_count(view.page.count as i32);
     ui.set_strips(!view.page.full_screen);
     let mut rows: Vec<DeckTile> = view
         .tiles
@@ -46,6 +60,9 @@ pub(super) fn render(ui: &VirtualWindow, view: &View) {
         }
         _ => ui.set_tiles(ModelRc::new(VecModel::from(rows))),
     }
+    ui.set_page_index(view.page.index as i32);
+    ui.set_page_count(view.page.count as i32);
+    ui.set_page_bounce(view.page.bounce);
 }
 
 fn deck_tile(view: &View, tile: &TileView) -> DeckTile {
@@ -74,7 +91,7 @@ fn deck_tile(view: &View, tile: &TileView) -> DeckTile {
         height: f32::from(tile.rect.h) / screen_h,
         name: tile.name.as_str().into(),
         label: tile.label.as_str().into(),
-        caption: label::caption(&tile.label).into(),
+        caption: label::caption(&tile.label, tile_w).into(),
         gif: tile.gif,
         live: super::live::render(tile, view.screen),
         lines: ModelRc::new(VecModel::from(lines)),
@@ -109,7 +126,10 @@ mod tests {
     use super::*;
     use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
     use label::TextSize;
-    use slint::{ComponentHandle, Image, LogicalSize, Rgba8Pixel, SharedPixelBuffer};
+    use slint::{
+        Image, LogicalPosition, LogicalSize, Rgba8Pixel, SharedPixelBuffer,
+        platform::{PointerEventButton, WindowEvent},
+    };
     use std::time::Duration;
     use td_core::{
         ModState,
@@ -150,6 +170,7 @@ mod tests {
                 count: 3,
                 title: "Media".into(),
                 full_screen: false,
+                bounce: 0,
             },
             tiles,
             modifiers: [ModState::Off; 4],
@@ -252,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn page_strip_slides_in_both_directions_and_settles_in_260_ms() {
+    fn page_strip_slides_by_the_page_distance_and_prunes_departures_at_260_ms() {
         let (ui, _) = shown(vec![tile("Old page", TileIcon::None)]);
         ui.show().unwrap();
         ui.window().set_size(LogicalSize::new(800.0, 450.0));
@@ -264,17 +285,18 @@ mod tests {
         let width = strip.size().width;
         assert!(width > 0.0);
         assert_eq!(strip.absolute_position().x, 0.0);
-        for (index, direction) in [(2, 1.0), (1, -1.0)] {
+        for (index, distance) in [(4, 3.0), (1, -3.0)] {
             let mut next = view(vec![tile("New page", TileIcon::None)]);
             next.page.index = index;
+            next.page.count = 5;
             render(&ui, &next);
             mock_elapsed_time(Duration::ZERO);
             assert_eq!(ui.get_tiles().row_count(), 2);
             assert!(ui.get_tiles().row_data(1).unwrap().departing);
-            assert_eq!(strip.absolute_position().x, direction * width);
+            assert_eq!(strip.absolute_position().x, distance * width);
 
             mock_elapsed_time(Duration::from_millis(130));
-            let fraction = direction * strip.absolute_position().x / width;
+            let fraction = strip.absolute_position().x / (distance * width);
             assert!(
                 (0.30..0.33).contains(&fraction),
                 "halfway offset {fraction}"
@@ -282,7 +304,56 @@ mod tests {
 
             mock_elapsed_time(Duration::from_millis(130));
             assert_eq!(strip.absolute_position().x, 0.0);
+            assert_eq!(ui.get_tiles().row_count(), 1);
         }
+    }
+
+    #[test]
+    fn a_second_jump_rebases_the_moving_strip_and_a_press_settles_it() {
+        let (ui, _) = shown(vec![tile("First page", TileIcon::None)]);
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(800.0, 450.0));
+        mock_elapsed_time(Duration::ZERO);
+        let strip = ElementHandle::find_by_element_id(&ui, "DeckPageStrip::strip")
+            .next()
+            .unwrap();
+        let mut next = view(vec![tile("Fourth page", TileIcon::None)]);
+        next.page.index = 3;
+        next.page.count = 4;
+        render(&ui, &next);
+        mock_elapsed_time(Duration::ZERO);
+        mock_elapsed_time(Duration::from_millis(65));
+        let before = strip.absolute_position().x;
+
+        next.page.index = 2;
+        next.tiles[0].label = "Third page".into();
+        render(&ui, &next);
+        mock_elapsed_time(Duration::ZERO);
+        assert!((strip.absolute_position().x - (before - strip.size().width)).abs() < 1.0);
+
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: LogicalPosition::new(20.0, 20.0),
+            button: PointerEventButton::Left,
+        });
+        mock_elapsed_time(Duration::ZERO);
+        assert_eq!(strip.absolute_position().x, 0.0);
+        assert_eq!(ui.get_tiles().row_count(), 1);
+    }
+
+    #[test]
+    fn an_edge_bounce_keeps_the_current_page_index() {
+        let (ui, _) = shown(vec![tile("First page", TileIcon::None)]);
+        ui.show().unwrap();
+        mock_elapsed_time(Duration::ZERO);
+        let mut first = view(vec![tile("First page", TileIcon::None)]);
+        render(&ui, &first);
+        first.page.bounce = 1;
+        render(&ui, &first);
+        mock_elapsed_time(Duration::ZERO);
+        mock_elapsed_time(Duration::from_millis(110));
+        assert_eq!(ui.get_page_index(), first.page.index as i32);
+        mock_elapsed_time(Duration::from_millis(150));
+        assert_eq!(ui.get_page_index(), first.page.index as i32);
     }
 
     #[test]

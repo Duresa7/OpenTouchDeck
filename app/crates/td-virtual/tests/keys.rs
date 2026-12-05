@@ -1,5 +1,8 @@
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    sync::mpsc::RecvTimeoutError,
+    time::{Duration, Instant},
+};
 use td_core::{ModState, Orientation};
 use td_link::{Incoming, IncomingReceiver, Session, SessionConfig, xfer};
 use td_virtual::{Deck, ModifierLook, screen_size};
@@ -39,7 +42,15 @@ fn expect_key(incoming: &IncomingReceiver, seq: u32, mods: u8, usage: u8) {
 #[test]
 fn touch_key_reports_match_firmware_over_the_link() {
     let screen = screen_size(800, 480).unwrap();
-    let (deck, carrier) = Deck::open("020000000001".into(), "Desk".into(), screen, None).unwrap();
+    let now = Instant::now();
+    let (deck, carrier) = Deck::open_with_clock(
+        "020000000001".into(),
+        "Desk".into(),
+        screen,
+        None,
+        move || now,
+    )
+    .unwrap();
     let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
     assert_eq!(session.hello(WAIT).unwrap().sinks, ["link"]);
     assert_eq!(session.identity(WAIT).unwrap().protocol, 2);
@@ -67,9 +78,11 @@ fn touch_key_reports_match_firmware_over_the_link() {
         .collect();
     let layout = json!({"schema":2,"name":"Keys","orientation":"landscape","pages":[
         {"id":"keys","title":"Keys","kind":"grid","rows":2,"cols":4,"tiles":tiles},
-        {"id":"other","title":"Other","kind":"grid","rows":1,"cols":1,"tiles":[
+        {"id":"other","title":"Other","kind":"grid","rows":1,"cols":2,"tiles":[
             {"id":"other-ctrl","label":"Ctrl","row":0,"col":0,"rowSpan":1,"colSpan":1,
-             "icon":null,"action":{"type":"mod","mod":"ctrl"}}
+             "icon":null,"action":{"type":"mod","mod":"ctrl"}},
+            {"id":"other-key","label":"A","row":0,"col":1,"rowSpan":1,"colSpan":1,
+             "icon":null,"action":{"type":"key","sink":"link","usage":4,"mods":[]}}
         ]}
     ]});
     xfer::put_bytes(
@@ -152,4 +165,12 @@ fn touch_key_reports_match_firmware_over_the_link() {
     let other = deck.view();
     assert_eq!(other.modifiers[1], ModState::Off);
     assert_eq!(other.tiles[0].modifier, ModifierLook::Locked);
+
+    tap(&deck, 1);
+    assert_eq!(
+        incoming.recv_timeout(Duration::from_millis(60)),
+        Err(RecvTimeoutError::Timeout)
+    );
+    tap(&deck, 1);
+    expect_key(&incoming, 13, 0b0001, 4);
 }
