@@ -142,3 +142,63 @@ fn ceiling(magnitude: f64) -> f64 {
         power
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_path_matches_shared_vectors() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../schema/live/graph-vectors.json"
+        ))
+        .expect("graph vectors are valid JSON");
+        let mut checked = 0;
+        for case in vectors["cases"].as_array().expect("cases is an array") {
+            let cap = case["cap"].as_u64().expect("cap is an integer");
+            let samples: Vec<f64> = case["samples"]
+                .as_array()
+                .expect("samples is an array")
+                .iter()
+                .map(|sample| sample.as_f64().expect("sample is a number"))
+                .collect();
+            if cap != 32 || samples.len() < 2 {
+                continue;
+            }
+            let w = case["w"].as_u64().expect("w is an integer");
+            let h = case["h"].as_u64().expect("h is an integer");
+            let expected: Vec<(i64, i64)> = case["points"]
+                .as_array()
+                .expect("points is an array")
+                .iter()
+                .map(|point| {
+                    (
+                        point[0].as_i64().expect("x is an integer"),
+                        point[1].as_i64().expect("y is an integer"),
+                    )
+                })
+                .collect();
+            let path = graph_path(&samples, w as u16, h as u16);
+            let tokens = path.split_whitespace().collect::<Vec<_>>();
+            let actual: Vec<(i64, i64)> = tokens
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|command| {
+                    (
+                        command[1].parse::<i64>().expect("x is an integer"),
+                        command[2].parse::<i64>().expect("y is an integer"),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                actual,
+                expected,
+                "case {:?} graph path mismatch",
+                case["name"].as_str().expect("name is a string")
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "at least one shared graph vector applies");
+    }
+}

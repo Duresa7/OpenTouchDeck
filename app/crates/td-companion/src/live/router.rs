@@ -416,6 +416,7 @@ impl Router {
         }
         let mut sweep_error = None;
         if caps.live_images > 0
+            // A zero image size means the Device takes no cover Assets (the Virtual Device until #435).
             && !caps.image.contains(&0)
             && !state.swept
             && state.cover_retry.is_none_or(|at| now >= at)
