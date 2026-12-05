@@ -20,7 +20,7 @@ use td_companion::{
     companion::Handle,
     features::brandfetch::{
         ApiKey, BrandfetchError, BrandfetchSession, BrandfetchView, KeyTestResult, Operation,
-        Outcome, Problem,
+        Outcome, Outcomes, Problem,
     },
 };
 use td_core::app_dirs::Dirs;
@@ -41,18 +41,21 @@ struct Notices {
 }
 
 impl Notices {
-    /// Takes in one finished operation, in the order the session ran them.
-    fn take(&mut self, outcome: &Outcome) {
-        let text = outcome.problem.map(|p| problem_text(p, outcome.operation));
-        match outcome.operation {
-            Operation::SetEnabled => self.switch = text,
-            Operation::SaveClientId | Operation::ForgetClientId => self.client_id = text,
-            Operation::SaveKey | Operation::ForgetKey => self.key = text,
-            // A key test's problem shows as its result; Load does no work of its own.
-            Operation::TestKey | Operation::Load => {}
+    fn take(&mut self, outcomes: Outcomes) {
+        let text = |outcome: Outcome| outcome.problem.map(|p| problem_text(p, outcome.operation));
+        if let Some(outcome) = outcomes.switch {
+            self.switch = text(outcome);
+        }
+        if let Some(outcome) = outcomes.client_id {
+            self.client_id = text(outcome);
+        }
+        if let Some(outcome) = outcomes.key {
+            self.key = text(outcome);
         }
         // A read that works again clears an earlier read problem.
-        self.page = outcome.refresh.map(|_| READ_PROBLEM);
+        if let Some(outcome) = outcomes.latest {
+            self.page = outcome.refresh.map(|_| READ_PROBLEM);
+        }
     }
 }
 
@@ -64,8 +67,6 @@ pub(super) struct Page {
     /// Operations this window started that haven't returned. The page takes no input while any
     /// run, from the moment a callback starts one, before the session's worker says it's busy.
     pending: Arc<AtomicUsize>,
-    /// The last outcome taken into `notices`.
-    handled: Cell<u64>,
     notices: RefCell<Notices>,
 }
 
@@ -76,26 +77,29 @@ impl Page {
             session: BrandfetchSession::new(handle.clone(), config.clone()),
             replacing: Cell::new(false),
             pending: Arc::default(),
-            handled: Cell::new(0),
             notices: RefCell::default(),
         }
     }
 
-    /// Takes in every outcome the session finished since the last refresh, oldest first.
-    fn catch_up(&self, view: &BrandfetchView) {
-        for outcome in &view.recent {
-            if outcome.seq <= self.handled.get() {
-                continue;
-            }
-            self.handled.set(outcome.seq);
-            self.notices.borrow_mut().take(outcome);
-            // A stored or forgotten key ends a Replace, even when reading back failed.
-            if outcome.problem.is_none()
-                && matches!(outcome.operation, Operation::SaveKey | Operation::ForgetKey)
-            {
-                self.replacing.set(false);
-            }
+    fn catch_up(&self, outcomes: Outcomes) {
+        // A stored or forgotten key ends a Replace, even when reading back failed.
+        if outcomes
+            .key
+            .is_some_and(|outcome| outcome.problem.is_none())
+        {
+            self.replacing.set(false);
         }
+        self.notices.borrow_mut().take(outcomes);
+    }
+
+    fn read_for_refresh(
+        &self,
+        snapshot: impl FnOnce(&BrandfetchSession) -> (BrandfetchView, Outcomes),
+    ) -> (bool, BrandfetchView, Outcomes) {
+        // A zero count must be followed by a snapshot that includes the completed work.
+        let pending = self.pending.load(Ordering::Acquire) > 0;
+        let (view, outcomes) = snapshot(&self.session);
+        (pending || view.busy.is_some(), view, outcomes)
     }
 }
 
@@ -251,8 +255,8 @@ impl Screens {
         self.brandfetch_run(|b| async move { b.load().await });
     }
 
-    /// Starts one operation on the runtime. Its outcome comes back through the session's view,
-    /// in the order the session ran it; the page takes no input until it returns.
+    /// Starts one operation on the runtime. The session publishes its outcome before the page
+    /// takes input again.
     fn brandfetch_run<F, W>(&self, work: W)
     where
         W: FnOnce(BrandfetchSession) -> F,
@@ -274,8 +278,9 @@ impl Screens {
 
     pub(super) fn refresh_brandfetch(&self, ui: &AppWindow) {
         let state = &self.brandfetch;
-        let view = state.session.view();
-        state.catch_up(&view);
+        let (busy, view, outcomes) =
+            state.read_for_refresh(BrandfetchSession::view_and_take_outcomes);
+        state.catch_up(outcomes);
         let notices = state.notices.borrow().clone();
         let page = ui.global::<Brandfetch>();
         let (status, tone) = line(&view);
@@ -294,7 +299,6 @@ impl Screens {
         page.set_loaded(view.loaded);
         page.set_enabled(view.enabled);
         page.set_ready(view.client_id.is_some() && view.key_set);
-        page.set_busy(view.busy.is_some() || state.pending.load(Ordering::Acquire) > 0);
         page.set_testing(view.busy == Some(Operation::TestKey));
         page.set_client_id(view.client_id.as_deref().unwrap_or_default().into());
         page.set_key_set(view.key_set);
@@ -309,12 +313,46 @@ impl Screens {
         page.set_switch_notice(text(notices.switch));
         page.set_client_id_notice(text(notices.client_id));
         page.set_key_notice(text(notices.key));
+        page.set_busy(busy);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refresh_with_a_precompletion_snapshot_stays_busy() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut td = runtime.block_on(td_companion::testing::InProcessCompanion::start());
+        let folder = tempfile::tempdir().unwrap();
+        let page = Page::new(
+            &td.handle,
+            &Dirs {
+                config: folder.path().join("config"),
+            },
+        );
+        page.pending.store(1, Ordering::Release);
+        let (busy, view, outcomes) = page.read_for_refresh(|session| {
+            let snapshot = session.view_and_take_outcomes();
+            // The queued operation finishes after the snapshot has been cloned.
+            runtime.block_on(session.set_enabled(true)).unwrap();
+            page.pending.fetch_sub(1, Ordering::AcqRel);
+            snapshot
+        });
+        assert_eq!(view.busy, None);
+        assert!(!view.enabled);
+        assert_eq!(outcomes, Outcomes::default());
+        assert!(busy, "controls must wait for the next snapshot");
+        let (busy, view, outcomes) =
+            page.read_for_refresh(BrandfetchSession::view_and_take_outcomes);
+        assert!(!busy && view.enabled);
+        assert_eq!(outcomes.switch.unwrap().problem, None);
+        runtime.block_on(td.shutdown());
+    }
 
     fn ready() -> BrandfetchView {
         BrandfetchView {
@@ -395,40 +433,40 @@ mod tests {
     }
 
     #[test]
-    fn notices_follow_the_operations_in_order_and_a_read_problem_shows_apart() {
-        let outcome = |seq, operation, problem, refresh| Outcome {
-            seq,
+    fn notices_keep_each_operations_problem_and_show_read_problems_apart() {
+        let outcome = |operation, problem, refresh| Outcome {
             operation,
             problem,
             refresh,
         };
         let mut notices = Notices::default();
-        notices.take(&outcome(
-            1,
-            Operation::SetEnabled,
-            Some(Problem::Storage),
-            None,
-        ));
-        notices.take(&outcome(
-            2,
-            Operation::SaveClientId,
-            Some(Problem::InvalidInput),
-            None,
-        ));
-        // A Load after them keeps both: it did nothing that could fail but the read.
-        notices.take(&outcome(3, Operation::Load, None, None));
+        notices.take(Outcomes {
+            switch: Some(outcome(Operation::SetEnabled, Some(Problem::Storage), None)),
+            client_id: Some(outcome(
+                Operation::SaveClientId,
+                Some(Problem::InvalidInput),
+                None,
+            )),
+            latest: Some(outcome(Operation::Load, None, None)),
+            ..Outcomes::default()
+        });
         assert!(notices.switch.unwrap().starts_with("Couldn't save"));
         assert!(notices.client_id.unwrap().contains("client ID"));
         // A key stored before the read failed: no key problem, a read problem for the page.
-        notices.take(&outcome(
-            4,
-            Operation::SaveKey,
-            None,
-            Some(Problem::Storage),
-        ));
+        let save = outcome(Operation::SaveKey, None, Some(Problem::Storage));
+        notices.take(Outcomes {
+            key: Some(save),
+            latest: Some(save),
+            ..Outcomes::default()
+        });
         assert_eq!(notices.key, None);
         assert_eq!(notices.page, Some(READ_PROBLEM));
-        notices.take(&outcome(5, Operation::SetEnabled, None, None));
+        let flip = outcome(Operation::SetEnabled, None, None);
+        notices.take(Outcomes {
+            switch: Some(flip),
+            latest: Some(flip),
+            ..Outcomes::default()
+        });
         assert_eq!(notices.switch, None);
         assert_eq!(notices.page, None);
     }

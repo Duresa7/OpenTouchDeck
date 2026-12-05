@@ -5,7 +5,7 @@ mod client;
 mod refresh;
 mod session;
 pub use session::{
-    BrandfetchSession, BrandfetchView, KeyTestResult, Operation, Outcome, Problem, RECENT,
+    BrandfetchSession, BrandfetchView, KeyTestResult, Operation, Outcome, Outcomes, Problem,
 };
 
 use crate::{

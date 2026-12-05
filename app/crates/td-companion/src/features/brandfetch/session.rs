@@ -4,10 +4,7 @@
 use super::{ApiKey, BrandfetchError};
 use crate::{api::CommonError, companion::Handle};
 use parking_lot::Mutex;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::Arc;
 use td_core::{app_dirs::Dirs, settings::AppSettings};
 use tokio::sync::watch;
 
@@ -57,12 +54,9 @@ pub enum Operation {
     SetEnabled,
 }
 
-/// How one finished operation went. The session publishes these in the order its operations
-/// ran, so a page reads its notices from here rather than from each caller's own result.
+/// How one finished operation went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Outcome {
-    /// Counts this session's finished operations from 1, so two identical outcomes stay two.
-    pub seq: u64,
     pub operation: Operation,
     /// Why the operation's own work failed. `None` means it was done: the value was stored or
     /// forgotten, the switch written, or the key test passed.
@@ -70,6 +64,28 @@ pub struct Outcome {
     /// Reading the settings back afterwards failed, so the view may be out of date even when
     /// the work itself was done.
     pub refresh: Option<Problem>,
+}
+
+/// The latest outcomes for each notice since the window last read them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outcomes {
+    /// The most recent operation, which also reports the latest settings read.
+    pub latest: Option<Outcome>,
+    pub switch: Option<Outcome>,
+    pub client_id: Option<Outcome>,
+    pub key: Option<Outcome>,
+}
+
+impl Outcomes {
+    fn record(&mut self, outcome: Outcome) {
+        self.latest = Some(outcome);
+        match outcome.operation {
+            Operation::SetEnabled => self.switch = Some(outcome),
+            Operation::SaveClientId | Operation::ForgetClientId => self.client_id = Some(outcome),
+            Operation::SaveKey | Operation::ForgetKey => self.key = Some(outcome),
+            Operation::Load | Operation::TestKey => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,19 +103,12 @@ pub struct BrandfetchView {
     pub busy: Option<Operation>,
     /// The last operation's work or refresh problem, combined, as its result reports it.
     pub problem: Option<Problem>,
-    /// The last finished operation, with the work and the refresh reported apart.
-    pub outcome: Option<Outcome>,
-    /// The last few outcomes, oldest first, so a page that refreshes after two operations
-    /// finished still sees both.
-    pub recent: Vec<Outcome>,
 }
-/// How many outcomes `recent` keeps.
-pub const RECENT: usize = 16;
 struct Inner {
     handle: Handle,
     dirs: Dirs,
     view: watch::Sender<BrandfetchView>,
-    finished: AtomicU64,
+    outcomes: Mutex<Outcomes>,
     /// The key revision the current test result belongs to.
     tested: Mutex<Option<u64>>,
 }
@@ -118,7 +127,7 @@ impl BrandfetchSession {
                 handle,
                 dirs,
                 view: watch::channel(BrandfetchView::default()).0,
-                finished: AtomicU64::new(0),
+                outcomes: Mutex::default(),
                 tested: Mutex::new(None),
             }),
         }
@@ -128,6 +137,12 @@ impl BrandfetchSession {
     }
     pub fn subscribe(&self) -> watch::Receiver<BrandfetchView> {
         self.inner.view.subscribe()
+    }
+    /// Reads the view and acknowledges the outcomes for this window in one snapshot.
+    /// Session clones share the same outcomes.
+    pub fn view_and_take_outcomes(&self) -> (BrandfetchView, Outcomes) {
+        let mut outcomes = self.inner.outcomes.lock();
+        (self.view(), std::mem::take(&mut *outcomes))
     }
     pub async fn load(&self) -> Result<(), BrandfetchError> {
         self.run(Operation::Load, |_| Ok(())).await
@@ -242,8 +257,13 @@ impl BrandfetchSession {
                 result.and(snapshot.as_ref().map(|_| ()).map_err(|_| {
                     BrandfetchError::Store("Couldn't read Brandfetch settings.".into())
                 }));
-            let seq = inner.finished.fetch_add(1, Ordering::AcqRel) + 1;
             let tested = *inner.tested.lock();
+            let mut outcomes = inner.outcomes.lock();
+            outcomes.record(Outcome {
+                operation,
+                problem: work_problem,
+                refresh,
+            });
             inner.view.send_modify(|view| {
                 if let Ok((status, settings)) = snapshot {
                     view.loaded = true;
@@ -273,17 +293,6 @@ impl BrandfetchSession {
                     // The key changed since the test, here or in another window.
                     view.test_result = KeyTestResult::NotTested;
                 }
-                let outcome = Outcome {
-                    seq,
-                    operation,
-                    problem: work_problem,
-                    refresh,
-                };
-                view.outcome = Some(outcome);
-                if view.recent.len() == RECENT {
-                    view.recent.remove(0);
-                }
-                view.recent.push(outcome);
             });
             result
         })

@@ -421,7 +421,9 @@ fn a_switch_that_cannot_be_written_says_so_in_the_list_and_on_the_page() {
     });
     damage_settings(&rig);
     flip(&rig);
-    rig.until("the problem on the row", |r| page(r).get_tone() == "bad");
+    rig.until("the problem on the row", |r| {
+        page(r).get_tone() == "bad" && !page(r).get_busy()
+    });
     let line = page(&rig).get_line();
     assert!(line.starts_with("Couldn't save the Brandfetch settings."));
     assert!(rig.text_containing(&line));
@@ -437,6 +439,28 @@ fn a_switch_that_cannot_be_written_says_so_in_the_list_and_on_the_page() {
     });
     assert_eq!(page(&rig).get_switch_notice(), line);
     assert!(rig.text_containing(&line));
+
+    let dirs = Dirs {
+        config: rig.dir.path().join("config"),
+    };
+    std::fs::remove_file(dirs.app_settings()).unwrap();
+    flip(&rig);
+    rig.until("the retry to turn the switch on", |r| {
+        !page(r).get_busy() && page(r).get_enabled()
+    });
+    assert!(switched_on(&rig));
+    assert_eq!(
+        rig.one("Brandfetch logos", AccessibleRole::Switch)
+            .accessible_checked(),
+        Some(true)
+    );
+    assert_eq!(page(&rig).get_switch_notice(), "");
+    assert_eq!(page(&rig).get_page_notice(), "");
+    rig.press("Integrations");
+    rig.until("the list after retrying", |r| page_id(r).is_empty());
+    assert_ne!(page(&rig).get_tone(), "bad");
+    assert!(!rig.text_containing(&line));
+    assert_no_key(&rig);
 }
 
 #[test]

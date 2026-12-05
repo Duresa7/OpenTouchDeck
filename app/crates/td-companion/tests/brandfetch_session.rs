@@ -1,6 +1,9 @@
 //! Native Brandfetch settings through the same session the future page will use.
 use td_companion::{
-    features::brandfetch::{ApiKey, BrandfetchError, BrandfetchSession, KeyTestResult},
+    features::brandfetch::{
+        ApiKey, BrandfetchError, BrandfetchSession, BrandfetchView, KeyTestResult, Operation,
+        Outcome, Outcomes, Problem,
+    },
     testing::InProcessCompanion,
 };
 use td_core::app_dirs::Dirs;
@@ -16,6 +19,38 @@ impl Drop for ReleaseCheckpoint<'_> {
     fn drop(&mut self) {
         self.points.release(self.at, false);
     }
+}
+
+#[test]
+fn brandfetch_view_preserves_its_public_fields() {
+    let view = BrandfetchView {
+        loaded: true,
+        enabled: true,
+        client_id: Some("fixture-client-id".into()),
+        key_set: true,
+        test_result: KeyTestResult::Passed,
+        logos: 1,
+        need_refresh: 1,
+        expired: Vec::new(),
+        busy: None,
+        problem: None,
+    };
+    let BrandfetchView {
+        loaded,
+        enabled,
+        client_id,
+        key_set,
+        test_result,
+        logos,
+        need_refresh,
+        expired,
+        busy,
+        problem,
+    } = view;
+    assert!(loaded && enabled && client_id.is_some() && key_set);
+    assert_eq!(test_result, KeyTestResult::Passed);
+    assert_eq!((logos, need_refresh), (1, 1));
+    assert!(expired.is_empty() && busy.is_none() && problem.is_none());
 }
 
 #[tokio::test]
@@ -495,17 +530,11 @@ async fn an_http_key_test_reports_conflict_when_the_key_is_forgotten() {
 #[tokio::test]
 async fn outcomes_are_published_in_the_order_the_operations_ran() {
     use std::time::Duration;
-    use td_companion::{
-        checkpoints::Checkpoint,
-        features::brandfetch::{Operation, Outcome, Problem},
-    };
+    use td_companion::checkpoints::Checkpoint;
     use tokio::time::timeout;
     let mut td = InProcessCompanion::start().await;
     let folder = tempfile::tempdir().unwrap();
     let (session, _) = session_in(&td, &folder);
-    session.load().await.unwrap();
-    let first = session.view().outcome.unwrap().seq;
-
     let points = td.checkpoints();
     let at = Checkpoint::BrandfetchOperation;
     points.hold_once(at);
@@ -534,30 +563,49 @@ async fn outcomes_are_published_in_the_order_the_operations_ran() {
         .expect("the release guard unblocks Load")
         .unwrap()
         .unwrap();
+    let (view, outcomes) = session.view_and_take_outcomes();
+    assert!(view.loaded);
+    assert_eq!(outcomes.latest.unwrap().operation, Operation::Load);
+    assert!(outcomes.client_id.is_none());
     assert!(matches!(save.await, Err(BrandfetchError::Common(_))));
+    let (view, outcomes) = session.view_and_take_outcomes();
+    let save = Outcome {
+        operation: Operation::SaveClientId,
+        problem: Some(Problem::InvalidInput),
+        refresh: None,
+    };
+    assert_eq!(view.problem, save.problem);
+    assert_eq!(outcomes.latest, Some(save));
+    assert_eq!(outcomes.client_id, Some(save));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn switch_failure_survives_a_burst_of_reloads_until_read() {
+    let mut td = InProcessCompanion::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let (session, dirs) = session_in(&td, &folder);
+    std::fs::create_dir_all(&dirs.config).unwrap();
+    std::fs::write(dirs.app_settings(), "{bad").unwrap();
+    assert!(session.set_enabled(true).await.is_err());
+    std::fs::remove_file(dirs.app_settings()).unwrap();
+    for _ in 0..24 {
+        session.load().await.unwrap();
+    }
+
+    let (view, outcomes) = session.view_and_take_outcomes();
+    assert!(view.loaded && !view.enabled);
+    assert_eq!(outcomes.latest.unwrap().operation, Operation::Load);
+    assert_eq!(outcomes.latest.unwrap().refresh, None);
     assert_eq!(
-        session.view().outcome,
+        outcomes.switch,
         Some(Outcome {
-            seq: first + 2,
-            operation: Operation::SaveClientId,
-            problem: Some(Problem::InvalidInput),
-            refresh: None,
+            operation: Operation::SetEnabled,
+            problem: Some(Problem::Storage),
+            refresh: Some(Problem::Storage),
         })
     );
-    let recent: Vec<_> = session
-        .view()
-        .recent
-        .iter()
-        .map(|o| (o.seq, o.operation))
-        .collect();
-    assert_eq!(
-        recent,
-        [
-            (first, Operation::Load),
-            (first + 1, Operation::Load),
-            (first + 2, Operation::SaveClientId)
-        ]
-    );
+    assert_eq!(session.view_and_take_outcomes().1, Outcomes::default());
     td.shutdown().await;
 }
 
@@ -565,7 +613,6 @@ async fn outcomes_are_published_in_the_order_the_operations_ran() {
 /// the key was stored and the read failed, and the view shows the key as saved.
 #[tokio::test]
 async fn a_failed_read_after_storing_the_key_is_reported_apart_from_the_write() {
-    use td_companion::features::brandfetch::{Operation, Problem};
     let mut td = InProcessCompanion::start().await;
     let folder = tempfile::tempdir().unwrap();
     let (session, dirs) = session_in(&td, &folder);
@@ -578,8 +625,8 @@ async fn a_failed_read_after_storing_the_key_is_reported_apart_from_the_write() 
         session.save_key(ApiKey::from(KEY)).await,
         Err(BrandfetchError::Store(_))
     ));
-    let view = session.view();
-    let outcome = view.outcome.unwrap();
+    let (view, outcomes) = session.view_and_take_outcomes();
+    let outcome = outcomes.key.unwrap();
     assert_eq!(outcome.operation, Operation::SaveKey);
     assert_eq!(outcome.problem, None, "the key was stored");
     assert_eq!(outcome.refresh, Some(Problem::Storage));
@@ -588,8 +635,8 @@ async fn a_failed_read_after_storing_the_key_is_reported_apart_from_the_write() 
     assert!(!format!("{view:?}").contains(KEY));
 
     assert!(session.forget_key().await.is_err());
-    let view = session.view();
-    assert_eq!(view.outcome.unwrap().problem, None);
+    let (view, outcomes) = session.view_and_take_outcomes();
+    assert_eq!(outcomes.key.unwrap().problem, None);
     assert!(!view.key_set);
     td.shutdown().await;
 }
