@@ -116,7 +116,6 @@ impl VirtualDevices {
             name: name.into(),
             display,
             idle: Default::default(),
-            orientation: None,
         };
         *configured = Some(self.register(settings.clone(), true)?);
         Ok(settings)

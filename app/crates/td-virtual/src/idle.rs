@@ -57,7 +57,6 @@ pub(crate) struct Idle {
     deck: DeckIdle,
     now: Box<dyn Fn() -> u64 + Send + Sync>,
     dirs: Option<Dirs>,
-    orientation: Option<Orientation>,
     online: bool,
     photo: Option<Arc<Photo>>,
     last_photo_ms: Option<u64>,
@@ -66,22 +65,17 @@ pub(crate) struct Idle {
 
 impl Default for Idle {
     fn default() -> Self {
-        Self::new(DeckIdleSettings::default(), None, None)
+        Self::new(DeckIdleSettings::default(), None)
     }
 }
 
 impl Idle {
-    fn new(
-        settings: DeckIdleSettings,
-        dirs: Option<Dirs>,
-        orientation: Option<Orientation>,
-    ) -> Self {
+    fn new(settings: DeckIdleSettings, dirs: Option<Dirs>) -> Self {
         let start = Instant::now();
         Self {
             deck: DeckIdle::new(settings, 0),
             now: Box::new(move || start.elapsed().as_millis() as u64),
             dirs,
-            orientation,
             online: false,
             photo: None,
             last_photo_ms: None,
@@ -90,7 +84,7 @@ impl Idle {
     }
 
     pub(crate) fn configured(settings: &VirtualDeviceSettings, dirs: Dirs) -> Self {
-        Self::new(settings.idle, Some(dirs), settings.orientation)
+        Self::new(settings.idle, Some(dirs))
     }
 
     fn now(&self) -> u64 {
@@ -170,7 +164,7 @@ impl Idle {
         let settings = self.deck.settings();
         json!({
             "idle_timeout_s": settings.idle_timeout_s,
-            "orientation": self.orientation.unwrap_or(display_orientation),
+            "orientation": display_orientation,
             "brightness": settings.brightness.min(100),
         })
     }
@@ -223,12 +217,11 @@ impl State {
     fn apply_idle_settings(
         deck: &mut MutexGuard<'_, Self>,
         settings: DeckIdleSettings,
-        orientation: Option<Orientation>,
     ) -> Result<(), Value> {
         if let Some(dirs) = deck.idle.dirs.clone() {
             let id = deck.id.clone();
             let saved = MutexGuard::unlocked(deck, || {
-                AppSettings::set_virtual_device_idle(&dirs, &id, settings, orientation)
+                AppSettings::set_virtual_device_idle(&dirs, &id, settings)
             });
             if saved.is_err() {
                 return Err(json!({"reason":"storage","error":"Settings not saved"}));
@@ -237,9 +230,6 @@ impl State {
         let was_idle = deck.idle.in_idle();
         let now = deck.idle.now();
         deck.idle.deck.set_settings(settings, now);
-        if orientation.is_some() {
-            deck.idle.orientation = orientation;
-        }
         deck.idle.transition(was_idle);
         deck.sync_idle();
         Ok(())
@@ -258,13 +248,19 @@ impl State {
                     #[serde(default, deserialize_with = "present")]
                     idle_timeout_s: Option<u32>,
                     #[serde(default, deserialize_with = "present")]
-                    orientation: Option<Orientation>,
+                    orientation: Option<Value>,
                     #[serde(default, deserialize_with = "present")]
                     brightness: Option<u8>,
                 }
                 let Ok(patch) = Patch::deserialize(request) else {
                     return refuse("args", "Invalid settings");
                 };
+                // The display sets a Virtual Device's orientation, so only that one applies.
+                if patch.orientation.is_some_and(|orientation| {
+                    Orientation::deserialize(orientation).ok() != Some(deck.orientation)
+                }) {
+                    return refuse("", "orientation must be landscape or portrait");
+                }
                 let mut settings = deck.idle.deck.settings();
                 if let Some(seconds) = patch.idle_timeout_s {
                     if !(IDLE_TIMEOUT_MIN_S..=IDLE_TIMEOUT_MAX_S).contains(&seconds) {
@@ -281,13 +277,9 @@ impl State {
                     }
                     settings.brightness = brightness;
                 }
-                Self::apply_idle_settings(deck, settings, patch.orientation)?;
+                Self::apply_idle_settings(deck, settings)?;
                 let mut fields = deck.idle.settings_fields(deck.orientation);
-                fields["reboot_required"] = json!(
-                    deck.idle
-                        .orientation
-                        .is_some_and(|orientation| { orientation != deck.orientation })
-                );
+                fields["reboot_required"] = json!(false);
                 Ok(fields)
             }
             "v2.idle.get" if only(request, &[]) => Ok(deck.idle.photo_fields()),
@@ -305,7 +297,7 @@ impl State {
                 settings.photo_frame_enabled = photo.enabled;
                 settings.photo_timeout_s = photo.timeout_s;
                 settings.photo_interval_s = photo.interval_s;
-                Self::apply_idle_settings(deck, settings, None)?;
+                Self::apply_idle_settings(deck, settings)?;
                 Ok(deck.idle.photo_fields())
             }
             "v2.clock.set" => {

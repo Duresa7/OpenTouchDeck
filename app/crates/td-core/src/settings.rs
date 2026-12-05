@@ -28,9 +28,6 @@ pub struct VirtualDeviceSettings {
     pub display: VirtualDisplay,
     #[serde(flatten)]
     pub idle: DeckIdleSettings,
-    /// Requested Layout orientation. With no override the display determines it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub orientation: Option<Orientation>,
 }
 
 impl Default for AppSettings {
@@ -117,7 +114,6 @@ impl AppSettings {
         dirs: &crate::app_dirs::Dirs,
         id: &str,
         idle: DeckIdleSettings,
-        orientation: Option<Orientation>,
     ) -> std::io::Result<()> {
         Self::edit(dirs, |fields| {
             let device = fields
@@ -134,9 +130,6 @@ impl AppSettings {
                 unreachable!("idle settings are an object");
             };
             updates.remove("sleep_after_s");
-            if let Some(orientation) = orientation {
-                updates.insert("orientation".into(), serde_json::to_value(orientation)?);
-            }
             device.append(&mut updates);
             Ok(())
         })?;

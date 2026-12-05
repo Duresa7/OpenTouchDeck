@@ -25,7 +25,7 @@ impl Rig {
     fn open(settings: DeckIdleSettings) -> Self {
         let now = Arc::new(AtomicU64::new(0));
         let time = now.clone();
-        let mut idle = Idle::new(settings, None, None);
+        let mut idle = Idle::new(settings, None);
         idle.now = Box::new(move || time.load(Ordering::Relaxed));
         let (deck, carrier) = crate::Deck::open_with_idle(
             "020000000001".into(),
@@ -107,11 +107,21 @@ fn idle_timer_shows_the_clock_then_sleeps_and_touch_only_wakes() {
     assert!(settings.ok);
     assert_eq!(settings.fields["orientation"], "landscape");
     assert_eq!(settings.fields["reboot_required"], false);
-    let portrait = rig.call(json!({"m":"settings.put","orientation":"portrait"}));
-    assert!(portrait.ok);
-    assert_eq!(portrait.fields["orientation"], "portrait");
-    assert_eq!(portrait.fields["reboot_required"], true);
-    assert_eq!(portrait.fields["idle_timeout_s"], 1);
+    let landscape = rig.call(json!({"m":"settings.put","orientation":"landscape"}));
+    assert!(landscape.ok);
+    assert_eq!(landscape.fields["orientation"], "landscape");
+    assert_eq!(landscape.fields["reboot_required"], false);
+    assert_eq!(landscape.fields["idle_timeout_s"], 1);
+    for orientation in [json!("portrait"), json!("sideways"), json!(1)] {
+        let refused = rig.call(json!({"m":"settings.put","orientation":orientation,"idle_timeout_s":5}));
+        assert!(!refused.ok);
+        assert_eq!(
+            refused.fields["error"],
+            "orientation must be landscape or portrait"
+        );
+        assert!(refused.fields.get("reason").is_none());
+    }
+    assert_eq!(rig.call(json!({"m":"settings.get"})).fields["idle_timeout_s"], 1);
     assert_eq!(rig.deck.view().screen, ScreenSize { w: 1920, h: 1080 });
     assert_eq!(rig.overlay().dim_percent, 90);
     photo::clock_set(&rig.session, 12 * 3600 + 34 * 60 + 59, 60).unwrap();
