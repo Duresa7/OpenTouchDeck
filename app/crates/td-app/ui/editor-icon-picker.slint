@@ -1,0 +1,130 @@
+import { ActionButton, Body } from "controls.slint";
+import { Theme } from "theme.slint";
+
+export struct IconHit {
+    key: string, name: string, detail: string, attribution: string,
+    image: image, has-image: bool, preparing: bool,
+}
+
+export global IconPicker {
+    in property <string> source: "builtin";
+    in property <string> query;
+    in property <[IconHit]> hits;
+    in property <string> status;
+    in property <bool> status-error;
+    in property <string> link;
+    in property <string> link-text;
+    in property <bool> busy;
+    callback choose-source(string);
+    callback search(string, bool);
+    callback pick(string);
+    callback open-link(string);
+    callback closed();
+}
+
+// Keep the full name and source detail available even if the visible name elides.
+component HitButton inherits ActionButton {
+    in property <IconHit> hit;
+    compact: true;
+    label: root.hit.name + ", " + root.hit.detail;
+    description: root.hit.attribution;
+    enabled: !IconPicker.busy;
+}
+
+export component IconResults inherits VerticalLayout {
+    spacing: 8px;
+
+    if IconPicker.source != "brandfetch": local := VerticalLayout {
+        spacing: 6px;
+        property <int> focused-index: -1;
+        property <string> picked-attribution;
+        property <string> attribution: local.focused-index >= 0 && local.focused-index < IconPicker.hits.length
+            ? IconPicker.hits[local.focused-index].attribution : local.picked-attribution;
+        property <string> source: IconPicker.source;
+        changed source => { local.picked-attribution = ""; }
+
+        grid := Rectangle {
+            property <length> cell-width: 72px * min(1.4, Theme.text-scale);
+            property <int> columns: max(1, floor(self.width / self.cell-width));
+            property <int> count: min(48, IconPicker.hits.length);
+            property <length> button-height: max(48px, 27px + Theme.caption * 1.4);
+            property <length> stride: self.button-height + 6px;
+            height: max(0px, ceil(self.count / self.columns) * self.stride - 6px);
+
+            for index in grid.count: button := HitButton {
+                hit: IconPicker.hits[index];
+                x: mod(index, grid.columns) * grid.cell-width;
+                y: floor(index / grid.columns) * grid.stride;
+                width: max(0px, min(grid.width, grid.cell-width) - 4px);
+                height: grid.button-height;
+                changed has-focus => {
+                    if self.has-focus { local.focused-index = index; }
+                    else if local.focused-index == index { local.focused-index = -1; }
+                }
+                clicked => {
+                    self.focus();
+                    local.picked-attribution = self.hit.attribution;
+                    IconPicker.pick(self.hit.key);
+                }
+                if button.hit.has-image && !button.hit.preparing: Image {
+                    accessible-role: none;
+                    source: button.hit.image;
+                    image-fit: contain;
+                    x: (button.width - self.width) / 2;
+                    y: 3px;
+                    width: 24px;
+                    height: 24px;
+                }
+                Text {
+                    accessible-role: none;
+                    text: button.hit.preparing ? "Preparing…" : button.hit.name;
+                    x: 2px;
+                    y: button.hit.preparing ? 0px : 27px;
+                    width: max(0px, button.width - 4px);
+                    height: button.height - self.y;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    font-size: Theme.caption;
+                    color: button.enabled ? Theme.control-text : Theme.disabled-text;
+                    wrap: button.hit.preparing ? char-wrap : no-wrap;
+                    overflow: elide;
+                }
+            }
+        }
+        if IconPicker.source == "packs" && local.attribution != "": Body {
+            accessible-role: text;
+            accessible-label: local.attribution;
+            text: local.attribution;
+            font-size: Theme.caption;
+            color: Theme.secondary-text;
+        }
+    }
+
+    if IconPicker.source == "brandfetch": VerticalLayout {
+        spacing: 6px;
+        for index in min(10, IconPicker.hits.length): brand := HitButton {
+            hit: IconPicker.hits[index];
+            height: words.preferred-height;
+            clicked => { IconPicker.pick(self.hit.key); }
+            words := VerticalLayout {
+                padding: 8px;
+                Text {
+                    accessible-role: none;
+                    text: brand.hit.preparing ? "Preparing…" : brand.hit.name;
+                    font-size: Theme.body;
+                    color: brand.enabled ? Theme.control-text : Theme.disabled-text;
+                    min-width: 0;
+                    overflow: elide;
+                }
+                Text {
+                    accessible-role: none;
+                    text: brand.hit.detail;
+                    font-size: Theme.caption;
+                    color: Theme.secondary-text;
+                    min-width: 0;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}

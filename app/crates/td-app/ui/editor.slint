@@ -2,6 +2,8 @@
 // Worker's view into these properties and every control answers with a callback; the Session,
 // not Slint, holds the selection. Only a drag in progress and keyboard focus live here.
 import { EditorTools, EditorToolbar, EditorPopover, EditorFocus } from "editor-toolbar.slint";
+import { ApprovalNotice } from "editor-approvals.slint";
+import { DeckTheme } from "deck-theme.slint";
 export { EditorFocus }
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
@@ -33,6 +35,8 @@ export struct ThumbTile {
 export struct CanvasTile {
     id: string,
     label: string,
+    icon: image,
+    has-icon: bool,
     x: float,
     y: float,
     w: float,
@@ -680,10 +684,26 @@ component DeviceCanvas inherits Rectangle {
                     border-width: tile.selected && !root.preview ? 2px : Theme.high-contrast ? 1px : 0;
                     border-color: tile.selected ? (Theme.high-contrast ? Theme.contrast.highlight : Theme.accent) : Theme.contrast.window-text;
 
-                    Text {
+                    property <length> caption-height: tile.label == "" ? 0px : min(self.height * 0.4, caption.preferred-height);
+                    property <length> icon-gap: tile.label == "" ? 0px : min(self.height * 0.1, DeckTheme.media-gap * 1px * root.scale);
+                    property <length> icon-size: min(DeckTheme.image-icon-size * 1px * root.scale,
+                        min(self.width - 8px, self.height - self.caption-height - self.icon-gap));
+                    property <length> icon-top: (self.height - self.icon-size - self.icon-gap - self.caption-height) / 2;
+                    if tile.has-icon: Image {
+                        accessible-role: none;
+                        source: tile.icon;
+                        image-fit: contain;
+                        x: (tile-box.width - self.width) / 2;
+                        y: tile-box.icon-top;
+                        width: tile-box.icon-size;
+                        height: tile-box.icon-size;
+                    }
+                    caption := Text {
                         accessible-role: none;
                         x: 4px;
+                        y: tile.has-icon ? tile-box.icon-top + tile-box.icon-size + tile-box.icon-gap : 0px;
                         width: parent.width - 8px;
+                        height: tile.has-icon ? tile-box.caption-height : parent.height;
                         text: tile.label;
                         color: Device.text;
                         font-size: max(7px, 18px * root.scale);
@@ -1136,6 +1156,7 @@ export component EditorScreen inherits Rectangle {
                 padding-bottom: 12px;
                 spacing: 8px;
                 // Notices stack above the Device, never over it.
+                if (!root.narrow || root.folded): ApprovalNotice { }
                 if root.editor.controls-notice != "" && (!root.narrow || root.folded): InfoBar {
                     text: root.editor.controls-notice;
                 }
@@ -1233,7 +1254,7 @@ export component EditorScreen inherits Rectangle {
     }
 
     if root.ready && EditorTools.popup != "": TouchArea {
-        clicked => { EditorTools.popup = ""; }
+        clicked => { EditorTools.escape(); }
     }
     if root.ready && EditorTools.popup != "": EditorPopover {
         window-width: root.window-width;
