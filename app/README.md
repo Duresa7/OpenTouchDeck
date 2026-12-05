@@ -112,6 +112,11 @@ To run the app with mock Devices, build it with the `mock` feature, which turns 
 cargo run -p td-app --features mock -- --mock-devices 2
 ```
 
+On Windows, pass `--virtual-device <N>` to add a Virtual Device on the Nth
+active monitor, counting from 1 in the order the app lists them. Use
+`--virtual-device primary` to select the primary monitor. Both forms require
+the `mock` feature and can run alongside `--mock-devices`.
+
 ### Windows tray
 
 The program sets the fixed process AUMID `io.github.duresa7.touchdeck` before
