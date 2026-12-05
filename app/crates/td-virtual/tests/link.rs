@@ -11,8 +11,9 @@ fn layout_bytes_and_taps_cross_a_real_frame_session() {
     let screen = screen_size(5120, 2880).unwrap();
     let (deck, carrier) = Deck::open("020000000001".into(), "Desk".into(), screen, None).unwrap();
     let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
-    let hello = session.hello(WAIT).unwrap();
-    assert_eq!(hello.sinks, ["link"]);
+    let hello = session.call(&json!({"m":"hello"}), WAIT).unwrap();
+    assert_eq!(hello.fields["sinks"], json!(["link"]));
+    assert!(hello.fields.get("carrier").is_none());
     let unsupported = json!({"m":"v2.asset.stat"});
     assert_eq!(
         session.call(&unsupported, WAIT).unwrap().fields["reason"],

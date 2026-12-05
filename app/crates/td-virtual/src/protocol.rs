@@ -267,7 +267,7 @@ impl DeckState {
             "product":"touchdeck", "proto":proto, "protocols":[1,2],
             "version":env!("CARGO_PKG_VERSION"), "elf_sha256":"",
             "running":"virtual", "sinks":["link"], "recovery":false,
-            "layout":self.source(), "carrier":"virtual",
+            "layout":self.source(),
         });
         if proto == 2 {
             *report_page = true;

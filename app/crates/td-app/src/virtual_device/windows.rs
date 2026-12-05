@@ -12,7 +12,10 @@ use slint::{
     },
 };
 use std::{cell::Cell, error::Error, sync::Arc, time::Duration};
-use td_companion::companion::{Change, RecvError};
+use td_companion::{
+    companion::{Change, RecvError},
+    devices::VirtualDeviceError,
+};
 use td_core::settings::VirtualDisplay;
 use td_virtual::Deck;
 use windows::Win32::{
@@ -65,21 +68,16 @@ pub(super) async fn run(
         return Err("The Virtual Device needs a Win32 window.".into());
     };
     let hwnd = HWND(raw.hwnd.get() as *mut _);
-    place(hwnd, bounds)?;
-    ui.show()?;
-
     let device = config.id.clone();
     let handle = companion.clone();
-    let deck = runtime
+    let link = runtime
         .spawn_blocking(move || {
             handle
                 .virtual_devices()
                 .display_ready(&device, width, height)
         })
-        .await??;
-    bind_input(&ui, &deck);
-    let first = deck.view();
-    render(&ui, &first);
+        .await?;
+    let (deck, first) = show_linked(&ui, link, || place(hwnd, bounds))?;
     let timer = Timer::default();
     let weak = ui.as_weak();
     timer.start(TimerMode::Repeated, Duration::from_millis(50), {
@@ -114,6 +112,20 @@ pub(super) async fn run(
     }
     ui.hide()?;
     Ok(())
+}
+
+fn show_linked(
+    ui: &VirtualWindow,
+    link: Result<Deck, VirtualDeviceError>,
+    place: impl FnOnce() -> windows::core::Result<()>,
+) -> Result<(Deck, Arc<td_virtual::View>), Box<dyn Error>> {
+    let deck = link?;
+    bind_input(ui, &deck);
+    let first = deck.view();
+    render(ui, &first);
+    place()?;
+    ui.show()?;
+    Ok((deck, first))
 }
 
 fn bind_input(ui: &VirtualWindow, deck: &Deck) {
@@ -212,4 +224,28 @@ unsafe extern "system" fn deck_proc(
         _ => {}
     }
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_link_keeps_the_deck_window_hidden() {
+        crate::ui_tests::init();
+        let ui = VirtualWindow::new().unwrap();
+        let placed = Cell::new(false);
+        let result = show_linked(&ui, Err(VirtualDeviceError::Stopping), || {
+            placed.set(true);
+            ui.show().unwrap();
+            Ok(())
+        });
+        assert!(!placed.get());
+        assert!(!ui.window().is_visible());
+        let error = result.err().expect("the link error must reach the host");
+        assert!(matches!(
+            error.downcast_ref::<VirtualDeviceError>(),
+            Some(VirtualDeviceError::Stopping)
+        ));
+    }
 }

@@ -56,7 +56,6 @@ pub struct App {
     state: Rc<window::State>,
     config: td_core::app_dirs::Dirs,
     screens: std::cell::RefCell<Option<Rc<screens::Screens>>>,
-    start_hidden: bool,
 }
 
 impl App {
@@ -77,7 +76,6 @@ impl App {
             state,
             config: options.config,
             screens: Default::default(),
-            start_hidden: false,
         })
     }
 
@@ -162,13 +160,6 @@ impl App {
         Opener(self.ui.as_weak())
     }
 
-    /// Leaves the main window in the tray on startup. The Virtual Device has its own window.
-    #[cfg(windows)]
-    pub fn start_hidden(mut self) -> Self {
-        self.start_hidden = true;
-        self
-    }
-
     /// Shows the window where it was last time and runs the event loop until the program ends:
     /// on Quit, on closing the window without a tray, or when the Companion is asked to stop
     /// (`Handle::request_shutdown`). The caller then shuts the Companion down.
@@ -195,9 +186,7 @@ impl App {
         });
 
         window::restore(&self.ui, &self.state);
-        if !self.start_hidden {
-            self.ui.show()?;
-        }
+        self.ui.show()?;
         let _deck = virtual_device::start(companion.clone(), runtime.clone())?;
         // Slint creates the platform window once the event loop runs, so what needs its handle
         // (the saved monitor check, the app icon, Mica) waits for it here.

@@ -35,24 +35,11 @@ struct Args {
     packaged: bool,
     /// The mock Devices and boards to plug in, if any.
     mock: Option<Vec<String>>,
-    #[cfg(windows)]
-    start_hidden: bool,
     #[cfg(feature = "mock")]
     virtual_device: Option<td_core::settings::VirtualDisplay>,
 }
 
 fn parse(args: &[String]) -> Result<Args, Box<dyn std::error::Error>> {
-    #[cfg(windows)]
-    if let Some((flag, rest)) = args.split_last()
-        && flag == "--start-hidden"
-    {
-        let mut parsed = parse(rest)?;
-        if parsed.start_hidden {
-            return Err("Repeated --start-hidden argument.".into());
-        }
-        parsed.start_hidden = true;
-        return Ok(parsed);
-    }
     #[cfg(feature = "mock")]
     if let [rest @ .., flag, display] = args
         && flag == "--virtual-device"
@@ -254,12 +241,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             })
         })
         .and_then(|app| {
-            #[cfg(windows)]
-            let app = if args.start_hidden {
-                app.start_hidden()
-            } else {
-                app
-            };
             #[cfg(feature = "mock")]
             if let Ok(page) = std::env::var("TOUCHDECK_MOCK_PAGE") {
                 app.open_page(&page);

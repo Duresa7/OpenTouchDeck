@@ -139,7 +139,7 @@ impl VirtualDevices {
         Ok(())
     }
 
-    /// Called once placement succeeds. Physical pixels are fitted to the protocol limits.
+    /// Links the deck at the display's measured size, fitted to the protocol limits.
     pub fn display_ready(
         &self,
         id: &str,
@@ -216,11 +216,6 @@ impl VirtualDevices {
                     && matches!(settings.id.as_bytes()[1], b'2' | b'6' | b'a' | b'e')
             })
             .ok_or(VirtualDeviceError::InvalidId)?;
-        let inner = &self.devices.inner;
-        let mut reg = inner.reg.lock();
-        if reg.devices.contains_key(&id) || reg.boards.contains_key(&id) {
-            return Err(VirtualDeviceError::InvalidId);
-        }
         if save {
             match AppSettings::set_virtual_device(&self.dirs, None, Some(&settings)) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -230,6 +225,16 @@ impl VirtualDevices {
                     result?;
                 }
             }
+        }
+        let inner = &self.devices.inner;
+        let mut reg = inner.reg.lock();
+        if reg.devices.contains_key(&id) || reg.boards.contains_key(&id) {
+            drop(reg);
+            if save {
+                // A scan may have claimed this id while settings were being saved.
+                AppSettings::set_virtual_device(&self.dirs, Some(&settings.id), None)?;
+            }
+            return Err(VirtualDeviceError::InvalidId);
         }
         let summary = DeviceSummary {
             id: id.clone(),
