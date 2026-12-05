@@ -16,7 +16,7 @@ use td_core::{
     StreamDecoder,
 };
 
-use crate::asset::{ASSET_PAGE, AssetFormat, asset_id, refusal, valid_asset_id};
+use crate::asset::{ASSET_PAGE, AssetFormat, asset_id, jpeg_size, refusal, valid_asset_id};
 use crate::live::{TTL_MAX_MS, TTL_MIN_MS, VALUE_MAX, layout_ref};
 use crate::mock_ble::{MockBle, MockBond};
 use crate::mock_net::{MockNet, Store};
@@ -1929,42 +1929,6 @@ impl MockDeck {
             "xfer.end" => self.xfer_end(request),
             _ => Err("unknown message".into()),
         }
-    }
-}
-
-fn jpeg_size(data: &[u8]) -> Option<(u16, u16)> {
-    if !data.starts_with(&[0xFF, 0xD8]) || !data.ends_with(&[0xFF, 0xD9]) {
-        return None;
-    }
-    let mut at = 2;
-    let mut size = None;
-    loop {
-        if *data.get(at)? != 0xFF {
-            return None;
-        }
-        let marker = *data.get(at + 1)?;
-        if marker == 0xFF {
-            at += 1;
-            continue;
-        }
-        let length = usize::from(u16::from_be_bytes([*data.get(at + 2)?, *data.get(at + 3)?]));
-        let segment = data.get(at + 4..at + 2 + length).filter(|_| length >= 2)?;
-        match marker {
-            0xC0 => {
-                let [precision, h0, h1, w0, w1, components, ..] = *segment else {
-                    return None;
-                };
-                let (w, h) = (u16::from_be_bytes([w0, w1]), u16::from_be_bytes([h0, h1]));
-                if precision != 8 || components != 3 || w == 0 || h == 0 {
-                    return None;
-                }
-                size = Some((w, h));
-            }
-            0xC1..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => return None,
-            0xDA => return size,
-            _ => {}
-        }
-        at += 2 + length;
     }
 }
 

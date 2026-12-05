@@ -1,0 +1,131 @@
+use serde_json::{Value, json};
+use std::time::Duration;
+use td_core::{ModState, Orientation};
+use td_link::{Incoming, IncomingReceiver, Session, SessionConfig, xfer};
+use td_virtual::{Deck, screen_size};
+
+const WAIT: Duration = Duration::from_secs(2);
+
+fn tap(deck: &Deck, index: usize) {
+    let rect = deck.view().tiles[index].rect;
+    deck.pointer_down(rect.x + 1, rect.y + 1);
+    deck.pointer_up(rect.x + 1, rect.y + 1);
+}
+
+fn expect_reports(incoming: &IncomingReceiver, reports: [Value; 2]) {
+    let mut previous_time = 0;
+    for expected in reports {
+        let Incoming::Event(mut report) = incoming.recv_timeout(WAIT).unwrap() else {
+            panic!("expected a key report");
+        };
+        let time = report.as_object_mut().unwrap().remove("t").unwrap();
+        let time = time.as_u64().unwrap();
+        assert!(time >= previous_time);
+        previous_time = time;
+        assert_eq!(report, expected);
+    }
+}
+
+fn expect_key(incoming: &IncomingReceiver, seq: u32, mods: u8, usage: u8) {
+    expect_reports(
+        incoming,
+        [
+            json!({"m":"key.report","seq":seq,"type":"kbd","mods":mods,"keys":[usage]}),
+            json!({"m":"key.report","seq":seq+1,"type":"kbd","mods":0,"keys":[]}),
+        ],
+    );
+}
+
+#[test]
+fn touch_key_reports_match_firmware_over_the_link() {
+    let screen = screen_size(800, 480).unwrap();
+    let (deck, carrier) = Deck::open("020000000001".into(), "Desk".into(), screen, None).unwrap();
+    let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+    assert_eq!(session.hello(WAIT).unwrap().sinks, ["link"]);
+    assert_eq!(session.identity(WAIT).unwrap().protocol, 2);
+    assert_eq!(
+        incoming.recv_timeout(WAIT).unwrap(),
+        Incoming::Event(json!({"m":"v2.page","page":"fkeys"}))
+    );
+    let actions = [
+        json!({"type":"key","sink":"link","usage":23,"mods":["ctrl","shift"]}),
+        json!({"type":"mod","mod":"shift"}),
+        json!({"type":"mod","mod":"ctrl"}),
+        json!({"type":"key","usage":4,"mods":[]}),
+        json!({"type":"key","usage":5,"mods":[]}),
+        json!({"type":"consumer","usage":205}),
+        json!({"type":"key","sink":"bluetooth","usage":6,"mods":[]}),
+        json!({"type":"consumer","sink":"bluetooth","usage":205}),
+    ];
+    let tiles: Vec<_> = actions
+        .into_iter()
+        .enumerate()
+        .map(|(i, action)| {
+            json!({"id":format!("t{i}"),"label":format!("Tile {i}"),"row":i/4,"col":i%4,
+                   "rowSpan":1,"colSpan":1,"icon":null,"action":action})
+        })
+        .collect();
+    let layout = json!({"schema":2,"name":"Keys","orientation":"landscape","pages":[
+        {"id":"keys","title":"Keys","kind":"grid","rows":2,"cols":4,"tiles":tiles}
+    ]});
+    xfer::put_bytes(
+        &session,
+        Orientation::Landscape,
+        &serde_json::to_vec(&layout).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        incoming.recv_timeout(WAIT).unwrap(),
+        Incoming::Event(json!({"m":"v2.page","page":"keys"}))
+    );
+
+    // Firmware key_engine.c's KEY_EV_CHORD sends the chord, then an empty keyboard report.
+    // key_sink_link.c numbers all reports in one sequence starting at 1.
+    tap(&deck, 0);
+    expect_key(&incoming, 1, 0b0011, 23);
+
+    // tap_mod arms Shift without a report. The next KEY_EV_KEY_TAP consumes it.
+    let mut views = deck.subscribe_view();
+    tap(&deck, 1);
+    assert!(views.has_changed().unwrap());
+    assert_eq!(
+        views.borrow_and_update().modifiers,
+        [
+            ModState::Off,
+            ModState::OneShot,
+            ModState::Off,
+            ModState::Off
+        ]
+    );
+    tap(&deck, 6);
+    tap(&deck, 7);
+    assert!(!views.has_changed().unwrap());
+    tap(&deck, 3);
+    expect_key(&incoming, 3, 0b0010, 4);
+    assert!(views.has_changed().unwrap());
+    assert_eq!(views.borrow_and_update().modifiers, [ModState::Off; 4]);
+    tap(&deck, 4);
+    expect_key(&incoming, 5, 0, 5);
+
+    // Two quick modifier taps lock Ctrl. Both keys include Ctrl and still release all HID keys.
+    tap(&deck, 2);
+    tap(&deck, 2);
+    assert_eq!(deck.view().modifiers[0], ModState::Locked);
+    tap(&deck, 3);
+    expect_key(&incoming, 7, 0b0001, 4);
+    tap(&deck, 4);
+    expect_key(&incoming, 9, 0b0001, 5);
+    assert_eq!(deck.view().modifiers[0], ModState::Locked);
+    tap(&deck, 2);
+    assert_eq!(deck.view().modifiers, [ModState::Off; 4]);
+
+    // KEY_EV_CONSUMER_TAP sends the media usage followed by the zero-usage release.
+    tap(&deck, 5);
+    expect_reports(
+        &incoming,
+        [
+            json!({"m":"key.report","seq":11,"type":"con","usage":205}),
+            json!({"m":"key.report","seq":12,"type":"con","usage":0}),
+        ],
+    );
+}

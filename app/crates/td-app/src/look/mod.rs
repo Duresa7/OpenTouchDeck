@@ -83,6 +83,9 @@ pub fn init_platform() -> Result<(), slint::PlatformError> {
         let mica = win::mica_supported();
         slint::BackendSelector::new()
             .with_winit_window_attributes_hook(move |attributes| {
+                if crate::virtual_device::creating() {
+                    return crate::virtual_device::inactive_attributes(attributes);
+                }
                 let attributes = win::with_app_icon(attributes);
                 if mica {
                     attributes.with_transparent(true)

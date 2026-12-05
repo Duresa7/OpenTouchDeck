@@ -182,7 +182,10 @@ fn round(
                 protocol: 2,
                 ..
             } => {
-                let caps = LiveCaps::of(device.capabilities.as_ref()?)?;
+                let caps = LiveCaps::for_device(
+                    device.capabilities.as_ref()?,
+                    crate::devices::virtual_orientation(&device),
+                )?;
                 Some((device.id.as_str().to_owned(), since_ms, caps))
             }
             _ => None,

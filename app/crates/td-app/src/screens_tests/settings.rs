@@ -16,6 +16,39 @@ fn mock_page_opens_the_requested_radio_device() {
 }
 
 #[test]
+fn a_virtual_device_appears_in_home_and_settings_without_a_display() {
+    let rig = Rig::start(960.0);
+    let handle = rig.handle();
+    let devices = handle.virtual_devices();
+    let config = devices
+        .add("Desk display", td_core::settings::VirtualDisplay::Primary)
+        .unwrap();
+    crate::home::show(&rig.app.ui, &handle.snapshot().devices);
+    settle(&rig.app);
+    let card = rig.one("Desk display", AccessibleRole::ListItem);
+    assert_eq!(
+        card.accessible_description().unwrap(),
+        "Virtual Device · No display"
+    );
+
+    rig.app.ui.set_page(Page::Settings);
+    rig.until("the Virtual Device in Settings", |r| r.has("Desk display"));
+    rig.press("Desk display");
+    rig.until("its Settings page", |r| {
+        r.app.ui.get_device_page().virtual_device
+    });
+    assert_eq!(
+        rig.app.ui.get_device_page().status,
+        "Virtual Device · No display"
+    );
+    assert!(!rig.text_containing("Firmware"));
+    let _deck = devices.display_ready(&config.id, 1080, 1920).unwrap();
+    rig.until("the display to connect", |r| {
+        r.app.ui.get_device_page().status == "Connected · Virtual Device"
+    });
+}
+
+#[test]
 fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
     let rig = Rig::start(960.0);
     rig.plug("mock0001", BoardKind::Device);

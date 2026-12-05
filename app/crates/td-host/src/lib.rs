@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod approval;
 pub mod catalog;
+pub mod deck_assets;
 pub mod gif_normalize;
 pub mod icon_pack;
 pub mod iconify;
@@ -18,6 +19,7 @@ mod input_linux;
 #[cfg(windows)]
 mod input_windows;
 pub mod keymap;
+pub mod monitors;
 pub mod packs;
 pub mod sources;
 mod tarball;

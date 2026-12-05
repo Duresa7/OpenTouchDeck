@@ -11,6 +11,21 @@ pub struct AppSettings {
     pub icon_packs_enabled: bool,
     /// Whether the native editor offers Brandfetch search. Credentials stay saved when off.
     pub brandfetch_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub virtual_device: Option<VirtualDeviceSettings>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualDisplay {
+    Primary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualDeviceSettings {
+    pub id: String,
+    pub name: String,
+    pub display: VirtualDisplay,
 }
 
 impl Default for AppSettings {
@@ -19,6 +34,7 @@ impl Default for AppSettings {
             automatic_update_checks: true,
             icon_packs_enabled: true,
             brandfetch_enabled: false,
+            virtual_device: None,
         }
     }
 }
@@ -60,7 +76,42 @@ impl AppSettings {
     }
 
     fn set_switch(dirs: &crate::app_dirs::Dirs, field: &str, on: bool) -> std::io::Result<Self> {
-        // All switch owners share the read-modify-write gate.
+        Self::edit(dirs, |fields| {
+            fields.insert(field.into(), Value::Bool(on));
+            Ok(())
+        })
+    }
+
+    /// Adds or removes the configured Virtual Device without overwriting another identity.
+    pub fn set_virtual_device(
+        dirs: &crate::app_dirs::Dirs,
+        expected_id: Option<&str>,
+        device: Option<&VirtualDeviceSettings>,
+    ) -> std::io::Result<Self> {
+        Self::edit(dirs, |fields| {
+            let current = fields
+                .get("virtual_device")
+                .and_then(|device| device["id"].as_str());
+            if current != expected_id {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "The Virtual Device settings changed.",
+                ));
+            }
+            if let Some(device) = device {
+                fields.insert("virtual_device".into(), serde_json::to_value(device)?);
+            } else {
+                fields.remove("virtual_device");
+            }
+            Ok(())
+        })
+    }
+
+    fn edit(
+        dirs: &crate::app_dirs::Dirs,
+        change: impl FnOnce(&mut serde_json::Map<String, Value>) -> std::io::Result<()>,
+    ) -> std::io::Result<Self> {
+        // All app settings owners share the read-modify-write gate.
         static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let path = dirs.app_settings();
@@ -82,7 +133,7 @@ impl AppSettings {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
             Err(error) => return Err(error),
         };
-        fields.insert(field.into(), Value::Bool(on));
+        change(&mut fields)?;
         let value = Value::Object(fields);
         let settings: Self =
             serde_json::from_value(value.clone()).map_err(std::io::Error::other)?;
