@@ -5,7 +5,7 @@ use super::*;
 use crate::IconPacks;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc,
 };
 use td_host::{
@@ -19,13 +19,15 @@ fn archive() -> Vec<u8> {
     tarball(&[("package/icons.json", ICONS)])
 }
 
-/// Serves the pack, or fails while `broken` holds.
+/// Serves the pack, or fails while `broken` holds, and counts the attempts.
 struct Registry {
     archive: Vec<u8>,
     broken: Arc<AtomicBool>,
+    attempts: Arc<AtomicUsize>,
 }
 impl Fetcher for Registry {
     fn fetch(&self, _: &str) -> Result<Vec<u8>, Error> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
         if self.broken.load(Ordering::SeqCst) {
             Err(Error::Fetch("offline".into()))
         } else {
@@ -36,8 +38,15 @@ impl Fetcher for Registry {
 
 /// A window offering one pack, Mono, from a registry that fails while `broken` holds.
 fn with_mono(width: f32, broken: bool) -> (Rig, Arc<AtomicBool>) {
+    let (rig, broken, _) = counting(width, broken);
+    (rig, broken)
+}
+
+/// As [`with_mono`], with the number of downloads tried so far.
+fn counting(width: f32, broken: bool) -> (Rig, Arc<AtomicBool>, Arc<AtomicUsize>) {
     let archive = archive();
     let broken = Arc::new(AtomicBool::new(broken));
+    let attempts = Arc::new(AtomicUsize::new(0));
     let mut mono = listed("mono", &archive);
     mono.license.url = Some("https://example.com/licence".into());
     let rig = Rig::start_with_packs(
@@ -46,9 +55,10 @@ fn with_mono(width: f32, broken: bool) -> (Rig, Arc<AtomicBool>) {
         Box::new(Registry {
             archive,
             broken: broken.clone(),
+            attempts: attempts.clone(),
         }),
     );
-    (rig, broken)
+    (rig, broken, attempts)
 }
 
 fn line(rig: &Rig) -> String {
@@ -186,19 +196,20 @@ fn the_switch_is_stored_and_the_row_says_when_it_is_off() {
 
 #[test]
 fn a_failed_download_shows_the_problem_and_retry_installs_it() {
-    let (rig, broken) = with_mono(960.0, true);
+    let (rig, broken, attempts) = counting(960.0, true);
     open_page(&rig);
     assert!(!rig.has("Retry"), "nothing has failed");
 
     rig.press("Download Mono");
     rig.until("the problem", |r| r.has("Retry"));
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert!(rig.text_containing("Mono wasn't installed. The Icon pack didn't download"));
     assert!(installed(&rig).is_empty());
 
-    // Still offline: the problem and Retry stay.
+    // Still offline: the problem and Retry stay once the second download has been tried.
     rig.press_when_enabled("Retry");
     rig.until("the second attempt to fail", |r| {
-        r.has("Retry") && !disabled(r, "Retry")
+        attempts.load(Ordering::SeqCst) == 2 && r.has("Retry") && !disabled(r, "Retry")
     });
     assert!(rig.text_containing("Mono wasn't installed."));
 
@@ -244,14 +255,17 @@ fn import_reads_the_file_the_person_chooses() {
     });
     assert!(!rig.has("Retry"));
 
-    let mine = String::from_utf8(ICONS.to_vec())
-        .unwrap()
-        .replace("mono", "mine")
-        .into_bytes();
+    let named = |prefix: &str| {
+        format!(
+            r#"{{"prefix":"{prefix}","info":{{"name":"My Icons"}},"icons":{{"star":{{"body":"<path d=\"M0 0h16v16z\"/>"}}}}}}"#
+        )
+        .into_bytes()
+    };
+    let mine = named("mine");
     rig.screens
         .set_pack_picker(Arc::new(move || Ok(Some(mine.clone()))));
     rig.press_when_enabled("Import a pack file");
-    rig.until("the imported pack", |r| r.has("Remove mine"));
+    rig.until("the imported pack", |r| r.has("Remove My Icons"));
     assert_eq!(
         rig.one("Your packs", AccessibleRole::List)
             .accessible_item_count(),
@@ -259,6 +273,24 @@ fn import_reads_the_file_the_person_chooses() {
     );
     assert!(!rig.text_containing("usable Iconify JSON"));
     assert_eq!(installed(&rig), ["mine"]);
+
+    // A second pack with the same name: each button names its own, by prefix.
+    let yours = named("yours");
+    rig.screens
+        .set_pack_picker(Arc::new(move || Ok(Some(yours.clone()))));
+    rig.press_when_enabled("Import a pack file");
+    rig.until("both packs", |r| {
+        r.has("Remove My Icons (mine)") && r.has("Remove My Icons (yours)")
+    });
+    assert!(!rig.has("Remove My Icons"));
+    assert_eq!(
+        rig.one("Your packs", AccessibleRole::List)
+            .accessible_item_count(),
+        Some(2)
+    );
+    rig.press_when_enabled("Remove My Icons (mine)");
+    rig.until("one left", |r| r.has("Remove My Icons"));
+    assert_eq!(installed(&rig), ["yours"]);
 }
 
 #[test]

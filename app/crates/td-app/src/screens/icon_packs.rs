@@ -171,11 +171,26 @@ fn problem(view: &IconPacksView) -> (String, String) {
     (text, detail)
 }
 
+/// The pack's name, with its prefix when another pack has the same name, so each row, and each
+/// button screen readers name after it, can be told apart: "My Icons (mine)".
+fn shown_name(view: &IconPacksView, pack: &PackInfo) -> String {
+    let same = |other: &PackInfo| other.name.trim().eq_ignore_ascii_case(pack.name.trim());
+    let shared = view
+        .packs
+        .iter()
+        .any(|other| other.prefix != pack.prefix && same(other));
+    if shared {
+        format!("{} ({})", pack.name, pack.prefix)
+    } else {
+        pack.name.clone()
+    }
+}
+
 fn item(view: &IconPacksView, pack: &PackInfo) -> IconPackItem {
     let installing = view.installing.as_deref() == Some(pack.prefix.as_str());
     IconPackItem {
         prefix: pack.prefix.as_str().into(),
-        name: pack.name.as_str().into(),
+        name: shown_name(view, pack).into(),
         facts: facts(pack).into(),
         credit: credit(pack).into(),
         licence_url: pack
@@ -408,6 +423,23 @@ mod tests {
         );
         view.error = None;
         assert_eq!(problem(&view), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn packs_that_share_a_name_are_told_apart_by_their_prefix() {
+        let mut yours = pack("yours", "My Icons", true);
+        yours.origin = PackOrigin::Imported;
+        let view = IconPacksView {
+            packs: vec![
+                pack("mono", "Mono", false),
+                pack("mine", "My Icons", true),
+                yours,
+            ],
+            ..Default::default()
+        };
+        assert_eq!(item(&view, &view.packs[0]).name, "Mono");
+        assert_eq!(item(&view, &view.packs[1]).name, "My Icons (mine)");
+        assert_eq!(item(&view, &view.packs[2]).name, "My Icons (yours)");
     }
 
     #[test]
