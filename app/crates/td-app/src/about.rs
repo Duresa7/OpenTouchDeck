@@ -50,6 +50,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("time", "MIT OR Apache-2.0"),
     ("tokio", "MIT"),
     ("ts-rs", "MIT"),
+    ("ttf-parser", "MIT OR Apache-2.0"),
     (
         "unicode-normalization",
         "(MIT OR Apache-2.0) AND Unicode-3.0",

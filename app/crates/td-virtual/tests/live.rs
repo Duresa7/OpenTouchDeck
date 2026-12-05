@@ -42,7 +42,18 @@ impl Link {
         .unwrap();
         let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
         let caps = session.identity(WAIT).unwrap().capabilities.unwrap();
-        assert_eq!(caps.tile_kinds, ["static", "graph", "bar", "now-playing"]);
+        assert_eq!(
+            caps.tile_kinds,
+            [
+                "static",
+                "gif",
+                "graph",
+                "bar",
+                "now-playing",
+                "photo-frame",
+                "clock"
+            ]
+        );
         assert_eq!(
             (
                 caps.live_hz,

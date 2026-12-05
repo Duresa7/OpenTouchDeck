@@ -15,7 +15,7 @@ impl State {
             self.emit(report.into());
         }
         if self.view.borrow().modifiers != self.modifiers() {
-            self.refresh();
+            self.publish_view();
         }
     }
 

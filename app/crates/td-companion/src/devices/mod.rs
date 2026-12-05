@@ -42,7 +42,10 @@ mod store;
 mod virtual_device;
 mod wifi;
 pub(crate) use virtual_device::orientation as virtual_orientation;
-pub use virtual_device::{VirtualDeviceError, VirtualDevices};
+pub use virtual_device::{
+    VirtualDeviceError, VirtualDevices, VirtualDisplayState, VirtualDisplayUnavailable,
+    VirtualMonitor,
+};
 
 #[cfg(any(test, feature = "test-hooks"))]
 pub use ports::{BoardKind, MockPorts};

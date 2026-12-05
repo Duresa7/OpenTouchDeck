@@ -149,7 +149,7 @@ fn waking_eats_the_first_contact_and_discards_its_idle_session_photo() {
     idle.tick(10_000);
     idle.photo_arrived(10_001);
     assert_eq!(idle.state(), PHOTO);
-    assert_eq!(idle.touch_down(10_002), TouchOutcome::SwallowedToWake);
+    assert_eq!(idle.touch_down(10_002), TouchOutcome::Swallowed);
     assert_eq!(idle.state(), DeckState::Active);
     idle.touch_up(10_100);
     assert_eq!(idle.touch_down(10_400), TouchOutcome::Pass);
@@ -170,13 +170,13 @@ fn each_swallowed_release_restarts_the_wake_guard() {
     };
     let mut idle = DeckIdle::new(settings, 0);
     idle.tick(1_000);
-    assert_eq!(idle.touch_down(1_000), TouchOutcome::SwallowedToWake);
+    assert_eq!(idle.touch_down(1_000), TouchOutcome::Swallowed);
     idle.tick(2_000);
     assert_eq!(idle.state(), DeckState::Active);
     idle.touch_up(2_000);
-    assert_eq!(idle.touch_down(2_249), TouchOutcome::SwallowedToWake);
+    assert_eq!(idle.touch_down(2_249), TouchOutcome::Swallowed);
     idle.touch_up(2_300);
-    assert_eq!(idle.touch_down(2_549), TouchOutcome::SwallowedToWake);
+    assert_eq!(idle.touch_down(2_549), TouchOutcome::Swallowed);
     idle.touch_up(2_600);
     assert_eq!(idle.touch_down(2_850), TouchOutcome::Pass);
     idle.touch_up(2_900);
@@ -237,7 +237,7 @@ fn the_display_sleeps_only_after_the_face_has_been_visible_long_enough() {
     idle.photo_arrived(23_003);
     idle.photos_stopped();
     assert_eq!(idle.state(), DeckState::Asleep);
-    assert_eq!(idle.touch_down(23_004), TouchOutcome::SwallowedToWake);
+    assert_eq!(idle.touch_down(23_004), TouchOutcome::Swallowed);
     assert_eq!(idle.state(), DeckState::Active);
     idle.touch_up(23_100);
     assert_eq!(idle.touch_down(23_500), TouchOutcome::Pass);

@@ -1,5 +1,7 @@
+mod virtual_support;
+
 use serde_json::json;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use td_companion::{
     actions::{Answer, ScriptAnswer},
     companion::{Change, Companion, Config},
@@ -51,14 +53,16 @@ async fn expect_mirror_reports(
 #[tokio::test(flavor = "multi_thread")]
 async fn virtual_key_tile_types_except_during_approval_and_restarts_on_reconnect() {
     let data = tempfile::tempdir().unwrap();
-    let config = Config::mock(data.path().into());
+    let mut config = Config::mock(data.path().into());
+    config.monitors = Arc::new(virtual_support::primary(1280, 720));
     let sink = config.devices.mock.as_ref().unwrap().1.clone();
     let companion = Companion::start(config).await.unwrap();
     let handle = companion.handle();
     let service = handle.virtual_devices();
     let config = service.add("Desk", VirtualDisplay::Primary).unwrap();
     let id = DeviceId::parse(&config.id).unwrap();
-    let deck = service.display_ready(&config.id, 1280, 720).unwrap();
+    let display = virtual_support::target(service).await;
+    let deck = service.display_ready(&display).unwrap();
     assert!(handle.devices().get(&id).unwrap().key_mirror.enabled);
 
     let layout = json!({
@@ -153,8 +157,8 @@ async fn virtual_key_tile_types_except_during_approval_and_restarts_on_reconnect
 
     tap(&deck, 2);
     assert_eq!(deck.view().modifiers[1], ModState::OneShot);
-    service.display_lost(&config.id).unwrap();
-    let deck = service.display_ready(&config.id, 1280, 720).unwrap();
+    service.display_lost(&display).unwrap();
+    let deck = service.display_ready(&display).unwrap();
     assert_eq!(deck.view().modifiers, [ModState::Off; 4]);
     tap(&deck, 0);
     expect_mirror_reports(&mut changes, &id, 1, "typed", None).await;

@@ -1,56 +1,84 @@
-import { DeckLive, DeckLiveData, DeckLiveKind } from "deck-live.slint";
+import { DeckOverlays } from "deck-overlays.slint";
+import { DeckTheme } from "deck-theme.slint";
+import { DeckTile, DeckTileView } from "deck-tile.slint";
+import { DeckTitle, DeckPager } from "deck-pages.slint";
 
-export struct DeckTile {
-    label: string,
-    left: float,
-    top: float,
-    width: float,
-    height: float,
-    live: DeckLiveData,
-}
+export { DeckTile }
 
 export component VirtualWindow inherits Window {
     title: "Open TouchDeck Virtual Device";
     no-frame: true;
     always-on-top: true;
-    background: #101318;
+    background: DeckTheme.bg;
 
     in property <[DeckTile]> tiles;
+    in property <[image]> tile-images;
+    in property <string> clock-text;
+    in property <image> idle-photo;
+    in property <float> idle-photo-width;
+    in property <float> idle-photo-height;
+    in property <float> dim-opacity;
+    in property <bool> asleep;
+    // The deck's screen in its own pixels, and the Page on it.
+    in property <float> screen-w: 1024;
+    in property <float> screen-h: 600;
+    in property <string> page-title;
+    in property <int> page-index;
+    in property <int> page-count;
+    // A full-screen Layout draws no title and no pager.
+    in property <bool> strips: true;
     callback touch-down(float, float);
+    callback touch-move(float, float);
     callback touch-up(float, float);
     callback touch-cancel();
 
-    for tile in root.tiles: Rectangle {
+    // One design pixel of the board's 1024 by 600 screen, scaled by the short side.
+    property <length> unit: root.width / max(1, root.screen-w) * min(root.screen-w, root.screen-h) / 600;
+
+    if root.strips: DeckTitle {
+        width: root.width;
+        height: root.height;
+        text: root.page-title;
+        unit: root.unit;
+    }
+    if root.strips: DeckPager {
+        width: root.width;
+        height: root.height;
+        count: root.page-count;
+        current: root.page-index;
+        unit: root.unit;
+    }
+
+    for tile[index] in root.tiles: DeckTileView {
         x: tile.left * root.width;
         y: tile.top * root.height;
         width: tile.width * root.width;
         height: tile.height * root.height;
-        background: tile.live.kind == DeckLiveKind.none ? #252d38 : transparent;
-        border-radius: 8px;
-        accessible-role: list-item;
-        accessible-label: tile.label;
+        tile: tile;
+        unit: root.unit;
+        tile-image: index < root.tile-images.length ? root.tile-images[index] : @image-url("");
+    }
 
-        if tile.live.kind == DeckLiveKind.none: Text {
-            text: tile.label;
-            color: #f1f5fb;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: none;
-        }
-
-        if tile.live.kind != DeckLiveKind.none: DeckLive {
-            width: parent.width;
-            height: parent.height;
-            label: tile.label;
-            value: tile.live;
-            unit: min(root.width, root.height) / 600;
-        }
+    // The idle face, dimming and sleep cover all Page content.
+    DeckOverlays {
+        width: parent.width;
+        height: parent.height;
+        clock-text: root.clock-text;
+        photo: root.idle-photo;
+        photo-width: root.idle-photo-width;
+        photo-height: root.idle-photo-height;
+        dim-opacity: root.dim-opacity;
+        asleep: root.asleep;
     }
 
     touch := TouchArea {
         width: parent.width;
         height: parent.height;
+        moved => {
+            if self.pressed {
+                root.touch-move(self.mouse-x / self.width, self.mouse-y / self.height);
+            }
+        }
         pointer-event(event) => {
             if event.kind == PointerEventKind.cancel {
                 root.touch-cancel();

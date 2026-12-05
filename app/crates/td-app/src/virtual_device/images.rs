@@ -1,0 +1,246 @@
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
+use td_host::deck_assets::{GifPlayer, Rgba8Image, decode_gif, decode_tdi1};
+use td_virtual::{Deck, View};
+use tokio::{runtime::Handle, sync::watch};
+
+use crate::VirtualWindow;
+
+#[cfg(test)]
+mod tests;
+
+type Pixels = SharedPixelBuffer<Rgba8Pixel>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Source {
+    reference: String,
+    gif: bool,
+}
+
+enum Decoded {
+    Still(Pixels),
+    Gif {
+        frames: Vec<Pixels>,
+        player: GifPlayer,
+    },
+}
+
+fn decode(source: &Source, bytes: &[u8]) -> Option<Decoded> {
+    if source.gif {
+        let gif = decode_gif(bytes, td_virtual::gif_decode_limits()).ok()?;
+        return Some(Decoded::Gif {
+            frames: gif
+                .frames()
+                .iter()
+                .map(|frame| pixels(&frame.image))
+                .collect(),
+            player: GifPlayer::new(&gif),
+        });
+    }
+    let image = if bytes.starts_with(b"TDI1") {
+        decode_tdi1(bytes).ok()?
+    } else {
+        image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
+            .ok()?
+            .into_rgba8()
+    };
+    Some(Decoded::Still(pixels(&image)))
+}
+
+fn pixels(image: &Rgba8Image) -> Pixels {
+    Pixels::clone_from_slice(image.as_raw(), image.width(), image.height())
+}
+
+type Loaded = Vec<(Source, Option<Decoded>)>;
+
+async fn load(runtime: &Handle, deck: Deck, sources: HashSet<Source>) -> Loaded {
+    // Asset lookup, decoding and conversion to Slint pixel buffers all run on the
+    // blocking pool. Only Slint Image handles and model updates are made on the UI thread.
+    runtime
+        .spawn_blocking(move || {
+            sources
+                .into_iter()
+                .filter_map(|source| {
+                    let bytes = deck.asset(&source.reference)?;
+                    let image = decode(&source, &bytes);
+                    Some((source, image))
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+}
+
+enum Cached {
+    Still(Image),
+    Gif {
+        frames: Vec<Image>,
+        player: GifPlayer,
+        started: Instant,
+    },
+}
+
+impl Cached {
+    fn new(image: Decoded) -> Self {
+        match image {
+            Decoded::Still(pixels) => Self::Still(Image::from_rgba8(pixels)),
+            Decoded::Gif { frames, player } => Self::Gif {
+                frames: frames.into_iter().map(Image::from_rgba8).collect(),
+                player,
+                started: Instant::now(),
+            },
+        }
+    }
+
+    fn frame(&self, now: Instant) -> (&Image, Option<Duration>) {
+        match self {
+            Self::Still(image) => (image, None),
+            Self::Gif {
+                frames,
+                player,
+                started,
+            } => {
+                let (index, remaining) = player.frame_with_remaining(now.duration_since(*started));
+                (&frames[index], (frames.len() > 1).then_some(remaining))
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    rows: Vec<Option<Source>>,
+    cache: HashMap<Source, Option<Cached>>,
+    model: Rc<VecModel<Image>>,
+    timer: Timer,
+}
+
+impl State {
+    fn set_rows(&mut self, view: &View) {
+        self.rows = view
+            .tiles
+            .iter()
+            .map(|tile| {
+                Some(Source {
+                    reference: tile.asset.clone()?,
+                    gif: tile.gif,
+                })
+            })
+            .collect();
+        // Keep one entry per visible Asset, including failed decodes. Drop frames when
+        // the Page no longer uses them so walking through Pages can't grow the cache.
+        self.cache
+            .retain(|source, _| self.rows.iter().flatten().any(|row| row == source));
+        if self.model.row_count() != self.rows.len() {
+            self.model.set_vec(vec![Image::default(); self.rows.len()]);
+        }
+    }
+
+    fn pending(&self) -> HashSet<Source> {
+        self.rows
+            .iter()
+            .flatten()
+            .filter(|source| !self.cache.contains_key(*source))
+            .cloned()
+            .collect()
+    }
+
+    fn cache(&mut self, loaded: Loaded) {
+        for (source, image) in loaded {
+            if self.rows.iter().flatten().any(|row| row == &source) {
+                self.cache.insert(source, image.map(Cached::new));
+            }
+        }
+    }
+
+    fn paint(&self, now: Instant) -> Option<Duration> {
+        let mut next = None;
+        for (index, source) in self.rows.iter().enumerate() {
+            let frame = source
+                .as_ref()
+                .and_then(|source| self.cache.get(source)?.as_ref());
+            let (image, wait) = frame
+                .map(|image| image.frame(now))
+                .map_or((Image::default(), None), |(image, wait)| {
+                    (image.clone(), wait)
+                });
+            if self.model.row_data(index).as_ref() != Some(&image) {
+                self.model.set_row_data(index, image);
+            }
+            if let Some(wait) = wait {
+                next = Some(next.map_or(wait, |next: Duration| next.min(wait)));
+            }
+        }
+        next
+    }
+}
+
+fn paint_and_schedule(state: &Rc<RefCell<State>>) {
+    let inner = state.borrow();
+    let Some(delay) = inner.paint(Instant::now()) else {
+        inner.timer.stop();
+        return;
+    };
+    let weak = Rc::downgrade(state);
+    inner.timer.start(TimerMode::SingleShot, delay, move || {
+        if let Some(state) = weak.upgrade() {
+            paint_and_schedule(&state);
+        }
+    });
+}
+
+pub(super) struct Images {
+    state: Rc<RefCell<State>>,
+    wake: watch::Sender<()>,
+    task: Option<slint::JoinHandle<()>>,
+}
+
+impl Images {
+    pub(super) fn new(
+        ui: &VirtualWindow,
+        deck: Deck,
+        runtime: Handle,
+    ) -> Result<Self, slint::EventLoopError> {
+        let state = Rc::new(RefCell::new(State::default()));
+        ui.set_tile_images(state.borrow().model.clone().into());
+        let (wake, mut work) = watch::channel(());
+        let current = state.clone();
+        let task = slint::spawn_local(async move {
+            while work.changed().await.is_ok() {
+                let sources = current.borrow().pending();
+                if sources.is_empty() {
+                    continue;
+                }
+                let loaded = load(&runtime, deck.clone(), sources).await;
+                current.borrow_mut().cache(loaded);
+                paint_and_schedule(&current);
+            }
+        })?;
+        Ok(Self {
+            state,
+            wake,
+            task: Some(task),
+        })
+    }
+
+    pub(super) fn update(&self, view: &View) {
+        self.state.borrow_mut().set_rows(view);
+        paint_and_schedule(&self.state);
+        self.wake.send_replace(());
+    }
+}
+
+impl Drop for Images {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        self.state.borrow().timer.stop();
+    }
+}

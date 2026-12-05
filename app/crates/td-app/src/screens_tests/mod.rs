@@ -37,7 +37,15 @@ impl Rig {
 
     /// As [`Rig::start`], with `prepare` run on the Companion before the window connects.
     fn start_with(width: f32, prepare: impl FnOnce(&td_companion::companion::Handle)) -> Self {
-        Self::launch(width, None, None, prepare)
+        Self::start_configured(width, |_| {}, prepare)
+    }
+
+    fn start_configured(
+        width: f32,
+        configure: impl FnOnce(&mut Config),
+        prepare: impl FnOnce(&td_companion::companion::Handle),
+    ) -> Self {
+        Self::launch(width, None, configure, prepare)
     }
 
     /// As [`Rig::start`], opening `page` (a `TOUCHDECK_MOCK_PAGE` name) before the window connects.
@@ -46,7 +54,7 @@ impl Rig {
         page: Option<&str>,
         prepare: impl FnOnce(&td_companion::companion::Handle),
     ) -> Self {
-        Self::launch(width, page, None, prepare)
+        Self::launch(width, page, |_| {}, prepare)
     }
 
     /// As [`Rig::start`], offering `curated` as the Icon pack list, downloaded through `fetcher`
@@ -56,16 +64,17 @@ impl Rig {
         curated: Vec<td_host::packs::Curated>,
         fetcher: Box<dyn td_host::catalog::Fetcher>,
     ) -> Self {
-        Self::launch(width, None, Some((curated, fetcher)), |_| {})
+        Self::start_configured(
+            width,
+            |config| config.icon_packs = Some((curated, fetcher)),
+            |_| {},
+        )
     }
 
     fn launch(
         width: f32,
         page: Option<&str>,
-        packs: Option<(
-            Vec<td_host::packs::Curated>,
-            Box<dyn td_host::catalog::Fetcher>,
-        )>,
+        configure: impl FnOnce(&mut Config),
         prepare: impl FnOnce(&td_companion::companion::Handle),
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -76,7 +85,7 @@ impl Rig {
             .unwrap();
         let mut config = Config::mock(dir.path().join("data"));
         config.devices = td_companion::devices::Config::mock(None);
-        config.icon_packs = packs;
+        configure(&mut config);
         let companion = runtime.block_on(Companion::start(config)).unwrap();
         let handle = companion.handle();
         let ports = handle.devices().mock().unwrap().0.clone();

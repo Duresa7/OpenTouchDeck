@@ -1,15 +1,267 @@
+mod virtual_support;
+
 use serde_json::json;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use td_companion::{
     actions::ScriptAnswer,
     companion::{Change, Companion, Config},
-    devices::{Carrier, DeviceId, LinkState, VirtualDeviceError},
+    devices::{
+        Carrier, DeviceId, LinkState, VirtualDeviceError, VirtualDevices, VirtualDisplayState,
+        VirtualDisplayUnavailable,
+    },
     jobs::JobState,
 };
 use td_core::{Orientation, app_dirs::Dirs, settings::VirtualDisplay};
+use td_host::{
+    monitors::{MonitorId, MonitorSnapshot, Orientation as Rotation},
+    testing::FakeMonitorSource,
+};
 use td_link::xfer;
+use virtual_support::{monitor, primary, target, wait_display};
 
 const WAIT: Duration = Duration::from_secs(5);
+
+fn monitored_config(data: &std::path::Path, source: &FakeMonitorSource) -> Config {
+    let mut config = Config::mock(data.into());
+    config.monitors = Arc::new(source.clone());
+    config
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replug_between_snapshots_repins_without_relinking() {
+    let data = tempfile::tempdir().unwrap();
+    let primary = monitor("fixture-primary", 1, 1920, 1080);
+    let chosen = monitor("fixture-deck", 2, 1280, 720);
+    let snapshot = MonitorSnapshot(vec![primary.clone(), chosen.clone()]);
+    let source = FakeMonitorSource::new(snapshot.clone());
+    let companion = Companion::start(monitored_config(data.path(), &source))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    devices
+        .add("Desk", VirtualDisplay::Monitor(chosen.id))
+        .unwrap();
+    let initial = target(devices).await;
+    devices.display_ready(&initial).unwrap();
+    let link = handle.devices().session(&initial.device_id).unwrap();
+    let mut placements = devices.observe_display();
+
+    source.set_snapshot_silently(MonitorSnapshot(vec![primary]));
+    source.set_snapshot(snapshot);
+
+    tokio::time::timeout(WAIT, placements.changed())
+        .await
+        .expect("the settled refresh must signal the host to re-pin")
+        .unwrap();
+    assert_eq!(
+        *placements.borrow_and_update(),
+        VirtualDisplayState::OnMonitor(initial.clone())
+    );
+    assert!(Arc::ptr_eq(
+        &handle.devices().session(&initial.device_id).unwrap(),
+        &link
+    ));
+    companion.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_watch_still_places_the_deck_and_registers_again() {
+    let data = tempfile::tempdir().unwrap();
+    let chosen = monitor("fixture-deck", 2, 1280, 720);
+    let source = FakeMonitorSource::new(MonitorSnapshot(vec![chosen.clone()]));
+    source.fail_watches(2);
+    let companion = Companion::start(monitored_config(data.path(), &source))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    devices
+        .add("Desk", VirtualDisplay::Monitor(chosen.id.clone()))
+        .unwrap();
+    let placed = target(devices).await;
+    assert_eq!(placed.bounds_px(), chosen.bounds_px);
+
+    tokio::time::timeout(WAIT, async {
+        while source.active_watchers() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the watch registration must be retried");
+    companion.shutdown().await;
+    assert_eq!(source.active_watchers(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_primary_migration_keeps_the_deck_on_the_primary_monitor() {
+    let data = tempfile::tempdir().unwrap();
+    let dirs = Dirs {
+        config: data.path().join("config"),
+    };
+    std::fs::create_dir(&dirs.config).unwrap();
+    let legacy = json!({
+        "virtual_device": { "id": "020000000001", "name": "Desk", "display": "primary" }
+    });
+    std::fs::write(dirs.app_settings(), legacy.to_string()).unwrap();
+    let source = FakeMonitorSource::default();
+    let companion = Companion::start(monitored_config(data.path(), &source))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    wait_display(devices, |state| {
+        matches!(state, VirtualDisplayState::Unavailable(_))
+    })
+    .await;
+    // Another writer changes the saved choice, so the migration must not overwrite it.
+    let changed = json!({
+        "virtual_device": {
+            "id": "020000000001", "name": "Desk", "display": { "monitor": "fixture-other" }
+        }
+    });
+    std::fs::write(dirs.app_settings(), changed.to_string()).unwrap();
+
+    let primary = monitor("fixture-primary", 1, 1600, 900);
+    source.set_snapshot(MonitorSnapshot(vec![primary.clone()]));
+    let placed = target(devices).await;
+    assert_eq!(placed.bounds_px(), primary.bounds_px);
+    assert_eq!(devices.get().unwrap().display, VirtualDisplay::Primary);
+    source.set_snapshot(MonitorSnapshot(vec![primary]));
+    let replaced = target(devices).await;
+    assert!(replaced.same_session(&placed));
+    assert_eq!(
+        std::fs::read_to_string(dirs.app_settings()).unwrap(),
+        changed.to_string()
+    );
+    companion.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remove_during_link_up_waits_and_then_ends_the_new_link() {
+    let data = tempfile::tempdir().unwrap();
+    let chosen = monitor("fixture-deck", 2, 1280, 720);
+    let source = FakeMonitorSource::new(MonitorSnapshot(vec![chosen.clone()]));
+    let companion = Companion::start(monitored_config(data.path(), &source))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let settings = devices
+        .add("Desk", VirtualDisplay::Monitor(chosen.id.clone()))
+        .unwrap();
+    let placed = target(devices).await;
+    let id = placed.device_id.clone();
+
+    let (paused, resume) = devices.hold_next_link_up();
+    let linking = {
+        let handle = handle.clone();
+        let placed = placed.clone();
+        tokio::task::spawn_blocking(move || handle.virtual_devices().display_ready(&placed))
+    };
+    tokio::task::spawn_blocking(move || paused.recv())
+        .await
+        .unwrap()
+        .expect("the link-up must reach its checkpoint");
+    // The link-up holds the configuration, so the remove queues behind it.
+    let removing = {
+        let handle = handle.clone();
+        let device = settings.id.clone();
+        tokio::task::spawn_blocking(move || handle.virtual_devices().remove(&device))
+    };
+    resume.send(()).unwrap();
+
+    let deck = linking.await.unwrap().expect("the held link-up completes");
+    removing.await.unwrap().unwrap();
+    assert!(devices.get().is_none());
+    assert_eq!(
+        *devices.observe_display().borrow(),
+        VirtualDisplayState::Inactive
+    );
+    assert!(handle.devices().session(&id).is_err());
+    assert!(matches!(
+        devices.display_ready(&placed),
+        Err(VirtualDeviceError::NotConfigured)
+    ));
+    drop(deck);
+    companion.shutdown().await;
+    assert_eq!(source.active_watchers(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn virtual_device_settings_reach_the_engine_and_survive_reconnecting() {
+    use td_companion::devices::{DeviceSettingsPatch, SettingsField};
+    use td_virtual::IdleView;
+
+    let data = tempfile::tempdir().unwrap();
+    let dirs = Dirs {
+        config: data.path().join("config"),
+    };
+    std::fs::create_dir(&dirs.config).unwrap();
+    let initial = json!({
+        "virtual_device": {
+            "id":"020000000001", "name":"Desk", "display":"primary",
+            "sleep_after_s":5, "future_display_setting":true
+        },
+        "future_preference":42
+    });
+    std::fs::write(dirs.app_settings(), initial.to_string()).unwrap();
+    let companion = Companion::start(monitored_config(data.path(), &primary(1920, 1080)))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let service = handle.virtual_devices();
+    let id = DeviceId::parse("020000000001").unwrap();
+    let display = target(service).await;
+    let deck = service.display_ready(&display).unwrap();
+    let settings = handle.device_operations();
+    let before = settings.settings_get(&id).await.unwrap();
+    assert_eq!(before.brightness, Some(100));
+    assert_eq!(before.idle_timeout_s, 600);
+    assert_eq!(service.get().unwrap().idle.sleep_after_s, 5);
+
+    let mut views = deck.subscribe_view();
+    let result = settings
+        .settings_patch(
+            &id,
+            DeviceSettingsPatch {
+                idle_timeout_s: Some(1),
+                brightness: Some(50),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(result.error.is_none(), "{:?}", result.error);
+    assert_eq!(
+        result.applied,
+        [SettingsField::IdleTimeout, SettingsField::Brightness]
+    );
+    let read = settings.settings_get(&id).await.unwrap();
+    assert_eq!(read, result.settings);
+    assert_eq!(read.brightness, Some(50));
+    assert_eq!(read.idle_timeout_s, 1);
+    assert_eq!(deck.view().overlay.dim_percent, 50);
+    tokio::time::timeout(
+        WAIT,
+        views.wait_for(|view| matches!(view.overlay.idle, IdleView::Clock(_))),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dirs.app_settings()).unwrap()).unwrap();
+    assert_eq!(saved["future_preference"], 42);
+    assert_eq!(saved["virtual_device"]["future_display_setting"], true);
+    assert_eq!(saved["virtual_device"]["sleep_after_s"], 5);
+
+    service.display_lost(&display).unwrap();
+    let deck = service.display_ready(&display).unwrap();
+    assert_eq!(settings.settings_get(&id).await.unwrap(), read);
+    assert_eq!(deck.view().overlay.dim_percent, 50);
+    companion.shutdown().await;
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn virtual_device_send_tap_approval_and_restart() {
@@ -21,7 +273,9 @@ async fn virtual_device_send_tap_approval_and_restart() {
     let initial = json!({"future":{"enabled":true}});
     std::fs::write(dirs.app_settings(), initial.to_string()).unwrap();
 
-    let companion = Companion::start(Config::mock(data.path().into()))
+    let source =
+        FakeMonitorSource::new(MonitorSnapshot(vec![monitor("fixture-desk", 1, 1280, 720)]));
+    let companion = Companion::start(monitored_config(data.path(), &source))
         .await
         .unwrap();
     let handle = companion.handle();
@@ -43,9 +297,8 @@ async fn virtual_device_send_tap_approval_and_restart() {
     assert_eq!(summary.carrier, Some(Carrier::Virtual));
     assert_eq!(summary.link, LinkState::Disconnected);
 
-    let deck = virtual_devices
-        .display_ready(&config.id, 1280, 720)
-        .unwrap();
+    let display = target(virtual_devices).await;
+    let deck = virtual_devices.display_ready(&display).unwrap();
     let summary = handle.devices().get(&id).unwrap();
     assert_eq!(summary.capabilities.unwrap().screen, [1280, 720]);
     assert_eq!(summary.diagnostics.unwrap().sinks, ["link"]);
@@ -150,13 +403,13 @@ async fn virtual_device_send_tap_approval_and_restart() {
     assert_eq!(launched.program, "fixture-editor.exe");
     assert_eq!(launched.args, ["--fixture"]);
 
-    virtual_devices.display_lost(&config.id).unwrap();
+    virtual_devices.display_lost(&display).unwrap();
     let summary = handle.devices().get(&id).unwrap();
     assert_eq!(summary.carrier, Some(Carrier::Virtual));
     assert_eq!(summary.link, LinkState::Disconnected);
     companion.shutdown().await;
 
-    let companion = Companion::start(Config::mock(data.path().into()))
+    let companion = Companion::start(monitored_config(data.path(), &source))
         .await
         .unwrap();
     let handle = companion.handle();
@@ -166,7 +419,7 @@ async fn virtual_device_send_tap_approval_and_restart() {
         handle.devices().get(&id).unwrap().link,
         LinkState::Disconnected
     );
-    let deck = service.display_ready(&config.id, 1280, 720).unwrap();
+    let deck = service.display_ready(&target(service).await).unwrap();
     assert_eq!(deck.view().tiles[0].label, "Editor");
     let storage = data.path().join("virtual-device");
     let slots = storage.join(&config.id);
@@ -188,5 +441,217 @@ async fn virtual_device_send_tap_approval_and_restart() {
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dirs.app_settings()).unwrap()).unwrap();
     assert_eq!(saved, initial);
+    companion.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chosen_monitor_drives_disconnect_replug_and_new_screen_hellos() {
+    let data = tempfile::tempdir().unwrap();
+    let primary = monitor("fixture-primary", 1, 1920, 1080);
+    let chosen = monitor("fixture-touchscreen", 2, 1280, 720);
+    let source = FakeMonitorSource::new(MonitorSnapshot(vec![primary.clone(), chosen.clone()]));
+    let companion = Companion::start(monitored_config(data.path(), &source))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    assert_eq!(
+        devices.list_monitors().unwrap().0,
+        [primary.clone(), chosen.clone()]
+    );
+    let config = devices
+        .add("Desk", VirtualDisplay::Monitor(chosen.id.clone()))
+        .unwrap();
+    assert_eq!(config.monitor_name.as_deref(), Some("Display 2"));
+    let id = DeviceId::parse(&config.id).unwrap();
+    let initial = target(devices).await;
+    assert_eq!(source.active_watchers(), 1);
+    assert_eq!(initial.device_id, id);
+    assert_eq!(initial.bounds_px(), chosen.bounds_px);
+    devices.display_ready(&initial).unwrap();
+    let first_link = handle.devices().session(&id).unwrap();
+
+    source.set_snapshot(MonitorSnapshot(vec![primary.clone()]));
+    wait_display(devices, |state| {
+        *state == VirtualDisplayState::Unavailable(VirtualDisplayUnavailable::MonitorDisconnected)
+    })
+    .await;
+    assert_eq!(
+        handle.devices().get(&id).unwrap().link,
+        LinkState::Disconnected
+    );
+    assert!(handle.devices().session(&id).is_err());
+    assert!(matches!(
+        devices.display_ready(&initial),
+        Err(VirtualDeviceError::DisplayChanged)
+    ));
+
+    let mut returned = monitor("fixture-touchscreen", 3, 1280, 720);
+    source.set_snapshot(MonitorSnapshot(vec![primary.clone(), returned.clone()]));
+    let replugged = target(devices).await;
+    assert_eq!(replugged.device_id, id);
+    devices.display_ready(&replugged).unwrap();
+    let replugged_link = handle.devices().session(&id).unwrap();
+    assert!(!Arc::ptr_eq(&replugged_link, &first_link));
+
+    returned.scale = 1.25;
+    source.set_snapshot(MonitorSnapshot(vec![primary.clone(), returned.clone()]));
+    let moved = wait_display(devices, |state| {
+        matches!(state, VirtualDisplayState::OnMonitor(target) if target.bounds_px() == returned.bounds_px && target.scale == 1.25)
+    }).await;
+    assert!(
+        matches!(moved, VirtualDisplayState::OnMonitor(target) if target.same_session(&replugged))
+    );
+    assert!(Arc::ptr_eq(
+        &handle.devices().session(&id).unwrap(),
+        &replugged_link
+    ));
+
+    returned.bounds_px.w = 7680;
+    returned.bounds_px.h = 4320;
+    source.set_snapshot(MonitorSnapshot(vec![primary.clone(), returned.clone()]));
+    wait_display(devices, |state| {
+        matches!(state, VirtualDisplayState::OnMonitor(target) if target.bounds_px() == returned.bounds_px)
+    }).await;
+    let resized = target(devices).await;
+    assert!(matches!(
+        devices.display_ready(&replugged),
+        Err(VirtualDeviceError::DisplayChanged)
+    ));
+    devices.display_ready(&resized).unwrap();
+    let resized_link = handle.devices().session(&id).unwrap();
+    assert!(!Arc::ptr_eq(&resized_link, &replugged_link));
+    let screen = handle
+        .devices()
+        .get(&id)
+        .unwrap()
+        .capabilities
+        .unwrap()
+        .screen;
+    assert_eq!(screen, [4096, 2304]);
+    assert_eq!(screen[0] * 9, screen[1] * 16);
+
+    // A 180° rotation keeps both physical dimensions, but requires a new session.
+    returned.orientation = Rotation::Deg180;
+    source.set_snapshot(MonitorSnapshot(vec![primary, returned]));
+    wait_display(devices, |state| {
+        matches!(state, VirtualDisplayState::OnMonitor(target) if !target.same_session(&resized))
+    }).await;
+    let rotated = target(devices).await;
+    devices.display_ready(&rotated).unwrap();
+    assert!(!Arc::ptr_eq(
+        &handle.devices().session(&id).unwrap(),
+        &resized_link
+    ));
+    devices.remove(&config.id).unwrap();
+    assert_eq!(source.active_watchers(), 0);
+    assert_eq!(
+        *devices.observe_display().borrow(),
+        VirtualDisplayState::Inactive
+    );
+    assert!(matches!(
+        devices.display_ready(&rotated),
+        Err(VirtualDeviceError::NotConfigured)
+    ));
+    assert!(handle.devices().get(&id).is_none());
+    companion.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_primary_is_saved_once_and_restored_by_id_after_renumbering() {
+    let data = tempfile::tempdir().unwrap();
+    let dirs = Dirs {
+        config: data.path().join("config"),
+    };
+    std::fs::create_dir(&dirs.config).unwrap();
+    let legacy = json!({
+        "future": { "enabled": true },
+        "virtual_device": {
+            "id": "020000000001", "name": "Desk", "display": "primary", "later": [1, 2]
+        }
+    });
+    std::fs::write(dirs.app_settings(), legacy.to_string()).unwrap();
+    let source = FakeMonitorSource::default();
+    let companion = Companion::start(monitored_config(data.path(), &source))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    wait_display(devices, |state| {
+        matches!(state, VirtualDisplayState::Unavailable(_))
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(dirs.app_settings()).unwrap(),
+        legacy.to_string()
+    );
+
+    let original = monitor("fixture-legacy", 1, 1600, 900);
+    source.set_snapshot(MonitorSnapshot(vec![original.clone()]));
+    let old_target = target(devices).await;
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dirs.app_settings()).unwrap()).unwrap();
+    assert_eq!(
+        migrated,
+        json!({
+            "future": { "enabled": true },
+            "virtual_device": {
+                "id": "020000000001", "name": "Desk", "display": { "monitor": "fixture-legacy" },
+                "monitor_name": "Display 1", "later": [1, 2]
+            }
+        })
+    );
+    devices.display_ready(&old_target).unwrap();
+    companion.shutdown().await;
+    assert_eq!(source.active_watchers(), 0);
+    assert_eq!(
+        *devices.observe_display().borrow(),
+        VirtualDisplayState::Inactive
+    );
+    assert_eq!(
+        handle.devices().get(&old_target.device_id).unwrap().link,
+        LinkState::Disconnected
+    );
+
+    let replacement = monitor("fixture-new-primary", 1, 1920, 1080);
+    source.set_snapshot(MonitorSnapshot(vec![replacement.clone()]));
+    let companion = Companion::start(monitored_config(data.path(), &source))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    wait_display(devices, |state| {
+        *state == VirtualDisplayState::Unavailable(VirtualDisplayUnavailable::MonitorDisconnected)
+    })
+    .await;
+    assert_eq!(
+        handle.devices().get(&old_target.device_id).unwrap().link,
+        LinkState::Disconnected
+    );
+    assert_eq!(
+        devices.get().unwrap().display,
+        VirtualDisplay::Monitor(original.id)
+    );
+
+    let renumbered = monitor("fixture-legacy", 3, 1400, 900);
+    source.set_snapshot(MonitorSnapshot(vec![replacement, renumbered.clone()]));
+    let restored = target(devices).await;
+    assert_eq!(restored.device_id, old_target.device_id);
+    assert_eq!(restored.bounds_px(), renumbered.bounds_px);
+    devices.display_ready(&restored).unwrap();
+    assert_eq!(
+        handle
+            .devices()
+            .get(&restored.device_id)
+            .unwrap()
+            .capabilities
+            .unwrap()
+            .screen,
+        [1400, 900]
+    );
+    assert_eq!(
+        devices.get().unwrap().monitor_name.as_deref(),
+        Some("Display 1")
+    );
     companion.shutdown().await;
 }

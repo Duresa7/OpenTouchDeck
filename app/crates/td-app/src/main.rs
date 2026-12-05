@@ -4,9 +4,11 @@
 //! `td-app --mock KIND,KIND…`, where a KIND is `device`, `radio` (the radio build, with two
 //! paired apps), `v1` (Firmware too old to keep a name), `board` (a New board) or `fresh` (a New
 //! board whose Firmware install starts at once, so setup opens). Mock builds accept every
-//! Firmware install on their own. For screenshots, `TOUCHDECK_MOCK_PAGE` selects the startup
-//! page (see `App::open_page`), `TOUCHDECK_TEXT_SCALE` sets the text size, and
+//! Firmware install on their own. `TOUCHDECK_MOCK_PAGE` selects the startup page (see
+//! `App::open_page`) and `TOUCHDECK_TEXT_SCALE` sets the text size.
 //! `TOUCHDECK_SNAPSHOT_DIR` saves the window to `<dir>/<name>` when `<dir>/request` names a file.
+//! Use `<dir>/deck-request` or `<dir>/virtual-device.request` for the Virtual Device window.
+//! `TOUCHDECK_VIRTUAL_SIZE` (`WIDTHxHEIGHT`) controls the Virtual Device size.
 //! `--packaged` marks an installed copy, as Start at sign-in runs it.
 //! `TOUCHDECK_APP_DATA_DIR` moves the app data folder, as it does for the Companion.
 //!
@@ -36,7 +38,14 @@ struct Args {
     /// The mock Devices and boards to plug in, if any.
     mock: Option<Vec<String>>,
     #[cfg(feature = "mock")]
-    virtual_device: Option<td_core::settings::VirtualDisplay>,
+    virtual_device: Option<DisplayArgument>,
+}
+
+#[cfg(feature = "mock")]
+#[derive(Debug, PartialEq)]
+enum DisplayArgument {
+    Primary,
+    Index(std::num::NonZeroUsize),
 }
 
 fn parse(args: &[String]) -> Result<Args, Box<dyn std::error::Error>> {
@@ -54,14 +63,18 @@ fn parse(args: &[String]) -> Result<Args, Box<dyn std::error::Error>> {
         let [display, after @ ..] = rest else {
             return Err("--virtual-device requires a display.".into());
         };
-        if display != "primary" {
-            return Err("The Virtual Device display must be primary.".into());
-        }
+        let display = if display == "primary" {
+            DisplayArgument::Primary
+        } else {
+            DisplayArgument::Index(display.parse().map_err(
+                |_| "Use primary or a 1-based monitor index for the Virtual Device display.",
+            )?)
+        };
         let mut parsed = parse(&[before, after].concat())?;
         if parsed.packaged {
             return Err("--virtual-device cannot be combined with --packaged.".into());
         }
-        parsed.virtual_device = Some(td_core::settings::VirtualDisplay::Primary);
+        parsed.virtual_device = Some(display);
         parsed.mock.get_or_insert_with(Vec::new);
         return Ok(parsed);
     }
@@ -125,7 +138,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(display) = args.virtual_device
         && handle.virtual_devices().get().is_none()
     {
-        handle.virtual_devices().add("Virtual Device", display)?;
+        use td_core::settings::VirtualDisplay;
+        let devices = handle.virtual_devices();
+        let display = match display {
+            DisplayArgument::Primary => VirtualDisplay::Primary,
+            DisplayArgument::Index(index) => {
+                let monitor = devices
+                    .list_monitors()?
+                    .0
+                    .into_iter()
+                    .nth(index.get() - 1)
+                    .ok_or("No connected monitor has that index.")?;
+                VirtualDisplay::Monitor(monitor.id)
+            }
+        };
+        devices.add("Virtual Device", display)?;
     }
     #[cfg(feature = "mock")]
     if let (Some(kinds), Some((ports, _))) = (&args.mock, handle.devices().mock()) {
@@ -352,13 +379,14 @@ mod tests {
         ] {
             let parsed = parse(&args(&flags)).unwrap();
             assert_eq!(parsed.mock, Some(vec!["device".into()]));
-            assert_eq!(
-                parsed.virtual_device,
-                Some(td_core::settings::VirtualDisplay::Primary)
-            );
+            assert_eq!(parsed.virtual_device, Some(DisplayArgument::Primary));
         }
         let standalone = parse(&args(&["--virtual-device", "primary"])).unwrap();
         assert_eq!(standalone.mock, Some(Vec::new()));
+        let indexed = parse(&args(&["--virtual-device", "2"])).unwrap();
+        assert!(
+            matches!(indexed.virtual_device, Some(DisplayArgument::Index(index)) if index.get() == 2)
+        );
     }
 
     #[cfg(feature = "mock")]
@@ -375,7 +403,11 @@ mod tests {
             ),
             (
                 &["--virtual-device", "other"],
-                "The Virtual Device display must be primary.",
+                "Use primary or a 1-based monitor index for the Virtual Device display.",
+            ),
+            (
+                &["--virtual-device", "0"],
+                "Use primary or a 1-based monitor index for the Virtual Device display.",
             ),
             (
                 &["--virtual-device"],

@@ -88,18 +88,17 @@ fn touch_key_reports_match_firmware_over_the_link() {
     let mut views = deck.subscribe_view();
     tap(&deck, 1);
     assert!(views.has_changed().unwrap());
-    assert_eq!(
-        views.borrow_and_update().modifiers,
-        [
-            ModState::Off,
-            ModState::OneShot,
-            ModState::Off,
-            ModState::Off
-        ]
-    );
+    let one_shot = [
+        ModState::Off,
+        ModState::OneShot,
+        ModState::Off,
+        ModState::Off,
+    ];
+    assert_eq!(views.borrow_and_update().modifiers, one_shot);
     tap(&deck, 6);
     tap(&deck, 7);
-    assert!(!views.has_changed().unwrap());
+    // Press feedback updates the view even though the unsupported sink leaves modifiers alone.
+    assert_eq!(views.borrow_and_update().modifiers, one_shot);
     tap(&deck, 3);
     expect_key(&incoming, 3, 0b0010, 4);
     assert!(views.has_changed().unwrap());

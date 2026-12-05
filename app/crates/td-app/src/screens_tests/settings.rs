@@ -17,10 +17,32 @@ fn mock_page_opens_the_requested_radio_device() {
 
 #[test]
 fn a_virtual_device_appears_in_home_and_settings_without_a_display() {
-    let rig = Rig::start(960.0);
+    use std::sync::Arc;
+    use td_companion::devices::VirtualDisplayState;
+    use td_host::{
+        monitors::{Monitor, MonitorId, MonitorSnapshot, Orientation, RectPx},
+        testing::FakeMonitorSource,
+    };
+    let bounds = RectPx {
+        x: 0,
+        y: 0,
+        w: 1080,
+        h: 1920,
+    };
+    let source = FakeMonitorSource::new(MonitorSnapshot(vec![Monitor {
+        id: MonitorId::new("fixture-display"),
+        friendly_name: "Desk display".into(),
+        gdi_name: "Display 2".into(),
+        bounds_px: bounds,
+        work_px: bounds,
+        scale: 1.0,
+        orientation: Orientation::Deg90,
+        primary: true,
+    }]));
+    let rig = Rig::start_configured(960.0, |config| config.monitors = Arc::new(source), |_| {});
     let handle = rig.handle();
     let devices = handle.virtual_devices();
-    let config = devices
+    devices
         .add("Desk display", td_core::settings::VirtualDisplay::Primary)
         .unwrap();
     crate::home::show(&rig.app.ui, &handle.snapshot().devices);
@@ -42,7 +64,21 @@ fn a_virtual_device_appears_in_home_and_settings_without_a_display() {
         "Virtual Device · No display"
     );
     assert!(!rig.text_containing("Firmware"));
-    let _deck = devices.display_ready(&config.id, 1080, 1920).unwrap();
+    let mut displays = devices.observe_display();
+    let target = rig.runtime.block_on(async {
+        let display = tokio::time::timeout(
+            Duration::from_secs(5),
+            displays.wait_for(|state| matches!(state, VirtualDisplayState::OnMonitor(_))),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        match &*display {
+            VirtualDisplayState::OnMonitor(target) => target.clone(),
+            _ => unreachable!(),
+        }
+    });
+    let _deck = devices.display_ready(&target).unwrap();
     rig.until("the display to connect", |r| {
         r.app.ui.get_device_page().status == "Connected · Virtual Device"
     });

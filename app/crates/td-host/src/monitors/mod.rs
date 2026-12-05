@@ -7,33 +7,12 @@ use std::{
     fmt, io,
     time::{Duration, Instant},
 };
+pub use td_core::settings::MonitorId;
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::PlatformMonitorSource;
-
-/// The platform's persistent monitor identifier. Store it verbatim.
-#[derive(Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct MonitorId(String);
-
-impl MonitorId {
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for MonitorId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Windows device paths can contain hardware identifiers.
-        f.write_str("MonitorId(..)")
-    }
-}
 
 /// A rectangle in physical pixels in the desktop coordinate space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +84,9 @@ pub trait MonitorSource: Send + Sync {
     /// Signal that the caller should take a fresh snapshot. Keep the callback short.
     /// The Windows source calls it on a worker thread after the notifications settle.
     fn watch(&self, on_change: Box<dyn Fn() + Send + Sync>) -> Result<WatchGuard, MonitorError>;
+
+    /// Forward a top-level window's display or DPI change to the watcher.
+    fn notify_display_change(&self) {}
 }
 
 /// Owns a watch registration. Dropping it cancels the watch.

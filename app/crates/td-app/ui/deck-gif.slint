@@ -1,0 +1,24 @@
+export component DeckGif inherits Rectangle {
+    in property <image> frame;
+    // Shown while the GIF has no frame, as the Firmware draws the Tile's normal label.
+    in property <string> label;
+    clip: true;
+
+    if root.frame.width > 0: gif-frame := Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.frame;
+        image-fit: contain;
+    }
+
+    if root.frame.width == 0: gif-placeholder := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: #f1f5fb;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}

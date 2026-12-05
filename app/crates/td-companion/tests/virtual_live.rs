@@ -1,3 +1,5 @@
+mod virtual_support;
+
 use std::time::Duration;
 
 use td_companion::{jobs::JobState, testing::TestCompanion};
@@ -7,11 +9,12 @@ use td_virtual::View;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn companion_routes_graph_volume_and_media_to_a_virtual_device() {
-    let companion = TestCompanion::start().await;
+    let companion = TestCompanion::start_with_monitors(virtual_support::primary(1920, 1080)).await;
     let handle = companion.handle();
     let devices = handle.virtual_devices();
     let config = devices.add("Desk", VirtualDisplay::Primary).unwrap();
-    let deck = devices.display_ready(&config.id, 1920, 1080).unwrap();
+    let display = virtual_support::target(devices).await;
+    let deck = devices.display_ready(&display).unwrap();
     let mut views = deck.subscribe_view();
 
     let layout =
