@@ -25,7 +25,11 @@ use super::{
 use crate::{companion::Handle, features::assets::Fit, store::AssetStore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use td_link::asset::valid_asset_id;
 
 const DAY_S: u64 = 24 * 60 * 60;
@@ -118,6 +122,21 @@ fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// A missing or unreadable file reads as no logos. Ids name files, so a record whose Asset
+/// id or original isn't a SHA-256 in lowercase hex is dropped.
+fn read_book_path(path: &Path) -> Book {
+    let mut book: Book = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    book.logos.retain(|id, record| {
+        valid_asset_id(id) && (record.original.is_empty() || valid_asset_id(&record.original))
+    });
+    book.replaced_by
+        .retain(|old, new| valid_asset_id(old) && valid_asset_id(new));
+    book
+}
+
 /// Refreshes due logos at start and then every `tick`, by the Companion's wall clock.
 pub(crate) async fn run(ctx: Handle, tick: Duration) {
     while !ctx.shutdown_requested() {
@@ -158,19 +177,12 @@ impl Brandfetch {
         self.originals()
             .join(format!("{sha}.{}", format.extension()))
     }
-    /// A missing or unreadable file reads as no logos. Ids name files, so a record whose Asset
-    /// id or original isn't a SHA-256 in lowercase hex is dropped.
+    /// The replacement edges recorded under `dir`, as the Asset ids they name.
+    pub(crate) fn replacement_ids_in(dir: &Path) -> BTreeMap<String, String> {
+        read_book_path(&dir.join("provenance.json")).replaced_by
+    }
     fn read_book(&self) -> Book {
-        let mut book: Book = std::fs::read(self.book_path())
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        book.logos.retain(|id, record| {
-            valid_asset_id(id) && (record.original.is_empty() || valid_asset_id(&record.original))
-        });
-        book.replaced_by
-            .retain(|old, new| valid_asset_id(old) && valid_asset_id(new));
-        book
+        read_book_path(&self.book_path())
     }
     fn write_book(&self, book: &Book) -> std::io::Result<()> {
         let bytes = serde_json::to_vec_pretty(book).map_err(std::io::Error::other)?;
@@ -492,10 +504,15 @@ mod tests {
         bf: Brandfetch,
         fake: Arc<Fake>,
         assets: AssetStore,
+        layouts: crate::store::LayoutStore,
+        clock: crate::clock::Clock,
     }
     const T0: u64 = 1_800_000_000;
     const DAY: u64 = DAY_S;
     fn rig() -> Rig {
+        rig_with_quota(crate::store::ASSET_STORE_BYTES)
+    }
+    fn rig_with_quota(quota: u64) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let bf = Brandfetch::new(dir.path().join("brandfetch"), true);
         let fake = Arc::new(Fake {
@@ -507,17 +524,21 @@ mod tests {
         });
         bf.0.net.write().http = Arc::new(fake.clone());
         bf.save_key("test-api-key".into()).unwrap();
+        let layouts = crate::store::LayoutStore::new(dir.path().join("layouts"));
+        let clock = crate::clock::Clock::default();
         let assets = AssetStore::new(
             dir.path().join("assets"),
-            crate::store::LayoutStore::new(dir.path().join("layouts")),
-            crate::clock::Clock::default(),
-            crate::store::ASSET_STORE_BYTES,
+            layouts.clone(),
+            clock.clone(),
+            quota,
         );
         Rig {
             dir,
             bf,
             fake,
             assets,
+            layouts,
+            clock,
         }
     }
     fn logo(brand: &str) -> BrandfetchLogo {
@@ -532,10 +553,15 @@ mod tests {
     }
     /// Picks a brand's logo at `T0` as the render Job does, and returns its Asset id.
     fn pick(r: &Rig, brand: &str) -> String {
+        pick_at(r, brand, T0)
+    }
+    /// Picks with the fetch recorded at `at`, so a test can make the logo due without moving
+    /// any clock past a refresh or expiry window.
+    fn pick_at(r: &Rig, brand: &str, at: u64) -> String {
         let original = r.bf.fetch(&logo(brand), &|| false).unwrap();
         let image = draw(&original, &logo(brand), Fit::Contain).unwrap();
         let id = r.assets.put(&td_host::icon_pack::pack_any(&image)).unwrap();
-        r.bf.record(&id, &logo(brand), Fit::Contain, &original, T0)
+        r.bf.record(&id, &logo(brand), Fit::Contain, &original, at)
             .unwrap();
         id
     }
@@ -548,6 +574,101 @@ mod tests {
     fn counts(r: &Rig, now: u64) -> (u32, u32, Vec<String>) {
         let s = r.bf.summary(now);
         (s.logos, s.need_refresh, s.expired)
+    }
+    fn packed_icon(shade: u8) -> Vec<u8> {
+        td_host::icon_pack::pack_any(&image::RgbaImage::from_pixel(
+            64,
+            64,
+            image::Rgba([shade * 40, 0, 0, 255]),
+        ))
+    }
+    fn layout_using(id: &str) -> td_core::Layout {
+        td_core::Layout::parse(
+            serde_json::json!({
+                "schema":2,"name":"Kept","orientation":"landscape",
+                "pages":[{"kind":"grid","id":"main","title":"Main","rows":1,"cols":1,
+                "tiles":[{"id":"t0","label":"Kept","row":0,"col":0,"rowSpan":1,"colSpan":1,
+                "icon":null,"asset":format!("sha256:{id}"),"action":{"type":"none"}}]}]
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap()
+    }
+    fn save_draft_using(r: &Rig, id: &str) {
+        let layout = String::from_utf8(layout_using(id).to_canonical_json()).unwrap();
+        let stored = serde_json::json!({
+            "version": 1,
+            "drafts": [{
+                "layout": layout,
+                "unconfirmed": false,
+                "known": null,
+                "conflict": null,
+                "rejected": [],
+            }],
+        });
+        let path = r.dir.path().join("editor-drafts-v1/mock0001.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_replacement_survives_eviction_until_the_layout_it_replaces_is_gone() {
+        let r = rig_with_quota(4 * td_host::icon_pack::FILE_BYTES as u64);
+        let first = pick_at(&r, "example.com", 0);
+        r.layouts.put("mock0001", &layout_using(&first)).unwrap();
+        *r.fake.color.lock() = "#0000ff".into();
+        let report = r.bf.refresh(&r.assets, T0);
+        let second = report.replaced[0].1.clone();
+        let pinned = r.assets.put(&packed_icon(1)).unwrap();
+        let _pin = r.assets.pin([pinned]);
+        let expendable = r.assets.put(&packed_icon(2)).unwrap();
+
+        r.clock.advance(Duration::from_secs(2 * 60 * 60));
+        let trigger = r.assets.put(&packed_icon(3)).unwrap();
+
+        assert!(r.assets.has(&first));
+        assert!(
+            r.assets.has(&second),
+            "the stored Layout still uses the logo it replaces"
+        );
+        assert!(!r.assets.has(&expendable));
+        assert!(r.assets.has(&trigger));
+
+        r.layouts.put("mock0001", &layout_using(&trigger)).unwrap();
+        let next = r.assets.put(&packed_icon(4)).unwrap();
+        assert!(!r.assets.has(&first));
+        assert!(r.assets.has(&next));
+        let last = r.assets.put(&packed_icon(5)).unwrap();
+        assert!(
+            !r.assets.has(&second),
+            "no stored Layout uses the logo it replaces any more"
+        );
+        assert!(r.assets.has(&last));
+    }
+
+    #[test]
+    fn a_replacement_survives_eviction_while_a_draft_uses_the_logo_it_replaces() {
+        let r = rig_with_quota(3 * td_host::icon_pack::FILE_BYTES as u64);
+        let first = pick_at(&r, "example.com", 0);
+        save_draft_using(&r, &first);
+        *r.fake.color.lock() = "#0000ff".into();
+        let report = r.bf.refresh(&r.assets, T0);
+        let second = report.replaced[0].1.clone();
+        let expendable = r.assets.put(&packed_icon(1)).unwrap();
+
+        r.clock.advance(Duration::from_secs(2 * 60 * 60));
+        let trigger = r.assets.put(&packed_icon(2)).unwrap();
+        assert!(!r.assets.has(&first), "the replaced Asset may go");
+        let last = r.assets.put(&packed_icon(3)).unwrap();
+
+        assert!(
+            r.assets.has(&second),
+            "the draft still uses the logo it replaces"
+        );
+        assert!(!r.assets.has(&expendable));
+        assert!(r.assets.has(&trigger));
+        assert!(r.assets.has(&last));
     }
 
     #[tokio::test]
