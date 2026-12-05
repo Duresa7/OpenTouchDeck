@@ -258,6 +258,7 @@ impl TestCompanion {
                 .is_some_and(|d| matches!(d.link, LinkState::Connected { .. }))
         })
         .await;
+        self.settle(&id).await;
         id
     }
     pub async fn plug_device(&self, id: &str) -> DeviceId {
@@ -280,7 +281,15 @@ impl TestCompanion {
                 .is_some_and(|d| matches!(d.link, LinkState::Connected { .. }))
         })
         .await;
+        self.settle(&id).await;
         id
+    }
+    /// Waits until the work that follows a connection has reached the Device: the photo frame's
+    /// clock set and idle read, and the Live router's first read of the Layout, which takes a round
+    /// that starts after the connection. Only the heartbeat keeps talking to the Device after this.
+    async fn settle(&self, id: &DeviceId) {
+        self.until(|td| td.ctx.photos.synced(id)).await;
+        self.let_live_rounds_run(2).await;
     }
     /// Plugs in a board that isn't a Device and waits until it's a New board.
     pub async fn plug_board(&self, id: &str, kind: BoardKind) -> NewBoard {
@@ -362,6 +371,15 @@ impl TestCompanion {
         })
         .await
         .unwrap();
+    }
+    /// The requests the mock behind a USB serial received, less the heartbeat (`ping` and
+    /// `link.state`) the link sends every couple of seconds on its own.
+    pub fn requests(&self, id: &str) -> Vec<serde_json::Value> {
+        self.deck(id)
+            .received()
+            .into_iter()
+            .filter(|request| !matches!(request["m"].as_str(), Some("ping" | "link.state")))
+            .collect()
     }
     /// The mock behind a USB serial, to drive it or read what it received.
     pub fn deck(&self, id: &str) -> td_link::MockDeck {

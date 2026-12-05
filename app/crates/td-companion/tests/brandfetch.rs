@@ -438,19 +438,24 @@ async fn a_changed_logo_is_offered_as_a_replacement_and_never_pushed() {
     let copy = td.call::<LastSeen>(path(), NoQuery, ()).await.unwrap();
     let tile = serde_json::to_value(&copy.layout).unwrap()["pages"][0]["tiles"][0].clone();
     assert_eq!(tile["asset"], format!("sha256:{old}"));
-    // The link's heartbeat (ping, then link.state) and the photo supervisor's clock and idle checks keep
-    // running; nothing else may reach the Device.
-    let received = deck.received();
-    let pushed: Vec<_> = received[sent..]
+    // The heartbeat, the Live router's Layout checks and the clock keep talking to the Device in
+    // the background, and some of that can land after the Job reads `Succeeded`. The replacement
+    // reaching the Device would take a Layout or an Asset write.
+    let pushed: Vec<_> = td.deck(&device).received()[sent..]
         .iter()
         .filter(|frame| {
-            !matches!(
-                frame["m"].as_str(),
-                Some("ping" | "link.state" | "v2.clock.set" | "v2.idle.get")
-            )
+            let m = frame["m"].as_str().unwrap_or_default();
+            m == "layout.put"
+                || m.starts_with("icon.") && m != "icon.list"
+                || m.starts_with("v2.asset.") && !matches!(m, "v2.asset.list" | "v2.asset.stat")
         })
+        .cloned()
         .collect();
     assert!(pushed.is_empty(), "nothing went to the Device: {pushed:?}");
+    assert!(
+        !td.deck(&device).assets().contains_key(&new),
+        "the replacement stays off the Device"
+    );
     assert!(
         deck.assets().contains_key(&old),
         "the Device keeps its Asset"
