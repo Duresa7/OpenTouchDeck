@@ -434,7 +434,8 @@ impl DeckState {
                 tiles: 64,
                 layout_bytes: UPLOAD_MAX as u32,
                 layout_schemas: vec![1, 2],
-                free_bytes: self.assets.lock().store.stat().free_bytes as u32,
+                free_bytes: u32::try_from(self.assets.lock().store.stat().free_bytes)
+                    .unwrap_or(u32::MAX),
                 tile_kinds: [
                     "static",
                     "gif",

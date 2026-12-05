@@ -156,7 +156,9 @@ impl Assets {
     }
 
     pub fn list_icons(&self, request: &Value) -> Value {
-        let offset = request["cursor"].as_u64().unwrap_or_default() as usize;
+        let offset = request["cursor"]
+            .as_u64()
+            .map_or(0, |cursor| usize::try_from(cursor).unwrap_or(usize::MAX));
         let mut keys = self.icons.keys().skip(offset);
         let ids: Vec<_> = keys.by_ref().take(ICON_PAGE).collect();
         let next = keys.next().map(|_| offset + ids.len());
