@@ -16,7 +16,7 @@ pub use bluetooth::{
     DeviceBluetooth,
 };
 pub use bluetooth_session::{
-    BluetoothPairingWindow, BluetoothProblem, BluetoothSession, BluetoothView,
+    BluetoothCommand, BluetoothPairingWindow, BluetoothProblem, BluetoothSession, BluetoothView,
 };
 pub use error::DeviceError;
 pub use name::{NAME_BYTES, NameProblem, name_problem};

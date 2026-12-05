@@ -12,8 +12,8 @@ use std::{
     },
 };
 use td_companion::devices::{
-    BluetoothPairingWindow, BluetoothProblem, BluetoothSession, BluetoothStack, BluetoothView,
-    Carrier, DeviceId, DeviceSummary, FirmwareChannel, LinkState, over_usb,
+    BluetoothCommand, BluetoothPairingWindow, BluetoothProblem, BluetoothSession, BluetoothStack,
+    BluetoothView, Carrier, DeviceId, DeviceSummary, FirmwareChannel, LinkState, over_usb,
 };
 
 /// The open Device page's keyboard session.
@@ -224,10 +224,18 @@ pub(crate) fn keyboard_view(
     let adding = reachable && view.pairing_window == BluetoothPairingWindow::Open;
     let off = || format!("Off. Turn it on to type on a computer or phone with {name}.");
     let read_error = || format!("Couldn't reach {name}. Check that it's plugged in, then retry.");
+    let progress = match view.running {
+        Some(BluetoothCommand::Read) => Some("Reading…"),
+        Some(BluetoothCommand::SetEnabled(true)) => Some("Turning on…"),
+        Some(BluetoothCommand::SetEnabled(false)) => Some("Turning off…"),
+        _ => None,
+    };
     let status = if !live {
         format!("Plug in {name} to change its Bluetooth keyboard.")
     } else if !reachable {
         format!("Plug in {name} with a USB cable to change its Bluetooth keyboard.")
+    } else if let Some(progress) = progress {
+        progress.into()
     } else {
         match view.stack {
             None if view.problem == Some(BluetoothProblem::ReadFailed) => read_error(),
@@ -306,6 +314,11 @@ pub(crate) fn keyboard_view(
         }
         .into(),
         forget_enabled: editable && running,
+        forgetting: match &view.running {
+            Some(BluetoothCommand::Forget(address)) => address.as_str().into(),
+            _ => SharedString::new(),
+        },
+        forgetting_all: view.running == Some(BluetoothCommand::ForgetAll),
         forgot: if forgot && reachable {
             format!(
                 "To add that computer or phone again, first remove {name} in its Bluetooth settings. Windows: Settings > Bluetooth & devices, then Remove device. Linux: the Bluetooth settings, or bluetoothctl remove."

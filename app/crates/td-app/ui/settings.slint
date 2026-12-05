@@ -65,6 +65,8 @@ export struct BluetoothKeyboardView {
     // The latest pairing-window announcement, or "".
     adding-status: string,
     forget-enabled: bool,
+    forgetting: string,
+    forgetting-all: bool,
     // After a forget: what to do on the computer or phone, or "".
     forgot: string,
 }
@@ -169,6 +171,7 @@ component Confirm inherits Rectangle {
     // What screen readers call the action, when another button on the page has its words.
     in property <string> action-label: self.action;
     in property <bool> enabled: true;
+    in property <bool> cancel-enabled: true;
     callback cancel();
     callback confirm();
 
@@ -201,6 +204,7 @@ component Confirm inherits Rectangle {
             padding-top: 4px;
             cancel := ActionButton {
                 text: "Cancel";
+                enabled: root.cancel-enabled;
                 clicked => {
                     root.cancel();
                 }
@@ -399,8 +403,9 @@ component KeyboardBlock inherits VerticalLayout {
                     }
 
                     ActionButton {
-                        text: "Forget";
-                        label: "Forget " + host.address;
+                        property <bool> working: root.view.forgetting == host.address;
+                        text: self.working ? "Forgetting…" : "Forget";
+                        label: self.working ? "Forgetting " + host.address + "…" : "Forget " + host.address;
                         horizontal-stretch: 0;
                         enabled: root.view.forget-enabled;
                         clicked => {
@@ -440,14 +445,14 @@ component KeyboardBlock inherits VerticalLayout {
         if BluetoothKeyboard.hosts.length > 0 && root.confirming == "all": Confirm {
             title: "Forget every computer and phone?";
             text: "Each one needs a new code from " + root.device-name + " to be added again.";
-            action: "Forget all";
-            action-label: "Forget all computers and phones";
+            action: root.view.forgetting-all ? "Forgetting…" : "Forget all";
+            action-label: root.view.forgetting-all ? self.action : "Forget all computers and phones";
             enabled: root.view.forget-enabled;
+            cancel-enabled: !root.view.forgetting-all;
             cancel => {
                 BluetoothKeyboard.confirming = "";
             }
             confirm => {
-                BluetoothKeyboard.confirming = "";
                 BluetoothKeyboard.forget-all();
             }
         }

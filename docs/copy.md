@@ -379,7 +379,7 @@ Shown only for a Device whose Firmware has the Bluetooth keyboard (the radio bui
 | Full | {device} keeps {n} computers and phones. Forget one to add another. |
 | Keyboard host list name (screen readers) | Keyboard hosts |
 | Keyboard host row | {address}, then Connected or Not connected |
-| Forget button | Forget, read as "Forget {address}"; in progress Forgetting… |
+| Forget button | Forget, read as "Forget {address}"; in progress Forgetting…, read as "Forgetting {address}…" |
 | Forget all button | Forget all |
 | Forget all confirm title | Forget every computer and phone? |
 | Forget all confirm body | Each one needs a new code from {device} to be added again. |

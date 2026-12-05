@@ -2,8 +2,8 @@
 use std::time::Duration;
 use td_companion::{
     devices::{
-        BluetoothPairingWindow, BluetoothProblem, BluetoothSession, BluetoothStack, BluetoothView,
-        Carrier,
+        BluetoothCommand, BluetoothPairingWindow, BluetoothProblem, BluetoothSession,
+        BluetoothStack, BluetoothView, Carrier,
     },
     testing::TestCompanion,
 };
@@ -81,6 +81,29 @@ async fn an_unanswered_first_read_retries_with_backoff_on_the_same_usb_link() {
     assert_eq!(reads(&deck), 3);
     assert_eq!(ready.problem, None);
     assert_eq!(td.device(&id).unwrap().link, link);
+}
+
+#[tokio::test]
+async fn in_progress_view_identifies_the_command_and_its_target() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_radio_device(RADIO).await;
+    let deck = td.deck(RADIO);
+    let session = td.handle().bluetooth_session(&id);
+    let mut view = session.subscribe();
+    turn_on(&session, &mut view).await;
+    deck.add_ble_bond(PHONE, false, false);
+    deck.add_ble_bond(LAPTOP, false, false);
+    deck.delay_replies(Duration::from_millis(250));
+
+    let (forgot, busy) = tokio::join!(session.forget(PHONE), until(&mut view, |v| v.busy));
+    assert!(forgot);
+    assert_eq!(busy.running, Some(BluetoothCommand::Forget(PHONE.into())));
+    assert_eq!(session.view().running, None);
+
+    let (forgot, busy) = tokio::join!(session.forget_all(), until(&mut view, |v| v.busy));
+    assert!(forgot);
+    assert_eq!(busy.running, Some(BluetoothCommand::ForgetAll));
+    assert_eq!(session.view().running, None);
 }
 
 #[tokio::test]

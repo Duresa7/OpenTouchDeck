@@ -204,6 +204,71 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
 }
 
 #[test]
+fn in_progress_labels_follow_toggle_forget_and_forget_all() {
+    let rig = Rig::start(960.0);
+    let deck = rig.ports.board("mock0001", BoardKind::DeviceRadio);
+    deck.add_ble_bond(PHONE, false, false);
+    deck.add_ble_bond(LAPTOP, false, false);
+    radio_page(&rig);
+    deck.delay_replies(Duration::from_millis(400));
+
+    switch(&rig).invoke_accessible_default_action();
+    rig.until("Turning on…", |r| keyboard(r).status == "Turning on…");
+    assert_eq!(
+        switch(&rig).accessible_description().as_deref(),
+        Some("Turning on…")
+    );
+    assert_eq!(switch(&rig).accessible_enabled(), Some(false));
+    rig.until("the keyboard on", |r| keyboard(r).status.starts_with("On."));
+
+    rig.press_when_enabled(&format!("Forget {PHONE}"));
+    rig.until("the Forget question", |r| {
+        r.has(&format!("Forget {PHONE}?"))
+    });
+    rig.press("Forget");
+    let forgetting = format!("Forgetting {PHONE}…");
+    rig.until("Forgetting the phone…", |r| r.has(&forgetting));
+    assert_eq!(
+        rig.one(&forgetting, AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(false)
+    );
+    assert!(rig.has(&format!("Forget {LAPTOP}")));
+    rig.until("the phone forgotten", |r| hosts(r) == Some(1));
+
+    rig.press_when_enabled("Forget all computers and phones");
+    rig.until("the Forget all question", |r| {
+        r.has("Forget every computer and phone?")
+    });
+    rig.press("Forget all computers and phones");
+    rig.until("Forgetting all…", |r| r.has("Forgetting…"));
+    assert!(rig.has("Forget every computer and phone?"));
+    assert_eq!(
+        rig.one("Forgetting…", AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(false)
+    );
+    assert_eq!(
+        rig.one("Cancel", AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(false)
+    );
+    rig.until("the confirmation closed after forgetting all", |r| {
+        !r.has("Forget every computer and phone?") && hosts(r).is_none()
+    });
+
+    switch(&rig).invoke_accessible_default_action();
+    rig.until("Turning off…", |r| keyboard(r).status == "Turning off…");
+    assert_eq!(
+        switch(&rig).accessible_description().as_deref(),
+        Some("Turning off…")
+    );
+    rig.until("the keyboard off", |r| {
+        keyboard(r).status.starts_with("Off.")
+    });
+}
+
+#[test]
 fn stopping_add_announces_and_keeps_focus_on_add() {
     let rig = Rig::start(960.0);
     radio_page(&rig);
