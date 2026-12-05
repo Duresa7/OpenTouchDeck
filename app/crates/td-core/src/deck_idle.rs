@@ -12,8 +12,11 @@ const WAKE_GUARD_MS: u64 = 250;
 /// What the Virtual Device displays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeckState {
+    /// The current Page accepts Tile input.
     Active,
+    /// The idle screen shows its current face.
     Idle(IdleFace),
+    /// The display is black and waits for a wake contact.
     Asleep,
 }
 
@@ -28,8 +31,8 @@ pub enum IdleFace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchOutcome {
     Pass,
-    /// Consume the wake contact or a contact that starts within the wake guard.
-    SwallowedToWake,
+    /// Consume the whole wake contact or a contact that begins during the wake guard.
+    Swallowed,
 }
 
 /// Values from Device settings and `v2.idle.set`, plus Virtual Device sleep.
@@ -112,6 +115,7 @@ pub struct DeckIdle {
 }
 
 impl DeckIdle {
+    /// Start active at the caller's current monotonic time.
     pub fn new(settings: DeckIdleSettings, now_ms: u64) -> Self {
         Self {
             settings: settings.with_valid_timeouts(),
@@ -126,6 +130,7 @@ impl DeckIdle {
         }
     }
 
+    /// Return the display state reached by the last input or timer update.
     pub fn state(&self) -> DeckState {
         self.state
     }
@@ -141,7 +146,7 @@ impl DeckIdle {
         let outcome = if self.state != DeckState::Active || within_wake_guard {
             self.state = DeckState::Active;
             self.photo_ms = None;
-            TouchOutcome::SwallowedToWake
+            TouchOutcome::Swallowed
         } else {
             TouchOutcome::Pass
         };
@@ -153,12 +158,13 @@ impl DeckIdle {
     pub fn touch_up(&mut self, now_ms: u64) {
         if let Some(outcome) = self.contact.take() {
             self.last_activity_ms = now_ms;
-            if outcome == TouchOutcome::SwallowedToWake {
+            if outcome == TouchOutcome::Swallowed {
                 self.wake_released_ms = Some(now_ms);
             }
         }
     }
 
+    /// Advance the idle, photo expiry and sleep timers.
     pub fn tick(&mut self, now_ms: u64) {
         if self.contact.is_some() {
             return;
@@ -239,6 +245,7 @@ impl DeckIdle {
         }
     }
 
+    /// Anchor the supplied wall-clock sample to the current monotonic time.
     pub fn set_clock(&mut self, epoch: ClockEpoch, now_ms: u64) {
         self.clock = Some((epoch, now_ms));
     }
