@@ -110,12 +110,11 @@ impl Idle {
         let idle = match self.deck.state() {
             DeckState::Active => IdleView::Active,
             DeckState::Idle(IdleFace::Clock) => IdleView::Clock(self.deck.clock_time(self.now())),
-            DeckState::Idle(IdleFace::Photo) => IdleView::Photo(
-                self.photo
-                    .as_ref()
-                    .expect("a shown photo has pixels")
-                    .clone(),
-            ),
+            DeckState::Idle(IdleFace::Photo) => match &self.photo {
+                Some(photo) => IdleView::Photo(photo.clone()),
+                // Never panic the link thread: without pixels, show the clock face.
+                None => IdleView::Clock(self.deck.clock_time(self.now())),
+            },
             DeckState::Asleep => IdleView::Asleep,
         };
         Overlay {
