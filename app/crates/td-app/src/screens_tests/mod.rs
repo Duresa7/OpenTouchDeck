@@ -37,6 +37,27 @@ impl Rig {
 
     /// As [`Rig::start`], with `prepare` run on the Companion before the window connects.
     fn start_with(width: f32, prepare: impl FnOnce(&td_companion::companion::Handle)) -> Self {
+        Self::launch(width, None, prepare)
+    }
+
+    /// As [`Rig::start`], offering `curated` as the Icon pack list, downloaded through `fetcher`
+    /// instead of the npm registry.
+    fn start_with_packs(
+        width: f32,
+        curated: Vec<td_host::packs::Curated>,
+        fetcher: Box<dyn td_host::catalog::Fetcher>,
+    ) -> Self {
+        Self::launch(width, Some((curated, fetcher)), |_| {})
+    }
+
+    fn launch(
+        width: f32,
+        packs: Option<(
+            Vec<td_host::packs::Curated>,
+            Box<dyn td_host::catalog::Fetcher>,
+        )>,
+        prepare: impl FnOnce(&td_companion::companion::Handle),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -45,6 +66,7 @@ impl Rig {
             .unwrap();
         let mut config = Config::mock(dir.path().join("data"));
         config.devices = td_companion::devices::Config::mock(None);
+        config.icon_packs = packs;
         let companion = runtime.block_on(Companion::start(config)).unwrap();
         let handle = companion.handle();
         let ports = handle.devices().mock().unwrap().0.clone();
@@ -196,6 +218,7 @@ fn settle(app: &App) {
 
 mod editor;
 mod firmware;
+mod icon_packs;
 mod integrations;
 mod settings;
 mod setup;

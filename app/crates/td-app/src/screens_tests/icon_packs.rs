@@ -1,0 +1,285 @@
+//! The Icon packs page end to end against a fake pack registry: a download with its steps and a
+//! remove, the stored switch, a failed download with Retry, and Import from a file through the
+//! test's own file dialog.
+use super::*;
+use crate::IconPacks;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use td_host::{
+    catalog::{Error, Fetcher},
+    testing::{listed, tarball},
+};
+
+const ICONS: &[u8] = br#"{"prefix":"mono","icons":{"star":{"body":"<path d=\"M0 0h16v16z\"/>"}}}"#;
+
+fn archive() -> Vec<u8> {
+    tarball(&[("package/icons.json", ICONS)])
+}
+
+/// Serves the pack, or fails while `broken` holds.
+struct Registry {
+    archive: Vec<u8>,
+    broken: Arc<AtomicBool>,
+}
+impl Fetcher for Registry {
+    fn fetch(&self, _: &str) -> Result<Vec<u8>, Error> {
+        if self.broken.load(Ordering::SeqCst) {
+            Err(Error::Fetch("offline".into()))
+        } else {
+            Ok(self.archive.clone())
+        }
+    }
+}
+
+/// A window offering one pack, Mono, from a registry that fails while `broken` holds.
+fn with_mono(width: f32, broken: bool) -> (Rig, Arc<AtomicBool>) {
+    let archive = archive();
+    let broken = Arc::new(AtomicBool::new(broken));
+    let mut mono = listed("mono", &archive);
+    mono.license.url = Some("https://example.com/licence".into());
+    let rig = Rig::start_with_packs(
+        width,
+        vec![mono],
+        Box::new(Registry {
+            archive,
+            broken: broken.clone(),
+        }),
+    );
+    (rig, broken)
+}
+
+fn line(rig: &Rig) -> String {
+    rig.app.ui.global::<IconPacks>().get_line().into()
+}
+
+fn installed(rig: &Rig) -> Vec<String> {
+    rig.runtime
+        .block_on(rig.handle().icon_packs().list())
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.installed)
+        .map(|p| p.prefix)
+        .collect()
+}
+
+fn enabled(rig: &Rig) -> bool {
+    rig.runtime
+        .block_on(rig.handle().icon_packs().enabled())
+        .unwrap()
+}
+
+fn disabled(rig: &Rig, label: &str) -> bool {
+    !rig.one(label, AccessibleRole::Button)
+        .accessible_enabled()
+        .unwrap_or(true)
+}
+
+fn open_page(rig: &Rig) {
+    rig.app.ui.set_page(Page::Integrations);
+    rig.until("the Icon packs row", |r| r.has("Open Icon packs"));
+    rig.press("Open Icon packs");
+    // Opening reads the list again; the buttons wait for it.
+    rig.until("the packs", |r| {
+        r.has("Import a pack file") && !disabled(r, "Import a pack file")
+    });
+}
+
+#[test]
+fn a_pack_downloads_with_its_steps_and_is_removed_through_the_page() {
+    struct Held {
+        archive: Vec<u8>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Fetcher for Held {
+        fn fetch(&self, _: &str) -> Result<Vec<u8>, Error> {
+            self.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            Ok(self.archive.clone())
+        }
+    }
+    let archive = archive();
+    let (release, held) = mpsc::channel();
+    let rig = Rig::start_with_packs(
+        960.0,
+        vec![listed("mono", &archive)],
+        Box::new(Held {
+            archive,
+            release: Mutex::new(held),
+        }),
+    );
+    rig.app.ui.set_page(Page::Integrations);
+    rig.until("the row to read the list", |r| {
+        line(r).starts_with("None installed.")
+    });
+    open_page(&rig);
+    assert_eq!(
+        rig.one("Packs", AccessibleRole::List)
+            .accessible_item_count(),
+        Some(1)
+    );
+    assert!(rig.has("Mono"));
+    assert!(rig.text_containing("2 icons · 1000 B · version 1.0.0"));
+    assert!(rig.has("By Someone · MIT"));
+
+    rig.press("Download Mono");
+    rig.until("the download step", |r| r.has("Mono: Downloading…"));
+    assert!(
+        !rig.has("Download Mono"),
+        "the step takes the button's place"
+    );
+    assert!(
+        disabled(&rig, "Import a pack file"),
+        "one operation at a time"
+    );
+
+    release.send(()).unwrap();
+    rig.until("Remove", |r| r.has("Remove Mono"));
+    assert_eq!(installed(&rig), ["mono"]);
+    assert_eq!(line(&rig), "1 installed: Mono");
+
+    let remove = rig.one("Remove Mono", AccessibleRole::Button);
+    rig.press_when_enabled("Remove Mono");
+    rig.until("Download again", |r| r.has("Download Mono"));
+    assert!(!remove.is_valid(), "the removed pack's button is gone");
+    assert!(installed(&rig).is_empty());
+    assert!(line(&rig).starts_with("None installed."));
+}
+
+#[test]
+fn the_switch_is_stored_and_the_row_says_when_it_is_off() {
+    let (rig, _) = with_mono(960.0, false);
+    open_page(&rig);
+    let switch = || rig.one("Icon packs", AccessibleRole::Switch);
+    rig.until("the switch to take input", |_| {
+        switch().accessible_enabled() == Some(true)
+    });
+    assert_eq!(switch().accessible_checked(), Some(true));
+    assert!(enabled(&rig));
+    // Each pack's licence link names its pack.
+    rig.one("Mono licence", AccessibleRole::Button);
+
+    switch().invoke_accessible_default_action();
+    rig.until("the switch to turn off", |_| {
+        switch().accessible_checked() == Some(false)
+    });
+    assert!(!enabled(&rig), "stored in the app preferences");
+    assert!(line(&rig).starts_with("Off. None installed."));
+    // Packs still download while it's off; it only hides them from the picker.
+    assert!(rig.has("Download Mono"));
+
+    rig.until("the switch to take input", |_| {
+        switch().accessible_enabled() == Some(true)
+    });
+    switch().invoke_accessible_default_action();
+    rig.until("the switch to turn on", |_| {
+        switch().accessible_checked() == Some(true)
+    });
+    assert!(enabled(&rig));
+    assert!(line(&rig).starts_with("None installed."));
+}
+
+#[test]
+fn a_failed_download_shows_the_problem_and_retry_installs_it() {
+    let (rig, broken) = with_mono(960.0, true);
+    open_page(&rig);
+    assert!(!rig.has("Retry"), "nothing has failed");
+
+    rig.press("Download Mono");
+    rig.until("the problem", |r| r.has("Retry"));
+    assert!(rig.text_containing("Mono wasn't installed. The Icon pack didn't download"));
+    assert!(installed(&rig).is_empty());
+
+    // Still offline: the problem and Retry stay.
+    rig.press_when_enabled("Retry");
+    rig.until("the second attempt to fail", |r| {
+        r.has("Retry") && !disabled(r, "Retry")
+    });
+    assert!(rig.text_containing("Mono wasn't installed."));
+
+    broken.store(false, Ordering::SeqCst);
+    rig.press("Retry");
+    rig.until("the pack to install", |r| r.has("Remove Mono"));
+    assert!(!rig.has("Retry"));
+    assert!(!rig.text_containing("wasn't installed"));
+    assert_eq!(installed(&rig), ["mono"]);
+}
+
+#[test]
+fn import_reads_the_file_the_person_chooses() {
+    let (rig, _) = with_mono(960.0, false);
+    open_page(&rig);
+    assert!(rig.text_containing("Import an Iconify JSON file"));
+    assert_eq!(
+        rig.one("Your packs", AccessibleRole::List)
+            .accessible_item_count(),
+        Some(0)
+    );
+
+    // Cancelled: nothing changes and nothing is wrong.
+    let asked = Arc::new(AtomicBool::new(false));
+    let seen = asked.clone();
+    rig.screens.set_pack_picker(Arc::new(move || {
+        seen.store(true, Ordering::SeqCst);
+        Ok(None)
+    }));
+    rig.press("Import a pack file");
+    rig.until("the dialog", |r| {
+        asked.load(Ordering::SeqCst) && !disabled(r, "Import a pack file")
+    });
+    assert!(!rig.has("Retry"));
+    assert!(rig.text_containing("Import an Iconify JSON file"));
+
+    // Not a pack: the problem shows, with no Retry, since the same file would fail again.
+    rig.screens
+        .set_pack_picker(Arc::new(|| Ok(Some(b"not json".to_vec()))));
+    rig.press("Import a pack file");
+    rig.until("the problem", |r| {
+        r.text_containing("This isn't a usable Iconify JSON pack")
+    });
+    assert!(!rig.has("Retry"));
+
+    let mine = String::from_utf8(ICONS.to_vec())
+        .unwrap()
+        .replace("mono", "mine")
+        .into_bytes();
+    rig.screens
+        .set_pack_picker(Arc::new(move || Ok(Some(mine.clone()))));
+    rig.press_when_enabled("Import a pack file");
+    rig.until("the imported pack", |r| r.has("Remove mine"));
+    assert_eq!(
+        rig.one("Your packs", AccessibleRole::List)
+            .accessible_item_count(),
+        Some(1)
+    );
+    assert!(!rig.text_containing("usable Iconify JSON"));
+    assert_eq!(installed(&rig), ["mine"]);
+}
+
+#[test]
+fn at_the_largest_text_size_the_page_fits_the_narrowest_window() {
+    let (rig, _) = with_mono(500.0, true);
+    rig.app
+        .ui
+        .window()
+        .set_size(LogicalSize::new(500.0, 12000.0));
+    look::apply(
+        &rig.app.ui,
+        &look::Look {
+            text_scale: 2.25,
+            ..Default::default()
+        },
+    );
+    rig.app.ui.set_page(Page::Integrations);
+    rig.until("the Icon packs row", |r| r.has("Open Icon packs"));
+    assert_fits(&rig, 500.0, "Integrations");
+    open_page(&rig);
+    rig.press("Download Mono");
+    rig.until("the problem", |r| r.has("Retry"));
+    assert_fits(&rig, 500.0, "Icon packs");
+}

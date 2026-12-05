@@ -296,7 +296,10 @@ async fn import_file_picks_on_a_worker_and_reports_cancel_and_dialog_failures() 
         .await
         .unwrap();
     assert!(session.view().picking);
-    assert!(!session.view().busy, "nothing is held while the dialog is open");
+    assert!(
+        !session.view().busy,
+        "nothing is held while the dialog is open"
+    );
     choose_tx.send(()).unwrap();
     let pack = task.await.unwrap().unwrap().unwrap();
     assert_eq!(pack.prefix, "mine");

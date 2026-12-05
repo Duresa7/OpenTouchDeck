@@ -1,7 +1,7 @@
 //! Typed Icon pack operations shared by native sessions and the legacy API.
 use crate::companion::Handle;
 use std::sync::Arc;
-pub use td_host::packs::{PackError, PackInfo, PackStage};
+pub use td_host::packs::{PackAuthor, PackError, PackInfo, PackLicense, PackOrigin, PackStage};
 use tokio::sync::watch;
 
 #[derive(Debug, thiserror::Error)]
@@ -197,8 +197,11 @@ pub type Picker = Arc<dyn Fn() -> std::result::Result<Option<Vec<u8>>, String> +
 /// largest pack the Companion takes so an oversized file is reported as one. Blocking.
 pub fn pick_file() -> std::result::Result<Option<Vec<u8>>, String> {
     use std::io::Read;
-    let Some(path) =
-        crate::features::firmware::dialogs::pick_file("Choose an Icon pack", "Iconify JSON", "json")?
+    let Some(path) = crate::features::firmware::dialogs::pick_file(
+        "Choose an Icon pack",
+        "Iconify JSON",
+        "json",
+    )?
     else {
         return Ok(None);
     };
@@ -303,13 +306,17 @@ impl IconPacksSession {
         let prefix = prefix.to_owned();
         let view = self.view.clone();
         self.service
-            .run_as(Some(view.clone()), Some(Retry::Install(prefix.clone())), move |s| {
-                Ok(s.install_blocking(
-                    &prefix,
-                    &|stage| view.send_modify(|v| v.stage = Some(stage)),
-                    &|| false,
-                )?)
-            })
+            .run_as(
+                Some(view.clone()),
+                Some(Retry::Install(prefix.clone())),
+                move |s| {
+                    Ok(s.install_blocking(
+                        &prefix,
+                        &|stage| view.send_modify(|v| v.stage = Some(stage)),
+                        &|| false,
+                    )?)
+                },
+            )
             .await
     }
 }
