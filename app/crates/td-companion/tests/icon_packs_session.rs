@@ -307,3 +307,214 @@ async fn import_file_picks_on_a_worker_and_reports_cancel_and_dialog_failures() 
     assert!(!view.picking && view.error.is_none());
     assert!(view.packs.iter().any(|p| p.prefix == "mine" && p.installed));
 }
+
+/// A registry that tells the test when a download starts, then answers as the test says: the
+/// pack, or a failure.
+struct Gated {
+    archive: Vec<u8>,
+    entered: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+    answer: std::sync::Mutex<std::sync::mpsc::Receiver<bool>>,
+}
+impl Fetcher for Gated {
+    fn fetch(&self, _: &str) -> Result<Vec<u8>, Error> {
+        // Nobody may be waiting for a later download to start.
+        let _ = self.entered.lock().unwrap().send(());
+        let ok = self
+            .answer
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        if ok {
+            Ok(self.archive.clone())
+        } else {
+            Err(Error::Fetch("offline".into()))
+        }
+    }
+}
+/// A Companion offering Mono through [`Gated`]: wait on the first channel for a download to
+/// start, and send its answer on the second.
+async fn gated() -> (
+    TestCompanion,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<bool>,
+) {
+    let archive = tarball(&[("package/icons.json", ICONS)]);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (answer_tx, answer_rx) = std::sync::mpsc::channel();
+    let td = TestCompanion::start_with_packs(
+        vec![listed("mono", &archive)],
+        Box::new(Gated {
+            archive,
+            entered: std::sync::Mutex::new(entered_tx),
+            answer: std::sync::Mutex::new(answer_rx),
+        }),
+    )
+    .await;
+    (td, entered_rx, answer_tx)
+}
+async fn started(entered: std::sync::mpsc::Receiver<()>) -> std::sync::mpsc::Receiver<()> {
+    tokio::task::spawn_blocking(move || {
+        entered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        entered
+    })
+    .await
+    .unwrap()
+}
+fn named(prefix: &str) -> Vec<u8> {
+    String::from_utf8(ICONS.to_vec())
+        .unwrap()
+        .replace("mono", prefix)
+        .into_bytes()
+}
+
+#[tokio::test]
+async fn a_load_queued_behind_a_failing_install_keeps_its_failure_and_retry() {
+    use td_companion::icon_packs::Retry;
+    let (td, entered, answer) = gated().await;
+    let session = IconPacksSession::new(td.handle().icon_packs());
+    let installer = session.clone();
+    let install = tokio::spawn(async move { installer.install("mono").await });
+    started(entered).await;
+    // Reopening the page reads the list again, queued behind the install.
+    let reload = session.load();
+    tokio::pin!(reload);
+    assert!(futures_util::poll!(&mut reload).is_pending());
+    answer.send(false).unwrap();
+    assert!(install.await.unwrap().is_err());
+    reload.await.unwrap();
+    let view = session.view();
+    assert!(view.error.is_some(), "the failed download still shows");
+    assert_eq!(view.retry, Some(Retry::Install("mono".into())));
+    assert!(view.loaded && !view.busy);
+    assert_eq!(view.enabled, Some(true), "the reload still read the switch");
+
+    // Retry still repeats the download.
+    let retry = session.retry();
+    tokio::pin!(retry);
+    assert!(futures_util::poll!(&mut retry).is_pending());
+    answer.send(true).unwrap();
+    retry.await.unwrap().unwrap();
+    assert!(session.view().packs[0].installed);
+    assert!(session.view().error.is_none());
+}
+
+#[tokio::test]
+async fn retry_skips_a_failure_that_was_replaced_while_it_waited() {
+    use td_companion::icon_packs::Retry;
+    let (td, entered, answer) = gated().await;
+    let page = IconPacksSession::new(td.handle().icon_packs());
+    assert!(page.remove("mine").await.is_err(), "not installed yet");
+    assert_eq!(page.view().retry, Some(Retry::Remove("mine".into())));
+
+    // Another session's download holds the gate, so the next two queue in order.
+    let other = IconPacksSession::new(td.handle().icon_packs());
+    let holder = tokio::spawn(async move { other.install("mono").await });
+    started(entered).await;
+    let import = page.import(named("mine"));
+    let retry = page.retry();
+    tokio::pin!(import, retry);
+    assert!(futures_util::poll!(&mut import).is_pending());
+    assert!(futures_util::poll!(&mut retry).is_pending());
+    answer.send(true).unwrap();
+    holder.await.unwrap().unwrap();
+
+    import.await.unwrap();
+    assert!(
+        retry.await.is_none(),
+        "the import replaced the failed remove"
+    );
+    assert!(
+        page.view()
+            .packs
+            .iter()
+            .any(|p| p.prefix == "mine" && p.installed),
+        "the replacement stays"
+    );
+}
+
+#[tokio::test]
+async fn retry_does_not_repeat_a_later_failure_of_the_same_operation() {
+    let (td, entered, answer) = gated().await;
+    let page = IconPacksSession::new(td.handle().icon_packs());
+    assert!(page.remove("mine").await.is_err(), "not installed");
+    let first = page.view().failures;
+
+    let other = IconPacksSession::new(td.handle().icon_packs());
+    let holder = tokio::spawn(async move { other.install("mono").await });
+    started(entered).await;
+    // The same remove queues first and fails again: a new failure that reads the same.
+    let again = page.remove("mine");
+    let retry = page.retry();
+    tokio::pin!(again, retry);
+    assert!(futures_util::poll!(&mut again).is_pending());
+    assert!(futures_util::poll!(&mut retry).is_pending());
+    answer.send(true).unwrap();
+    holder.await.unwrap().unwrap();
+
+    assert!(again.await.is_err());
+    assert_eq!(page.view().failures, first + 1);
+    assert!(
+        retry.await.is_none(),
+        "Retry was for the first failure, not the second"
+    );
+    assert_eq!(page.view().failures, first + 1, "nothing ran again");
+}
+
+#[tokio::test]
+async fn a_dropped_import_still_closes_its_dialog_and_imports() {
+    use std::sync::{Arc, mpsc};
+    use td_companion::icon_packs::{Error as PacksError, Picker};
+    let td = start().await;
+    let session = IconPacksSession::new(td.handle().icon_packs());
+    let (opened_tx, opened_rx) = mpsc::channel();
+    let (choose_tx, choose_rx) = mpsc::channel::<()>();
+    let choose_rx = std::sync::Mutex::new(choose_rx);
+    let mine = named("mine");
+    let file: Picker = Arc::new(move || {
+        opened_tx.send(()).unwrap();
+        choose_rx.lock().unwrap().recv().unwrap();
+        Ok(Some(mine.clone()))
+    });
+    let importer = session.clone();
+    let task = tokio::spawn(async move { importer.import_file(file).await });
+    let opened_rx = tokio::task::spawn_blocking(move || {
+        opened_rx.recv().unwrap();
+        opened_rx
+    })
+    .await
+    .unwrap();
+    assert!(session.view().picking);
+
+    // A second import while the dialog is open opens none.
+    let second = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asked = second.clone();
+    let other: Picker = Arc::new(move || {
+        asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(None)
+    });
+    assert!(matches!(
+        session.import_file(other).await.unwrap_err().as_ref(),
+        PacksError::DialogOpen
+    ));
+    assert!(!second.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(session.view().picking, "the first dialog is still open");
+    assert!(session.view().error.is_none(), "nothing failed");
+
+    // The page goes away while the dialog is open.
+    task.abort();
+    let _ = task.await;
+    let mut view = session.subscribe();
+    choose_tx.send(()).unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        view.wait_for(|v| !v.picking && !v.busy && v.packs.iter().any(|p| p.prefix == "mine")),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(session.view().error.is_none());
+    drop(opened_rx);
+}
