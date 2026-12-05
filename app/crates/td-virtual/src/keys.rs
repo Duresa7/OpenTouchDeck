@@ -3,7 +3,7 @@ use td_core::{
     layout::{Action, Modifier},
 };
 
-use crate::State;
+use crate::{ModifierLook, State};
 
 impl State {
     pub(super) fn press_key(&mut self, action: &Action) {
@@ -27,5 +27,16 @@ impl State {
             Modifier::Win,
         ]
         .map(|modifier| self.keys.mod_state(modifier))
+    }
+
+    pub(super) fn modifier_look(&self, action: &Action) -> ModifierLook {
+        let Action::Mod { modifier } = action else {
+            return ModifierLook::Off;
+        };
+        match self.keys.mod_state(*modifier) {
+            ModState::Off => ModifierLook::Off,
+            ModState::OneShot => ModifierLook::OneShot,
+            ModState::Locked => ModifierLook::Locked,
+        }
     }
 }

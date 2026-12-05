@@ -108,6 +108,8 @@ pub struct TileView {
     /// A finger is down on this Tile and has not left the slop radius.
     pub pressed: bool,
     pub modifier: ModifierLook,
+    /// Launch, Open, Command and Widget Tiles fade while the Companion is offline.
+    pub dim_when_offline: bool,
 }
 
 /// The Page on screen, its title and the pager.
@@ -118,11 +120,14 @@ pub struct PageView {
     pub title: String,
     /// A full-screen Layout draws no title and no pager.
     pub full_screen: bool,
+    /// A new nonzero value nudges the Page. Its sign is the blocked swipe's direction.
+    pub bounce: i32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
     pub screen: ScreenSize,
+    pub online: bool,
     pub page: PageView,
     pub tiles: Vec<TileView>,
     /// Modifier Tile states in HID bit order: Ctrl, Shift, Alt, Win.
@@ -152,7 +157,7 @@ impl Deck {
         Self::open_with_clock(id, name, screen, storage, Instant::now)
     }
 
-    /// Open with the host's monotonic clock for Live value arrival and expiry.
+    /// Open with the host's monotonic clock for Live values and Page motion.
     pub fn open_with_clock(
         id: String,
         name: String,
@@ -204,7 +209,9 @@ impl Deck {
             }
         }
         let builtin = builtin(orientation);
-        let mut live = live::Live::new(clock);
+        let clock = Arc::new(clock);
+        let live_clock = clock.clone();
+        let mut live = live::Live::new(move || live_clock());
         if let Some(stored) = &slots[slot(orientation)] {
             live.bind(&stored.layout, Some(&stored.bytes));
         } else {
@@ -226,11 +233,13 @@ impl Deck {
             live,
             view: watch::Sender::new(Arc::new(View {
                 screen,
+                online: false,
                 page: PageView {
                     index: 0,
                     count: 0,
                     title: String::new(),
                     full_screen: false,
+                    bounce: 0,
                 },
                 tiles: Vec::new(),
                 modifiers: [ModState::Off; 4],
@@ -239,6 +248,9 @@ impl Deck {
             idle,
             target: None,
             pager: pages::Pager::new(pages::Config::for_screen(screen), 1),
+            clock,
+            slide_until: None,
+            bounce: 0,
             seq: 0,
             keys: KeyEngine::new(),
             started: Instant::now(),
@@ -279,13 +291,15 @@ impl Deck {
 
     pub fn pointer_down(&self, x: i32, y: i32) {
         let mut state = self.0.state.lock();
+        let now = (state.clock)();
+        let caught = state.slide_until.take().is_some_and(|until| now < until);
         if !state.begin_touch() {
             state.pager.release();
             state.publish_view();
             return;
         }
         state.pager.press(x, y);
-        state.target = state.hit(x, y);
+        state.target = if caught { None } else { state.hit(x, y) };
         state.publish_view();
     }
 
@@ -318,6 +332,10 @@ impl Deck {
         }
         let (page, tiles) = state.page();
         let tile = &tiles[target];
+        let online = state.online();
+        if dim_when_offline(&tile.action) && !online {
+            return;
+        }
         let kind = match &tile.action {
             Action::Page { page } => {
                 let page = page.clone();
@@ -375,6 +393,16 @@ fn parse_slot(bytes: &[u8], orientation: Orientation) -> Result<Layout, String> 
     Ok(layout)
 }
 
+fn dim_when_offline(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Launch { .. }
+            | Action::Open { .. }
+            | Action::Command { .. }
+            | Action::Widget { .. }
+    )
+}
+
 struct State {
     id: String,
     name: String,
@@ -388,6 +416,9 @@ struct State {
     idle: idle::Idle,
     target: Option<usize>,
     pager: pages::Pager,
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+    slide_until: Option<Instant>,
+    bounce: i32,
     seq: u32,
     keys: KeyEngine,
     started: Instant,
@@ -423,27 +454,36 @@ impl State {
     /// Shows a new Layout from its first Page, as the Firmware's pager starts on Page 0.
     fn show_layout(&mut self) {
         self.target = None;
+        self.slide_until = None;
+        self.bounce = 0;
         let config = pages::Config::for_screen(self.screen);
         self.pager = pages::Pager::new(config, self.layout().pages.len());
         self.publish_view();
     }
 
+    fn online(&self) -> bool {
+        self.output.is_some() && self.protocol.online()
+    }
+
     fn expire_live(&mut self) {
-        if self
-            .live
-            .expire(self.output.is_some() && self.protocol.online())
-        {
+        let online = self.online();
+        if self.live.expire(online) || self.view.borrow().online != online {
             self.publish_view();
         }
     }
 
     fn pointer_move(&mut self, x: i32, y: i32) {
         let moved = self.pager.move_to(x, y);
-        if moved.press != pages::Press::Tap && self.target.take().is_some() {
-            self.publish_view();
-        }
         if moved.changed.is_some() {
             self.page_changed();
+        } else if moved.blocked != 0 {
+            self.target = None;
+            self.slide_until = Some((self.clock)() + pages::MOTION_DURATION);
+            let sequence = self.bounce.abs().checked_add(1).unwrap_or(1);
+            self.bounce = moved.blocked * sequence;
+            self.publish_view();
+        } else if moved.press != pages::Press::Tap && self.target.take().is_some() {
+            self.publish_view();
         }
     }
 
@@ -460,6 +500,8 @@ impl State {
     /// Every Page change reaches the Companion as a page event (ADR 0008).
     fn page_changed(&mut self) {
         self.target = None;
+        self.slide_until = Some((self.clock)() + pages::MOTION_DURATION);
+        self.keys.clear_one_shot();
         self.publish_view();
         if self.protocol.reports_pages() {
             self.emit(Event::Page {
@@ -471,6 +513,7 @@ impl State {
     fn publish_view(&self) {
         let layout = self.layout();
         let index = self.pager.index();
+        let assets = self.assets.lock();
         let tiles = match &layout.pages[index] {
             Page::Grid {
                 rows, cols, tiles, ..
@@ -496,26 +539,30 @@ impl State {
                     asset: tile.asset.clone().or_else(|| {
                         tile.icon
                             .as_ref()
-                            .filter(|icon| icon.starts_with("file:"))
+                            .filter(|icon| icon.starts_with("file:") && assets.get(icon).is_some())
                             .cloned()
                     }),
                     gif: tile.render == Some(TileRender::Gif),
                     name: tiles::accessible_name(tile),
                     icon: TileIcon::of(tile),
                     pressed: self.target == Some(position),
-                    modifier: ModifierLook::Off,
+                    modifier: self.modifier_look(&tile.action),
+                    dim_when_offline: dim_when_offline(&tile.action),
                 })
                 .collect(),
             Page::Dashboard { .. } => Vec::new(),
         };
+        drop(assets);
         let (Page::Grid { title, .. } | Page::Dashboard { title, .. }) = &layout.pages[index];
         let view = View {
             screen: self.screen,
+            online: self.online(),
             page: PageView {
                 index,
                 count: layout.pages.len(),
                 title: title.clone(),
                 full_screen: layout.full_screen,
+                bounce: self.bounce,
             },
             tiles,
             modifiers: self.modifiers(),

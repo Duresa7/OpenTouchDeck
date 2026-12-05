@@ -95,19 +95,13 @@ pub(crate) fn fit_label(text: &str, tile_w: i32, tile_h: i32) -> Fitted {
     Fitted { size, lines, cut }
 }
 
-/// A label under an icon: the label font, as wide as the Tile less its insets and one line
-/// tall, so only the first wrapped line shows.
-pub(crate) fn caption(text: &str, tile_w: i32) -> Fitted {
-    let size = TextSize::Label;
-    let first = wrap(text, size, tile_w - 2 * LABEL_INSET)
+/// An icon caption shows the first line wrapped to the width between the Tile's insets.
+pub(crate) fn caption(text: &str, tile_w: i32) -> String {
+    let first = text.lines().next().unwrap_or_default();
+    wrap(first, TextSize::Label, tile_w - 2 * LABEL_INSET)
         .into_iter()
         .next()
-        .unwrap_or_default();
-    Fitted {
-        size,
-        lines: vec![first],
-        cut: false,
-    }
+        .unwrap_or_default()
 }
 
 /// How wide LVGL draws `text` in one line, in design pixels.
@@ -310,12 +304,16 @@ mod tests {
     }
 
     #[test]
-    fn a_caption_under_an_icon_shows_its_first_line_in_the_label_font() {
-        assert_eq!(caption("Play/Pause", W).lines, ["Play/Pause"]);
-        let cut = caption("Volume down now", 120);
-        assert_eq!(cut.size, TextSize::Label);
-        assert_eq!(cut.lines.len(), 1);
-        assert!(width(&cut.lines[0], TextSize::Label) <= 120 - 2 * LABEL_INSET);
+    fn a_long_icon_caption_shows_the_first_wrapped_line() {
+        let tile_w = 120;
+        let max_w = tile_w - 2 * LABEL_INSET;
+        let text = "Volume down now";
+        let wrapped = wrap(text, TextSize::Label, max_w);
+        let shown = caption(text, tile_w);
+        assert!(wrapped.len() > 1);
+        assert_eq!(shown, wrapped[0]);
+        assert!(width(&shown, TextSize::Label) <= max_w);
+        assert_eq!(caption("First line\nSecond line", W), "First line");
     }
 
     /// The advances match the Firmware's generated fonts to the sixteenth of a pixel that

@@ -1,6 +1,5 @@
 //! What a Tile shows besides its place: its icon, its modifier look and its accessible name.
 
-use std::sync::Arc;
 use td_core::layout::{Action, Modifier, Tile};
 
 /// The LVGL symbols of the six `lv:` icons (`firmware/components/ui/ui_icon.c`).
@@ -44,11 +43,9 @@ impl Symbol {
 pub enum TileIcon {
     None,
     Symbol(Symbol),
-    /// A `file:` icon. `tdi1` holds the stored TDI1 bytes, or `None` while the engine has no
-    /// such Asset; the renderer then draws what the Firmware draws for a missing icon.
+    /// A `file:` reference. The view exposes it as an Asset when the icon is stored.
     File {
         id: String,
-        tdi1: Option<Arc<[u8]>>,
     },
 }
 
@@ -59,10 +56,7 @@ impl TileIcon {
             None => Self::None,
             Some(name) => match (Symbol::from_icon(name), name.strip_prefix("file:")) {
                 (Some(symbol), _) => Self::Symbol(symbol),
-                (None, Some(id)) => Self::File {
-                    id: id.into(),
-                    tdi1: None,
-                },
+                (None, Some(id)) => Self::File { id: id.into() },
                 (None, None) => Self::None,
             },
         }
@@ -137,8 +131,7 @@ mod tests {
         assert_eq!(
             icon(Some("file:0123456789abcdef")),
             TileIcon::File {
-                id: "0123456789abcdef".into(),
-                tdi1: None
+                id: "0123456789abcdef".into()
             }
         );
     }

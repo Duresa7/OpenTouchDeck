@@ -1,3 +1,5 @@
+import { DeckTheme } from "deck-theme.slint";
+
 export enum DeckLiveKind { none, graph, bar, now-playing }
 
 export struct DeckLiveData {
@@ -23,21 +25,13 @@ export struct DeckLiveData {
 }
 
 global LiveTheme {
-    // RGB values from firmware/components/ui/ui_theme.h and sizes from ui_theme.c.
-    out property <color> tile: #182030;
-    out property <color> track: #303848;
-    out property <color> ink: #f0f0f8;
-    out property <color> ink-2: #9098b0;
-    out property <color> accent: #58a8ff;
-    out property <float> stale-opa: 0.6;
-    out property <float> tile-radius: 18;
-    out property <string> font-family: "Archivo";
+    // Live Tile dimensions from firmware/components/ui/ui_theme.c.
     out property <float> font-label: 26;
     out property <float> font-sub: 22;
     out property <float> font-value: 32;
     out property <float> font-glyph: 32;
     out property <int> weight-medium: 520;
-    out property <int> weight-semibold: 620;
+    out property <int> weight-semibold: 600;
     out property <float> graph-pad: 20;
     out property <float> graph-top: 56;
     out property <float> graph-radius: 10;
@@ -53,20 +47,20 @@ global LiveTheme {
 }
 
 component LiveText inherits Text {
-    font-family: LiveTheme.font-family;
+    font-family: DeckTheme.text-font;
     font-weight: LiveTheme.weight-medium;
-    color: LiveTheme.ink-2;
+    color: DeckTheme.ink-2;
     vertical-alignment: center;
     overflow: elide;
     accessible-role: none;
 }
 
-component LiveGlyph inherits Path {
-    in property <string> shape;
-    commands: shape;
-    viewbox-width: 32;
-    viewbox-height: 32;
-    fill: LiveTheme.ink;
+component LiveGlyph inherits Text {
+    font-family: DeckTheme.symbol-font;
+    font-weight: 900;
+    color: DeckTheme.ink;
+    horizontal-alignment: center;
+    vertical-alignment: center;
     accessible-role: none;
 }
 
@@ -77,17 +71,17 @@ component GraphTile inherits Rectangle {
     private property <length> pad: LiveTheme.graph-pad * unit;
     private property <length> header-height: LiveTheme.graph-top * unit;
 
-    LiveText {
+    graph-label := LiveText {
         x: root.pad;
         y: 0px;
-        width: max(0px, root.width - 2 * root.pad - (root.value.available && !root.value.stale ? 0px : 40 * root.unit));
+        width: max(0px, root.width - 2 * root.pad);
         height: root.header-height;
         text: root.label;
         font-size: LiveTheme.font-label * root.unit;
-        opacity: root.value.stale ? LiveTheme.stale-opa : 1;
+        opacity: root.value.stale ? DeckTheme.stale-opacity : 1;
     }
 
-    if !root.value.available || root.value.stale: LiveText {
+    if !root.value.available || root.value.stale: missing-value := LiveText {
         x: root.pad;
         y: 0px;
         width: max(0px, root.width - 2 * root.pad);
@@ -102,7 +96,7 @@ component GraphTile inherits Rectangle {
         y: root.header-height;
         width: max(0px, root.width - 2 * root.pad);
         height: max(0px, root.height - root.header-height - root.pad);
-        background: LiveTheme.accent.mix(LiveTheme.tile, LiveTheme.graph-area-mix);
+        background: DeckTheme.accent.mix(DeckTheme.tile, LiveTheme.graph-area-mix);
         border-radius: LiveTheme.graph-radius * root.unit;
         clip: true;
 
@@ -113,12 +107,12 @@ component GraphTile inherits Rectangle {
             viewbox-width: root.value.graph-width;
             viewbox-height: root.value.graph-height;
             fit: fill;
-            stroke: LiveTheme.accent;
+            stroke: DeckTheme.accent;
             stroke-width: LiveTheme.graph-line-w * root.unit;
             stroke-line-cap: round;
             stroke-line-join: round;
         }
-        opacity: root.value.stale ? LiveTheme.stale-opa : 1;
+        opacity: root.value.stale ? DeckTheme.stale-opacity : 1;
     }
 }
 
@@ -130,17 +124,16 @@ component BarTile inherits Rectangle {
     private property <length> glyph-size: LiveTheme.font-glyph * unit;
     private property <length> gap: LiveTheme.level-gap * unit;
     private property <length> value-width: LiveTheme.level-value-w * unit;
-    private property <float> part-opacity: value.stale || !value.available ? LiveTheme.stale-opa : 1;
+    private property <float> part-opacity: value.stale || !value.available ? DeckTheme.stale-opacity : 1;
 
     LiveGlyph {
         x: root.pad;
         y: root.pad;
         width: root.glyph-size;
         height: root.glyph-size;
+        font-size: root.glyph-size;
         opacity: root.part-opacity;
-        shape: root.value.muted
-            ? "M 1 11 H 6 L 15 4 V 28 L 6 21 H 1 Z M 20 10 L 24 14 L 28 10 L 30 12 L 26 16 L 30 20 L 28 22 L 24 18 L 20 22 L 18 20 L 22 16 L 18 12 Z"
-            : "M 1 11 H 6 L 15 4 V 28 L 6 21 H 1 Z M 19 10 A 7 7 0 0 1 19 22 L 18 20 A 5 5 0 0 0 18 12 Z M 23 7 A 11 11 0 0 1 23 25 L 21 23 A 9 9 0 0 0 21 9 Z M 27 3 A 16 16 0 0 1 27 29 L 25 27 A 13 13 0 0 0 25 5 Z";
+        text: root.value.muted ? "\u{F026}" : "\u{F028}";
     }
 
     LiveText {
@@ -159,8 +152,9 @@ component BarTile inherits Rectangle {
         width: root.value-width;
         height: LiveTheme.level-line-h * root.unit;
         text: root.value.available && !root.value.stale ? round(root.value.level * 100) : "--";
-        color: LiveTheme.ink;
+        color: DeckTheme.ink;
         font-size: LiveTheme.font-value * root.unit;
+        font-family: DeckTheme.value-font;
         font-weight: LiveTheme.weight-semibold;
         horizontal-alignment: right;
         opacity: root.part-opacity;
@@ -171,7 +165,7 @@ component BarTile inherits Rectangle {
         y: root.height - 48 * root.unit;
         width: max(0px, root.width - 2 * root.pad);
         height: 28 * root.unit;
-        background: LiveTheme.track;
+        background: DeckTheme.track;
         border-radius: LiveTheme.level-track-radius * root.unit;
         opacity: root.part-opacity;
     }
@@ -181,7 +175,7 @@ component BarTile inherits Rectangle {
         y: track.y;
         width: track.width * root.value.level;
         height: track.height;
-        background: root.value.muted ? LiveTheme.ink-2 : LiveTheme.accent;
+        background: root.value.muted ? DeckTheme.ink-2 : DeckTheme.accent;
         border-radius: track.border-radius;
         opacity: root.part-opacity;
     }
@@ -206,7 +200,7 @@ component NowPlayingTile inherits Rectangle {
         width: root.value.art-size * root.unit;
         height: self.width;
         border-radius: LiveTheme.now-playing-art-radius * root.unit;
-        background: LiveTheme.track;
+        background: DeckTheme.track;
         clip: true;
 
         if root.value.cover.width > 0 && root.value.state != 0: Image {
@@ -223,8 +217,9 @@ component NowPlayingTile inherits Rectangle {
         width: root.value.text-width * root.unit;
         height: root.title-height;
         text: root.value.title;
-        color: root.value.state == 0 ? LiveTheme.ink-2 : LiveTheme.ink;
+        color: root.value.state == 0 ? DeckTheme.ink-2 : DeckTheme.ink;
         font-size: LiveTheme.font-value * root.unit;
+        font-family: DeckTheme.value-font;
         font-weight: LiveTheme.weight-semibold;
     }
 
@@ -242,32 +237,29 @@ component NowPlayingTile inherits Rectangle {
         y: root.row-y;
         width: root.value.text-width * root.unit;
         height: 56 * root.unit;
-        for shape in [
-            "M 5 6 H 9 V 26 H 5 Z M 26 5 V 27 L 9 16 Z",
-            root.value.state == 1 ? "M 7 4 L 28 16 L 7 28 Z" : "M 7 5 H 13 V 27 H 7 Z M 19 5 H 25 V 27 H 19 Z",
-            "M 23 6 H 27 V 26 H 23 Z M 6 5 L 23 16 L 6 27 Z"
+        for glyph in [
+            "\u{F048}",
+            root.value.state == 1 ? "\u{F04B}" : "\u{F04C}",
+            "\u{F051}"
         ]: Rectangle {
             LiveGlyph {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: LiveTheme.font-glyph * root.unit;
                 height: self.width;
-                shape: shape;
+                font-size: self.width;
+                text: glyph;
             }
         }
     }
 
-    opacity: root.value.stale ? LiveTheme.stale-opa : 1;
+    opacity: root.value.stale ? DeckTheme.stale-opacity : 1;
 }
 
 export component DeckLive inherits Rectangle {
     in property <DeckLiveData> value;
     in property <string> label;
     in property <length> unit;
-
-    background: LiveTheme.tile;
-    border-radius: LiveTheme.tile-radius * unit;
-    clip: true;
 
     if root.value.kind == DeckLiveKind.graph: GraphTile { value: root.value; label: root.label; unit: root.unit; }
     if root.value.kind == DeckLiveKind.bar: BarTile { value: root.value; label: root.label; unit: root.unit; }

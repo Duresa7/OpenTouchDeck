@@ -2,6 +2,106 @@
 // `td_ui_core/ui_geometry.c`). Sizes are design pixels times `unit`.
 import { DeckTheme } from "deck-theme.slint";
 
+export component DeckPageStrip inherits Rectangle {
+    in property <int> page: -1;
+    in property <bool> touch-pressed;
+    in property <int> bounce;
+    in property <length> unit;
+    callback slide-finished();
+
+    private property <int> previous: -1;
+    private property <int> page-distance;
+    private property <duration> travel-time;
+    private property <float> offset;
+    out property <length> departing-x: -root.page-distance * root.width;
+    out property <bool> showing-departure: root.page-distance != 0 && root.offset != 0;
+    clip: true;
+
+    changed page => {
+        bounce-return.stop();
+        if root.previous >= 0 && root.page >= 0 {
+            // Rebase the current position on the new Page's rest position.
+            let distance = root.page - root.previous;
+            let start = root.offset + distance;
+            root.page-distance = distance;
+            root.snap(start);
+            root.travel-time = DeckTheme.anim-settle;
+            root.offset = 0;
+            if start == 0 {
+                root.finish-departure();
+            }
+        } else {
+            root.snap(0);
+            root.finish-departure();
+        }
+        root.previous = root.page;
+    }
+
+    // A new touch uses the destination Page's hit boxes, so settle before drawing it.
+    changed touch-pressed => {
+        if root.touch-pressed {
+            root.settle();
+        }
+    }
+
+    changed bounce => {
+        if root.bounce != 0 {
+            root.settle();
+            root.travel-time = bounce-return.interval;
+            root.offset = (root.bounce < 0 ? -48 : 48) * root.unit / max(1px, root.width);
+            bounce-return.start();
+            bounce-return.restart();
+        }
+    }
+
+    bounce-return := Timer {
+        interval: 110ms;
+        running: false;
+        triggered => {
+            self.stop();
+            root.travel-time = 150ms;
+            root.offset = 0;
+        }
+    }
+
+    changed offset => {
+        if root.offset == 0 && root.page-distance != 0 {
+            root.finish-departure();
+        }
+    }
+
+    function snap(position: float) {
+        root.travel-time = 0ms;
+        root.offset = position;
+    }
+
+    function settle() {
+        bounce-return.stop();
+        root.snap(0);
+        if root.page-distance != 0 {
+            root.finish-departure();
+        }
+    }
+
+    function finish-departure() {
+        root.page-distance = 0;
+        root.slide-finished();
+    }
+
+    animate offset {
+        duration: root.travel-time;
+        easing: ease-out;
+    }
+
+    strip := Rectangle {
+        x: root.offset * root.width;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        @children
+    }
+}
+
 // The Page title: one line in the nameplate font, cut where it would pass the title strip.
 export component DeckTitle {
     in property <string> text;

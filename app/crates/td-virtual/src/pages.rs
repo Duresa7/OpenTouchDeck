@@ -1,6 +1,7 @@
 //! The pager: which Page shows and what the finger is doing to it. A port of the Firmware's
 //! `td_ui_core/ui_pager.c`; the tests below mirror its `test_ui_pager.c` cases.
 
+use std::time::Duration;
 use td_core::live::ScreenSize;
 
 /// The Firmware's slop and swipe distances at the design's short side of 600 px
@@ -8,6 +9,8 @@ use td_core::live::ScreenSize;
 const DESIGN_SHORT: u32 = 600;
 const SLOP: u32 = 16;
 const SWIPE: u32 = 96;
+/// The Firmware settles a Page in 260 ms and bounces for 110 ms out plus 150 ms back.
+pub(crate) const MOTION_DURATION: Duration = Duration::from_millis(260);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Config {
@@ -47,6 +50,8 @@ pub(crate) struct Move {
     pub press: Press,
     /// The Page index after the move, when the move changed it.
     pub changed: Option<usize>,
+    /// The swipe direction when it hit an edge: -1 left, 1 right, or 0 if unblocked.
+    pub blocked: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -86,13 +91,14 @@ impl Pager {
     }
 
     /// The finger is at (x, y). A leftward swipe goes to the next Page and a rightward one back;
-    /// past the last or the first Page nothing changes.
+    /// past the last or the first Page it reports the blocked direction.
     pub fn move_to(&mut self, x: i32, y: i32) -> Move {
         let dx = x.saturating_sub(self.origin.0);
         let dy = y.saturating_sub(self.origin.1);
         let (ax, ay) = (dx.unsigned_abs(), dy.unsigned_abs());
         let slop = self.config.slop.unsigned_abs();
         let from = self.index;
+        let mut blocked = 0;
         if self.press == Press::Tap && (ax > slop || ay > slop) {
             self.press = if ax >= ay { Press::Drag } else { Press::Moved };
         }
@@ -102,11 +108,14 @@ impl Pager {
                 self.index += 1;
             } else if dx > 0 && self.index > 0 {
                 self.index -= 1;
+            } else {
+                blocked = dx.signum();
             }
         }
         Move {
             press: self.press,
             changed: (self.index != from).then_some(self.index),
+            blocked,
         }
     }
 
