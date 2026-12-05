@@ -1,6 +1,7 @@
 //! Setup and user changes cross the same interface a native window uses.
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::time::Duration;
 use td_companion::{companion::Change, integrations::Error, testing::InProcessCompanion};
 
 fn key() -> BTreeMap<String, String> {
@@ -30,17 +31,22 @@ async fn setup_saves_the_origin_then_the_secret_then_enables_and_publishes() {
             .any(|s| s.id == "cliproxyapi" && s.enabled)
     );
     // There is no intermediate notification of the new config without its secret.
-    let mut published = false;
-    while let Ok(change) = changes.try_recv() {
-        if let Change::IntegrationStatus(event) = change
-            && event.0.id == "cliproxyapi"
-        {
-            assert!(event.0.enabled);
-            assert_ne!(event.0.status.state, "not_configured");
-            published = true;
+    let published = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match changes.recv().await {
+                Ok(Change::IntegrationStatus(event)) if event.0.id == "cliproxyapi" => {
+                    break event.0;
+                }
+                Ok(_) => {}
+                Err(error) => panic!("setup did not publish before the changes ended: {error:?}"),
+            }
         }
-    }
-    assert!(published);
+    })
+    .await
+    .expect("setup publishes a CLIProxyAPI summary");
+    assert!(published.enabled);
+    assert_ne!(published.status.state, "not_configured");
+    assert_eq!(published.status.state, "ok");
     let view = integrations.view("cliproxyapi").unwrap();
     assert!(view.secrets["management_key"].set);
     assert!(
