@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use td_companion::{
     api::NoQuery,
+    companion::Change,
     devices::{BoardKind, BoardProbe, DeviceId, LinkState},
     features::devices::{
         Connect, DevicePath, DeviceSettingsPatch, Disconnect, Get, NewBoardsList, PortsList,
@@ -585,11 +586,44 @@ async fn opt_in_frames_need_a_subscription_for_that_device() {
     td.plug_device("mock0002").await;
     let mut socket = td.events().await;
     topic(&mut socket, "subscribe", "device-events", "mock0002").await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Receiving the Pong confirms the server read the preceding subscription.
+    let ping = b"subscription";
+    socket
+        .send(Message::Ping(ping.as_slice().into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await.unwrap().unwrap() {
+                Message::Pong(payload) if payload.as_ref() == ping => break,
+                Message::Close(frame) => panic!("socket closed: {frame:?}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the socket acknowledges the subscription barrier");
+
+    // Observe the first press before emitting the second. If the server leaks it to
+    // this socket, it arrives first and fails the Device assertion below.
+    let mut changes = td.handle().observe();
     td.deck("mock0001").emit_press("home", "one", "launch");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Change::DeviceEvent(event) = changes.recv().await.unwrap()
+                && event.device.as_str() == "mock0001"
+                && event.event["m"] == "press"
+            {
+                assert_eq!(event.event["tile"], "one");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the Companion processes the unsubscribed Device's press");
     td.deck("mock0002").emit_press("home", "two", "launch");
-    let event = frame(&mut socket, Duration::from_secs(2), |f| {
-        f["type"] == "device.event"
+    let event = frame(&mut socket, Duration::from_secs(5), |f| {
+        f["type"] == "device.event" && f["data"]["event"]["m"] == "press"
     })
     .await;
     assert_eq!(event["device"], "mock0002");

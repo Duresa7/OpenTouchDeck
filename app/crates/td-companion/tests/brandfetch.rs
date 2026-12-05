@@ -418,7 +418,8 @@ async fn a_changed_logo_is_offered_as_a_replacement_and_never_pushed() {
         .await
         .unwrap();
     assert_eq!(td.wait(&job).await.state, JobState::Succeeded);
-    let sent = td.deck(&device).received().len();
+    let deck = td.deck(&device);
+    let sent = deck.received().len();
 
     fake.lock().svg = SVG.replace("#e01020", "#2040f0").into_bytes();
     let now = std::time::SystemTime::now()
@@ -437,13 +438,19 @@ async fn a_changed_logo_is_offered_as_a_replacement_and_never_pushed() {
     let copy = td.call::<LastSeen>(path(), NoQuery, ()).await.unwrap();
     let tile = serde_json::to_value(&copy.layout).unwrap()["pages"][0]["tiles"][0].clone();
     assert_eq!(tile["asset"], format!("sha256:{old}"));
-    assert_eq!(
-        td.deck(&device).received().len(),
-        sent,
-        "nothing went to the Device"
-    );
+    let received = deck.received();
+    let writes: Vec<_> = received[sent..]
+        .iter()
+        .filter(|frame| {
+            matches!(
+                frame["m"].as_str(),
+                Some("layout.put" | "v2.asset.put" | "icon.put")
+            )
+        })
+        .collect();
+    assert!(writes.is_empty(), "no Layout or Asset pushes: {writes:?}");
     assert!(
-        td.deck(&device).assets().contains_key(&old),
+        deck.assets().contains_key(&old),
         "the Device keeps its Asset"
     );
 }

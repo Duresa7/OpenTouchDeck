@@ -1,6 +1,7 @@
 //! Setup and user changes cross the same interface a native window uses.
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::time::Duration;
 use td_companion::{companion::Change, integrations::Error, testing::InProcessCompanion};
 
 fn key() -> BTreeMap<String, String> {
@@ -11,6 +12,12 @@ fn key() -> BTreeMap<String, String> {
 async fn setup_saves_the_origin_then_the_secret_then_enables_and_publishes() {
     let mut td = InProcessCompanion::start().await;
     let integrations = td.handle.integrations();
+    integrations
+        .secret_put("cliproxyapi", "management_key", "old-fixture-value")
+        .unwrap();
+    let before = integrations.view("cliproxyapi").unwrap().summary;
+    assert_eq!(before.status.state, "ok");
+    let before = serde_json::to_value(before).unwrap();
     let mut changes = td.handle.observe();
     let mut setup = integrations.setup("cliproxyapi", true).unwrap();
     assert!(!integrations.enabled("cliproxyapi"));
@@ -29,18 +36,22 @@ async fn setup_saves_the_origin_then_the_secret_then_enables_and_publishes() {
             .iter()
             .any(|s| s.id == "cliproxyapi" && s.enabled)
     );
-    // There is no intermediate notification of the new config without its secret.
-    let mut published = false;
-    while let Ok(change) = changes.try_recv() {
-        if let Change::IntegrationStatus(event) = change
-            && event.0.id == "cliproxyapi"
-        {
-            assert!(event.0.enabled);
-            assert_ne!(event.0.status.state, "not_configured");
-            published = true;
+    // Changes to other Integrations also broadcast the unchanged CLIProxyAPI summary.
+    // Its first changed summary must already have the new origin's secret and be enabled.
+    let published = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Change::IntegrationStatus(event) = changes.recv().await.unwrap()
+                && event.0.id == "cliproxyapi"
+                && serde_json::to_value(&event.0).unwrap() != before
+            {
+                return event.0;
+            }
         }
-    }
-    assert!(published);
+    })
+    .await
+    .expect("setup publishes a changed CLIProxyAPI summary");
+    assert!(published.enabled);
+    assert_ne!(published.status.state, "not_configured");
     let view = integrations.view("cliproxyapi").unwrap();
     assert!(view.secrets["management_key"].set);
     assert!(
