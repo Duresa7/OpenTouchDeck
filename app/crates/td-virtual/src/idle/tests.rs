@@ -166,6 +166,20 @@ fn idle_timer_shows_the_clock_then_sleeps_and_touch_only_wakes() {
     assert_eq!(rig.next_press()["seq"], 2);
 }
 
+#[test]
+fn settings_put_ignores_unknown_keys() {
+    let rig = Rig::open(DeckIdleSettings::default());
+    let reply = rig.call(json!({
+        "m":"settings.put",
+        "future_display_setting":{"nested":[1,2]},
+        "Idle_Timeout_S":30
+    }));
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.fields["idle_timeout_s"], 600);
+    assert_eq!(reply.fields["orientation"], "landscape");
+    assert_eq!(reply.fields["reboot_required"], false);
+}
+
 fn jpeg() -> Vec<u8> {
     let mut data = Vec::new();
     image::codecs::jpeg::JpegEncoder::new(&mut data)
@@ -307,6 +321,21 @@ fn assert_refused(reply: td_core::Reply, reason: &str) {
     assert_eq!(reply.fields["reason"], reason);
 }
 
+fn finish_upload(rig: &Rig, put: &str, end: &str, data: &[u8]) -> (u8, td_core::Reply) {
+    let xfer = opened(rig.call(bulk_put(put, data)));
+    {
+        let transfer = rig.session.transfer().unwrap();
+        for (index, chunk) in data.chunks(td_core::frame::CHUNK_DATA_MAX).enumerate() {
+            transfer
+                .send_chunk(xfer, index.try_into().unwrap(), chunk)
+                .unwrap();
+        }
+    }
+    let first = rig.call(json!({"m":end,"xfer":xfer}));
+    assert!(first.ok, "{first:?}");
+    (xfer, first)
+}
+
 const BULK: [(&str, &str); 2] = [
     ("v2.photo.put", "v2.photo.end"),
     ("v2.asset.put", "v2.asset.end"),
@@ -366,6 +395,45 @@ fn icon_put_replaces_open_uploads_and_clears_end_replays() {
 #[test]
 fn layout_get_replaces_open_uploads_and_clears_end_replays() {
     assert_replaces_upload_and_replay(json!({"m":"layout.get","orientation":"landscape"}));
+}
+
+#[test]
+fn photo_and_asset_put_reply_busy_while_a_layout_upload_is_open() {
+    let rig = transfer_rig();
+    let data = jpeg();
+    let layout = rig.call(json!({"m":"layout.put","orientation":"landscape","bytes":1,"crc32":0}));
+    assert!(layout.ok, "{layout:?}");
+    for (put, _) in BULK {
+        assert_refused(rig.call(bulk_put(put, &data)), "busy");
+    }
+}
+
+#[test]
+fn photo_and_asset_put_clear_each_others_end_replay() {
+    let data = jpeg();
+    for (put, end, other, _) in [
+        (
+            "v2.photo.put",
+            "v2.photo.end",
+            "v2.asset.put",
+            "v2.asset.end",
+        ),
+        (
+            "v2.asset.put",
+            "v2.asset.end",
+            "v2.photo.put",
+            "v2.photo.end",
+        ),
+    ] {
+        let rig = transfer_rig();
+        let (xfer, first) = finish_upload(&rig, put, end, &data);
+        let replay = rig.call(json!({"m":end,"xfer":xfer}));
+        assert!(replay.ok, "{replay:?}");
+        assert_eq!(replay.fields, first.fields);
+
+        assert!(rig.call(bulk_put(other, &data)).ok);
+        assert_refused(rig.call(json!({"m":end,"xfer":xfer})), "state");
+    }
 }
 
 #[test]

@@ -215,10 +215,19 @@ impl VirtualDevices {
             w: w as u16,
             h: h as u16,
         };
-        let saved = AppSettings::load(&self.dirs)?
-            .virtual_device
-            .filter(|settings| settings.id == id)
-            .ok_or(VirtualDeviceError::NotConfigured)?;
+        let saved = match AppSettings::load(&self.dirs) {
+            Ok(settings) => settings
+                .virtual_device
+                .filter(|settings| settings.id == id)
+                .ok_or(VirtualDeviceError::NotConfigured)?,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "The Virtual Device settings file is unreadable; using the in-memory settings"
+                );
+                state.settings.clone()
+            }
+        };
         let clock = self.clock.clone();
         let (deck, carrier) = Deck::open_configured(
             &saved,

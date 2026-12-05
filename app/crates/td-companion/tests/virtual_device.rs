@@ -189,6 +189,32 @@ async fn a_remove_during_link_up_waits_and_then_ends_the_new_link() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn display_ready_falls_back_to_memory_when_the_settings_file_is_corrupt() {
+    let data = tempfile::tempdir().unwrap();
+    let dirs = Dirs {
+        config: data.path().join("config"),
+    };
+    std::fs::create_dir(&dirs.config).unwrap();
+    let initial = json!({
+        "virtual_device": {
+            "id":"020000000001", "name":"Desk", "display":"primary", "brightness":35
+        }
+    });
+    std::fs::write(dirs.app_settings(), initial.to_string()).unwrap();
+    let companion = Companion::start(monitored_config(data.path(), &primary(1920, 1080)))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let display = target(devices).await;
+
+    std::fs::write(dirs.app_settings(), b"not json").unwrap();
+    let deck = devices.display_ready(&display).unwrap();
+    assert_eq!(deck.view().overlay.dim_percent, 65);
+    companion.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn virtual_device_settings_reach_the_engine_and_survive_reconnecting() {
     use td_companion::devices::{DeviceSettingsPatch, SettingsField};
     use td_virtual::IdleView;
