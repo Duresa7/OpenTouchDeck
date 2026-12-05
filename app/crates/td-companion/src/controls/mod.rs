@@ -48,6 +48,8 @@ struct Execution {
     turned_on: TurnedOn,
     active: Arc<Mutex<std::collections::BTreeSet<String>>>,
     log: Log,
+    #[cfg(test)]
+    part_release: Mutex<Option<Receiver<()>>>,
 }
 /// Two independent execution lanes for each connected Device.
 pub(crate) struct DeviceControls {
@@ -84,6 +86,8 @@ impl DeviceControls {
                 turned_on,
                 active: Arc::default(),
                 log,
+                #[cfg(test)]
+                part_release: Mutex::default(),
             }),
             events,
             lanes: Mutex::default(),
@@ -181,11 +185,17 @@ impl Execution {
             active.lock().remove(&device);
             let _ = send.send(result);
         });
-        match receive
-            .recv_timeout(ACT_TIMEOUT)
-            .unwrap_or(Err(ControlError::Unavailable(
-                "The player didn't respond.".into(),
-            ))) {
+        let result = receive.recv_timeout(ACT_TIMEOUT);
+        #[cfg(test)]
+        {
+            let release = self.part_release.lock().take();
+            if let Some(release) = release {
+                let _ = release.recv();
+            }
+        }
+        match result.unwrap_or(Err(ControlError::Unavailable(
+            "The player didn't respond.".into(),
+        ))) {
             Ok(()) => (self.log)(&request, "ok", done(&action).into()),
             Err(error) => (self.log)(&request, "failed", detail(error)),
         }

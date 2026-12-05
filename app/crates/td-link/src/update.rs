@@ -516,10 +516,16 @@ mod tests {
     fn rollback_is_distinct_from_success() {
         let mut mock = crate::MockDeck::new();
         mock.update_mode("rollback");
+        // The mock completes the reboot on the first reconnect, without an unplug interval.
+        let deadlines = Deadlines {
+            gone: Duration::ZERO,
+            ..Deadlines::default()
+        };
         assert_eq!(
-            run(&mut mock, None, &bundle(), limits(), &mut |_| {}),
+            run(&mut mock, None, &bundle(), deadlines, &mut |_| {}),
             Err("rolled back".into())
         );
+        assert_eq!(mock.reboots(), 1);
     }
     fn real_limits() -> Deadlines {
         Deadlines {

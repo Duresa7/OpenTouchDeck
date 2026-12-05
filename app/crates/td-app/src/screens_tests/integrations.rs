@@ -466,7 +466,7 @@ fn at_the_largest_text_size_integrations_fit_the_narrowest_window() {
 }
 
 /// Every control, list row and text line ends inside the 500 px window.
-fn fits(rig: &Rig, page: &str) {
+pub(super) fn fits(rig: &Rig, page: &str) {
     let width = 500.0;
     assert_fits(rig, width, page);
     for role in [
