@@ -1,6 +1,5 @@
 // Brandfetch logos: their row in the Integrations list and their page. Rust fills the
-// `Brandfetch` global from the Companion's Brandfetch session (td-app `screens/brandfetch.rs`),
-// so this file and that one are all the Brandfetch work touches.
+// `Brandfetch` global from the Companion's Brandfetch session (td-app `screens/brandfetch.rs`).
 import { Theme } from "theme.slint";
 import { ActionButton, Body, Card, GroupTitle, Hint, InfoBar, Link, PageTitle, PasswordField, SettingBlock, Severity, SwitchRow, TextField } from "controls.slint";
 import { BackToIntegrations, IntegrationItem, StatusText } from "integration-item.slint";
@@ -29,9 +28,11 @@ export global Brandfetch {
     in property <bool> key-typing: true;
     // Where this PC keeps the key.
     in property <string> keychain;
-    // How many logos this PC keeps, and what happens to their cached copies.
+    // Picked logos and the last manual refresh.
     in property <string> logos;
-    in property <string> expiry;
+    in property <bool> refreshing;
+    in property <string> refresh-result;
+    in property <string> refresh-notice;
     // The last Test key, and its tone.
     in property <string> result;
     in property <string> result-tone;
@@ -51,6 +52,7 @@ export global Brandfetch {
     callback keep-key();
     callback forget-key();
     callback test-key();
+    callback refresh-logos();
     // Opens a web page in the browser, as the window's links do.
     callback open-url(string);
 }
@@ -494,7 +496,6 @@ export component BrandfetchPage inherits VerticalLayout {
         }
 
         Card {
-            // A status, not a control's title, so screen readers read both lines.
             SettingBlock {
                 first: true;
                 Text {
@@ -506,13 +507,24 @@ export component BrandfetchPage inherits VerticalLayout {
                     wrap: word-wrap;
                 }
 
-                Text {
+                Hint {
+                    text: "Gets each logo you picked again with your API key. Tiles that use one offer the new version in the Layout editor.";
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    ActionButton {
+                        text: Brandfetch.refreshing ? "Refreshing logos…" : "Refresh logos";
+                        enabled: root.editable && Brandfetch.key-set && !Brandfetch.refreshing;
+                        clicked => { Brandfetch.refresh-logos(); }
+                    }
+                }
+                if !Brandfetch.refreshing && Brandfetch.refresh-result != "": Hint {
                     accessible-role: AccessibleRole.text;
                     accessible-label: self.text;
-                    text: Brandfetch.expiry;
-                    font-size: Theme.caption;
-                    color: Theme.secondary-text;
-                    wrap: word-wrap;
+                    text: Brandfetch.refresh-result;
+                }
+                if !Brandfetch.refreshing && Brandfetch.refresh-notice != "": Problem {
+                    text: Brandfetch.refresh-notice;
                 }
             }
         }
@@ -554,7 +566,11 @@ export component BrandfetchPage inherits VerticalLayout {
         }
 
         Point {
-            text: "This PC fetches each logo again before it is 30 days old, and deletes its cached copy at 30 days if it can't.";
+            text: "Logos you pick are saved on this PC and on your Devices, like files you download yourself. They don't expire.";
+        }
+
+        Point {
+            text: "Logos come from Brandfetch through your own API key, so your Brandfetch terms apply.";
         }
 
         Link {

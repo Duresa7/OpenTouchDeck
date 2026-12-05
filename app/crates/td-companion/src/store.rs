@@ -309,23 +309,17 @@ impl AssetStore {
             None
         }
     }
-    fn assets_to_keep(&self) -> BTreeSet<String> {
-        let mut referenced: BTreeSet<String> = self
-            .layouts
-            .everything()
-            .iter()
-            .flat_map(td_host::icons::asset_ids)
-            .collect();
+    pub(crate) fn assets_to_keep(&self) -> BTreeSet<String> {
+        let layouts = self.layouts.everything();
+        let mut referenced: BTreeSet<String> =
+            layouts.iter().flat_map(td_host::icons::asset_ids).collect();
         let mut kept = referenced.clone();
-        let replacements = self
-            .data_dir()
-            .map(|data| {
-                crate::features::brandfetch::Brandfetch::replacement_ids_in(
-                    &data.join("brandfetch"),
-                )
-            })
-            .unwrap_or_default();
-        let targets: BTreeSet<_> = replacements.values().cloned().collect();
+        let mut file_ids: BTreeSet<_> = layouts
+            .iter()
+            .chain(&self.layouts.pushed().everything())
+            .flat_map(td_host::icons::file_ids)
+            .collect();
+        let mut draft_assets = BTreeSet::new();
         if let Some(data) = self.data_dir() {
             for entry in std::fs::read_dir(data.join("editor-drafts-v1"))
                 .into_iter()
@@ -341,17 +335,31 @@ impl AssetStore {
                 };
                 for orientation in [Orientation::Landscape, Orientation::Portrait] {
                     if let Some(draft) = editor.draft(orientation) {
-                        for id in td_host::icons::asset_ids(draft.layout()) {
-                            if replacements.contains_key(&id) {
-                                referenced.insert(id.clone());
-                            }
-                            if targets.contains(&id) {
-                                referenced.insert(id.clone());
-                                kept.insert(id);
-                            }
-                        }
+                        draft_assets.extend(td_host::icons::asset_ids(draft.layout()));
+                        file_ids.extend(td_host::icons::file_ids(draft.layout()));
                     }
                 }
+            }
+        }
+        let (replacements, file_assets) = self
+            .data_dir()
+            .map(|data| {
+                crate::features::brandfetch::Brandfetch::asset_references_in(
+                    &data.join("brandfetch"),
+                    &self.dir,
+                    &file_ids,
+                )
+            })
+            .unwrap_or_default();
+        referenced.extend(file_assets.iter().cloned());
+        kept.extend(file_assets);
+        let targets: BTreeSet<_> = replacements.values().cloned().collect();
+        for id in draft_assets {
+            if targets.contains(&id) {
+                kept.insert(id.clone());
+                referenced.insert(id);
+            } else if replacements.contains_key(&id) {
+                referenced.insert(id);
             }
         }
         loop {

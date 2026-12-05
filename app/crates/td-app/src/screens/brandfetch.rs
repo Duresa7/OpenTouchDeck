@@ -1,7 +1,6 @@
 //! Brandfetch logos: their row in the Integrations list and their page, fed from the Companion's
-//! `BrandfetchSession`. The session holds every rule and runs each operation, the key test's
-//! network call included, on a blocking worker. This module only maps its view to the
-//! `Brandfetch` global and sends the page's callbacks back as operations.
+//! `BrandfetchSession`. The session runs each operation on a blocking worker. This module maps
+//! its view to the `Brandfetch` global and sends the page's callbacks back as operations.
 //!
 //! The API key goes from the page's field straight into an [`ApiKey`] and on to the session; the
 //! view only says whether one is saved, so no property of the window ever holds it.
@@ -20,7 +19,7 @@ use td_companion::{
     companion::Handle,
     features::brandfetch::{
         ApiKey, BrandfetchError, BrandfetchSession, BrandfetchView, KeyTestResult, Operation,
-        Outcome, Outcomes, Problem,
+        Outcome, Outcomes, Problem, RefreshReport,
     },
 };
 use td_core::app_dirs::Dirs;
@@ -38,6 +37,7 @@ struct Notices {
     switch: Option<&'static str>,
     client_id: Option<&'static str>,
     key: Option<&'static str>,
+    logos: Option<&'static str>,
 }
 
 impl Notices {
@@ -52,6 +52,9 @@ impl Notices {
         if let Some(outcome) = outcomes.key {
             self.key = text(outcome);
         }
+        if let Some(outcome) = outcomes.logos {
+            self.logos = text(outcome);
+        }
         // A read that works again clears an earlier read problem.
         if let Some(outcome) = outcomes.latest {
             self.page = outcome.refresh.map(|_| READ_PROBLEM);
@@ -64,6 +67,7 @@ pub(super) struct Page {
     session: BrandfetchSession,
     /// Replace was chosen, so the key's field shows instead of "Saved".
     replacing: Cell<bool>,
+    refreshing: Cell<bool>,
     /// Operations this window started that haven't returned. The page takes no input while any
     /// run, from the moment a callback starts one, before the session's worker says it's busy.
     pending: Arc<AtomicUsize>,
@@ -76,6 +80,7 @@ impl Page {
         Self {
             session: BrandfetchSession::new(handle.clone(), config.clone()),
             replacing: Cell::new(false),
+            refreshing: Cell::new(false),
             pending: Arc::default(),
             notices: RefCell::default(),
         }
@@ -88,6 +93,9 @@ impl Page {
             .is_some_and(|outcome| outcome.problem.is_none())
         {
             self.replacing.set(false);
+        }
+        if outcomes.logos.is_some() {
+            self.refreshing.set(false);
         }
         self.notices.borrow_mut().take(outcomes);
     }
@@ -111,39 +119,25 @@ fn line(view: &BrandfetchView) -> (String, &'static str) {
     if view.client_id.is_none() || !view.key_set {
         return ("Finish setup".into(), "wait");
     }
-    match view.expired.len() {
-        0 => (ABOUT.into(), ""),
-        1 => ("1 logo needs picking again".into(), "wait"),
-        n => (format!("{n} logos need picking again"), "wait"),
-    }
+    (ABOUT.into(), "")
 }
 
-/// "3 logos; 1 needs a refresh".
-fn logos(view: &BrandfetchView) -> String {
-    let logos = match view.logos {
-        0 => return "No Brandfetch logos yet".into(),
-        1 => "1 logo".to_owned(),
+fn logo_count(n: u32) -> String {
+    match n {
+        1 => "1 logo".into(),
         n => format!("{n} logos"),
-    };
-    match view.need_refresh {
-        0 => format!("{logos}, all up to date"),
-        1 => format!("{logos}; 1 needs a refresh"),
-        n => format!("{logos}; {n} need a refresh"),
     }
 }
 
-fn expiry(view: &BrandfetchView) -> String {
-    match view.expired.len() {
-        0 => "Each logo is fetched again from day 25, so no cached copy is older than 30 days."
-            .into(),
-        n => format!(
-            "{} went 30 days without a refresh, so this PC deleted their cached copy. Their Tiles keep showing them; pick them again to refresh them.",
-            if n == 1 {
-                "1 logo".to_owned()
-            } else {
-                format!("{n} logos")
-            }
-        ),
+fn refresh_message(report: RefreshReport) -> String {
+    if report.refreshed == 0 {
+        "No logos to refresh.".into()
+    } else {
+        format!(
+            "Refreshed {}. {} changed.",
+            logo_count(report.refreshed),
+            report.changed
+        )
     }
 }
 
@@ -157,6 +151,9 @@ fn problem_text(problem: Problem, operation: Operation) -> &'static str {
             "That doesn't look like an API key. Copy it from the Brandfetch developer portal."
         }
         Problem::NoKey => "Save an API key first.",
+        Problem::KeyChanged if operation == Operation::RefreshLogos => {
+            "The key changed during the refresh. Refresh the logos again."
+        }
         Problem::KeyChanged => "The key changed during the test. Test it again.",
         Problem::KeyRefused => {
             "Brandfetch refused the key. Replace it with the API key from the Brandfetch developer portal."
@@ -175,6 +172,9 @@ fn problem_text(problem: Problem, operation: Operation) -> &'static str {
         }
         Problem::NoKeychain => "No system keychain is available. Start it and try again.",
         _ if operation == Operation::Load => READ_PROBLEM,
+        _ if operation == Operation::RefreshLogos => {
+            "Couldn't save the refreshed logos. Retry, or restart Open TouchDeck."
+        }
         _ => "Couldn't save the Brandfetch settings. Retry, or restart Open TouchDeck.",
     }
 }
@@ -212,6 +212,13 @@ impl Screens {
         });
         on!(self, page, on_test_key, |s| {
             s.brandfetch_run(|b| async move { b.test_key().await });
+        });
+        on!(self, page, on_refresh_logos, |s| {
+            s.brandfetch.refreshing.set(true);
+            if let Some(ui) = s.ui.upgrade() {
+                ui.global::<Brandfetch>().set_refreshing(true);
+            }
+            s.brandfetch_run(|b| async move { b.refresh_logos().await });
         });
         on!(self, page, on_replace_key, |s| {
             s.brandfetch.replacing.set(true);
@@ -304,8 +311,19 @@ impl Screens {
         page.set_client_id(view.client_id.as_deref().unwrap_or_default().into());
         page.set_key_set(view.key_set);
         page.set_key_typing(!view.key_set || state.replacing.get());
-        page.set_logos(logos(&view).into());
-        page.set_expiry(expiry(&view).into());
+        let logos = if view.logos == 0 {
+            "No Brandfetch logos yet".into()
+        } else {
+            logo_count(view.logos)
+        };
+        page.set_logos(logos.into());
+        page.set_refreshing(state.refreshing.get());
+        page.set_refresh_result(
+            view.refresh_report
+                .map(refresh_message)
+                .unwrap_or_default()
+                .into(),
+        );
         let (words, tone) = result(view.test_result);
         page.set_result(words.into());
         page.set_result_tone(tone.into());
@@ -314,6 +332,7 @@ impl Screens {
         page.set_switch_notice(text(notices.switch));
         page.set_client_id_notice(text(notices.client_id));
         page.set_key_notice(text(notices.key));
+        page.set_refresh_notice(text(notices.logos));
         page.set_busy(busy);
     }
 }
@@ -385,35 +404,20 @@ mod tests {
         };
         assert_eq!(line(&no_key), ("Finish setup".into(), "wait"));
         assert_eq!(line(&ready()), (ABOUT.into(), ""));
-        let expired = BrandfetchView {
-            expired: vec!["a".into(), "b".into()],
-            ..ready()
-        };
-        assert_eq!(
-            line(&expired),
-            ("2 logos need picking again".into(), "wait")
-        );
     }
 
     #[test]
-    fn counts_say_how_many_need_a_refresh_and_expired() {
-        let count = |count, need_refresh| {
-            logos(&BrandfetchView {
-                logos: count,
-                need_refresh,
-                ..Default::default()
-            })
-        };
-        assert_eq!(count(0, 0), "No Brandfetch logos yet");
-        assert_eq!(count(1, 0), "1 logo, all up to date");
-        assert_eq!(count(3, 1), "3 logos; 1 needs a refresh");
-        assert_eq!(count(3, 2), "3 logos; 2 need a refresh");
-        assert!(expiry(&BrandfetchView::default()).starts_with("Each logo is fetched again"));
-        let one = BrandfetchView {
-            expired: vec!["a".into()],
-            ..Default::default()
-        };
-        assert!(expiry(&one).starts_with("1 logo went 30 days"));
+    fn refresh_reports_use_singular_and_plural_logo_counts() {
+        let report = |refreshed, changed| RefreshReport { refreshed, changed };
+        assert_eq!(refresh_message(report(0, 0)), "No logos to refresh.");
+        assert_eq!(
+            refresh_message(report(1, 0)),
+            "Refreshed 1 logo. 0 changed."
+        );
+        assert_eq!(
+            refresh_message(report(3, 1)),
+            "Refreshed 3 logos. 1 changed."
+        );
     }
 
     #[test]

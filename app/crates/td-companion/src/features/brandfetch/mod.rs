@@ -1,5 +1,6 @@
 //! Brandfetch search uses the person's client ID. The Companion fetches logos through the
-//! Brand API with the person's own API key.
+//! Brand API with the person's own API key. Picked logos are saved locally and refreshed
+//! only on request.
 mod client;
 mod refresh;
 mod session;
@@ -26,8 +27,7 @@ use ts_rs::TS;
 pub use client::{API_BASE, ApiKey, FILE_ORIGINS};
 #[cfg(test)]
 pub(crate) use client::{FixtureHttp, Http, Response};
-pub(crate) use refresh::run as refresh_loop;
-pub use refresh::{CALLS_PER_RUN, EXPIRE_AFTER_S, REFRESH_AFTER_S, REFRESH_TICK, RefreshReport};
+pub use refresh::RefreshReport;
 
 /// Which kind of logo a pick asks for, in Brandfetch's words.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -179,7 +179,6 @@ struct Inner {
     mock: bool,
     /// Serializes every read-modify-write of the provenance file.
     book: Mutex<()>,
-    refreshing: Mutex<()>,
     operations: Arc<tokio::sync::Mutex<()>>,
     /// Serializes credential writes with the session's revision check and publication.
     key_revision: RwLock<u64>,
@@ -205,6 +204,11 @@ pub struct BrandHit {
 }
 
 impl Brandfetch {
+    /// Waits for any settings operation that owns the worker gate to finish.
+    pub(crate) async fn wait_for_operations(&self) {
+        drop(self.0.operations.lock().await);
+    }
+
     /// Mock mode keeps the key in memory and answers Brand API calls from a recorded fixture;
     /// otherwise the key lives in the OS credential store.
     pub(crate) fn new(dir: PathBuf, mock: bool) -> Self {
@@ -246,7 +250,6 @@ impl Brandfetch {
             client_id: RwLock::new(client_id),
             mock,
             book: Mutex::new(()),
-            refreshing: Mutex::new(()),
             operations: Arc::new(tokio::sync::Mutex::new(())),
             key_revision: Default::default(),
         }))
@@ -334,7 +337,7 @@ impl Brandfetch {
             .map(|s| ApiKey::new(s.value)))
     }
     /// Keeps the key in the keychain, bound to the Brand API's origin. Saving never calls
-    /// Brandfetch: each call costs a request. Logos the old key failed for refresh again.
+    /// Brandfetch: each call costs a request.
     /// Blocking: callers on a UI thread should use [`BrandfetchSession::save_key`].
     pub fn save_key(&self, key: ApiKey) -> Result<(), BrandfetchError> {
         let value = key.expose().trim().to_owned();
@@ -355,10 +358,6 @@ impl Brandfetch {
             .put(OWNER, KEY_FIELD, secret)
             .map_err(|_| BrandfetchError::NoKeychain)?;
         *revision = revision.wrapping_add(1);
-        drop(revision);
-        if self.resume_after_new_key().is_err() {
-            eprintln!("Companion: couldn't resume Brandfetch refreshes after a new key.");
-        }
         Ok(())
     }
     /// Blocking keychain operation. The native window uses the session.
@@ -420,16 +419,14 @@ impl Brandfetch {
         *current = client_id;
         Ok(())
     }
-    /// What Settings shows at `now`, in Unix seconds by the Companion's clock.
-    pub fn status(&self, now: u64) -> Result<BrandfetchStatus, BrandfetchError> {
-        let summary = self.summary(now);
+    /// What Settings shows.
+    pub fn status(&self, _now: u64) -> Result<BrandfetchStatus, BrandfetchError> {
+        let summary = self.summary();
         Ok(BrandfetchStatus {
             client_id: self.0.client_id.read().clone(),
             // A keychain that can't be reached reads as no key; saving one says why.
             key_set: matches!(self.key(), Ok(Some(_))),
             logos: summary.logos,
-            need_refresh: summary.need_refresh,
-            expired: summary.expired,
             replaced: summary.replaced_by,
         })
     }
@@ -478,7 +475,14 @@ pub(crate) fn render(
     job.check()?;
     let id = ctx.assets.put(&file).map_err(assets::stored)?;
     ctx.brandfetch
-        .record(&id, &logo, fit, &original, ctx.clock.unix_s())
+        .record(
+            &id,
+            icon_pack::icon_id(&file),
+            &logo,
+            fit,
+            &original,
+            ctx.clock.unix_s(),
+        )
         .map_err(|e| BrandfetchError::Store(e.to_string()))?;
     job.progress(&RenderProgress {
         frames_done: 1,
@@ -509,10 +513,6 @@ pub struct BrandfetchStatus {
     pub key_set: bool,
     /// Brandfetch Assets this PC keeps provenance for.
     pub logos: u32,
-    /// Of those, the ones at least 25 days old that the daily refresh hasn't renewed yet.
-    pub need_refresh: u32,
-    /// Assets whose cached original was deleted after 30 days without a successful refresh.
-    pub expired: Vec<String>,
     /// Each Asset a refresh replaced with a changed logo, and the Asset that replaced it. The UI
     /// swaps them in its Layout drafts.
     pub replaced: BTreeMap<String, String>,

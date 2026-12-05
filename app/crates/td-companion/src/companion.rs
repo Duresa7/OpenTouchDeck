@@ -368,7 +368,6 @@ const DEVICE_STOP_LIMIT: Duration = Duration::from_secs(5);
 pub struct Companion {
     handle: Handle,
     maintenance: tokio::task::JoinHandle<()>,
-    brandfetch: tokio::task::JoinHandle<()>,
     displays: tokio::task::JoinHandle<()>,
 }
 impl Companion {
@@ -415,11 +414,6 @@ impl Companion {
             }
             work.stop_workers();
         });
-        let work = handle.clone();
-        let brandfetch = tokio::spawn(crate::features::brandfetch::refresh_loop(
-            work,
-            crate::features::brandfetch::REFRESH_TICK,
-        ));
         let displays = tokio::spawn(
             handle
                 .virtual_devices
@@ -429,16 +423,15 @@ impl Companion {
         Self {
             handle,
             maintenance,
-            brandfetch,
             displays,
         }
     }
     pub fn handle(&self) -> Handle {
         self.handle.clone()
     }
-    /// Requests shutdown and waits for maintenance, any in-flight Brandfetch refresh (including
-    /// Asset and provenance writes), the Actions approval worker, and the Device threads (for at
-    /// most `DEVICE_STOP_LIMIT`). On return, approvals are expired, no more actions can start and
+    /// Requests shutdown and waits for maintenance, in-flight Brandfetch work, the Actions
+    /// approval worker, and the Device threads (for at most `DEVICE_STOP_LIMIT`).
+    /// On return, approvals are expired, no more actions can start and
     /// no Device key report types on the PC. If every Device thread finished within the limit,
     /// Device links are also closed, forwarders have finished and held keys are released. Already-started commands may keep
     /// running. Integration, Live tile and photo workers are signalled but are not joined.
@@ -447,7 +440,7 @@ impl Companion {
         self.handle.request_shutdown();
         self.handle.stop_workers();
         let _ = (&mut self.maintenance).await;
-        let _ = (&mut self.brandfetch).await;
+        self.handle.brandfetch.wait_for_operations().await;
         let _ = (&mut self.displays).await;
         let handle = self.handle.clone();
         let _ = tokio::task::spawn_blocking(move || {
@@ -463,6 +456,5 @@ impl Drop for Companion {
         self.handle.request_shutdown();
         self.handle.stop_workers();
         self.maintenance.abort();
-        self.brandfetch.abort();
     }
 }

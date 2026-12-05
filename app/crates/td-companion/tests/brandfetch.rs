@@ -15,15 +15,17 @@ use td_companion::{
     features::{
         assets::{Create, CreateAsset},
         brandfetch::{
-            ApiKeyBody, ClientIdBody, ClientIdDelete, ClientIdPut, Get, KeyDelete, KeyPut, KeyTest,
+            ApiKeyBody, BrandfetchSession, ClientIdBody, ClientIdDelete, ClientIdPut, Get,
+            KeyDelete, KeyPut, KeyTest, RefreshReport,
         },
         jobs::List as JobList,
         layouts::{LastSeen, LayoutBody, LayoutPath, Push},
     },
+    icon_picker::Source as IconSource,
     jobs::{Job, JobState},
     testing::TestCompanion,
 };
-use td_core::{Layout, Orientation};
+use td_core::{Layout, Orientation, app_dirs::Dirs};
 
 const KEY: &str = "test-api-key";
 const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#e01020"/></svg>"##;
@@ -114,9 +116,9 @@ async fn file(
         ([("content-type", "image/svg+xml")], fake.svg.clone()).into_response()
     }
 }
-async fn search(State(fake): State<Shared>, Path(q): Path<String>) -> StatusCode {
+async fn search(State(fake): State<Shared>, Path(q): Path<String>) -> axum::Json<Value> {
     fake.lock().seen.push((format!("/v2/search/{q}"), None));
-    StatusCode::OK
+    axum::Json(json!([{"name": "Example", "domain": "example.com", "brandId": "example.com"}]))
 }
 
 /// A local stand-in for Brandfetch, and its base URL.
@@ -318,7 +320,7 @@ async fn a_pick_renders_svg_and_png_logos_with_the_key_and_never_searches() {
         "SVG first, then PNG; the key goes only to the Brand API; no search"
     );
     let status = td.call::<Get>((), NoQuery, ()).await.unwrap();
-    assert_eq!((status.logos, status.need_refresh), (2, 0));
+    assert_eq!(status.logos, 2);
 }
 
 #[tokio::test]
@@ -394,18 +396,44 @@ async fn every_brand_api_failure_maps_to_a_clear_job_error() {
 }
 
 #[tokio::test]
-async fn a_changed_logo_is_offered_as_a_replacement_and_never_pushed() {
+async fn manual_refresh_gets_each_logo_once_and_replaces_file_icons_in_the_draft() {
     let (td, fake, base) = rig().await;
     set_key(&td).await;
     let device = td.plug_device("mock0001").await;
+    let session = BrandfetchSession::new(
+        td.handle(),
+        Dirs {
+            config: td.data_dir().join("config"),
+        },
+    );
+    session
+        .save_client_id("fixture-client".into())
+        .await
+        .unwrap();
+    session.set_enabled(true).await.unwrap();
     fake.lock().answer = Answer::Brand(logos(&base, "icon", &["svg"]));
-    let done = render(&td, pick("example.com", "icon")).await;
-    let old = done.result.unwrap()["id"].as_str().unwrap().to_owned();
+    let picker = td.handle().icon_picker();
+    picker.open(IconSource::Brandfetch).await;
+    picker.search("example".into(), true).await;
+    let picked = picker.pick("brand:example.com").await.unwrap();
+    let old_icon = picked.strip_prefix("file:").unwrap();
+    let old = td_link::asset::asset_id(&picker.icon_file(&picked).unwrap());
+    let assets = td.data_dir().join("assets");
+    let mut both = logos(&base, "icon", &["svg"]);
+    both["logos"]
+        .as_array_mut()
+        .unwrap()
+        .push(logos(&base, "symbol", &["png"])["logos"][0].clone());
+    fake.lock().answer = Answer::Brand(both);
+    assert_eq!(
+        render(&td, pick("brand.example", "symbol")).await.state,
+        JobState::Succeeded
+    );
     let layout: Layout = serde_json::from_value(json!({
         "schema": 2, "name": "Logos", "orientation": "landscape",
         "pages": [{"id": "main", "title": "Main", "kind": "grid", "rows": 1, "cols": 1, "tiles": [{
             "id": "t0", "label": "Example", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 1,
-            "icon": null, "asset": format!("sha256:{old}"), "action": {"type": "none"}
+            "icon": picked, "action": {"type": "none"}
         }]}]
     }))
     .unwrap();
@@ -420,24 +448,64 @@ async fn a_changed_logo_is_offered_as_a_replacement_and_never_pushed() {
     assert_eq!(td.wait(&job).await.state, JobState::Succeeded);
     let deck = td.deck(&device);
     let sent = deck.received().len();
+    let mut editor = td.handle().open_editor(device.as_str()).unwrap();
+    editor.start(layout).unwrap();
 
     fake.lock().svg = SVG.replace("#e01020", "#2040f0").into_bytes();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let report = td.refresh_brandfetch(now + 26 * 24 * 60 * 60).await;
-    assert_eq!(report.replaced.len(), 1, "{report:?}");
-    let new = report.replaced[0].1.clone();
-    assert_ne!(new, old);
+    fake.lock().seen.clear();
+    session.refresh_logos().await.unwrap();
+    assert_eq!(
+        session.view().refresh_report,
+        Some(RefreshReport {
+            refreshed: 2,
+            changed: 1
+        })
+    );
+    let mut requests: Vec<_> = fake
+        .lock()
+        .seen
+        .iter()
+        .filter(|(path, _)| path.starts_with("/v2/brands/"))
+        .cloned()
+        .collect();
+    requests.sort();
+    assert_eq!(
+        requests,
+        ["/v2/brands/brand.example", "/v2/brands/example.com"]
+            .map(|path| (path.to_owned(), Some(format!("Bearer {KEY}"))))
+    );
+    let status = td.call::<Get>((), NoQuery, ()).await.unwrap();
+    let new = &status.replaced[&old];
+    assert_ne!(new, &old);
+    let file = std::fs::read(assets.join(format!("{new}.bin"))).unwrap();
+    let new_icon = td_host::icon_pack::icon_id(&file);
+    assert_eq!(
+        std::fs::read(assets.join(format!("{new_icon}.bin"))).unwrap(),
+        file
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if matches!(
+                editor.changed().await.unwrap(),
+                td_companion::companion::Change::AssetsReplaced
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let draft = serde_json::to_value(editor.draft().unwrap().layout()).unwrap();
+    assert_eq!(
+        draft["pages"][0]["tiles"][0]["icon"],
+        format!("file:{new_icon}")
+    );
 
     // The UI learns the replacement and swaps it in its drafts; the Companion's copy of what
     // the Device shows stays as the Device shows it.
-    let status = td.call::<Get>((), NoQuery, ()).await.unwrap();
-    assert_eq!(status.replaced.get(&old), Some(&new));
     let copy = td.call::<LastSeen>(path(), NoQuery, ()).await.unwrap();
     let tile = serde_json::to_value(&copy.layout).unwrap()["pages"][0]["tiles"][0].clone();
-    assert_eq!(tile["asset"], format!("sha256:{old}"));
+    assert_eq!(tile["icon"], format!("file:{old_icon}"));
     // The heartbeat, the Live router's Layout checks and the clock keep talking to the Device in
     // the background, and some of that can land after the Job reads `Succeeded`. The replacement
     // reaching the Device would take a Layout or an Asset write.
@@ -453,13 +521,10 @@ async fn a_changed_logo_is_offered_as_a_replacement_and_never_pushed() {
         .collect();
     assert!(pushed.is_empty(), "nothing went to the Device: {pushed:?}");
     assert!(
-        !td.deck(&device).assets().contains_key(&new),
+        !deck.icons().contains(&new_icon),
         "the replacement stays off the Device"
     );
-    assert!(
-        deck.assets().contains_key(&old),
-        "the Device keeps its Asset"
-    );
+    assert!(deck.icons().contains(old_icon), "the Device keeps its icon");
 }
 
 #[tokio::test]
@@ -588,36 +653,6 @@ async fn saving_the_key_never_calls_brandfetch_and_a_key_test_makes_one_free_cal
         .await
         .unwrap();
     assert_eq!(response.status(), 502);
-}
-
-#[tokio::test]
-async fn the_refresh_loop_goes_by_the_companion_clock_and_catches_up_after_sleep() {
-    let (td, fake, base) = rig().await;
-    set_key(&td).await;
-    fake.lock().answer = Answer::Brand(logos(&base, "icon", &["svg"]));
-    assert_eq!(
-        render(&td, pick("example.com", "icon")).await.state,
-        JobState::Succeeded
-    );
-    let brand_calls = || {
-        fake.lock()
-            .seen
-            .iter()
-            .filter(|(path, _)| path.starts_with("/v2/brands/"))
-            .count()
-    };
-    assert_eq!(brand_calls(), 1);
-    let refresh = td.start_brandfetch_refresh(std::time::Duration::from_millis(20));
-    // Several checks pass, and a fresh logo makes no call.
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(brand_calls(), 1);
-    // The PC "sleeps" 26 days: the next check reads the wall clock and calls once.
-    td.clock()
-        .advance(std::time::Duration::from_secs(26 * 24 * 60 * 60));
-    td.until(|_| brand_calls() == 2).await;
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(brand_calls(), 2, "renewed, so later checks call nothing");
-    refresh.abort();
 }
 
 #[tokio::test]

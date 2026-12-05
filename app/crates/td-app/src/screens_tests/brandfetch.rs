@@ -79,7 +79,8 @@ fn assert_no_key(rig: &Rig) {
         global.get_client_id(),
         global.get_keychain(),
         global.get_logos(),
-        global.get_expiry(),
+        global.get_refresh_result(),
+        global.get_refresh_notice(),
         global.get_result(),
         global.get_result_tone(),
         global.get_page_notice(),
@@ -122,6 +123,16 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
         Some(false)
     );
     assert!(rig.has("No Brandfetch logos yet"));
+    assert!(rig.text_containing("Logos you pick are saved on this PC and on your Devices, like files you download yourself. They don't expire."));
+    assert!(rig.text_containing(
+        "Logos come from Brandfetch through your own API key, so your Brandfetch terms apply."
+    ));
+    assert!(!rig.text_containing("30 days"));
+    assert_eq!(
+        rig.one("Refresh logos", AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(false)
+    );
     assert!(rig.text_containing("Logos stay the trademarks of their owners."));
     assert!(rig.text_containing("100 Brand API requests in total"));
 
@@ -162,6 +173,15 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
     assert_eq!(page(&rig).get_key_notice(), "");
     assert_no_key(&rig);
 
+    rig.press_when_enabled("Refresh logos");
+    assert_eq!(
+        rig.one("Refreshing logos…", AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(false)
+    );
+    rig.until("no picked logos to refresh", |r| {
+        r.has("No logos to refresh.")
+    });
     // Test key asks the recorded Brand API, through the session's worker.
     rig.press_when_enabled("Test key");
     rig.until("the test result", |r| {
