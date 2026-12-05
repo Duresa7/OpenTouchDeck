@@ -33,6 +33,7 @@ impl Rig {
             ScreenSize { w: 1920, h: 1080 },
             None,
             idle,
+            None,
             Instant::now,
         )
         .unwrap();

@@ -141,6 +141,205 @@ async fn a_settled_resize_reannounces_the_screen_once() {
     tokio::time::resume();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn resizing_a_floating_window_keeps_the_page_and_releases_modifiers() {
+    use td_core::ModState;
+    use td_virtual::ModifierLook;
+
+    let companion = TestCompanion::start_with_monitors(primary(1920, 1080)).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let config = devices.add("Desk", VirtualDisplay::Floating).unwrap();
+    let initial = floating_target(devices).await;
+    let id = initial.device_id.clone();
+    let deck = devices.floating_ready(&initial, 800, 480).unwrap();
+    let first_link = handle.devices().session(&id).unwrap();
+
+    let layout = td_core::Layout::parse(
+        &serde_json::to_vec(&json!({
+            "schema": 2,
+            "orientation": "landscape",
+            "name": "Three pages",
+            "pages": [
+                {
+                    "id": "p1",
+                    "title": "Page 1",
+                    "kind": "grid",
+                    "rows": 1,
+                    "cols": 2,
+                    "tiles": [
+                        {
+                            "id": "to_p3",
+                            "label": "Page 3",
+                            "row": 0,
+                            "col": 0,
+                            "rowSpan": 1,
+                            "colSpan": 1,
+                            "icon": null,
+                            "action": {"type": "page", "page": "p3"}
+                        }
+                    ]
+                },
+                {
+                    "id": "p2",
+                    "title": "Page 2",
+                    "kind": "grid",
+                    "rows": 1,
+                    "cols": 1,
+                    "tiles": []
+                },
+                {
+                    "id": "p3",
+                    "title": "Page 3",
+                    "kind": "grid",
+                    "rows": 1,
+                    "cols": 2,
+                    "tiles": [
+                        {
+                            "id": "ctrl",
+                            "label": "Ctrl",
+                            "row": 0,
+                            "col": 0,
+                            "rowSpan": 1,
+                            "colSpan": 1,
+                            "icon": null,
+                            "action": {"type": "mod", "mod": "ctrl"}
+                        },
+                        {
+                            "id": "key_a",
+                            "label": "A",
+                            "row": 0,
+                            "col": 1,
+                            "rowSpan": 1,
+                            "colSpan": 1,
+                            "icon": null,
+                            "action": {"type": "key", "sink": "link", "usage": 4, "mods": []}
+                        }
+                    ]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let bytes = layout.to_canonical_json();
+    let job = handle
+        .layout_operations()
+        .push(config.id.clone(), Orientation::Landscape, bytes, None)
+        .await
+        .unwrap();
+    assert_eq!(companion.wait(&job).await.state, JobState::Succeeded);
+    assert_eq!(deck.view().page.title, "Page 1");
+
+    let mut events = handle.observe();
+    let jump = deck.view().tiles[0].rect;
+    deck.pointer_down(jump.x + 1, jump.y + 1);
+    deck.pointer_up(jump.x + 1, jump.y + 1);
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if let Change::DeviceEvent(event) = events.recv().await.unwrap()
+                && event.device == id
+                && event.event["m"] == "v2.page"
+                && event.event["page"] == "p3"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(deck.view().page.index, 2);
+
+    // Move past the 260 ms Page-slide guard so the modifier tap lands cleanly.
+    companion.clock().advance(Duration::from_millis(300));
+    let ctrl = deck.view().tiles[0].rect;
+    deck.pointer_down(ctrl.x + 1, ctrl.y + 1);
+    deck.pointer_up(ctrl.x + 1, ctrl.y + 1);
+    assert_eq!(deck.view().modifiers[0], ModState::OneShot);
+    assert_eq!(deck.view().tiles[0].modifier, ModifierLook::OneShot);
+
+    let mut displays = devices.observe_display();
+    devices.report_floating_size(&initial, Some((920, 540)));
+    let VirtualDisplayState::Floating(resized) = tokio::time::timeout(
+        WAIT,
+        displays.wait_for(|state| {
+            matches!(state, VirtualDisplayState::Floating(target) if !target.same_session(&initial))
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .clone() else {
+        unreachable!();
+    };
+    let bounds = resized.bounds_px();
+    assert_eq!((bounds.w, bounds.h), (920, 540));
+    assert_eq!(deck.view().modifiers, [ModState::Off; 4]);
+
+    let mut events = handle.observe();
+    let resized_deck = devices
+        .floating_ready(&resized, bounds.w, bounds.h)
+        .unwrap();
+    let second_link = handle.devices().session(&id).unwrap();
+    assert!(!Arc::ptr_eq(&second_link, &first_link));
+
+    let view = resized_deck.view();
+    assert_eq!(view.page.index, 2);
+    assert_eq!(view.page.title, "Page 3");
+    assert_eq!(resized_deck.page_id(), "p3");
+    assert_eq!(view.modifiers, [ModState::Off; 4]);
+    assert_eq!(view.tiles[0].modifier, ModifierLook::Off);
+
+    let reported = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Change::DeviceEvent(event) = events.recv().await.unwrap()
+                && event.device == id
+                && event.event["m"] == "v2.page"
+            {
+                break event.event["page"].as_str().unwrap().to_owned();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(reported, "p3");
+
+    // Tapping a plain key after relink must send no modifier and leave nothing held on the PC.
+    let key_a = view.tiles[1].rect;
+    resized_deck.pointer_down(key_a.x + 1, key_a.y + 1);
+    resized_deck.pointer_up(key_a.x + 1, key_a.y + 1);
+    let mut reports = Vec::new();
+    tokio::time::timeout(WAIT, async {
+        while reports.len() < 2 {
+            if let Change::DeviceKeyMirror(report) = events.recv().await.unwrap()
+                && report.device == id
+            {
+                reports.push((report.report, report.outcome));
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        reports,
+        vec![
+            ("kbd 0 [4]".to_owned(), "typed".to_owned()),
+            ("kbd 0 []".to_owned(), "typed".to_owned()),
+        ]
+    );
+    assert_eq!(companion.input_log(), ["down A", "up A"]);
+    assert_eq!(
+        handle
+            .devices()
+            .get(&id)
+            .unwrap()
+            .capabilities
+            .unwrap()
+            .screen,
+        [920, 540]
+    );
+}
+
 #[tokio::test]
 async fn floating_bounds_are_saved_per_monitor_setup() {
     let primary = monitor("fixture-primary", 1, 1920, 1080);

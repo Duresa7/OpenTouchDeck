@@ -167,7 +167,15 @@ impl Deck {
         storage: Option<PathBuf>,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
     ) -> io::Result<(Self, Box<dyn td_link::Carrier>)> {
-        Self::open_with_idle(id, name, screen, storage, idle::Idle::default(), clock)
+        Self::open_with_idle(
+            id,
+            name,
+            screen,
+            storage,
+            idle::Idle::default(),
+            None,
+            clock,
+        )
     }
 
     /// Open a configured deck whose wire settings are durable in the app settings.
@@ -176,6 +184,7 @@ impl Deck {
         dirs: td_core::app_dirs::Dirs,
         screen: ScreenSize,
         storage: PathBuf,
+        initial_page: Option<&str>,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
     ) -> io::Result<(Self, Box<dyn td_link::Carrier>)> {
         Self::open_with_idle(
@@ -184,6 +193,7 @@ impl Deck {
             screen,
             Some(storage),
             idle::Idle::configured(settings, dirs),
+            initial_page,
             clock,
         )
     }
@@ -194,6 +204,7 @@ impl Deck {
         screen: ScreenSize,
         storage: Option<PathBuf>,
         idle: idle::Idle,
+        initial_page: Option<&str>,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
     ) -> io::Result<(Self, Box<dyn td_link::Carrier>)> {
         let orientation = orientation(u32::from(screen.w), u32::from(screen.h));
@@ -264,7 +275,7 @@ impl Deck {
             assets,
             output: Some(output),
         };
-        state.show_layout();
+        state.show_layout_at(initial_page);
         let deck = Self(Arc::new(Connection {
             state: Mutex::new(state),
             sending: Mutex::new(()),
@@ -277,6 +288,11 @@ impl Deck {
         let mut state = self.0.state.lock();
         state.expire_live();
         state.view.borrow().clone()
+    }
+
+    /// The id of the Page currently on screen.
+    pub fn page_id(&self) -> String {
+        self.0.state.lock().page().0.to_owned()
     }
 
     /// Starts at the current view and receives the latest snapshot when it changes.
@@ -401,6 +417,7 @@ impl Deck {
         let _sending = self.0.sending.lock();
         let mut state = self.0.state.lock();
         state.target = None;
+        state.keys.clear_modifiers();
         state.cancel_live_input();
         state.output = None;
         state.pager.release();
@@ -519,6 +536,10 @@ impl State {
 
     /// Shows a new Layout from its first Page, as the Firmware's pager starts on Page 0.
     fn show_layout(&mut self) {
+        self.show_layout_at(None);
+    }
+
+    fn show_layout_at(&mut self, page_id: Option<&str>) {
         self.target = None;
         self.cancel_live_input();
         self.slide_until = None;
@@ -526,6 +547,11 @@ impl State {
         self.layout_generation = self.layout_generation.wrapping_add(1);
         let config = pages::Config::for_screen(self.screen);
         self.pager = pages::Pager::new(config, self.layout().pages.len());
+        if let Some(index) =
+            page_id.and_then(|id| self.layout().pages.iter().position(|page| page.id() == id))
+        {
+            self.pager.goto(index);
+        }
         self.publish_view();
     }
 
