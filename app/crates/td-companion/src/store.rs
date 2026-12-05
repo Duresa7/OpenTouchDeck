@@ -336,11 +336,15 @@ impl AssetStore {
     }
     pub(crate) fn assets_to_keep(&self) -> Result<BTreeSet<String>, AssetsToKeepError> {
         let layouts = self.layouts.everything();
-        let mut kept: BTreeSet<String> =
-            layouts.iter().flat_map(td_host::icons::asset_ids).collect();
+        let pushed = self.layouts.pushed().everything();
+        let mut kept: BTreeSet<String> = layouts
+            .iter()
+            .chain(&pushed)
+            .flat_map(td_host::icons::asset_ids)
+            .collect();
         let mut file_ids: BTreeSet<_> = layouts
             .iter()
-            .chain(&self.layouts.pushed().everything())
+            .chain(&pushed)
             .flat_map(td_host::icons::file_ids)
             .collect();
         if let Some(data) = self.data.as_deref() {

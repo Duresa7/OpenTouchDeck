@@ -17,7 +17,11 @@ use crate::{
 use axum::http::{Method, StatusCode};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
 use td_host::{
     icon_pack,
     integrations::secrets::{MemorySecrets, OsAppSecrets, Secret, SecretStore},
@@ -180,6 +184,8 @@ struct Inner {
     /// Serializes every read-modify-write of the provenance file.
     book: Mutex<()>,
     operations: Arc<tokio::sync::Mutex<()>>,
+    /// Rejects a second manual refresh while one is already in flight.
+    refreshing: AtomicBool,
     /// Serializes credential writes with the session's revision check and publication.
     key_revision: RwLock<u64>,
 }
@@ -251,6 +257,7 @@ impl Brandfetch {
             mock,
             book: Mutex::new(()),
             operations: Arc::new(tokio::sync::Mutex::new(())),
+            refreshing: AtomicBool::new(false),
             key_revision: Default::default(),
         }))
     }
@@ -420,7 +427,7 @@ impl Brandfetch {
         Ok(())
     }
     /// What Settings shows.
-    pub fn status(&self, _now: u64) -> Result<BrandfetchStatus, BrandfetchError> {
+    pub fn status(&self) -> Result<BrandfetchStatus, BrandfetchError> {
         let summary = self.summary();
         Ok(BrandfetchStatus {
             client_id: self.0.client_id.read().clone(),
@@ -475,14 +482,7 @@ pub(crate) fn render(
     job.check()?;
     let id = ctx.assets.put(&file).map_err(assets::stored)?;
     ctx.brandfetch
-        .record(
-            &id,
-            icon_pack::icon_id(&file),
-            &logo,
-            fit,
-            &original,
-            ctx.clock.unix_s(),
-        )
+        .record(&id, icon_pack::icon_id(&file), &logo, fit, &original)
         .map_err(|e| BrandfetchError::Store(e.to_string()))?;
     job.progress(&RenderProgress {
         frames_done: 1,
@@ -537,7 +537,7 @@ impl Endpoint for Get {
     type Ok = BrandfetchStatus;
     type Error = BrandfetchError;
     async fn handle(ctx: Ctx, _: Req<Self>) -> Result<Self::Ok, Self::Error> {
-        blocking(move || ctx.brandfetch.status(ctx.clock.unix_s())).await?
+        blocking(move || ctx.brandfetch.status()).await?
     }
 }
 /// Saves the client ID, which turns search on.
@@ -554,7 +554,7 @@ impl Endpoint for ClientIdPut {
     async fn handle(ctx: Ctx, req: Req<Self>) -> Result<Self::Ok, Self::Error> {
         blocking(move || {
             ctx.brandfetch.save_client_id(req.body.client_id)?;
-            ctx.brandfetch.status(ctx.clock.unix_s())
+            ctx.brandfetch.status()
         })
         .await?
     }
@@ -573,7 +573,7 @@ impl Endpoint for ClientIdDelete {
     async fn handle(ctx: Ctx, _: Req<Self>) -> Result<Self::Ok, Self::Error> {
         blocking(move || {
             ctx.brandfetch.forget_client_id()?;
-            ctx.brandfetch.status(ctx.clock.unix_s())
+            ctx.brandfetch.status()
         })
         .await?
     }
@@ -592,7 +592,7 @@ impl Endpoint for KeyPut {
     async fn handle(ctx: Ctx, req: Req<Self>) -> Result<Self::Ok, Self::Error> {
         blocking(move || {
             ctx.brandfetch.save_key(ApiKey::new(req.body.value))?;
-            ctx.brandfetch.status(ctx.clock.unix_s())
+            ctx.brandfetch.status()
         })
         .await?
     }
@@ -610,7 +610,7 @@ impl Endpoint for KeyDelete {
     async fn handle(ctx: Ctx, _: Req<Self>) -> Result<Self::Ok, Self::Error> {
         blocking(move || {
             ctx.brandfetch.forget_key()?;
-            ctx.brandfetch.status(ctx.clock.unix_s())
+            ctx.brandfetch.status()
         })
         .await?
     }
@@ -646,7 +646,7 @@ impl Endpoint for KeyTest {
                 return Err(BrandfetchError::KeyChanged);
             }
             result?;
-            ctx.brandfetch.status(ctx.clock.unix_s())
+            ctx.brandfetch.status()
         })
         .await?
     }
@@ -675,7 +675,7 @@ mod tests {
         let again = Brandfetch::new(dir.path().to_owned(), true);
         assert!(again.search_enabled());
         assert_eq!(
-            again.status(0).unwrap().client_id.as_deref(),
+            again.status().unwrap().client_id.as_deref(),
             Some("test-client-id")
         );
         again.save_settings(None).unwrap();
@@ -728,7 +728,7 @@ mod tests {
             Err(BrandfetchError::NoKeychain)
         ));
         // Settings still load, and a pick or a key test says why it can't go on.
-        assert!(!brandfetch.status(0).unwrap().key_set);
+        assert!(!brandfetch.status().unwrap().key_set);
         let logo = BrandfetchLogo {
             brand: "example.com".into(),
             logo_type: LogoType::Icon,
@@ -772,7 +772,7 @@ mod tests {
         mock.prefill(Some(" ".into()), None);
         assert!(!mock.search_enabled());
         mock.prefill(Some(" test-client-id ".into()), Some("test-api-key".into()));
-        let status = mock.status(0).unwrap();
+        let status = mock.status().unwrap();
         assert_eq!(status.client_id.as_deref(), Some("test-client-id"));
         assert!(status.key_set);
         let mut files = vec![];

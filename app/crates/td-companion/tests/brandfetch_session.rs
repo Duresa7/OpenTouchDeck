@@ -498,7 +498,7 @@ async fn key_write_readback_reflects_a_later_http_delete() {
         async move { session.save_key(ApiKey::from(KEY)).await }
     });
     td.until(|_| points.waiting(at)).await;
-    assert!(td.brandfetch().status(0).unwrap().key_set);
+    assert!(td.brandfetch().status().unwrap().key_set);
     assert!(!td.call::<KeyDelete>((), NoQuery, ()).await.unwrap().key_set);
     drop(release);
     save.await.unwrap().unwrap();
@@ -614,7 +614,7 @@ async fn a_failed_read_after_storing_the_key_is_reported_apart_from_the_write() 
     assert_eq!(outcome.problem, None, "the key was stored");
     assert_eq!(outcome.refresh, Some(Problem::Storage));
     assert!(view.key_set);
-    assert!(td.handle.brandfetch().status(0).unwrap().key_set);
+    assert!(td.handle.brandfetch().status().unwrap().key_set);
     assert!(!format!("{view:?}").contains(KEY));
 
     assert!(session.forget_key().await.is_err());

@@ -6,8 +6,6 @@ use super::{
     client::{self, FileFormat, Original, draw},
 };
 use crate::{
-    api::CommonError,
-    clock::Clock,
     features::assets::{self, Fit},
     store::AssetStore,
 };
@@ -28,8 +26,6 @@ struct Record {
     /// The SHA-256 of the cached original. Older records may have an empty hash.
     original: String,
     format: FileFormat,
-    /// Unix seconds of the last successful Brand API call for this logo.
-    fetched_at: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -103,6 +99,13 @@ pub struct RefreshReport {
     pub refreshed: u32,
     /// Picks whose rendered icon changed.
     pub changed: u32,
+}
+
+/// Whether a manual refresh finished or stopped early for Companion shutdown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RefreshState {
+    Completed,
+    Stopped,
 }
 
 pub(super) struct Summary {
@@ -227,7 +230,6 @@ impl Brandfetch {
         logo: &BrandfetchLogo,
         fit: Fit,
         original: &Original,
-        now: u64,
     ) -> std::io::Result<()> {
         let _book = self.0.book.lock();
         let mut book = read_book_path(&self.book_path())?;
@@ -240,7 +242,6 @@ impl Brandfetch {
                 fit,
                 original: sha,
                 format: original.format,
-                fetched_at: now,
             },
         );
         book.icon_ids.insert(asset.into(), icon);
@@ -287,24 +288,18 @@ impl Brandfetch {
         book.icon_ids.retain(|id, _| used.contains(id));
     }
 
-    /// Fetch each pick from the start of this run. Network requests never hold the book lock.
-    /// Report partial successes to the caller even if another logo fails.
+    /// Fetch each pick in use from the start of this run. Network requests never hold the book
+    /// lock. Partial successes stay in `report` if a later logo stops the run.
     pub(super) fn refresh(
         &self,
         assets: &AssetStore,
         asset_dir: &Path,
-        clock: &Clock,
         stopped: impl Fn() -> bool,
         report: &mut RefreshReport,
-    ) -> Result<(), BrandfetchError> {
-        let check_running = || {
-            if stopped() {
-                Err(BrandfetchError::from(CommonError::Internal))
-            } else {
-                Ok(())
-            }
-        };
-        check_running()?;
+    ) -> Result<RefreshState, BrandfetchError> {
+        if stopped() {
+            return Ok(RefreshState::Stopped);
+        }
         let (key, revision) = {
             let revision = self.0.key_revision.read();
             (self.key()?.ok_or(BrandfetchError::NoKey)?, *revision)
@@ -330,11 +325,20 @@ impl Brandfetch {
             if !book.logos.is_empty() || self.book_path().exists() {
                 self.write_book(&book).map_err(storage_error)?;
             }
-            book.logos
+            if book.logos.is_empty() {
+                BTreeMap::new()
+            } else {
+                let in_use = assets.assets_to_keep().map_err(storage_error)?;
+                book.logos
+                    .into_iter()
+                    .filter(|(id, _)| in_use.contains(id))
+                    .collect()
+            }
         };
-        let mut problem = None;
         for (asset, record) in logos {
-            check_running()?;
+            if stopped() {
+                return Ok(RefreshState::Stopped);
+            }
             if *self.0.key_revision.read() != revision {
                 return Err(BrandfetchError::KeyChanged);
             }
@@ -346,27 +350,24 @@ impl Brandfetch {
                 &record.logo,
                 &stopped,
             );
+            if stopped() {
+                return Ok(RefreshState::Stopped);
+            }
             if *self.0.key_revision.read() != revision {
                 return Err(BrandfetchError::KeyChanged);
             }
-            let result = original.and_then(|original| {
-                self.refresh_logo(assets, &cache, &asset, &record, &original, clock.unix_s())
-            });
+            let result = original
+                .and_then(|original| self.refresh_logo(assets, &cache, &asset, &record, &original));
             match result {
                 Ok(Some(changed)) => {
                     report.refreshed += 1;
-                    report.changed += changed as u32;
+                    report.changed += u32::from(changed);
                 }
-                Ok(None) => {}
-                Err(error @ (BrandfetchError::KeyRefused | BrandfetchError::Quota)) => {
-                    return Err(error);
-                }
-                Err(error) => {
-                    problem.get_or_insert(error);
-                }
+                Ok(None) | Err(BrandfetchError::NotFound | BrandfetchError::NoLogo) => {}
+                Err(error) => return Err(error),
             }
         }
-        problem.map_or(Ok(()), Err)
+        Ok(RefreshState::Completed)
     }
 
     fn refresh_logo(
@@ -376,7 +377,6 @@ impl Brandfetch {
         asset: &str,
         record: &Record,
         original: &Original,
-        now: u64,
     ) -> Result<Option<bool>, BrandfetchError> {
         // Book before AssetStore's index. Eviction only reads the on-disk book.
         let _book = self.0.book.lock();
@@ -423,7 +423,6 @@ impl Brandfetch {
             Record {
                 original: sha,
                 format: original.format,
-                fetched_at: now,
                 ..record.clone()
             },
         );
@@ -450,7 +449,7 @@ mod tests {
     /// Answers the Brand API with one SVG per brand. Tests can change the example logo's color.
     struct Fake {
         color: Mutex<String>,
-        calls: Mutex<u32>,
+        seen: Mutex<Vec<String>>,
     }
     impl client::Http for Arc<Fake> {
         fn get(&self, url: &str, _: Option<&client::ApiKey>) -> Result<client::Response, String> {
@@ -460,7 +459,7 @@ mod tests {
                 body: body.into_bytes(),
             };
             if let Some(brand) = url.split("/v2/brands/").nth(1) {
-                *self.calls.lock() += 1;
+                self.seen.lock().push(brand.to_owned());
                 return Ok(ok(format!(
                     r#"{{"logos":[{{"type":"icon","theme":"light","formats":[{{"src":"https://asset.brandfetch.io/{brand}.svg","format":"svg"}}]}}]}}"#
                 )));
@@ -487,7 +486,6 @@ mod tests {
         layouts: crate::store::LayoutStore,
         clock: crate::clock::Clock,
     }
-    const T0: u64 = 1_800_000_000;
     fn rig() -> Rig {
         rig_with_quota(crate::store::ASSET_STORE_BYTES)
     }
@@ -496,7 +494,7 @@ mod tests {
         let bf = Brandfetch::new(dir.path().join("brandfetch"), true);
         let fake = Arc::new(Fake {
             color: Mutex::new("#ff0000".into()),
-            calls: Mutex::new(0),
+            seen: Mutex::new(Vec::new()),
         });
         bf.0.net.write().http = Arc::new(fake.clone());
         bf.save_key("test-api-key".into()).unwrap();
@@ -528,12 +526,8 @@ mod tests {
             tint: None,
         }
     }
-    /// Picks a brand's logo at `T0` as the render Job does, and returns its Asset id.
+    /// Picks a brand's logo as the render Job does, and returns its Asset id.
     fn pick(r: &Rig, brand: &str) -> String {
-        pick_at(r, brand, T0)
-    }
-    /// Records the pick at a fixed time.
-    fn pick_at(r: &Rig, brand: &str, at: u64) -> String {
         let original = r.bf.fetch(&logo(brand), &|| false).unwrap();
         let image = draw(&original, &logo(brand), Fit::Contain).unwrap();
         let file = icon_pack::pack_any(&image);
@@ -544,27 +538,25 @@ mod tests {
             &logo(brand),
             Fit::Contain,
             &original,
-            at,
         )
         .unwrap();
         id
     }
-    fn originals(r: &Rig) -> usize {
-        std::fs::read_dir(r.bf.originals()).map_or(0, |d| d.count())
-    }
     fn calls(r: &Rig) -> u32 {
-        *r.fake.calls.lock()
+        r.fake.seen.lock().len() as u32
     }
     fn refresh(r: &Rig) -> RefreshReport {
         let mut report = RefreshReport::default();
-        r.bf.refresh(
-            &r.assets,
-            &r.dir.path().join("assets"),
-            &r.clock,
-            || false,
-            &mut report,
-        )
-        .unwrap();
+        assert_eq!(
+            r.bf.refresh(
+                &r.assets,
+                &r.dir.path().join("assets"),
+                || false,
+                &mut report,
+            )
+            .unwrap(),
+            RefreshState::Completed
+        );
         report
     }
 
@@ -611,7 +603,7 @@ mod tests {
     fn a_replacement_survives_eviction_until_the_layout_it_replaces_is_gone() {
         for as_file in [false, true] {
             let r = rig_with_quota(4 * td_host::icon_pack::FILE_BYTES as u64);
-            let first = pick_at(&r, "example.com", 0);
+            let first = pick(&r, "example.com");
             let reference = if as_file {
                 let file = r.assets.get(&first).unwrap();
                 format!("file:{}", icon_pack::icon_id(&file))
@@ -656,7 +648,7 @@ mod tests {
     fn a_replacement_survives_eviction_while_a_draft_uses_the_logo_it_replaces() {
         for as_file in [false, true] {
             let r = rig_with_quota(4 * td_host::icon_pack::FILE_BYTES as u64);
-            let first = pick_at(&r, "example.com", 0);
+            let first = pick(&r, "example.com");
             let reference = if as_file {
                 let file = r.assets.get(&first).unwrap();
                 format!("file:{}", icon_pack::icon_id(&file))
@@ -685,36 +677,36 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn companion_never_refreshes_or_expires_picked_logos_as_the_clock_moves() {
-        use crate::companion::{Companion, Config, Handle};
+    #[test]
+    fn refresh_fetches_only_picked_logos_still_on_a_tile() {
         let r = rig();
-        let id = pick_at(&r, "example.com", 0);
-        let before = std::fs::read(r.bf.book_path()).unwrap();
-        let config = Config::mock(r.dir.path().to_owned());
-        let mut handle = Handle::new(
-            true,
-            r.dir.path(),
-            crate::store::ASSET_STORE_BYTES,
-            Arc::new(crate::actions::FileGrants::new(
-                r.dir.path().join("allowed.json"),
-            )),
-            config.monitors,
+        let used = pick(&r, "used.example");
+        let removed = pick(&r, "removed.example");
+        r.layouts.put("mock0001", &layout_using(&removed)).unwrap();
+        // Removing the second logo from every Tile keeps its provenance but skips fetching it.
+        r.layouts.put("mock0001", &layout_using(&used)).unwrap();
+        r.fake.seen.lock().clear();
+        assert_eq!(
+            refresh(&r),
+            RefreshReport {
+                refreshed: 1,
+                changed: 0
+            }
         );
-        handle.brandfetch = r.bf.clone();
-        handle
-            .clock
-            .advance(Duration::from_secs(365 * 24 * 60 * 60));
-        let companion = Companion::launch(handle.clone(), config.devices);
-        tokio::time::advance(Duration::from_secs(60 * 60)).await;
-        handle
-            .clock
-            .advance(Duration::from_secs(365 * 24 * 60 * 60));
-        companion.shutdown().await;
-        assert_eq!(calls(&r), 1, "only the initial pick called Brandfetch");
-        assert_eq!(std::fs::read(r.bf.book_path()).unwrap(), before);
-        assert_eq!(originals(&r), 1);
-        assert!(r.assets.has(&id));
+        assert_eq!(*r.fake.seen.lock(), ["used.example"]);
+        assert_eq!(r.bf.summary().logos, 2);
+
+        let plain = r.assets.put(&packed_icon(1)).unwrap();
+        r.layouts.put("mock0001", &layout_using(&plain)).unwrap();
+        r.fake.seen.lock().clear();
+        assert_eq!(
+            refresh(&r),
+            RefreshReport {
+                refreshed: 0,
+                changed: 0
+            }
+        );
+        assert!(r.fake.seen.lock().is_empty());
     }
 
     #[test]
@@ -722,6 +714,7 @@ mod tests {
         let r = rig();
         let gone = pick(&r, "brand0.example");
         let kept = pick(&r, "brand1.example");
+        r.layouts.put("mock0001", &layout_using(&kept)).unwrap();
         std::fs::remove_file(r.dir.path().join("assets").join(format!("{gone}.bin"))).unwrap();
         let before = calls(&r);
         assert_eq!(

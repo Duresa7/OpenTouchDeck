@@ -19,7 +19,7 @@ fn page_id(rig: &Rig) -> String {
 }
 
 fn status(rig: &Rig) -> (Option<String>, bool) {
-    let status = rig.handle().brandfetch().status(0).unwrap();
+    let status = rig.handle().brandfetch().status().unwrap();
     (status.client_id, status.key_set)
 }
 
