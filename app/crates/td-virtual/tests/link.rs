@@ -10,6 +10,8 @@ const WAIT: Duration = Duration::from_secs(2);
 fn layout_bytes_and_taps_cross_a_real_frame_session() {
     let screen = screen_size(5120, 2880).unwrap();
     let (deck, carrier) = Deck::open("020000000001".into(), "Desk".into(), screen, None).unwrap();
+    let mut views = deck.subscribe_view();
+    assert!(!views.has_changed().unwrap());
     let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
     let hello = session.call(&json!({"m":"hello"}), WAIT).unwrap();
     assert_eq!(hello.fields["sinks"], json!(["link"]));
@@ -54,6 +56,8 @@ fn layout_bytes_and_taps_cross_a_real_frame_session() {
     let put = xfer::put_bytes(&session, Orientation::Landscape, &layout).unwrap();
     assert!(put.chunks > 1);
     assert_eq!(put.state.name, "Virtual tracer");
+    assert!(views.has_changed().unwrap());
+    assert_eq!(views.borrow_and_update().tiles[0].label, "Launch");
     assert_eq!(
         xfer::get_layout(&session, Orientation::Landscape)
             .unwrap()
@@ -66,6 +70,7 @@ fn layout_bytes_and_taps_cross_a_real_frame_session() {
     );
 
     assert!(xfer::put_bytes(&session, Orientation::Landscape, b"{}").is_err());
+    assert!(!views.has_changed().unwrap());
     assert_eq!(
         xfer::get_layout(&session, Orientation::Landscape)
             .unwrap()

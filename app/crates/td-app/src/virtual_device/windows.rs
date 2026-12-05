@@ -1,7 +1,7 @@
 use super::{Handle, render};
 use crate::VirtualWindow;
 use slint::{
-    ComponentHandle, PhysicalSize, Timer, TimerMode,
+    ComponentHandle, PhysicalSize,
     winit_030::{
         WinitWindowAccessor,
         winit::{
@@ -11,7 +11,7 @@ use slint::{
         },
     },
 };
-use std::{cell::Cell, error::Error, sync::Arc, time::Duration};
+use std::{cell::Cell, error::Error, sync::Arc};
 use td_companion::{
     companion::{Change, RecvError},
     devices::VirtualDeviceError,
@@ -77,24 +77,21 @@ pub(super) async fn run(
                 .display_ready(&device, width, height)
         })
         .await?;
-    let (deck, first) = show_linked(&ui, link, || place(hwnd, bounds))?;
-    let timer = Timer::default();
-    let weak = ui.as_weak();
-    timer.start(TimerMode::Repeated, Duration::from_millis(50), {
-        let mut shown = first;
-        move || {
-            let current = deck.view();
-            if !Arc::ptr_eq(&shown, &current)
-                && let Some(ui) = weak.upgrade()
-            {
-                render(&ui, &current);
-                shown = current;
-            }
-        }
-    });
+    let mut views = show_linked(&ui, link, || place(hwnd, bounds))?;
 
     loop {
-        match changes.recv().await {
+        let change = tokio::select! {
+            change = changes.recv() => change,
+            updated = views.changed() => {
+                if updated.is_err() {
+                    break;
+                }
+                let view = views.borrow_and_update().clone();
+                render(&ui, &view);
+                continue;
+            }
+        };
+        match change {
             Ok(Change::DeviceRemoved(event)) if event.id.as_str() == config.id => break,
             Err(RecvError::Closed) => break,
             Err(RecvError::Lagged(_)) => {
@@ -118,14 +115,15 @@ fn show_linked(
     ui: &VirtualWindow,
     link: Result<Deck, VirtualDeviceError>,
     place: impl FnOnce() -> windows::core::Result<()>,
-) -> Result<(Deck, Arc<td_virtual::View>), Box<dyn Error>> {
+) -> Result<tokio::sync::watch::Receiver<Arc<td_virtual::View>>, Box<dyn Error>> {
     let deck = link?;
     bind_input(ui, &deck);
-    let first = deck.view();
+    let mut views = deck.subscribe_view();
+    let first = views.borrow_and_update().clone();
     render(ui, &first);
     place()?;
     ui.show()?;
-    Ok((deck, first))
+    Ok(views)
 }
 
 fn bind_input(ui: &VirtualWindow, deck: &Deck) {

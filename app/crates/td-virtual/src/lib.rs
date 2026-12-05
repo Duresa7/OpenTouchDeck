@@ -13,6 +13,7 @@ use td_core::{
     layout::{Action, Page, Tile},
     live::{PixelRect, ScreenSize, cell_rect},
 };
+use tokio::sync::watch;
 
 const BUILTIN: &[u8] = include_bytes!("../../../../schema/examples/builtin.json");
 
@@ -82,13 +83,13 @@ pub fn remove_saved_layouts(storage: &Path) -> io::Result<()> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct TileView {
     pub rect: PixelRect,
     pub label: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct View {
     pub screen: ScreenSize,
     pub tiles: Vec<TileView>,
@@ -136,10 +137,10 @@ impl Deck {
             storage,
             slots,
             builtin: builtin(orientation),
-            view: Arc::new(View {
+            view: watch::Sender::new(Arc::new(View {
                 screen,
                 tiles: Vec::new(),
-            }),
+            })),
             target: None,
             seq: 0,
             started: Instant::now(),
@@ -156,7 +157,12 @@ impl Deck {
 
     /// The snapshot shares its allocation until the on-screen Layout changes.
     pub fn view(&self) -> Arc<View> {
-        self.0.state.lock().view.clone()
+        self.0.state.lock().view.borrow().clone()
+    }
+
+    /// Starts at the current view and receives the latest snapshot when it changes.
+    pub fn subscribe_view(&self) -> watch::Receiver<Arc<View>> {
+        self.0.state.lock().view.subscribe()
     }
 
     pub fn pointer_down(&self, x: i32, y: i32) {
@@ -227,7 +233,7 @@ struct State {
     storage: Option<PathBuf>,
     slots: [Option<Stored>; 2],
     builtin: Layout,
-    view: Arc<View>,
+    view: watch::Sender<Arc<View>>,
     target: Option<usize>,
     seq: u32,
     started: Instant,
@@ -253,6 +259,7 @@ impl State {
 
     fn hit(&self, x: i32, y: i32) -> Option<usize> {
         self.view
+            .borrow()
             .tiles
             .iter()
             .position(|tile| tile.rect.contains(x, y))
@@ -284,9 +291,16 @@ impl State {
                 .collect(),
             Page::Dashboard { .. } => Vec::new(),
         };
-        self.view = Arc::new(View {
+        let view = View {
             screen: self.screen,
             tiles,
+        };
+        self.view.send_if_modified(|current| {
+            if **current == view {
+                return false;
+            }
+            *current = Arc::new(view);
+            true
         });
     }
 
