@@ -373,14 +373,18 @@ Shown only for a Device whose Firmware has the Bluetooth keyboard (the radio bui
 | Adding countdown | {m:ss}, read as "{m:ss} left" |
 | Adding hint | Open Bluetooth on the computer or phone and choose {device}. {device} shows a 6-digit code; type it on the computer or phone. |
 | Adding button | Stop adding |
+| Adding stopped | Stopped adding. |
+| Computer or phone added | A computer or phone was added. |
+| Adding expired | No computer or phone was added in time. |
 | Full | {device} keeps {n} computers and phones. Forget one to add another. |
 | Keyboard host list name (screen readers) | Keyboard hosts |
 | Keyboard host row | {address}, then Connected or Not connected |
-| Forget button | Forget, read as "Forget {address}"; in progress Forgetting… |
+| Forget button | Forget, read as "Forget {address}"; in progress Forgetting…, read as "Forgetting {address}…" |
 | Forget all button | Forget all |
 | Forget all confirm title | Forget every computer and phone? |
 | Forget all confirm body | Each one needs a new code from {device} to be added again. |
 | Forget all confirm buttons | Cancel, Forget all; in progress Forgetting… |
+| After forgetting | To add that computer or phone again, first remove {device} in its Bluetooth settings. Windows: Settings > Bluetooth & devices, then Remove device. Linux: the Bluetooth settings, or bluetoothctl remove. |
 | Error, off | Turn on the Bluetooth keyboard first. |
 | Error, starting | Bluetooth is still starting on {device}. Try again in a moment. |
 | Error, didn't start | Bluetooth didn't start on {device}. Restart {device} to try again. |

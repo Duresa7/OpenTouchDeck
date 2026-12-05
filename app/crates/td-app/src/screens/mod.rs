@@ -9,7 +9,7 @@
 //! the current views in [`Screens::refresh`]. The headless tests call `refresh` themselves.
 use crate::{
     AppWindow, BoardCard, DeliveryProblem, DeviceEntry, IntegrationField, IntegrationRow,
-    IntegrationSecret, PairedApp, SetupLater, UsageAccount, about, home, window,
+    IntegrationSecret, KeyboardHost, PairedApp, SetupLater, UsageAccount, about, home, window,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
@@ -41,6 +41,7 @@ macro_rules! on {
     }};
 }
 
+mod bluetooth;
 mod brandfetch;
 mod editor;
 mod icon_packs;
@@ -48,6 +49,8 @@ mod integrations;
 mod settings;
 mod setup;
 
+#[cfg(test)]
+pub(crate) use bluetooth::keyboard_view;
 pub(crate) use editor::CLOSE_LIMIT;
 #[cfg(test)]
 pub(crate) use editor::{MAX_PAGES, drop_target, failure_text, map, problem_text};
@@ -124,6 +127,7 @@ struct Models {
     later: Rc<VecModel<SetupLater>>,
     devices: Rc<VecModel<DeviceEntry>>,
     paired: Rc<VecModel<PairedApp>>,
+    hosts: Rc<VecModel<KeyboardHost>>,
     after: Rc<VecModel<SharedString>>,
     integrations: Rc<VecModel<IntegrationRow>>,
     fields: Rc<VecModel<IntegrationField>>,
@@ -149,6 +153,8 @@ pub(crate) struct Screens {
     workers: RefCell<Vec<tokio::task::JoinHandle<()>>>,
     /// Whether each Device was connected at the last refresh, to read settings when it returns.
     live: RefCell<BTreeMap<DeviceId, bool>>,
+    /// The open Device page's Bluetooth keyboard.
+    keyboard: RefCell<Option<bluetooth::Keyboard>>,
     start: Arc<std::sync::Mutex<StartAtSignIn>>,
     updates: RefCell<UpdateChecks>,
     integrations: IntegrationsSession,
@@ -204,6 +210,7 @@ impl Screens {
             watched: RefCell::default(),
             workers: RefCell::default(),
             live: RefCell::default(),
+            keyboard: RefCell::default(),
             start: Arc::new(std::sync::Mutex::new(StartAtSignIn::Reading)),
             updates: RefCell::new(updates),
             integrations,
@@ -279,17 +286,24 @@ impl Screens {
     fn watch<T: Send + Sync + 'static>(
         &self,
         key: String,
-        mut changes: tokio::sync::watch::Receiver<T>,
+        changes: tokio::sync::watch::Receiver<T>,
     ) {
         if !self.watched.borrow_mut().insert(key) {
             return;
         }
-        let worker = self.runtime.spawn(async move {
+        let worker = self.watch_view(changes);
+        self.workers.borrow_mut().push(worker);
+    }
+
+    fn watch_view<T: Send + Sync + 'static>(
+        &self,
+        mut changes: tokio::sync::watch::Receiver<T>,
+    ) -> tokio::task::JoinHandle<()> {
+        self.runtime.spawn(async move {
             while changes.changed().await.is_ok() {
                 wake();
             }
-        });
-        self.workers.borrow_mut().push(worker);
+        })
     }
 
     fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
