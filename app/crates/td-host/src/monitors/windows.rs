@@ -57,6 +57,10 @@ impl PlatformMonitorSource {
 }
 
 impl MonitorSource for PlatformMonitorSource {
+    fn notify_display_change(&self) {
+        PlatformMonitorSource::notify_display_change(self);
+    }
+
     fn snapshot(&self) -> Result<MonitorSnapshot, MonitorError> {
         let paths = active_paths()?;
         let desktop = desktop_monitors()?;

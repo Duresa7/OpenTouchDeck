@@ -40,6 +40,7 @@ struct StartOptions {
         Vec<td_host::packs::Curated>,
         Box<dyn td_host::catalog::Fetcher>,
     )>,
+    monitors: td_host::testing::FakeMonitorSource,
     ports: Ports,
 }
 impl Default for StartOptions {
@@ -52,6 +53,7 @@ impl Default for StartOptions {
             desktop: None,
             catalog: Box::new(NoCatalogNetwork),
             packs: None,
+            monitors: Default::default(),
             ports: Ports::Mock,
         }
     }
@@ -82,6 +84,13 @@ impl TestCompanion {
     }
     pub async fn start() -> Self {
         Self::start_with(crate::Limits::default()).await
+    }
+    pub async fn start_with_monitors(monitors: td_host::testing::FakeMonitorSource) -> Self {
+        Self::start_router(StartOptions {
+            monitors,
+            ..Default::default()
+        })
+        .await
     }
     pub async fn start_with_asset_quota(asset_store_bytes: u64) -> Self {
         Self::start_router(StartOptions {
@@ -153,6 +162,7 @@ impl TestCompanion {
             desktop,
             catalog: fetcher,
             packs,
+            monitors,
             ports: mode,
         } = options;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -162,7 +172,13 @@ impl TestCompanion {
         let mut handle = tokio::task::spawn_blocking(move || {
             let grants = grants
                 .unwrap_or_else(|| Arc::new(FileGrants::new(path.join("allowed-actions.json"))));
-            crate::companion::Handle::new(true, &path, asset_store_bytes, grants)
+            crate::companion::Handle::new(
+                true,
+                &path,
+                asset_store_bytes,
+                grants,
+                Arc::new(monitors),
+            )
         })
         .await
         .unwrap();

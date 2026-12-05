@@ -1,4 +1,6 @@
-use std::time::Duration;
+mod virtual_support;
+
+use std::{sync::Arc, time::Duration};
 
 use td_companion::{
     companion::{Companion, Config},
@@ -9,13 +11,14 @@ use td_core::{Layout, Orientation, editing::Capabilities, layout::Page, settings
 #[tokio::test(flavor = "multi_thread")]
 async fn editor_prepares_and_sends_a_gif_at_the_virtual_devices_tile_size() {
     let data = tempfile::tempdir().unwrap();
-    let companion = Companion::start(Config::mock(data.path().into()))
-        .await
-        .unwrap();
+    let mut config = Config::mock(data.path().into());
+    config.monitors = Arc::new(virtual_support::primary(1600, 900));
+    let companion = Companion::start(config).await.unwrap();
     let handle = companion.handle();
     let devices = handle.virtual_devices();
     let config = devices.add("Desk", VirtualDisplay::Primary).unwrap();
-    let deck = devices.display_ready(&config.id, 1600, 900).unwrap();
+    let display = virtual_support::target(devices).await;
+    let deck = devices.display_ready(&display).unwrap();
     let mut editor = handle.open_editor(&config.id).unwrap();
     editor
         .start(Layout {
