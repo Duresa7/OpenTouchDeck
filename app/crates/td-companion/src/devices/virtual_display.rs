@@ -2,7 +2,7 @@
 
 use super::{Configured, VirtualDeviceError, VirtualDevices};
 use crate::devices::DeviceId;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use td_core::{AppSettings, settings::VirtualDisplay};
 use td_host::monitors::{
     Monitor, MonitorError, MonitorSnapshot, MonitorSource, RectPx, WatchGuard, changes, find,
@@ -88,11 +88,28 @@ impl Displays {
     }
 }
 
+/// The first and longest waits before retrying a failed monitor watch registration.
+const WATCH_RETRY: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(30));
+
 #[derive(Default)]
 pub(super) struct DisplayWatch {
     registration: Option<WatchGuard>,
     previous: MonitorSnapshot,
     generation: u64,
+    /// Consecutive failed registrations. Drives the retry backoff.
+    watch_failures: u32,
+}
+
+impl DisplayWatch {
+    /// The wait before the next registration attempt, or `None` when the watch is registered.
+    fn retry(&self) -> Option<Duration> {
+        (self.registration.is_none() && self.watch_failures > 0).then(|| {
+            let (first, longest) = WATCH_RETRY;
+            first
+                .saturating_mul(1 << (self.watch_failures - 1).min(16))
+                .min(longest)
+        })
+    }
 }
 
 impl VirtualDevices {
@@ -110,23 +127,33 @@ impl VirtualDevices {
     }
 
     pub(crate) async fn watch_displays(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+        let mut retry = None;
         loop {
+            let retry_watch = async {
+                match retry {
+                    Some(wait) => tokio::time::sleep(wait).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stop| *stop) => break,
                 _ = self.displays.refresh.notified() => {}
+                _ = retry_watch => {}
             }
             let service = self.clone();
-            let _ = tokio::task::spawn_blocking(move || service.update_display()).await;
+            retry = tokio::task::spawn_blocking(move || service.update_display())
+                .await
+                .ok()
+                .flatten();
         }
         let _ = tokio::task::spawn_blocking(move || self.stop_display()).await;
     }
 
-    fn update_display(&self) {
+    /// Refreshes the placement and returns when to retry a failed watch registration.
+    fn update_display(&self) -> Option<Duration> {
         let mut configured = self.configured.lock();
-        let Some(device) = configured.as_mut() else {
-            return;
-        };
+        let device = configured.as_mut()?;
         if let Err(error) = self.refresh_monitor(device) {
             // A failed enumeration isn't a disappearance. Keep a working window and link.
             if !matches!(
@@ -144,15 +171,28 @@ impl VirtualDevices {
                 eprintln!("Companion: couldn't refresh the Virtual Device monitor: {error}");
             }
         }
+        device.display_watch.retry()
     }
 
     fn refresh_monitor(&self, device: &mut Configured) -> Result<(), VirtualDeviceError> {
         let watch = &mut device.display_watch;
         if watch.registration.is_none() {
             let refresh = self.displays.refresh.clone();
-            watch.registration = Some(self.displays.source.watch(Box::new(move || {
+            match self.displays.source.watch(Box::new(move || {
                 refresh.notify_one();
-            }))?);
+            })) {
+                Ok(registration) => {
+                    watch.registration = Some(registration);
+                    watch.watch_failures = 0;
+                }
+                // Without a watch there's nothing to retry, and the snapshot reports why.
+                Err(MonitorError::NotSupported) => {}
+                Err(error) => {
+                    // Place the deck from a snapshot anyway, and retry the watch with a backoff.
+                    watch.watch_failures = watch.watch_failures.saturating_add(1);
+                    eprintln!("Companion: couldn't watch for monitor changes: {error}");
+                }
+            }
         }
         // Register first so a change during enumeration queues another snapshot.
         let snapshot = self.list_monitors()?;

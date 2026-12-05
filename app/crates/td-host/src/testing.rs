@@ -23,6 +23,7 @@ pub struct FakeMonitorSource {
 struct FakeMonitors {
     snapshot: MonitorSnapshot,
     watchers: Vec<Weak<MonitorCallback>>,
+    failed_watches: usize,
 }
 
 impl FakeMonitorSource {
@@ -43,6 +44,11 @@ impl FakeMonitorSource {
             .iter()
             .filter(|watcher| watcher.strong_count() != 0)
             .count()
+    }
+
+    /// Fail the next `count` watch registrations, as an unavailable message window would.
+    pub fn fail_watches(&self, count: usize) {
+        self.state.lock().unwrap().failed_watches = count;
     }
 
     /// Change the desktop during a debounce interval, before the next notification.
@@ -74,12 +80,15 @@ impl MonitorSource for FakeMonitorSource {
     }
 
     fn watch(&self, on_change: Box<MonitorCallback>) -> Result<WatchGuard, MonitorError> {
+        let mut state = self.state.lock().unwrap();
+        if state.failed_watches > 0 {
+            state.failed_watches -= 1;
+            return Err(MonitorError::StartWatcher(std::io::Error::other(
+                "the fake watch registration failed",
+            )));
+        }
         let callback = Arc::from(on_change);
-        self.state
-            .lock()
-            .unwrap()
-            .watchers
-            .push(Arc::downgrade(&callback));
+        state.watchers.push(Arc::downgrade(&callback));
         Ok(WatchGuard::new(move || drop(callback)))
     }
 }

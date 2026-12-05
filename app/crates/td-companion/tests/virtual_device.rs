@@ -105,6 +105,34 @@ async fn a_replug_between_snapshots_repins_without_relinking() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_watch_still_places_the_deck_and_registers_again() {
+    let data = tempfile::tempdir().unwrap();
+    let chosen = monitor("fixture-deck", 2, 1280, 720);
+    let source = FakeMonitorSource::new(MonitorSnapshot(vec![chosen.clone()]));
+    source.fail_watches(2);
+    let companion = Companion::start(monitored_config(data.path(), &source))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    devices
+        .add("Desk", VirtualDisplay::Monitor(chosen.id.clone()))
+        .unwrap();
+    let placed = target(devices).await;
+    assert_eq!(placed.bounds_px(), chosen.bounds_px);
+
+    tokio::time::timeout(WAIT, async {
+        while source.active_watchers() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the watch registration must be retried");
+    companion.shutdown().await;
+    assert_eq!(source.active_watchers(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn virtual_device_send_tap_approval_and_restart() {
     let data = tempfile::tempdir().unwrap();
     let dirs = Dirs {
