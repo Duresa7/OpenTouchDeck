@@ -18,6 +18,7 @@ mod input_linux;
 #[cfg(windows)]
 mod input_windows;
 pub mod keymap;
+pub mod monitors;
 pub mod packs;
 pub mod sources;
 mod tarball;

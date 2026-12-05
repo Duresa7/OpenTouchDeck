@@ -2,10 +2,72 @@
 //! release builds never carry them.
 
 use crate::{
+    monitors::{MonitorError, MonitorSnapshot, MonitorSource, WatchGuard},
     packs::{Curated, PackAuthor, PackLicense, REGISTRY, integrity_of},
     tarball::BLOCK,
 };
-use std::io::Write;
+use std::{
+    io::Write,
+    sync::{Arc, Mutex, Weak},
+};
+
+type MonitorCallback = dyn Fn() + Send + Sync;
+
+/// A monitor source controlled by the test. Snapshot changes notify watchers synchronously.
+#[derive(Clone, Default)]
+pub struct FakeMonitorSource {
+    state: Arc<Mutex<FakeMonitors>>,
+}
+
+#[derive(Default)]
+struct FakeMonitors {
+    snapshot: MonitorSnapshot,
+    watchers: Vec<Weak<MonitorCallback>>,
+}
+
+impl FakeMonitorSource {
+    pub fn new(snapshot: MonitorSnapshot) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(FakeMonitors {
+                snapshot,
+                ..Default::default()
+            })),
+        }
+    }
+
+    /// Replace the desktop snapshot before invoking each watcher.
+    pub fn set_snapshot(&self, snapshot: MonitorSnapshot) {
+        let callbacks = {
+            let mut state = self.state.lock().unwrap();
+            state.snapshot = snapshot;
+            state.watchers.retain(|watcher| watcher.strong_count() != 0);
+            state
+                .watchers
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect::<Vec<_>>()
+        };
+        for callback in callbacks {
+            callback();
+        }
+    }
+}
+
+impl MonitorSource for FakeMonitorSource {
+    fn snapshot(&self) -> Result<MonitorSnapshot, MonitorError> {
+        Ok(self.state.lock().unwrap().snapshot.clone())
+    }
+
+    fn watch(&self, on_change: Box<MonitorCallback>) -> Result<WatchGuard, MonitorError> {
+        let callback = Arc::from(on_change);
+        self.state
+            .lock()
+            .unwrap()
+            .watchers
+            .push(Arc::downgrade(&callback));
+        Ok(WatchGuard::new(move || drop(callback)))
+    }
+}
 
 /// A gzipped ustar archive holding `files`, as npm publishes a package.
 pub fn tarball(files: &[(&str, &[u8])]) -> Vec<u8> {
