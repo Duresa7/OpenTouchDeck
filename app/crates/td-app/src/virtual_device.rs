@@ -112,8 +112,10 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
 #[cfg(test)]
 mod tests {
     use i_slint_backend_testing::ElementHandle;
-    use slint::{ComponentHandle, LogicalPosition, platform::WindowEvent};
-    use td_core::live::ScreenSize;
+    use slint::{ComponentHandle, LogicalPosition, LogicalSize, platform::WindowEvent};
+    use std::sync::Arc;
+    use td_core::{ModState, live::ScreenSize};
+    use td_virtual::{IdleView, Overlay, PageView, Photo, View};
 
     #[test]
     fn deck_tiles_have_accessible_labels() {
@@ -143,5 +145,53 @@ mod tests {
                 "missing {label}"
             );
         }
+    }
+
+    #[test]
+    fn the_idle_photo_is_centred_at_native_scale() {
+        crate::ui_tests::init();
+        let ui = crate::VirtualWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1920.0, 1080.0));
+        let photo = Arc::new(Photo {
+            width: 608,
+            height: 1080,
+            rgb: vec![0; 608 * 1080 * 3],
+        });
+        super::render(
+            &ui,
+            &View {
+                screen: ScreenSize { w: 1920, h: 1080 },
+                page: PageView {
+                    index: 0,
+                    count: 1,
+                    title: "Desk".into(),
+                    full_screen: false,
+                },
+                tiles: Vec::new(),
+                modifiers: [ModState::Off; 4],
+                overlay: Overlay {
+                    idle: IdleView::Photo(photo),
+                    dim_percent: 0,
+                },
+            },
+        );
+        ui.show().unwrap();
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(-1.0, -1.0),
+        });
+
+        let found: Vec<_> = ElementHandle::find_by_element_id(&ui, "DeckOverlays::photo").collect();
+        assert_eq!(found.len(), 1, "one idle photo element");
+        let position = found[0].absolute_position();
+        assert!(
+            (position.x - 656.0).abs() <= 1.0,
+            "photo x {} is not centred",
+            position.x
+        );
+        assert!(
+            position.y.abs() <= 1.0,
+            "photo y {} is not centred",
+            position.y
+        );
     }
 }

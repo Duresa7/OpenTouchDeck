@@ -29,7 +29,9 @@ export component DeckOverlays inherits Rectangle {
         }
 
         // The Firmware centres the unscaled picture on black.
-        if root.photo.width > 0: Image {
+        if root.photo.width > 0: photo := Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
             width: parent.width * root.photo-width;
             height: parent.height * root.photo-height;
             source: root.photo;
