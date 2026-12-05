@@ -1156,7 +1156,9 @@ export component EditorScreen inherits Rectangle {
                 padding-bottom: 12px;
                 spacing: 8px;
                 // Notices stack above the Device, never over it.
-                if (!root.narrow || root.folded): ApprovalNotice { }
+                if (!root.narrow || root.folded): ApprovalNotice {
+                    room: root.window-width - strip.width - (root.folded ? 32px : 20px);
+                }
                 if root.editor.controls-notice != "" && (!root.narrow || root.folded): InfoBar {
                     text: root.editor.controls-notice;
                 }

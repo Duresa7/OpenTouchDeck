@@ -21,24 +21,30 @@ component ShowApproval inherits ActionButton {
     }
 }
 
-export component ApprovalNotice inherits VerticalLayout {
-    property <bool> wide: self.width >= 320px * Theme.text-scale;
+// The editor passes the room it has from the window width. Reading the notice's own width would
+// feed the switch back into the editor's layout and make a binding loop.
+export component ApprovalNotice inherits Rectangle {
+    in property <length> room;
+    property <bool> wide: root.room >= 320px * Theme.text-scale;
+    min-height: layout.preferred-height;
 
-    if EditorApprovals.text != "" && root.wide: HorizontalLayout {
-        spacing: 8px;
-        WaitingForApproval { horizontal-stretch: 1; }
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            ShowApproval { }
+    layout := VerticalLayout {
+        if EditorApprovals.text != "" && root.wide: HorizontalLayout {
+            spacing: 8px;
+            WaitingForApproval { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                ShowApproval { }
+            }
         }
-    }
-    if EditorApprovals.text != "" && !root.wide: VerticalLayout {
-        spacing: 8px;
-        WaitingForApproval { }
-        HorizontalLayout {
-            alignment: start;
-            ShowApproval { }
+        if EditorApprovals.text != "" && !root.wide: VerticalLayout {
+            spacing: 8px;
+            WaitingForApproval { }
+            HorizontalLayout {
+                alignment: start;
+                ShowApproval { }
+            }
         }
     }
 }
