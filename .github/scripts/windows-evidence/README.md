@@ -3,7 +3,7 @@
 These scripts collect desktop evidence for Open TouchDeck 2.0, including the M1 window and
 tray checks (#353) and the M4 pages (#400). The `windows evidence` workflow runs them on a
 GitHub-hosted runner after a merge to `main` that changes the app window or tray. You can also
-dispatch the workflow from Actions.
+dispatch the workflow from Actions. They are not a pull request check.
 
 | Script | What it does |
 | --- | --- |

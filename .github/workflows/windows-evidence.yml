@@ -1,9 +1,9 @@
 name: windows evidence
 
-# Proves Open TouchDeck 2.0's M1 on a real Windows desktop (issue #353, ADR 0011): builds td-app, runs it with
-# mock Devices on a GitHub-hosted runner and uploads screenshots, memory figures, UI Automation trees and the
-# tray checks as one artifact. The scripts are in .github/scripts/windows-evidence; its README says how to run
-# them by hand.
+# Proves Open TouchDeck 2.0's M1 (issue #353, ADR 0011) and the M4 pages (issue #400) on a real Windows desktop:
+# builds td-app, runs it with mock Devices on a GitHub-hosted runner and uploads screenshots, memory figures, UI
+# Automation trees and the tray checks as one artifact. The scripts are in .github/scripts/windows-evidence; its
+# README says how to run them by hand.
 #
 # It runs after a merge to main that changes the app window or the tray, and by hand from the Actions tab. It is
 # not a pull request check and not part of `gate`: it takes about 25 minutes and its screenshots need a person.
@@ -15,7 +15,7 @@ name: windows evidence
 #   It can prove
 #   - The notification area: the Windows 11 taskbar and its overflow flyout, Shell_NotifyIcon, the popup menu,
 #     Start at sign-in's registry values and an Explorer restart all behave as on Windows 11.
-#   - Light and dark, a contrast theme (Windows 11's four are installed), 200% text size and the minimum width.
+#   - Light and dark, a contrast theme (Windows 11's four are installed), 225% text size and the minimum width.
 #   - Segoe UI Variable: the Text and Display faces are installed, so the screenshots show the real font.
 #   - The UI Automation tree Narrator reads, and the app's identity (AppUserModelID, icons, version resource).
 #

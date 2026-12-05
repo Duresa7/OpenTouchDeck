@@ -45,7 +45,7 @@ function Start-Look([string]$Page) {
     $arguments = if ($Page -like 'device:*') { '--mock', 'radio' } else { '--mock-devices', '2' }
     $env:TOUCHDECK_MOCK_PAGE = $Page
     $script:app = Start-App $Exe $arguments $data (Join-Path $Out "logs/look-stderr-$script:starts.txt")
-    $script:hwnd = Wait-AppWindow $script:app 15
+    $script:hwnd = Wait-AppWindow $script:app
     if (-not $Page) { Start-Sleep -Seconds 3 }
 }
 
