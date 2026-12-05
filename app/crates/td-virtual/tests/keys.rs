@@ -103,9 +103,9 @@ fn touch_key_reports_match_firmware_over_the_link() {
     let layout = json!({"schema":2,"name":"Keys","orientation":"landscape","pages":[
         {"id":"keys","title":"Keys","kind":"grid","rows":2,"cols":4,"tiles":tiles},
         {"id":"other","title":"Other","kind":"grid","rows":1,"cols":2,"tiles":[
-            {"id":"other-ctrl","label":"Ctrl","row":0,"col":0,"rowSpan":1,"colSpan":1,
+            {"id":"other_ctrl","label":"Ctrl","row":0,"col":0,"rowSpan":1,"colSpan":1,
              "icon":null,"action":{"type":"mod","mod":"ctrl"}},
-            {"id":"other-key","label":"A","row":0,"col":1,"rowSpan":1,"colSpan":1,
+            {"id":"other_key","label":"A","row":0,"col":1,"rowSpan":1,"colSpan":1,
              "icon":null,"action":{"type":"key","sink":"link","usage":4,"mods":[]}}
         ]}
     ]});

@@ -240,12 +240,15 @@ fn adding_a_copy_keeps_the_boards_pages_and_tiles() {
     rig.until("the orientation confirmation", |r| r.has("Restart"));
     rig.press("Restart");
     let handle = rig.handle();
+    // The board's own setting flips first; wait until it has relinked after the restart.
     rig.until("the board in Portrait", |r| {
-        handle
-            .devices()
-            .get(&board)
-            .is_some_and(|d| d.orientation == Some(Orientation::Portrait))
-            && r.app.ui.get_device_page().editable
+        let page = r.app.ui.get_device_page();
+        page.orientation == "portrait"
+            && page.editable
+            && r.deck("mock0001").settings().orientation == Orientation::Portrait
+            && handle.devices().get(&board).is_some_and(|d| {
+                matches!(d.link, td_companion::devices::LinkState::Connected { .. })
+            })
     });
     let source = starting_layout(&rig, Orientation::Portrait, false);
     rig.app.ui.set_page(Page::Home);

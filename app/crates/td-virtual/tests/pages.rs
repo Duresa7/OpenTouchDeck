@@ -138,10 +138,37 @@ fn page_tiles_switch_pages_and_report_each_change() {
 
 #[test]
 fn an_offline_app_tile_is_dimmed_and_ignores_taps() {
-    let (deck, carrier) = Deck::open("020000000001".into(), "Desk".into(), SCREEN, None).unwrap();
+    // A Device takes a Layout only after hello, so store one first, then reopen offline.
+    let storage = std::env::temp_dir().join(format!("td-virtual-offline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&storage);
+    {
+        let (_deck, carrier) = Deck::open(
+            "020000000001".into(),
+            "Desk".into(),
+            SCREEN,
+            Some(storage.clone()),
+        )
+        .unwrap();
+        let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+        session.identity(WAIT).unwrap();
+        assert_eq!(page_event(&incoming), "fkeys");
+        put_layout(&session);
+        assert_eq!(page_event(&incoming), "desk");
+    }
+    let (deck, carrier) = Deck::open(
+        "020000000001".into(),
+        "Desk".into(),
+        SCREEN,
+        Some(storage.clone()),
+    )
+    .unwrap();
     let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
-    put_layout(&session);
     assert!(!deck.view().online);
+    assert_eq!(
+        deck.view().tiles.len(),
+        2,
+        "the stored Layout opens offline"
+    );
     tap(&deck, centre(&deck, 0));
     quiet(&incoming);
 
@@ -156,6 +183,8 @@ fn an_offline_app_tile_is_dimmed_and_ignores_taps() {
 
     deck.disconnect();
     assert!(!deck.view().online);
+    drop((deck, session));
+    let _ = std::fs::remove_dir_all(&storage);
 }
 
 #[test]

@@ -164,7 +164,12 @@ fn look_offers_choose_icon_only_for_plain_tiles() {
         .find(|preset| preset.integration == "this_pc" && preset.id == "cpu_pct")
         .expect("the CPU usage Preset");
     rig.app.ui.invoke_editor_add_tile(0, 2);
-    rig.press(&preset.label);
+    // The Preset list's buttons aren't reliably in the headless tree after the GIF popover, so
+    // choose the Preset the way its button does.
+    rig.app
+        .ui
+        .global::<EditorTools>()
+        .invoke_preset(preset.integration.clone(), preset.id.clone());
     rig.until("the selected CPU usage Live tile", |r| {
         selected_tile(r).is_some_and(|tile| {
             tile.render == Some(TileRender::Graph)
@@ -323,6 +328,14 @@ fn at_the_largest_text_size_the_picker_fits_the_narrowest_window() {
     rig.press("Brandfetch");
     rig.until("the brand search field", |r| r.has("Search brands"));
     rig.type_and_enter("Search brands", "example");
-    rig.until("the fixture brand", |r| r.has(BRAND_HIT));
+    // At this size the brand row can sit below the picker's visible area, so wait on the model.
+    rig.until("the fixture brand", |r| {
+        r.app
+            .ui
+            .global::<IconPicker>()
+            .get_hits()
+            .iter()
+            .any(|hit| format!("{}, {}", hit.name, hit.detail) == BRAND_HIT)
+    });
     assert_fits(&rig, 500.0, "Brandfetch picker");
 }
