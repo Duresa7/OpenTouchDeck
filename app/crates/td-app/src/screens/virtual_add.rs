@@ -176,18 +176,6 @@ impl Screens {
         let support_read = self.read_virtual_add_monitors();
         self.virtual_add.borrow_mut().support_read = Some(support_read);
 
-        // This runs after wire_bluetooth. Slint keeps one handler, so refresh both here.
-        on!(self, ui, on_page_changed, |s| {
-            if let Some(ui) = s.ui.upgrade() {
-                let page = ui.get_page();
-                if page != Page::Settings && !ui.get_virtual_form().busy {
-                    s.close_virtual_add(&ui, Some(page));
-                }
-                let device = s.device(&ui.get_settings_device());
-                s.refresh_bluetooth(&ui, device.as_ref());
-            }
-        });
-
         on!(self, ui, on_add_virtual, |s| s.open_virtual_add());
         on!(self, ui, on_add_name_edited, |s, name: SharedString| s
             .edit_virtual_add(|form| {
@@ -317,6 +305,13 @@ impl Screens {
             let _ = send.send(result);
             wake();
         });
+    }
+
+    pub(super) fn leave_virtual_add(&self, ui: &AppWindow) {
+        let page = ui.get_page();
+        if page != Page::Settings && !ui.get_virtual_form().busy {
+            self.close_virtual_add(ui, Some(page));
+        }
     }
 
     fn close_virtual_add(&self, ui: &AppWindow, to: Option<Page>) {

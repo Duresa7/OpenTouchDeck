@@ -436,6 +436,10 @@ fn leaving_settings_stops_polling_and_returning_reads_fresh() {
     rig.press_when_enabled("Forget all computers and phones");
     assert!(rig.has("Forget every computer and phone?"));
 
+    let session_view = rig
+        .screens
+        .subscribe_bluetooth()
+        .expect("an open Bluetooth session");
     rig.one("Home", AccessibleRole::Tab)
         .invoke_accessible_default_action();
     slint::platform::update_timers_and_animations();
@@ -450,10 +454,12 @@ fn leaving_settings_stops_polling_and_returning_reads_fresh() {
         rig.app.ui.global::<BluetoothKeyboard>().get_confirming(),
         ""
     );
+    // The watch closes once both BluetoothSession and its polling Worker have dropped.
+    rig.until("the Bluetooth polling worker to stop", |_| {
+        session_view.has_changed().is_err()
+    });
     let before = reads(&deck);
     assert!(deck.ble_host_pairs(PHONE, false));
-    // The open session was polling once a second. Allow a full interval for a stray read.
-    std::thread::sleep(Duration::from_millis(1200));
     assert_eq!(reads(&deck), before, "no polling on Home");
 
     rig.one("Settings", AccessibleRole::Tab)

@@ -379,6 +379,7 @@ impl Screens {
 
     fn show_editor(&self, ui: &AppWindow, mut mapped: Mapped) {
         let models = &self.editor.models;
+        self.editor.icons.drain_loaded();
         self.show_toolbar(ui);
         self.show_icon_picker(ui);
         self.with_shown(|view, _| {
