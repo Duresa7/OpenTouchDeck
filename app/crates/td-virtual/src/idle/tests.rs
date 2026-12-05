@@ -113,7 +113,8 @@ fn idle_timer_shows_the_clock_then_sleeps_and_touch_only_wakes() {
     assert_eq!(landscape.fields["reboot_required"], false);
     assert_eq!(landscape.fields["idle_timeout_s"], 1);
     for orientation in [json!("portrait"), json!("sideways"), json!(1)] {
-        let refused = rig.call(json!({"m":"settings.put","orientation":orientation,"idle_timeout_s":5}));
+        let refused =
+            rig.call(json!({"m":"settings.put","orientation":orientation,"idle_timeout_s":5}));
         assert!(!refused.ok);
         assert_eq!(
             refused.fields["error"],
@@ -121,7 +122,10 @@ fn idle_timer_shows_the_clock_then_sleeps_and_touch_only_wakes() {
         );
         assert!(refused.fields.get("reason").is_none());
     }
-    assert_eq!(rig.call(json!({"m":"settings.get"})).fields["idle_timeout_s"], 1);
+    assert_eq!(
+        rig.call(json!({"m":"settings.get"})).fields["idle_timeout_s"],
+        1
+    );
     assert_eq!(rig.deck.view().screen, ScreenSize { w: 1920, h: 1080 });
     assert_eq!(rig.overlay().dim_percent, 90);
     photo::clock_set(&rig.session, 12 * 3600 + 34 * 60 + 59, 60).unwrap();
