@@ -330,6 +330,8 @@ mod tests {
                 Some(td_core::settings::VirtualDisplay::Primary)
             );
         }
+        let standalone = parse(&args(&["--virtual-device", "primary"])).unwrap();
+        assert_eq!(standalone.mock, Some(Vec::new()));
     }
 
     #[cfg(feature = "mock")]
@@ -337,12 +339,7 @@ mod tests {
     fn virtual_device_argument_errors_distinguish_invalid_invocations() {
         for (flags, message) in [
             (
-                &[
-                    "--virtual-device",
-                    "primary",
-                    "--virtual-device",
-                    "primary",
-                ][..],
+                &["--virtual-device", "primary", "--virtual-device", "primary"][..],
                 "Repeated --virtual-device argument.",
             ),
             (
