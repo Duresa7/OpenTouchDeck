@@ -4,7 +4,9 @@
 mod client;
 mod refresh;
 mod session;
-pub use session::{BrandfetchSession, BrandfetchView, KeyTestResult, Operation, Problem};
+pub use session::{
+    BrandfetchSession, BrandfetchView, KeyTestResult, Operation, Outcome, Outcomes, Problem,
+};
 
 use crate::{
     api::{ApiError, CommonError, Ctx, Endpoint, Feature, NoQuery, Registration, Req},
@@ -74,6 +76,8 @@ pub struct BrandfetchLogo {
 pub enum BrandfetchError {
     #[error("Add your Brandfetch API key in Settings, then retry.")]
     NoKey,
+    #[error("The Brandfetch API key changed during the test. Test the current key again.")]
+    KeyChanged,
     #[error("Brandfetch refused the API key. Check it in Settings, then retry.")]
     KeyRefused,
     #[error(
@@ -98,6 +102,7 @@ pub enum BrandfetchError {
 impl ApiError for BrandfetchError {
     const CODES: &'static [&'static str] = &[
         "brandfetch.no_key",
+        "brandfetch.key_changed",
         "brandfetch.key_refused",
         "brandfetch.quota",
         "brandfetch.not_found",
@@ -108,7 +113,7 @@ impl ApiError for BrandfetchError {
     ];
     fn status(&self) -> StatusCode {
         match self {
-            Self::NoKey => StatusCode::CONFLICT,
+            Self::NoKey | Self::KeyChanged => StatusCode::CONFLICT,
             Self::KeyRefused | Self::Unavailable(_) => StatusCode::BAD_GATEWAY,
             Self::Quota => StatusCode::TOO_MANY_REQUESTS,
             Self::NotFound => StatusCode::NOT_FOUND,
@@ -121,6 +126,7 @@ impl ApiError for BrandfetchError {
     fn code(&self) -> &'static str {
         match self {
             Self::NoKey => "brandfetch.no_key",
+            Self::KeyChanged => "brandfetch.key_changed",
             Self::KeyRefused => "brandfetch.key_refused",
             Self::Quota => "brandfetch.quota",
             Self::NotFound => "brandfetch.not_found",
@@ -159,6 +165,8 @@ struct Inner {
     book: Mutex<()>,
     refreshing: Mutex<()>,
     operations: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes credential writes with the session's revision check and publication.
+    key_revision: RwLock<u64>,
 }
 /// The Brandfetch settings, the API key and each Brandfetch Asset's provenance, kept under
 /// `<data>/brandfetch/`. The key lives in the OS credential store.
@@ -217,6 +225,7 @@ impl Brandfetch {
             book: Mutex::new(()),
             refreshing: Mutex::new(()),
             operations: Arc::new(tokio::sync::Mutex::new(())),
+            key_revision: Default::default(),
         }))
     }
     /// Whether the user turned Brandfetch search on by saving a client ID. The Companion's CSP
@@ -301,10 +310,13 @@ impl Brandfetch {
             origin: API_BASE.into(),
             value,
         };
+        let mut revision = self.0.key_revision.write();
         self.0
             .secrets
             .put(OWNER, KEY_FIELD, secret)
             .map_err(|_| BrandfetchError::NoKeychain)?;
+        *revision = revision.wrapping_add(1);
+        drop(revision);
         if self.resume_after_new_key().is_err() {
             eprintln!("Companion: couldn't resume Brandfetch refreshes after a new key.");
         }
@@ -312,14 +324,24 @@ impl Brandfetch {
     }
     /// Blocking keychain operation. The native window uses the session.
     pub fn forget_key(&self) -> Result<(), BrandfetchError> {
+        let mut revision = self.0.key_revision.write();
         self.0
             .secrets
             .delete(OWNER, KEY_FIELD)
-            .map_err(|_| BrandfetchError::NoKeychain)
+            .map_err(|_| BrandfetchError::NoKeychain)?;
+        *revision = revision.wrapping_add(1);
+        Ok(())
     }
     /// Blocking network call for Brandfetch's own brand. Use the session from a UI thread.
     pub fn test_key(&self) -> Result<(), BrandfetchError> {
+        self.test_key_before_request(|| {})
+    }
+    fn test_key_before_request(
+        &self,
+        before_request: impl FnOnce(),
+    ) -> Result<(), BrandfetchError> {
         let key = self.key()?.ok_or(BrandfetchError::NoKey)?;
+        before_request();
         let net = self.0.net.read().clone();
         client::check(net.http.as_ref(), &net.base, &key)
     }
@@ -568,7 +590,18 @@ impl Endpoint for KeyTest {
     type Error = BrandfetchError;
     async fn handle(ctx: Ctx, _: Req<Self>) -> Result<Self::Ok, Self::Error> {
         blocking(move || {
-            ctx.brandfetch.test_key()?;
+            let revision = *ctx.brandfetch.0.key_revision.read();
+            let result = ctx.brandfetch.test_key_before_request(|| {
+                #[cfg(any(test, feature = "test-hooks"))]
+                let _ = ctx
+                    .checkpoints
+                    .pass(crate::checkpoints::Checkpoint::BeforeBrandfetchKeyRequest);
+            });
+            let current_revision = ctx.brandfetch.0.key_revision.read();
+            if revision != *current_revision {
+                return Err(BrandfetchError::KeyChanged);
+            }
+            result?;
             ctx.brandfetch.status(ctx.clock.unix_s())
         })
         .await?
