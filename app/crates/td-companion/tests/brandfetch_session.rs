@@ -104,7 +104,7 @@ async fn save_test_and_forget_both_values_without_exposing_the_key() {
 
 #[tokio::test]
 async fn client_id_updates_preserve_unknown_fields_and_refuse_damaged_settings() {
-    let td = td_companion::testing::TestCompanion::start().await;
+    let mut td = td_companion::testing::TestCompanion::start().await;
     let dirs = Dirs {
         config: td.data_dir().join("config"),
     };
@@ -138,6 +138,7 @@ async fn client_id_updates_preserve_unknown_fields_and_refuse_damaged_settings()
         ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
     }
+    assert!(td.stop(std::time::Duration::from_secs(5)).await);
 }
 
 /// The server consumes the request and never answers. Its only exit is the client
@@ -370,7 +371,7 @@ async fn load_publishes_logo_counts_and_expiry_after_asset_changes() {
         },
         testing::TestCompanion,
     };
-    let td = TestCompanion::start().await;
+    let mut td = TestCompanion::start().await;
     let session = BrandfetchSession::new(
         td.handle(),
         Dirs {
@@ -407,6 +408,7 @@ async fn load_publishes_logo_counts_and_expiry_after_asset_changes() {
     assert_eq!(view.logos, 1);
     assert_eq!(view.expired, vec![id]);
     assert!(!format!("{view:?}").contains(KEY));
+    assert!(td.stop(std::time::Duration::from_secs(5)).await);
 }
 
 fn session_in(td: &InProcessCompanion, folder: &tempfile::TempDir) -> (BrandfetchSession, Dirs) {
@@ -456,7 +458,7 @@ async fn a_key_test_discards_its_result_after_an_http_key_change() {
         features::brandfetch::{ApiKeyBody, KeyDelete, KeyPut},
         testing::TestCompanion,
     };
-    let td = TestCompanion::start().await;
+    let mut td = TestCompanion::start().await;
     let session = BrandfetchSession::new(
         td.handle(),
         Dirs {
@@ -493,10 +495,12 @@ async fn a_key_test_discards_its_result_after_an_http_key_change() {
         let result = testing.await.unwrap();
         let view = session.view();
         assert_eq!(view.test_result, KeyTestResult::NotTested);
+        assert_eq!(view.problem, Some(Problem::KeyChanged));
         assert_eq!(view.key_set, replace);
         assert!(matches!(result, Err(BrandfetchError::KeyChanged)));
         assert!(!format!("{view:?} {result:?}").contains(KEY));
     }
+    assert!(td.stop(std::time::Duration::from_secs(5)).await);
 }
 
 #[tokio::test]
@@ -507,7 +511,7 @@ async fn an_http_key_test_reports_conflict_when_the_key_is_forgotten() {
         features::brandfetch::{KeyDelete, KeyTest},
         testing::TestCompanion,
     };
-    let td = TestCompanion::start().await;
+    let mut td = TestCompanion::start().await;
     td.brandfetch().save_key(ApiKey::from(KEY)).unwrap();
     let points = td.checkpoints();
     let at = Checkpoint::BeforeBrandfetchKeyRequest;
@@ -523,6 +527,7 @@ async fn an_http_key_test_reports_conflict_when_the_key_is_forgotten() {
     let body: serde_json::Value = response.json().await.unwrap();
     assert_eq!(body["error"]["code"], "brandfetch.key_changed");
     assert!(!body.to_string().contains(KEY));
+    assert!(td.stop(std::time::Duration::from_secs(5)).await);
 }
 
 #[tokio::test]
@@ -531,7 +536,7 @@ async fn key_write_readback_reflects_a_later_http_delete() {
         api::NoQuery, checkpoints::Checkpoint, features::brandfetch::KeyDelete,
         testing::TestCompanion,
     };
-    let td = TestCompanion::start().await;
+    let mut td = TestCompanion::start().await;
     let session = BrandfetchSession::new(
         td.handle(),
         Dirs {
@@ -554,6 +559,7 @@ async fn key_write_readback_reflects_a_later_http_delete() {
     let (view, outcomes) = session.view_and_take_outcomes();
     assert_eq!(outcomes.key.unwrap().problem, None);
     assert!(!view.key_set, "the readback sees the later Delete");
+    assert!(td.stop(std::time::Duration::from_secs(5)).await);
 }
 
 /// Outcomes come from the session in the order its operations ran. A Load held before it

@@ -157,6 +157,7 @@ fn problem_text(problem: Problem, operation: Operation) -> &'static str {
             "That doesn't look like an API key. Copy it from the Brandfetch developer portal."
         }
         Problem::NoKey => "Save an API key first.",
+        Problem::KeyChanged => "The key changed during the test. Test it again.",
         Problem::KeyRefused => {
             "Brandfetch refused the key. Replace it with the API key from the Brandfetch developer portal."
         }
