@@ -1,7 +1,12 @@
 use td_host::monitors::RectPx;
 
-pub(super) const MIN_WIDTH: u32 = 320;
-pub(super) const MIN_HEIGHT: u32 = 240;
+fn pixels(logical: u32, scale: f64) -> u32 {
+    (f64::from(logical) * scale).round() as u32
+}
+
+pub(super) fn minimum_size(scale: f64) -> (u32, u32) {
+    (pixels(320, scale), pixels(240, scale))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Hit {
@@ -35,24 +40,26 @@ pub(super) fn floating_hit(x: f64, y: f64, width: f64, height: f64) -> Hit {
 }
 
 /// Work areas are ordered with the primary first. The caller supplies at least one.
-pub(super) fn place_on_screen(stored: Option<RectPx>, work_areas: &[RectPx]) -> RectPx {
+pub(super) fn place_on_screen(stored: Option<RectPx>, work_areas: &[(RectPx, f64)]) -> RectPx {
     let Some(stored) = stored else {
-        let primary = work_areas[0];
-        let w = 800.min(primary.w);
-        let h = 480.min(primary.h);
+        let (primary, scale) = work_areas[0];
+        let w = pixels(800, scale).min(primary.w);
+        let h = pixels(480, scale).min(primary.h);
+        let margin = pixels(24, scale);
         return RectPx {
-            x: primary.x + primary.w.saturating_sub(w + 24) as i32,
-            y: primary.y + primary.h.saturating_sub(h + 24) as i32,
+            x: primary.x + primary.w.saturating_sub(w + margin) as i32,
+            y: primary.y + primary.h.saturating_sub(h + margin) as i32,
             w,
             h,
         };
     };
-    let work = work_areas
+    let &(work, scale) = work_areas
         .iter()
-        .min_by_key(|work| proximity(stored, **work))
+        .min_by_key(|(work, _)| proximity(stored, *work))
         .expect("at least one monitor work area");
-    let w = stored.w.max(MIN_WIDTH).min(work.w);
-    let h = stored.h.max(MIN_HEIGHT).min(work.h);
+    let (min_w, min_h) = minimum_size(scale);
+    let w = stored.w.max(min_w).min(work.w);
+    let h = stored.h.max(min_h).min(work.h);
     RectPx {
         x: stored.x.clamp(work.x, work.x + (work.w - w) as i32),
         y: stored.y.clamp(work.y, work.y + (work.h - h) as i32),
@@ -116,8 +123,8 @@ mod tests {
 
     #[test]
     fn off_screen_bounds_move_to_the_nearest_monitor() {
-        let primary = rect(0, 0, 1920, 1040);
-        let nearest = rect(1920, 0, 1280, 680);
+        let primary = (rect(0, 0, 1920, 1040), 1.0);
+        let nearest = (rect(1920, 0, 1280, 680), 1.5);
         let stored = rect(3300, 100, 800, 480);
         assert_eq!(
             place_on_screen(Some(stored), &[primary, nearest]),
@@ -125,17 +132,17 @@ mod tests {
         );
         assert_eq!(
             place_on_screen(Some(rect(3300, 100, 1500, 200)), &[primary, nearest]),
-            rect(1920, 100, 1280, 240)
+            rect(1920, 100, 1280, 360)
         );
     }
 
     #[test]
     fn first_open_sits_bottom_right_of_the_primary_work_area() {
-        let primary = rect(-1920, 40, 1920, 1040);
-        let other = rect(0, 0, 1280, 680);
+        let primary = (rect(-1920, 40, 1920, 1040), 1.5);
+        let other = (rect(0, 0, 1280, 680), 1.0);
         assert_eq!(
             place_on_screen(None, &[primary, other]),
-            rect(-824, 576, 800, 480)
+            rect(-1236, 324, 1200, 720)
         );
     }
 

@@ -1,9 +1,8 @@
-use super::{Screens, connected, shown_name, sync, wake};
+use super::{Screens, connected, shown_name, sync, virtual_add::display_choices, wake};
 use crate::{AppWindow, Choice, DevicePage, home};
 use slint::{ModelRc, SharedString, VecModel};
 use std::{
     cell::{OnceCell, RefCell},
-    collections::BTreeMap,
     rc::Rc,
     sync::{Arc, Mutex},
 };
@@ -20,10 +19,12 @@ use tokio::sync::{mpsc, watch};
 
 const BRIGHTNESS: [u8; 10] = [100, 90, 80, 70, 60, 50, 40, 30, 20, 10];
 const SLEEP: [u32; 6] = [0, 300, 900, 1800, 3600, 7200];
+const MISSING: &str = "missing";
 
 #[derive(Default)]
 pub(super) struct State {
     display: RefCell<Option<watch::Receiver<VirtualDisplayState>>>,
+    monitors: RefCell<Option<watch::Receiver<u64>>>,
     work: OnceCell<mpsc::UnboundedSender<Request>>,
     data: Arc<Mutex<Data>>,
     open: RefCell<Option<DeviceId>>,
@@ -73,6 +74,9 @@ impl Screens {
         let display = self.handle.virtual_devices().observe_display();
         self.watch("virtual-page-display".into(), display.clone());
         *state.display.borrow_mut() = Some(display);
+        let monitors = self.handle.virtual_devices().observe_monitors();
+        self.watch("virtual-page-monitors".into(), monitors.clone());
+        *state.monitors.borrow_mut() = Some(monitors);
 
         // Keep disk writes and monitor queries off the UI thread and in the order selected.
         let (send, mut requests) = mpsc::unbounded_channel();
@@ -186,10 +190,21 @@ impl Screens {
         }
 
         let device = device?;
+        let monitors_changed = state
+            .monitors
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|receiver| {
+                let changed = receiver.has_changed().unwrap_or(false);
+                if changed {
+                    let _ = *receiver.borrow_and_update();
+                }
+                changed
+            });
         let display = {
             let mut receiver = state.display.borrow_mut();
             let receiver = receiver.as_mut()?;
-            if opened || receiver.has_changed().unwrap_or(false) {
+            if opened || monitors_changed || receiver.has_changed().unwrap_or(false) {
                 let display = receiver.borrow_and_update().clone();
                 state.send(Request::Read);
                 display
@@ -215,7 +230,12 @@ impl Screens {
         };
         let selected = saved.as_ref();
         let choice = selected.map_or_else(String::new, |s| display_value(&monitors, s));
-        let choices = page_display_choices(&monitors, selected);
+        let missing = selected.filter(|_| choice == MISSING).map(|saved| Choice {
+            value: MISSING.into(),
+            label: saved.monitor_name.as_deref().unwrap_or("Monitor").into(),
+            hint: "Not connected".into(),
+        });
+        let choices = display_choices(&monitors, missing);
         *state.shown_monitors.borrow_mut() = monitors;
         sync(&state.displays, choices);
 
@@ -388,60 +408,9 @@ fn monitor_index(snapshot: &MonitorSnapshot, display: &VirtualDisplay) -> Option
 fn display_value(snapshot: &MonitorSnapshot, saved: &VirtualDeviceSettings) -> String {
     match saved.display {
         VirtualDisplay::Floating => "floating".into(),
-        // Use the next index for the checked row whose monitor is missing. It has no target.
-        _ => format!(
-            "monitor:{}",
-            monitor_index(snapshot, &saved.display).unwrap_or(snapshot.0.len())
-        ),
+        _ => monitor_index(snapshot, &saved.display)
+            .map_or_else(|| MISSING.into(), |index| format!("monitor:{index}")),
     }
-}
-
-fn page_display_choices(
-    snapshot: &MonitorSnapshot,
-    selected: Option<&VirtualDeviceSettings>,
-) -> Vec<Choice> {
-    let mut names = BTreeMap::<&str, usize>::new();
-    let mut choices: Vec<_> = snapshot
-        .0
-        .iter()
-        .enumerate()
-        .map(|(index, monitor)| {
-            let name = monitor.friendly_name.as_str();
-            let count = names.entry(name).or_default();
-            *count += 1;
-            let label = if *count == 1 {
-                name.to_owned()
-            } else {
-                format!("{name} ({count})")
-            };
-            let bounds = monitor.bounds_px;
-            let mut hint = format!("{} × {}", bounds.w, bounds.h);
-            if monitor.primary {
-                hint.push_str(" · Your main display. The Virtual Device covers all of it.");
-            }
-            Choice {
-                value: format!("monitor:{index}").into(),
-                label: label.into(),
-                hint: hint.into(),
-            }
-        })
-        .collect();
-    if let Some(saved) = selected
-        && saved.display != VirtualDisplay::Floating
-        && monitor_index(snapshot, &saved.display).is_none()
-    {
-        choices.push(Choice {
-            value: display_value(snapshot, saved).into(),
-            label: saved.monitor_name.as_deref().unwrap_or("Monitor").into(),
-            hint: "Not connected".into(),
-        });
-    }
-    choices.push(Choice {
-        value: "floating".into(),
-        label: "Floating window".into(),
-        hint: "A window you can move and resize, for a PC with no spare monitor.".into(),
-    });
-    choices
 }
 
 fn including<T: Copy + Ord>(steps: &[T], value: T) -> Vec<T> {

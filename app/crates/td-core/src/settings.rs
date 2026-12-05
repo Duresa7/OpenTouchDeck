@@ -254,9 +254,12 @@ impl AppSettings {
             let value = device
                 .entry("floating_bounds")
                 .or_insert_with(|| Value::Object(Default::default()));
-            let map = value
-                .as_object_mut()
-                .expect("the settings reader validated the bounds map");
+            let map = value.as_object_mut().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "The Virtual Device's floating bounds must be an object.",
+                )
+            })?;
             map.insert(setup.into(), serde_json::to_value(bounds)?);
             device.insert("last_floating_setup".into(), Value::String(setup.into()));
             Ok(())

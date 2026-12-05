@@ -116,6 +116,7 @@ pub(super) struct Displays {
     source: Arc<dyn MonitorSource>,
     refresh: Arc<Notify>,
     state: watch::Sender<VirtualDisplayState>,
+    monitors: watch::Sender<u64>,
     resize: watch::Sender<Option<FloatingResize>>,
 }
 
@@ -125,6 +126,7 @@ impl Displays {
             source,
             refresh: Arc::default(),
             state: watch::channel(VirtualDisplayState::Inactive).0,
+            monitors: watch::channel(0).0,
             resize: watch::channel(None).0,
         }
     }
@@ -224,6 +226,11 @@ impl VirtualDevices {
 
     pub fn observe_display(&self) -> watch::Receiver<VirtualDisplayState> {
         self.displays.state.subscribe()
+    }
+
+    /// Signals monitor changes even when the Virtual Device's placement stays the same.
+    pub fn observe_monitors(&self) -> watch::Receiver<u64> {
+        self.displays.monitors.subscribe()
     }
 
     pub fn notify_display_change(&self) {
@@ -431,15 +438,21 @@ impl VirtualDevices {
             Err(_) if device.settings.display == VirtualDisplay::Floating => watch.previous.clone(),
             Err(error) => return Err(error.into()),
         };
+        let previous = std::mem::replace(&mut watch.previous, snapshot);
+        let diff = changes(&previous, &watch.previous);
+        if !diff.added.is_empty() || !diff.removed.is_empty() || !diff.changed.is_empty() {
+            self.displays
+                .monitors
+                .send_modify(|generation| *generation = generation.wrapping_add(1));
+        }
         if device.settings.display == VirtualDisplay::Floating {
-            watch.previous = snapshot;
             let target = floating_target(&device.id, &device.settings, watch);
             self.displays.publish(VirtualDisplayState::Floating(target));
             return Ok(());
         }
         if device.settings.display == VirtualDisplay::Primary
             && !watch.migration_failed
-            && let Some(monitor) = selected(&snapshot, &VirtualDisplay::Primary)
+            && let Some(monitor) = selected(&watch.previous, &VirtualDisplay::Primary)
         {
             match AppSettings::migrate_virtual_display(
                 &self.dirs,
@@ -461,7 +474,6 @@ impl VirtualDevices {
             }
         }
 
-        let previous = std::mem::replace(&mut watch.previous, snapshot);
         let Some(monitor) = selected(&watch.previous, &device.settings.display) else {
             self.unlink(device);
             self.displays.publish(VirtualDisplayState::Unavailable(
@@ -469,7 +481,6 @@ impl VirtualDevices {
             ));
             return Ok(());
         };
-        let diff = changes(&previous, &watch.previous);
         let bounds_px = monitor.bounds_px;
         let new_session = diff.added.contains(&monitor)
             || find(&previous, &monitor.id).is_some_and(|old| {

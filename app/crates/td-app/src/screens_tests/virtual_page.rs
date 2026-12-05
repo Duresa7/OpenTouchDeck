@@ -2,7 +2,7 @@ use super::*;
 use slint::platform::PointerEventButton;
 use std::sync::Arc;
 use td_companion::devices::{VirtualDisplayState, VirtualMonitor};
-use td_core::{Layout, Orientation, settings::VirtualDisplay};
+use td_core::{AppSettings, Layout, Orientation, app_dirs::Dirs, settings::VirtualDisplay};
 use td_host::{
     monitors::{Monitor, MonitorId, MonitorSnapshot, Orientation as MonitorOrientation, RectPx},
     testing::FakeMonitorSource,
@@ -241,6 +241,11 @@ fn go_dark_after_is_saved() {
     rig.until("Go dark after to be saved", |_| {
         handle.virtual_devices().get().unwrap().idle.sleep_after_s == 900
     });
+    let dirs = Dirs {
+        config: rig.dir.path().join("data").join("config"),
+    };
+    let saved = AppSettings::load(&dirs).unwrap().virtual_device.unwrap();
+    assert_eq!(saved.idle.sleep_after_s, 900);
 }
 
 #[test]
@@ -291,6 +296,13 @@ fn an_unplugged_monitor_says_why() {
             .accessible_enabled(),
         Some(true)
     );
+    assert_eq!(rig.app.ui.get_device_page().display, "missing");
+
+    source.set_snapshot(MonitorSnapshot(vec![
+        monitor(SECOND, 1280),
+        monitor("Third", 2560),
+    ]));
+    rig.until("the newly connected monitor", |r| r.has("Third"));
 }
 
 #[test]
@@ -320,6 +332,31 @@ fn remove_asks_first_then_forgets_it() {
             .accessible_enabled(),
         Some(true)
     );
+}
+
+#[test]
+fn remove_returns_to_the_list_when_layout_cleanup_fails() {
+    let (rig, _, id, _) = virtual_rig(960.0);
+    let handle = rig.handle();
+    let storage = rig
+        .dir
+        .path()
+        .join("data")
+        .join("virtual-device")
+        .join(id.as_str());
+    // A directory at the slot path makes removing the Layout file fail.
+    std::fs::create_dir_all(storage.join("landscape.json")).unwrap();
+    assert!(td_virtual::remove_saved_layouts(&storage).is_err());
+
+    rig.open_device_settings(NAME);
+    rig.press("Remove Virtual Device");
+    rig.until("the remove question", |r| r.has("Remove Desk deck?"));
+    rig.press("Remove Desk deck");
+    rig.until("the Settings list", |r| {
+        r.app.ui.get_settings_device().is_empty() && r.has("Add Virtual Device")
+    });
+    assert!(!rig.app.ui.get_confirming_remove());
+    assert!(handle.virtual_devices().get().is_none());
 }
 
 #[test]

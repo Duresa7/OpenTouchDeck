@@ -398,6 +398,7 @@ impl Screens {
             AddResult::Added(added) => {
                 self.close_virtual_add(ui, Some(Page::Settings));
                 ui.set_settings_device(added.id.as_str().into());
+                ui.invoke_open_device(added.id.as_str().into());
                 self.virtual_add.borrow_mut().notice = Some(added);
             }
             AddResult::AlreadyConfigured => self.close_virtual_add(ui, Some(Page::Settings)),
