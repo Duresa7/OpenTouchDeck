@@ -26,6 +26,9 @@ use windows::Win32::{
     },
 };
 
+/// How often the host relinks a deck whose view closed while its display stayed the same.
+const VIEW_REOPENS: u32 = 3;
+
 thread_local! {
     static CREATING: Cell<bool> = const { Cell::new(false) };
 }
@@ -50,8 +53,10 @@ pub(super) async fn run(
 ) -> Result<(), Box<dyn Error>> {
     let mut displays = companion.virtual_devices().observe_display();
     let mut window: Option<MonitorWindow> = None;
+    let mut reopens = 0;
 
     loop {
+        let mut reopen = false;
         let display = displays.borrow_and_update().clone();
         if let VirtualDisplayState::OnMonitor(target) = display {
             let result = if let Some(current) = window
@@ -89,11 +94,25 @@ pub(super) async fn run(
                     if changed.is_err() {
                         return Ok(());
                     }
+                    reopens = 0;
                     break;
                 }
                 updated = current.views.changed() => {
                     if updated.is_err() {
+                        // The link ended without a display change. End its session and relink
+                        // a few times before waiting for the next display change.
+                        let target = current.target.clone();
                         window = None;
+                        if reopens < VIEW_REOPENS {
+                            reopens += 1;
+                            reopen = true;
+                            let handle = companion.clone();
+                            let _ = runtime
+                                .spawn_blocking(move || {
+                                    handle.virtual_devices().display_lost(&target)
+                                })
+                                .await?;
+                        }
                         break;
                     }
                     let view = current.views.borrow_and_update().clone();
@@ -101,8 +120,11 @@ pub(super) async fn run(
                 }
             }
         }
-        if window.is_none() && displays.changed().await.is_err() {
-            return Ok(());
+        if window.is_none() && !reopen {
+            if displays.changed().await.is_err() {
+                return Ok(());
+            }
+            reopens = 0;
         }
     }
 }
