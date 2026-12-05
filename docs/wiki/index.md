@@ -8,7 +8,6 @@ When adding history, date each claim and cite its issue or PR. Pin code claims t
 
 - [2.0 plan](native-app-plan.md): The architecture decision, changed cutover timing, milestone scopes and M1 closure.
 - [M4 design](m4-design.md): Typed sessions, Device panel scope and the eight implementation tickets.
-- [Bluetooth keyboard visibility](bluetooth-keyboard-visibility.md). How radio bundles and Firmware channels determine which Devices show the block.
 
 ## Recurring problems
 

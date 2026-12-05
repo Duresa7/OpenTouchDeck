@@ -1,7 +1,10 @@
 //! The Device page's Bluetooth session, against mock Devices and without a window.
 use std::time::Duration;
 use td_companion::{
-    devices::{BluetoothProblem, BluetoothSession, BluetoothStack, BluetoothView, Carrier},
+    devices::{
+        BluetoothPairingWindow, BluetoothProblem, BluetoothSession, BluetoothStack, BluetoothView,
+        Carrier,
+    },
     testing::TestCompanion,
 };
 use td_link::{MockDeck, ble::PAIRING_MS};
@@ -56,7 +59,7 @@ async fn a_host_added_on_the_device_appears_and_can_be_forgotten() {
     deck.add_ble_bond(LAPTOP, true, false);
     assert!(session.open_pairing().await);
     let open = session.view();
-    assert!(open.pairing_open);
+    assert_eq!(open.pairing_window, BluetoothPairingWindow::Open);
     assert_eq!(open.hosts_max, 4);
     assert!((1..=PAIRING_MS.div_ceil(1000)).contains(&open.seconds_left));
     deck.ble_show_passkey(true);
@@ -64,12 +67,13 @@ async fn a_host_added_on_the_device_appears_and_can_be_forgotten() {
         view.seconds_left < open.seconds_left && view.showing_passkey
     })
     .await;
-    assert!(ticking.pairing_open);
+    assert_eq!(ticking.pairing_window, BluetoothPairingWindow::Open);
 
     assert!(deck.ble_host_pairs(PHONE, false));
     let paired = until(&mut view, |view| view.hosts.len() == 2).await;
-    assert!(
-        !paired.pairing_open,
+    assert_eq!(
+        paired.pairing_window,
+        BluetoothPairingWindow::Closed,
         "the Device closed the window after adding the host"
     );
     assert_eq!(paired.seconds_left, 0);
@@ -102,7 +106,10 @@ async fn polling_stops_after_close_timeout_and_last_clone_drop() {
 
     assert!(session.open_pairing().await);
     assert!(session.close_pairing().await);
-    assert!(!session.view().pairing_open);
+    assert_eq!(
+        session.view().pairing_window,
+        BluetoothPairingWindow::Closed
+    );
     time::pause();
     let before = reads(&deck);
     time::advance(Duration::from_secs(3)).await;
@@ -114,7 +121,10 @@ async fn polling_stops_after_close_timeout_and_last_clone_drop() {
     let before = reads(&deck);
     // The Session's timer expires even if the Device's last report still says open.
     time::advance(Duration::from_millis(PAIRING_MS.into())).await;
-    let expired = until(&mut view, |view| !view.pairing_open).await;
+    let expired = until(&mut view, |view| {
+        view.pairing_window == BluetoothPairingWindow::Expired
+    })
+    .await;
     assert_eq!(expired.seconds_left, 0);
     time::advance(Duration::from_secs(3)).await;
     assert_eq!(reads(&deck), before, "timeout stopped polling");
@@ -124,7 +134,7 @@ async fn polling_stops_after_close_timeout_and_last_clone_drop() {
     view.borrow_and_update();
     let clone = session.clone();
     drop(session);
-    assert!(clone.view().pairing_open);
+    assert_eq!(clone.view().pairing_window, BluetoothPairingWindow::Open);
     drop(clone);
     let closed = time::timeout(Duration::from_secs(1), view.changed()).await;
     assert!(
@@ -132,6 +142,49 @@ async fn polling_stops_after_close_timeout_and_last_clone_drop() {
             .expect("the polling worker released the view")
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_full_host_list_blocks_adding_until_a_host_is_forgotten() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_radio_device(RADIO).await;
+    let deck = td.deck(RADIO);
+    for address in [PHONE, LAPTOP, "00:00:5e:00:53:03", "00:00:5e:00:53:04"] {
+        deck.add_ble_bond(address, false, false);
+    }
+    let session = td.handle().bluetooth_session(&id);
+    assert_eq!(session.view().hosts_max, 4, "the Firmware fallback");
+    assert!(session.set_enabled(true).await);
+    assert!(session.load().await);
+    let full = session.view();
+    assert_eq!(full.hosts.len(), full.hosts_max as usize);
+    assert!(full.hosts_full);
+
+    assert!(!session.open_pairing().await);
+    assert_eq!(
+        session.view().pairing_window,
+        BluetoothPairingWindow::Closed
+    );
+    assert!(matches!(
+        session.view().problem,
+        Some(BluetoothProblem::Other(_))
+    ));
+    assert_eq!(session.view().hosts, full.hosts);
+
+    assert!(session.forget(PHONE).await);
+    assert!(!session.view().hosts_full);
+    assert!(session.open_pairing().await);
+    assert_eq!(session.view().pairing_window, BluetoothPairingWindow::Open);
+    assert!(session.close_pairing().await);
+
+    deck.set_ble_capability(Some(3));
+    assert!(session.load().await);
+    assert_eq!(
+        session.view().hosts_max,
+        3,
+        "the reported limit takes precedence"
+    );
+    assert!(session.view().hosts_full);
 }
 
 #[tokio::test]

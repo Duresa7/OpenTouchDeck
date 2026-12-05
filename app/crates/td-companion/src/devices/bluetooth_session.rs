@@ -14,6 +14,8 @@ use tokio::{
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+// The Firmware's TD_BLE_BONDS_MAX. A valid link reply supplies its own limit.
+const DEFAULT_HOSTS_MAX: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BluetoothProblem {
@@ -22,7 +24,16 @@ pub enum BluetoothProblem {
     Other(String),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BluetoothPairingWindow {
+    #[default]
+    Closed,
+    Open,
+    /// The countdown reached zero.
+    Expired,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BluetoothView {
     pub shown: bool,
     /// The stored setting, which can stay on if the Bluetooth stack fails.
@@ -31,12 +42,32 @@ pub struct BluetoothView {
     pub stack: Option<BluetoothStack>,
     pub hosts: Vec<BluetoothBond>,
     pub hosts_max: u32,
-    pub pairing_open: bool,
+    /// Adding a host requires forgetting one first.
+    pub hosts_full: bool,
+    pub pairing_window: BluetoothPairingWindow,
     pub seconds_left: u32,
     /// Whether a passkey is showing on the Device.
     pub showing_passkey: bool,
     pub busy: bool,
     pub problem: Option<BluetoothProblem>,
+}
+
+impl Default for BluetoothView {
+    fn default() -> Self {
+        Self {
+            shown: false,
+            enabled: false,
+            stack: None,
+            hosts: Vec::new(),
+            hosts_max: DEFAULT_HOSTS_MAX,
+            hosts_full: false,
+            pairing_window: BluetoothPairingWindow::Closed,
+            seconds_left: 0,
+            showing_passkey: false,
+            busy: false,
+            problem: None,
+        }
+    }
 }
 
 enum Command {
@@ -208,9 +239,14 @@ impl Worker {
 
     async fn tick(&mut self) {
         let mut view = self.watch.borrow().clone();
-        let pairing_was_open = view.pairing_open;
+        let before = view.pairing_window;
         self.publish(&mut view);
-        if !pairing_was_open || view.pairing_open {
+        if (before, view.pairing_window)
+            != (
+                BluetoothPairingWindow::Open,
+                BluetoothPairingWindow::Expired,
+            )
+        {
             self.update(Command::Read, true).await;
         }
     }
@@ -229,7 +265,6 @@ impl Worker {
             self.publish(&mut view);
         }
 
-        let reset_deadline = !poll && matches!(command, Command::Read | Command::OpenPairing);
         let result = self.target.run(command).await;
         view.busy = false;
         match result {
@@ -241,14 +276,14 @@ impl Worker {
                 if state.state == BluetoothStack::Failed {
                     view.problem = Some(radio_problem());
                 }
-                self.apply_state(&mut view, state, reset_deadline);
+                self.apply_state(&mut view, state);
                 self.publish(&mut view);
                 true
             }
             Err(error) => {
                 self.poll_failed = poll;
                 if let Some(state) = error.state() {
-                    self.apply_state(&mut view, state.clone(), false);
+                    self.apply_state(&mut view, state.clone());
                 }
                 if matches!(
                     error,
@@ -272,27 +307,21 @@ impl Worker {
         }
     }
 
-    fn apply_state(
-        &mut self,
-        view: &mut BluetoothView,
-        state: DeviceBluetooth,
-        reset_deadline: bool,
-    ) {
-        self.pairing_until = if state.pairing && state.pairing_ms > 0 {
-            let until = Instant::now() + Duration::from_millis(state.pairing_ms.into());
-            // Only an explicit refresh or open starts a fresh countdown for an already observed window.
-            Some(
-                self.pairing_until
-                    .filter(|_| !reset_deadline)
-                    .map_or(until, |old| old.min(until)),
-            )
+    fn apply_state(&mut self, view: &mut BluetoothView, state: DeviceBluetooth) {
+        // Each reply reanchors the countdown to the Device's remaining time.
+        self.pairing_until = state
+            .pairing
+            .then(|| Instant::now() + Duration::from_millis(state.pairing_ms.into()));
+        view.pairing_window = if state.pairing {
+            BluetoothPairingWindow::Open
         } else {
-            None
+            BluetoothPairingWindow::Closed
         };
         view.enabled = state.enabled;
         view.stack = Some(state.state);
         view.hosts = state.bonds;
         view.hosts_max = state.bonds_max;
+        view.hosts_full = view.hosts.len() >= view.hosts_max as usize;
         view.showing_passkey = state.passkey;
     }
 
@@ -300,10 +329,12 @@ impl Worker {
         let remaining = self.pairing_until.map_or(Duration::ZERO, |until| {
             until.saturating_duration_since(Instant::now())
         });
-        view.pairing_open = !remaining.is_zero();
         view.seconds_left = remaining.as_nanos().div_ceil(1_000_000_000) as u32;
-        if !view.pairing_open {
+        if remaining.is_zero() && self.pairing_until.is_some() {
             self.pairing_until = None;
+            view.pairing_window = BluetoothPairingWindow::Expired;
+        }
+        if view.pairing_window != BluetoothPairingWindow::Open {
             view.showing_passkey = false;
         }
         self.watch.send_if_modified(|current| {

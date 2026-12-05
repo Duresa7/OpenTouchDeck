@@ -15,7 +15,9 @@ pub use bluetooth::{
     BluetoothAdvertising, BluetoothBond, BluetoothError, BluetoothForgotten, BluetoothStack,
     DeviceBluetooth,
 };
-pub use bluetooth_session::{BluetoothProblem, BluetoothSession, BluetoothView};
+pub use bluetooth_session::{
+    BluetoothPairingWindow, BluetoothProblem, BluetoothSession, BluetoothView,
+};
 pub use error::DeviceError;
 pub use name::{NAME_BYTES, NameProblem, name_problem};
 pub use operations::Operations;
