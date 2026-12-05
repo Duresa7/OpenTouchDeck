@@ -98,6 +98,8 @@ pub(super) struct DisplayWatch {
     generation: u64,
     /// Consecutive failed registrations. Drives the retry backoff.
     watch_failures: u32,
+    /// A legacy "primary" choice that couldn't be saved stays primary for this session.
+    migration_failed: bool,
 }
 
 impl DisplayWatch {
@@ -197,16 +199,27 @@ impl VirtualDevices {
         // Register first so a change during enumeration queues another snapshot.
         let snapshot = self.list_monitors()?;
         if device.settings.display == VirtualDisplay::Primary
+            && !watch.migration_failed
             && let Some(monitor) = selected(&snapshot, &VirtualDisplay::Primary)
         {
-            AppSettings::migrate_virtual_display(
+            match AppSettings::migrate_virtual_display(
                 &self.dirs,
                 &device.settings.id,
                 &monitor.id,
                 &monitor.friendly_name,
-            )?;
-            device.settings.display = VirtualDisplay::Monitor(monitor.id.clone());
-            device.settings.monitor_name = Some(monitor.friendly_name.clone());
+            ) {
+                Ok(_) => {
+                    device.settings.display = VirtualDisplay::Monitor(monitor.id.clone());
+                    device.settings.monitor_name = Some(monitor.friendly_name.clone());
+                }
+                Err(error) => {
+                    // Keep following the primary monitor. Try again on the next launch.
+                    watch.migration_failed = true;
+                    eprintln!(
+                        "Companion: couldn't save the Virtual Device's primary monitor: {error}"
+                    );
+                }
+            }
         }
 
         let previous = std::mem::replace(&mut watch.previous, snapshot);

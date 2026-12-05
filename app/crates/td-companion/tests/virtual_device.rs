@@ -133,6 +133,50 @@ async fn a_failed_watch_still_places_the_deck_and_registers_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_primary_migration_keeps_the_deck_on_the_primary_monitor() {
+    let data = tempfile::tempdir().unwrap();
+    let dirs = Dirs {
+        config: data.path().join("config"),
+    };
+    std::fs::create_dir(&dirs.config).unwrap();
+    let legacy = json!({
+        "virtual_device": { "id": "020000000001", "name": "Desk", "display": "primary" }
+    });
+    std::fs::write(dirs.app_settings(), legacy.to_string()).unwrap();
+    let source = FakeMonitorSource::default();
+    let companion = Companion::start(monitored_config(data.path(), &source))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    wait_display(devices, |state| {
+        matches!(state, VirtualDisplayState::Unavailable(_))
+    })
+    .await;
+    // Another writer changes the saved choice, so the migration must not overwrite it.
+    let changed = json!({
+        "virtual_device": {
+            "id": "020000000001", "name": "Desk", "display": { "monitor": "fixture-other" }
+        }
+    });
+    std::fs::write(dirs.app_settings(), changed.to_string()).unwrap();
+
+    let primary = monitor("fixture-primary", 1, 1600, 900);
+    source.set_snapshot(MonitorSnapshot(vec![primary.clone()]));
+    let placed = target(devices).await;
+    assert_eq!(placed.bounds_px(), primary.bounds_px);
+    assert_eq!(devices.get().unwrap().display, VirtualDisplay::Primary);
+    source.set_snapshot(MonitorSnapshot(vec![primary]));
+    let replaced = target(devices).await;
+    assert!(replaced.same_session(&placed));
+    assert_eq!(
+        std::fs::read_to_string(dirs.app_settings()).unwrap(),
+        changed.to_string()
+    );
+    companion.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn virtual_device_send_tap_approval_and_restart() {
     let data = tempfile::tempdir().unwrap();
     let dirs = Dirs {
