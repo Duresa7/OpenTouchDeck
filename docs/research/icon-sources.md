@@ -189,6 +189,7 @@ The spec says Brandfetch is queried "only with a user key" (#63). The terms allo
 - Searches and names must not be cached.
 - An Asset made from a Brandfetch logo is kept past 30 days on the Device. That sits outside the cached-content license unless Brandfetch agrees. This research did not settle it.
   - **#127's answer.** The Companion makes "a new API call at least once every thirty (30) days": from day 25 it fetches each Brandfetch logo again, checking hourly. A changed logo becomes a new Asset that the Layout editor swaps into its drafts, so the next push carries it. A logo with no successful fetch for 30 days loses its cached original on the PC, is never fetched again, and Settings reports it. The Companion never deletes an Asset from a Device, so the Device copy until the next push is still the open point for the maintainer to settle with Brandfetch.
+  - **Superseded by ADR 0015.** [ADR 0015](../adr/0015-picked-brandfetch-logos-are-the-users-own-downloads.md) replaces the day-25/30 automatic refresh and expiry design with keeping picked logos and refreshing on request.
 
 ## Flaticon
 

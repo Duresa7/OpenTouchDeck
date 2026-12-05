@@ -371,10 +371,7 @@ impl IconPickerSession {
                 if !settings.brandfetch_enabled {
                     return Ok(SearchResult::Unavailable(Unavailable::BrandfetchOff));
                 }
-                let status = handle
-                    .brandfetch
-                    .status(handle.clock.unix_s())
-                    .map_err(|_| Problem::Worker)?;
+                let status = handle.brandfetch.status().map_err(|_| Problem::Worker)?;
                 if status.client_id.is_none() || !status.key_set {
                     return Ok(SearchResult::Unavailable(Unavailable::NoCredentials));
                 }
@@ -764,14 +761,7 @@ mod tests {
             .unwrap();
         let file = rig.picker.pick(&hit.key).await.unwrap();
         assert!(rig.picker.icon_file(&file).unwrap().starts_with(b"TDI1"));
-        assert_eq!(
-            rig.handle
-                .brandfetch()
-                .status(rig.handle.clock.unix_s())
-                .unwrap()
-                .logos,
-            1
-        );
+        assert_eq!(rig.handle.brandfetch().status().unwrap().logos, 1);
     }
 
     #[tokio::test]

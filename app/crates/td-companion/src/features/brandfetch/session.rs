@@ -1,10 +1,10 @@
 //! Native Brandfetch settings. Construct without I/O, then `load` off the UI thread.
 //! Each operation runs on a blocking worker and owns the shared gate through publication.
 //! Cancelling its caller does not abandon persistence or leave a busy view behind.
-use super::{ApiKey, BrandfetchError, RefreshReport};
+use super::{ApiKey, Brandfetch, BrandfetchError, RefreshReport, refresh::RefreshState};
 use crate::{api::CommonError, companion::Handle};
 use parking_lot::Mutex;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 use td_core::{app_dirs::Dirs, settings::AppSettings};
 use tokio::sync::watch;
 
@@ -103,7 +103,8 @@ pub struct BrandfetchView {
     pub key_set: bool,
     pub test_result: KeyTestResult,
     pub logos: u32,
-    /// Result of the last successful manual logo refresh in this window.
+    /// Result of the last manual logo refresh in this window, including partial counts before an
+    /// error.
     pub refresh_report: Option<RefreshReport>,
     pub busy: Option<Operation>,
     /// The last operation's work or refresh problem, combined, as its result reports it.
@@ -117,6 +118,24 @@ struct Inner {
     /// The key revision the current test result belongs to.
     tested: Mutex<Option<u64>>,
 }
+/// Clears the in-flight refresh flag when a refresh ends, fails, or is dropped before starting.
+struct RefreshGuard(Brandfetch);
+impl Drop for RefreshGuard {
+    fn drop(&mut self) {
+        self.0.0.refreshing.store(false, Ordering::Release);
+    }
+}
+
+enum WorkOutcome {
+    Done {
+        result: Result<(), BrandfetchError>,
+        refresh_report: Option<RefreshReport>,
+    },
+    Stopped {
+        refresh_report: Option<RefreshReport>,
+    },
+}
+
 /// One window's Brandfetch settings. Clones share the watch view. Call `load` when opening
 /// the page or refreshing counts after Asset changes; it rereads saved state from other windows.
 #[derive(Clone)]
@@ -190,15 +209,25 @@ impl BrandfetchSession {
         })
         .await
     }
-    /// Fetches picked logos with the saved key and publishes replacements for Layout drafts.
+    /// Fetches picked logos in use with the saved key and publishes replacements for Layout drafts.
+    /// Returns without starting a second run if a refresh is already in progress.
     pub async fn refresh_logos(&self) -> Result<(), BrandfetchError> {
-        self.run_with_report(Operation::RefreshLogos, |inner| {
+        let brandfetch = self.inner.handle.brandfetch();
+        if brandfetch
+            .0
+            .refreshing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(());
+        }
+        let guard = RefreshGuard(brandfetch.clone());
+        self.run_with_report(Operation::RefreshLogos, Some(guard), |inner| {
             let handle = &inner.handle;
             let mut report = RefreshReport::default();
             let result = handle.brandfetch().refresh(
                 &handle.assets,
                 &handle.editor_root.join("assets"),
-                &handle.clock,
                 || handle.shutdown_requested(),
                 &mut report,
             );
@@ -207,7 +236,19 @@ impl BrandfetchSession {
                     .events
                     .publish(&crate::events::Change::AssetsReplaced);
             }
-            result.map(|()| Some(report))
+            match result {
+                Ok(RefreshState::Completed) => WorkOutcome::Done {
+                    result: Ok(()),
+                    refresh_report: Some(report),
+                },
+                Ok(RefreshState::Stopped) => WorkOutcome::Stopped {
+                    refresh_report: (report.refreshed > 0).then_some(report),
+                },
+                Err(error) => WorkOutcome::Done {
+                    result: Err(error),
+                    refresh_report: (report.refreshed > 0).then_some(report),
+                },
+            }
         })
         .await
     }
@@ -225,13 +266,17 @@ impl BrandfetchSession {
         operation: Operation,
         work: impl FnOnce(&Inner) -> Result<(), BrandfetchError> + Send + 'static,
     ) -> Result<(), BrandfetchError> {
-        self.run_with_report(operation, move |inner| work(inner).map(|()| None))
-            .await
+        self.run_with_report(operation, None, move |inner| WorkOutcome::Done {
+            result: work(inner),
+            refresh_report: None,
+        })
+        .await
     }
     async fn run_with_report(
         &self,
         operation: Operation,
-        work: impl FnOnce(&Inner) -> Result<Option<RefreshReport>, BrandfetchError> + Send + 'static,
+        guard: Option<RefreshGuard>,
+        work: impl FnOnce(&Inner) -> WorkOutcome + Send + 'static,
     ) -> Result<(), BrandfetchError> {
         let gate = self
             .inner
@@ -247,6 +292,7 @@ impl BrandfetchSession {
         // publication stay serialized with the next operation from any window.
         tokio::task::spawn_blocking(move || {
             let _gate = gate;
+            let _guard = guard;
             #[cfg(any(test, feature = "test-hooks"))]
             let _ = inner
                 .handle
@@ -264,7 +310,21 @@ impl BrandfetchSession {
                     view.refresh_report = None;
                 }
             });
-            let result = work(&inner);
+            let (result, refresh_report) = match work(&inner) {
+                WorkOutcome::Done {
+                    result,
+                    refresh_report,
+                } => (result, refresh_report),
+                WorkOutcome::Stopped { refresh_report } => {
+                    inner.view.send_modify(|view| {
+                        if operation == Operation::RefreshLogos {
+                            view.refresh_report = refresh_report;
+                        }
+                        view.busy = None;
+                    });
+                    return Ok(());
+                }
+            };
             #[cfg(any(test, feature = "test-hooks"))]
             if result.is_ok() && matches!(operation, Operation::SaveKey | Operation::ForgetKey) {
                 let _ = inner
@@ -284,7 +344,7 @@ impl BrandfetchSession {
             if operation == Operation::TestKey && !stale_test {
                 *inner.tested.lock() = Some(revision);
             }
-            let status = brandfetch.status(inner.handle.clock.unix_s());
+            let status = brandfetch.status();
             // Prefer the current key state even if app preferences cannot be read.
             let key_set = status.as_ref().ok().map(|status| status.key_set);
             let snapshot = status.and_then(|status| {
@@ -295,7 +355,6 @@ impl BrandfetchSession {
             let work_problem = result.as_ref().err().map(Problem::from);
             let refresh = snapshot.as_ref().err().map(|_| Problem::Storage);
             let done = result.is_ok();
-            let refresh_report = result.as_ref().ok().copied().flatten();
             // Callers keep one result for the work and the refresh together.
             let result =
                 result.and(snapshot.as_ref().map(|_| ()).map_err(|_| {

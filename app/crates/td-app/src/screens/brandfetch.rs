@@ -289,6 +289,9 @@ impl Screens {
         let (busy, view, outcomes) =
             state.read_for_refresh(BrandfetchSession::view_and_take_outcomes);
         state.catch_up(outcomes);
+        if !busy {
+            state.refreshing.set(false);
+        }
         let notices = state.notices.borrow().clone();
         let page = ui.global::<Brandfetch>();
         let (status, tone) = line(&view);
@@ -317,7 +320,7 @@ impl Screens {
             logo_count(view.logos)
         };
         page.set_logos(logos.into());
-        page.set_refreshing(state.refreshing.get());
+        page.set_refreshing(state.refreshing.get() || view.busy == Some(Operation::RefreshLogos));
         page.set_refresh_result(
             view.refresh_report
                 .map(refresh_message)

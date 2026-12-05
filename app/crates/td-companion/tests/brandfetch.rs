@@ -9,7 +9,7 @@ use axum::{
 };
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use td_companion::{
     api::NoQuery,
     features::{
@@ -42,6 +42,7 @@ enum Answer {
 }
 struct Fake {
     answer: Answer,
+    per_brand: BTreeMap<String, Answer>,
     svg: Vec<u8>,
     /// Where `/files/moved.*` redirects to.
     moved: String,
@@ -67,13 +68,18 @@ fn seen(uri: &Uri, headers: &HeaderMap) -> (String, Option<String>) {
 }
 async fn brand(
     State(fake): State<Shared>,
-    Path(_): Path<String>,
+    Path(id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
 ) -> axum::response::Response {
     let mut fake = fake.lock();
     fake.seen.push(seen(&uri, &headers));
-    match fake.answer.clone() {
+    let answer = fake
+        .per_brand
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| fake.answer.clone());
+    match answer {
         Answer::Brand(body) => axum::Json(body).into_response(),
         Answer::Redirect(to) => redirect(&to),
         Answer::Echo => {
@@ -127,6 +133,7 @@ async fn stand_in() -> (Shared, String) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let fake = Arc::new(Mutex::new(Fake {
         answer: Answer::Status(500, None),
+        per_brand: BTreeMap::new(),
         svg: SVG.into(),
         moved: String::new(),
         seen: vec![],
@@ -425,16 +432,32 @@ async fn manual_refresh_gets_each_logo_once_and_replaces_file_icons_in_the_draft
         .unwrap()
         .push(logos(&base, "symbol", &["png"])["logos"][0].clone());
     fake.lock().answer = Answer::Brand(both);
-    assert_eq!(
-        render(&td, pick("brand.example", "symbol")).await.state,
-        JobState::Succeeded
-    );
+    let other_done = render(&td, pick("brand.example", "symbol")).await;
+    assert_eq!(other_done.state, JobState::Succeeded);
+    let other = other_done.result.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fake.lock().svg = SVG.replace("#e01020", "#10a040").into_bytes();
+    let gone_done = render(&td, pick("gone.example", "icon")).await;
+    assert_eq!(gone_done.state, JobState::Succeeded);
+    let gone = gone_done.result.unwrap()["id"].as_str().unwrap().to_owned();
     let layout: Layout = serde_json::from_value(json!({
         "schema": 2, "name": "Logos", "orientation": "landscape",
-        "pages": [{"id": "main", "title": "Main", "kind": "grid", "rows": 1, "cols": 1, "tiles": [{
-            "id": "t0", "label": "Example", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 1,
-            "icon": picked, "action": {"type": "none"}
-        }]}]
+        "pages": [{"id": "main", "title": "Main", "kind": "grid", "rows": 1, "cols": 3, "tiles": [
+            {
+                "id": "t0", "label": "Example", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 1,
+                "icon": picked, "action": {"type": "none"}
+            },
+            {
+                "id": "t1", "label": "Brand", "row": 0, "col": 1, "rowSpan": 1, "colSpan": 1,
+                "icon": null, "asset": format!("sha256:{other}"), "action": {"type": "none"}
+            },
+            {
+                "id": "t2", "label": "Gone", "row": 0, "col": 2, "rowSpan": 1, "colSpan": 1,
+                "icon": null, "asset": format!("sha256:{gone}"), "action": {"type": "none"}
+            }
+        ]}]
     }))
     .unwrap();
     let path = || LayoutPath {
@@ -452,6 +475,10 @@ async fn manual_refresh_gets_each_logo_once_and_replaces_file_icons_in_the_draft
     editor.start(layout).unwrap();
 
     fake.lock().svg = SVG.replace("#e01020", "#2040f0").into_bytes();
+    fake.lock().per_brand.insert(
+        "gone.example".into(),
+        Answer::Status(404, Some("brand_not_found")),
+    );
     fake.lock().seen.clear();
     session.refresh_logos().await.unwrap();
     assert_eq!(
@@ -471,8 +498,12 @@ async fn manual_refresh_gets_each_logo_once_and_replaces_file_icons_in_the_draft
     requests.sort();
     assert_eq!(
         requests,
-        ["/v2/brands/brand.example", "/v2/brands/example.com"]
-            .map(|path| (path.to_owned(), Some(format!("Bearer {KEY}"))))
+        [
+            "/v2/brands/brand.example",
+            "/v2/brands/example.com",
+            "/v2/brands/gone.example"
+        ]
+        .map(|path| (path.to_owned(), Some(format!("Bearer {KEY}"))))
     );
     let status = td.call::<Get>((), NoQuery, ()).await.unwrap();
     let new = &status.replaced[&old];
