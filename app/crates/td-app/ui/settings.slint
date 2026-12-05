@@ -2,19 +2,21 @@
 // frame, paired apps, Bluetooth keyboard and Firmware.
 import { ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, Body, Card, Choice, Choices, Details, Hint, InfoBar, Link, PageTitle, ProgressBar, SectionTitle, SettingBlock, Severity, SwitchRow, TextField, ToggleSwitch } from "controls.slint";
+import { ActionButton, Body, Choice, Choices, Details, Group, Hint, InfoBar, Link, PageTitle, ProgressBar, SectionTitle, SettingBlock, Severity, SwitchRow, TextField, ToggleSwitch } from "controls.slint";
 import { ScrollingPage, Focus } from "page.slint";
-import { AddVirtualDevice, Group, VirtualAdd, VirtualDeviceEntry, VirtualForm } from "virtual-add.slint";
+import { AddVirtualDevice, VirtualAdd, VirtualDeviceEntry, VirtualForm } from "virtual-add.slint";
 
 // This PC's settings.
 // The way back, as Windows 11 Settings shows it above a page.
 export component BackToSettings inherits HorizontalLayout {
+    in property <bool> enabled: true;
     callback open();
     alignment: start;
     spacing: 4px;
     Link {
         text: "Settings";
         url: "settings";
+        enabled: root.enabled;
         open => {
             root.open();
         }
@@ -734,6 +736,7 @@ export component SettingsPage inherits ScrollingPage {
         add-displays: root.add-displays;
         add-layouts: root.add-layouts;
         BackToSettings {
+            enabled: !root.virtual-form.busy;
             open => {
                 root.add-cancel();
             }

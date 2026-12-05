@@ -24,11 +24,12 @@ const MONITORS_PROBLEM: &str =
     "Couldn't read this PC's monitors. You can still use a floating window.";
 const MONITOR_GONE: &str = "That monitor isn't connected anymore. Choose another.";
 const ADD_ERROR: &str = "Couldn't add the Virtual Device. Retry, or restart Open TouchDeck.";
+const LAYOUT_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(super) struct State {
-    monitors: Option<Monitors>,
-    monitor_read: Option<Receiver<Monitors>>,
+    supported: bool,
+    support_read: Option<Receiver<Monitors>>,
     open: Option<OpenForm>,
     notice: Option<Added>,
 }
@@ -134,6 +135,8 @@ fn choice(value: &str, label: &str, hint: &str) -> Choice {
 
 struct OpenForm {
     return_page: Page,
+    monitors: Option<Monitors>,
+    monitor_read: Option<Receiver<Monitors>>,
     copies: Vec<CopyLayout>,
     copy_read: Option<Receiver<Vec<CopyLayout>>>,
     adding: Option<Receiver<AddResult>>,
@@ -170,12 +173,19 @@ enum SendResult {
 
 impl Screens {
     pub(super) fn wire_virtual_add(self: &Rc<Self>, ui: &AppWindow) {
-        let (send, recv) = oneshot::channel();
-        self.virtual_add.borrow_mut().monitor_read = Some(recv);
-        let handle = self.handle.clone();
-        self.runtime.spawn_blocking(move || {
-            let _ = send.send(Monitors::read(&handle));
-            wake();
+        let support_read = self.read_virtual_add_monitors();
+        self.virtual_add.borrow_mut().support_read = Some(support_read);
+
+        // This runs after wire_bluetooth. Slint keeps one handler, so refresh both here.
+        on!(self, ui, on_page_changed, |s| {
+            if let Some(ui) = s.ui.upgrade() {
+                let page = ui.get_page();
+                if page != Page::Settings && !ui.get_virtual_form().busy {
+                    s.close_virtual_add(&ui, Some(page));
+                }
+                let device = s.device(&ui.get_settings_device());
+                s.refresh_bluetooth(&ui, device.as_ref());
+            }
         });
 
         on!(self, ui, on_add_virtual, |s| s.open_virtual_add());
@@ -205,26 +215,34 @@ impl Screens {
         });
     }
 
+    fn read_virtual_add_monitors(&self) -> Receiver<Monitors> {
+        let (send, recv) = oneshot::channel();
+        let handle = self.handle.clone();
+        self.runtime.spawn_blocking(move || {
+            let _ = send.send(Monitors::read(&handle));
+            wake();
+        });
+        recv
+    }
+
     fn open_virtual_add(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let mut state = self.virtual_add.borrow_mut();
         if !ui.get_virtual_add().enabled || state.open.is_some() {
             return;
         }
-        let Some(monitors) = &state.monitors else {
-            return;
-        };
-        let mut form = VirtualForm {
+        ui.set_add_displays(ModelRc::default());
+        show_layout_choices(&ui, &[]);
+        ui.set_virtual_form(VirtualForm {
             name: "Virtual Device".into(),
             layout: STARTER.into(),
             ..Default::default()
-        };
-        monitors.show(&ui, &mut form);
-        show_layout_choices(&ui, &[]);
-        ui.set_virtual_form(form);
+        });
         let (send, recv) = oneshot::channel();
         state.open = Some(OpenForm {
             return_page: ui.get_page(),
+            monitors: None,
+            monitor_read: Some(self.read_virtual_add_monitors()),
             copies: vec![],
             copy_read: Some(recv),
             adding: None,
@@ -266,14 +284,14 @@ impl Screens {
             return;
         }
         let mut state = self.virtual_add.borrow_mut();
-        let Some((display, orientation)) = state
+        let Some(open) = state.open.as_mut() else {
+            return;
+        };
+        let Some((display, orientation)) = open
             .monitors
             .as_ref()
             .and_then(|m| m.resolve(&form.display))
         else {
-            return;
-        };
-        let Some(open) = state.open.as_mut() else {
             return;
         };
         let layout = match form.layout.as_str() {
@@ -306,7 +324,10 @@ impl Screens {
         if let Some(open) = open {
             ui.set_adding_virtual(false);
             ui.set_settings_device(SharedString::new());
-            ui.set_page(to.unwrap_or(open.return_page));
+            let page = to.unwrap_or(open.return_page);
+            if ui.get_page() != page {
+                ui.set_page(page);
+            }
         }
     }
 
@@ -315,16 +336,12 @@ impl Screens {
             .iter()
             .any(|device| device.carrier == Some(Carrier::Virtual));
         let mut state = self.virtual_add.borrow_mut();
-        if let Some(monitors) = receive(&mut state.monitor_read) {
-            state.monitors = Some(monitors.unwrap_or(Monitors::Failed));
+        if let Some(monitors) = receive(&mut state.support_read) {
+            state.supported = !matches!(monitors, Ok(Monitors::Unsupported));
         }
-        let shown = matches!(
-            state.monitors,
-            Some(Monitors::Available(_) | Monitors::Failed)
-        );
         let entry = VirtualAdd {
-            shown,
-            enabled: shown && !exists,
+            shown: state.supported,
+            enabled: state.supported && !exists,
             note: if exists {
                 "This PC already has a Virtual Device. You can have one per PC."
             } else {
@@ -343,6 +360,13 @@ impl Screens {
         let Some(open) = state.open.as_mut() else {
             return;
         };
+        if let Some(monitors) = receive(&mut open.monitor_read) {
+            let monitors = monitors.unwrap_or(Monitors::Failed);
+            let mut form = ui.get_virtual_form();
+            monitors.show(ui, &mut form);
+            ui.set_virtual_form(form);
+            open.monitors = Some(monitors);
+        }
         if let Some(copies) = receive(&mut open.copy_read) {
             open.copies = copies.unwrap_or_default();
             show_layout_choices(ui, &open.copies);
@@ -364,6 +388,12 @@ impl Screens {
     fn finish_virtual_add(&self, ui: &AppWindow, result: AddResult) {
         let mut form = ui.get_virtual_form();
         form.busy = false;
+        let page = ui.get_page();
+        if page != Page::Settings {
+            self.close_virtual_add(ui, Some(page));
+            ui.set_virtual_form(form);
+            return;
+        }
         match result {
             AddResult::Added(added) => {
                 self.close_virtual_add(ui, Some(Page::Settings));
@@ -374,7 +404,9 @@ impl Screens {
             AddResult::MonitorGone(monitors) => {
                 monitors.show(ui, &mut form);
                 form.error = MONITOR_GONE.into();
-                self.virtual_add.borrow_mut().monitors = Some(monitors);
+                if let Some(open) = self.virtual_add.borrow_mut().open.as_mut() {
+                    open.monitors = Some(monitors);
+                }
             }
             AddResult::Failed(detail) => {
                 form.error = ADD_ERROR.into();
@@ -509,11 +541,7 @@ async fn send_layout(
                     editor.start(layout).ok()?;
                 }
             }
-            let draft = editor.draft()?.layout();
-            if copy {
-                handle.layout_operations().remember(&id, draft).ok()?;
-            }
-            Some(draft.to_canonical_json())
+            Some(editor.draft()?.layout().to_canonical_json())
         }
     })
     .await;
@@ -527,7 +555,7 @@ async fn send_layout(
         handle.devices().get(&device_id).filter(connected)
     });
     if !matches!(
-        tokio::time::timeout(Duration::from_secs(10), connection).await,
+        tokio::time::timeout(LAYOUT_WAIT, connection).await,
         Ok(Some(_))
     ) {
         return SendResult::NotSent;
@@ -544,9 +572,8 @@ async fn send_layout(
             .jobs()
             .get(&job.id)
             .filter(|job| job.state.finished())
-    })
-    .await;
-    let Some(job) = finished else {
+    });
+    let Ok(Some(job)) = tokio::time::timeout(LAYOUT_WAIT, finished).await else {
         return SendResult::NotSent;
     };
     if job.state == JobState::Succeeded {

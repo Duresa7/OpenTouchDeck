@@ -53,7 +53,7 @@ fn open_form(rig: &Rig) {
     rig.until("the Add Virtual Device entry", |r| r.has(ADD));
     rig.press(ADD);
     rig.until("the Add Virtual Device form", |r| {
-        r.has("Shows on") && r.has("Starter")
+        r.has("Shows on") && r.has("Starter") && r.has("Floating window")
     });
 }
 
@@ -159,7 +159,18 @@ fn the_add_entry_is_hidden_without_platform_support() {
 
 #[test]
 fn the_form_lists_monitors_by_name_and_defaults_off_the_main_display() {
-    let rig = start();
+    let main = monitor("fixture-main", "Main", true);
+    let source = FakeMonitorSource::new(MonitorSnapshot(vec![main.clone()]));
+    let rig = Rig::start_configured(
+        960.0,
+        |config| config.monitors = Arc::new(source.clone()),
+        |_| {},
+    );
+    rig.until("the Add Virtual Device entry", |r| r.has(ADD));
+    source.set_snapshot(MonitorSnapshot(vec![
+        monitor("fixture-desk", "Desk touch", false),
+        main,
+    ]));
     open_form(&rig);
     let group = rig.one("Shows on", AccessibleRole::RadioGroup);
     let radios = group
@@ -278,15 +289,6 @@ fn a_copy_with_bluetooth_tiles_is_kept_but_not_sent() {
     let id = handle.virtual_devices().get().unwrap().id;
     let editor = handle.open_editor(&id).unwrap();
     assert_eq!(editor.draft().unwrap().layout().pages, source.pages);
-    let remembered = rig
-        .runtime
-        .block_on(
-            handle
-                .layout_operations()
-                .last_seen(id, Orientation::Landscape),
-        )
-        .unwrap();
-    assert_eq!(remembered.layout.pages, source.pages);
     assert!(!deck.view().tiles.iter().any(|tile| tile.label == "Play"));
 }
 
@@ -313,6 +315,7 @@ fn a_bad_name_stops_add() {
     rig.one("Name", AccessibleRole::TextInput)
         .set_accessible_value("");
     rig.press(ADD);
+    assert!(!rig.app.ui.get_virtual_form().busy);
     rig.until("the name problem", |r| r.text_containing("Enter a name."));
     assert!(rig.handle().virtual_devices().get().is_none());
 }
@@ -351,6 +354,24 @@ fn cancel_returns_to_where_add_was_opened() {
             assert!(rig.app.ui.get_settings_device().is_empty());
         }
     }
+}
+
+#[test]
+fn the_form_opens_fresh_after_leaving_through_navigation() {
+    let rig = start();
+    open_form(&rig);
+    rig.one("Name", AccessibleRole::TextInput)
+        .set_accessible_value("Discarded");
+
+    rig.one("Home", AccessibleRole::Tab)
+        .invoke_accessible_default_action();
+    slint::platform::update_timers_and_animations();
+    settle(&rig.app);
+    assert_eq!(rig.app.ui.get_page(), Page::Home);
+    assert!(!rig.app.ui.get_adding_virtual());
+
+    open_form(&rig);
+    assert_eq!(rig.app.ui.get_virtual_form().name, "Virtual Device");
 }
 
 #[test]

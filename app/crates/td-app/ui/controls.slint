@@ -172,6 +172,7 @@ export component ActionButton inherits Rectangle {
 export component Link inherits Rectangle {
     in property <string> text;
     in property <string> url;
+    in property <bool> enabled: true;
     // What screen readers call it, when the words alone aren't enough ("Mono licence").
     in property <string> label: self.text;
     callback open(string);
@@ -185,21 +186,24 @@ export component Link inherits Rectangle {
             accessible-role: button;
             accessible-label: root.label;
             accessible-description: root.url;
+            accessible-enabled: root.enabled;
             accessible-action-default => {
-                root.open(root.url);
+                if root.enabled {
+                    root.open(root.url);
+                }
             }
             label := Text {
                 accessible-role: none;
                 text: root.text;
                 font-size: Theme.body;
-                color: Theme.link;
+                color: root.enabled ? Theme.link : Theme.disabled-text;
                 vertical-alignment: center;
                 wrap: word-wrap;
             }
 
             keys := FocusScope {
                 key-pressed(event) => {
-                    if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                    if (event.text == Key.Return || event.text == " ") && root.enabled && !event.repeat {
                         root.open(root.url);
                         return accept;
                     }
@@ -213,6 +217,7 @@ export component Link inherits Rectangle {
             }
 
             touch := TouchArea {
+                enabled: root.enabled;
                 mouse-cursor: pointer;
                 clicked => {
                     root.open(root.url);
@@ -953,12 +958,29 @@ export component GroupTitle inherits Text {
     wrap: word-wrap;
 }
 
+// A card of settings rows under its heading.
+export component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 8px;
+    padding-top: 8px;
+    GroupTitle {
+        text: root.title;
+    }
+
+    Card {
+        VerticalLayout {
+            @children
+        }
+    }
+}
+
 // A primary button and a second one, side by side when they fit and stacked when the text is
 // large or the window narrow.
 export component ButtonPair inherits Rectangle {
     in property <string> first;
     in property <string> second;
     in property <bool> enabled: true;
+    in property <bool> first-enabled: true;
     callback first-clicked();
     callback second-clicked();
     property <bool> wide: root.width >= 240px * Theme.text-scale;
@@ -970,7 +992,7 @@ export component ButtonPair inherits Rectangle {
             spacing: 8px;
             ActionButton {
                 text: root.first;
-                enabled: root.enabled;
+                enabled: root.enabled && root.first-enabled;
                 primary: true;
                 clicked => {
                     root.first-clicked();
@@ -989,7 +1011,7 @@ export component ButtonPair inherits Rectangle {
             spacing: 8px;
             ActionButton {
                 text: root.first;
-                enabled: root.enabled;
+                enabled: root.enabled && root.first-enabled;
                 primary: true;
                 horizontal-stretch: 1;
                 clicked => {

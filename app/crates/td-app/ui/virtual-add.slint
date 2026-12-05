@@ -1,4 +1,4 @@
-import { ActionButton, ButtonPair, Card, Choice, Choices, GroupTitle, Hint, InfoBar, PageTitle, SettingBlock, Severity, TextField } from "controls.slint";
+import { ActionButton, ButtonPair, Choice, Choices, Group, Hint, InfoBar, PageTitle, SettingBlock, Severity, TextField } from "controls.slint";
 
 export struct VirtualAdd {
     shown: bool,
@@ -15,22 +15,6 @@ export struct VirtualForm {
     busy: bool,
     error: string,
     error-detail: string,
-}
-
-// A card of settings rows under its heading.
-export component Group inherits VerticalLayout {
-    in property <string> title;
-    spacing: 8px;
-    padding-top: 8px;
-    GroupTitle {
-        text: root.title;
-    }
-
-    Card {
-        VerticalLayout {
-            @children
-        }
-    }
 }
 
 export component VirtualDeviceEntry inherits SettingBlock {
@@ -148,6 +132,7 @@ export component AddVirtualDevice inherits VerticalLayout {
         first: root.form.busy ? "Adding…" : "Add Virtual Device";
         second: "Cancel";
         enabled: !root.form.busy;
+        first-enabled: root.form.display != "";
         first-clicked => {
             root.add-confirm();
         }
