@@ -152,6 +152,7 @@ pub(crate) struct Screens {
     start: Arc<std::sync::Mutex<StartAtSignIn>>,
     updates: RefCell<UpdateChecks>,
     integrations: IntegrationsSession,
+    brandfetch: brandfetch::Page,
     /// Secrets whose Replace was chosen, so their field shows instead of "Saved".
     replacing: RefCell<BTreeSet<String>>,
     models: Models,
@@ -186,6 +187,7 @@ impl Screens {
             )),
         };
         let integrations = Self::integrations_session(&handle, &runtime);
+        let brandfetch = brandfetch::Page::new(&handle, &config);
         let screens = Rc::new(Self {
             ui: ui.as_weak(),
             handle,
@@ -205,6 +207,7 @@ impl Screens {
             start: Arc::new(std::sync::Mutex::new(StartAtSignIn::Reading)),
             updates: RefCell::new(updates),
             integrations,
+            brandfetch,
             replacing: RefCell::default(),
             models: Models::default(),
             editor: editor::Editor::default(),

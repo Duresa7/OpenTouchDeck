@@ -17,7 +17,7 @@ pub(super) const ICON_PACKS: &str = "icon-packs";
 pub(super) const BRANDFETCH: &str = "brandfetch";
 
 /// Where this PC keeps secrets, as the secret's hint names it.
-const KEYCHAIN: &str = if cfg!(windows) {
+pub(super) const KEYCHAIN: &str = if cfg!(windows) {
     "Windows Credential Manager"
 } else {
     "your keyring"
@@ -198,6 +198,9 @@ impl Screens {
             self.integrations.close();
             if let Some(ui) = self.ui.upgrade() {
                 ui.global::<Integrations>().set_page_id(id.into());
+            }
+            if id == BRANDFETCH {
+                self.open_brandfetch();
             }
             self.refresh();
             return;
