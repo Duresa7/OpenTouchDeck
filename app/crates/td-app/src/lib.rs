@@ -98,15 +98,19 @@ impl App {
             .clone()
     }
 
-    /// Opens `layout`, `setup`, `settings`, `integrations`, `device:<id>` (that Device's
-    /// settings) or `integration:<id>` (that Integration's page), for screenshots.
-    #[cfg(feature = "mock")]
+    /// Selects the startup page for mock screenshots. Use `layout`, `setup`, `settings`,
+    /// `integrations`, `integration:<id>`, `icon-packs`, `brandfetch`, `device:<id>` or `about`.
+    #[cfg(any(test, feature = "mock"))]
     pub fn open_page(&self, page: &str) {
         match page {
             "layout" => self.ui.set_page(Page::Layout),
             "setup" => self.ui.set_page(Page::Setup),
             "settings" => self.ui.set_page(Page::Settings),
             "integrations" => self.ui.set_page(Page::Integrations),
+            "icon-packs" | "brandfetch" => {
+                self.ui.set_page(Page::Integrations);
+                self.ui.global::<Integrations>().set_page_id(page.into());
+            }
             "about" => self.ui.set_page(Page::About),
             _ => {
                 if let Some(id) = page.strip_prefix("integration:") {
