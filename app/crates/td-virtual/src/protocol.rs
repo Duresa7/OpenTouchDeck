@@ -392,9 +392,6 @@ impl DeckState {
     }
 
     fn begin_buffered(&mut self, target: PutTarget, bytes: usize, crc32: u32) -> Reply {
-        if matches!(self.protocol.transfer, Some(Transfer::Asset { .. })) {
-            return refuse("busy", "Another transfer is open");
-        }
         self.reset_transfer();
         let id = self.protocol.next_xfer();
         self.protocol.transfer = Some(Transfer::Put(Put {
@@ -413,9 +410,6 @@ impl DeckState {
         let Ok(orientation) = Orientation::deserialize(&request["orientation"]) else {
             return refuse("args", "Invalid orientation");
         };
-        if matches!(self.protocol.transfer, Some(Transfer::Asset { .. })) {
-            return refuse("busy", "Another transfer is open");
-        }
         let Some((bytes, crc)) = self.slots[slot(orientation)]
             .as_ref()
             .map(|stored| (stored.bytes.len(), crc32(&stored.bytes)))

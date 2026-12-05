@@ -130,7 +130,6 @@ fn asset_and_layout_put_share_the_slot_and_transfer_sequence() {
     assert!(!call(json!({"m": "xfer.end", "xfer": layout})).ok);
     let asset = open_id(put());
     assert_eq!(asset, layout + 1);
-    busy(layout_put());
     assert_eq!(
         asset::asset_space(&session).unwrap().reserved_bytes,
         icon.len() as u64
@@ -142,11 +141,11 @@ fn asset_and_layout_put_share_the_slot_and_transfer_sequence() {
     assert!(!call(json!({"m": "xfer.end", "xfer": asset})).ok);
     busy(put());
 
-    session.identity(WAIT).unwrap();
+    // A Layout put replaces the open Asset upload, as the Firmware's buffered begin does.
+    assert_eq!(open_id(layout_put()), asset + 1);
     assert_eq!(asset::asset_space(&session).unwrap().reserved_bytes, 0);
     assert_eq!(
         call(json!({"m": "v2.asset.end", "xfer": asset})).fields["reason"],
         "state"
     );
-    assert_eq!(open_id(layout_put()), asset + 1);
 }
