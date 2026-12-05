@@ -75,12 +75,15 @@ Drafts are saved automatically on this PC as you edit. Nothing changes on the De
 ### Pages and the Device canvas
 
 - **Pages**: the filmstrip on the left lists the Layout's Pages (up to eight), showing each Page's number, thumbnail, `Usage` tag (for a Usage Page) and title. Use **Hide Pages** or **Show Pages** in the header to fold or open the filmstrip; it folds automatically when the window is narrow. Choose **+ Add Page** to add a Page, or open a Page's `⋯` menu and choose **Remove Page**.
-- **Add a Tile**: click an empty `+` cell on the Device canvas (or focus the cell and press Enter or Space) to add a Key Tile.
+- **Add a Tile**: choose **Add Tile** in the toolbar, or click an empty `+` cell on the Device canvas (or focus the cell and press Enter or Space). The picker offers keys, media keys, modifiers, Page jumps, program launches, URLs or files, commands and Tiles without an action. Enabled Integrations also offer Preset tiles, and GIF-capable Devices offer **GIF Tile** and **Choose GIF**, with preparation, cancel and retry shown on the affected Tile. An empty cell places the Tile there; the toolbar uses the next free cell, or a new Page when the Page is full.
+- **Page mode**: with no Tile selected, the bottom toolbar shows **Page name**, the grid size and **Add Tile**. **More** holds **Layout name** and **Full screen**, plus **Orientation** and **Preview** when the window is narrow.
+- **Tile mode**: select a Tile to edit its **Label**, **Action** (including **Change action** and the Bluetooth destination for keys and media keys), **Look** or **Position and size**, or to **Duplicate** or **Remove Tile** it. **Done** returns to Page mode. Popovers open above the toolbar; nothing opens on the right.
 - **Select, move and resize**: click a Tile to select it. Drag a Tile to another cell to move it, or drag its bottom-right corner handle to change its row and column span. Moves and resizes that go outside the grid or overlap another Tile are refused.
-- **Keyboard controls on the canvas**: arrow keys move between cells or nudge the selected Tile, Shift+arrow keys resize the selected Tile, Delete or Backspace removes the selected Tile, and Escape clears the selection.
+- **Keyboard controls on the canvas**: arrow keys move between cells or nudge the selected Tile, Shift+arrow keys resize the selected Tile, Delete or Backspace removes the selected Tile, and Escape closes an open popover first, then clears the selection.
+- **Preview**: press **P** while the canvas has focus to hide the editing controls, then use Left and Right to change Pages.
 - **Send to Device**: the header shows **Sent**, **Unsent changes**, **Sending…** or **Couldn't confirm**. Choose **Send to Device** to write the Layout to the connected Device and update this PC's Pushed copy so control Tiles on the Layout can act on this PC.
 
-In 2.0.0, the Layout editor arranges Pages and the grid canvas and sends Layouts over USB. Editing a Tile's label, icon, color or action in an inspector panel, adding Preset or animated GIF Tiles, editing Page titles or grid sizes, Preview mode, and importing or exporting Layout files are not in the 2.0.0 window yet; existing Tiles read from a Device or kept in your saved drafts preserve their actions, icons and Preset bindings when you arrange and send them.
+Brandfetch, Icon packs and the approval notice with **Show again** arrive with the 2.0 Integrations milestone. Command approval stays in the Companion's native dialog. Importing or exporting Layout files is not in the 2.0 window yet.
 
 ## Settings and the Device page
 
