@@ -53,6 +53,38 @@ mod delivery_tests {
 }
 
 #[cfg(test)]
+mod publish_tests {
+    use crate::events::Change;
+    use crate::integrations::*;
+
+    fn stop_poller(service: &Service) {
+        service.stop();
+        if let Some(handle) = service.runtime.handle.lock().unwrap().take() {
+            handle.thread().unpark();
+            handle.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn changing_one_integration_publishes_no_unchanged_integration() {
+        let events = Events::default();
+        let service = Service::new(true, events.clone());
+        stop_poller(&service);
+        let mut changes = events.subscribe();
+        let enabled = service.enabled("media");
+
+        service.set_enabled("media", !enabled).unwrap();
+
+        let mut published = Vec::new();
+        while let Ok(Change::IntegrationStatus(event)) = changes.try_recv() {
+            published.push(event.0.id);
+        }
+        assert!(published.iter().any(|id| id == "media"));
+        assert!(!published.iter().any(|id| id == "custom"));
+    }
+}
+
+#[cfg(test)]
 mod control_tests {
     use crate::devices::{Config, DeviceManager, LinkState};
     use crate::integrations::*;
