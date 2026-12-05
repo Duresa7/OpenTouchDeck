@@ -47,6 +47,18 @@ async fn eventually(ready: impl Fn() -> bool, what: &str) {
     }
 }
 
+/// Awaits `work` while paused time stands still.
+async fn still<T>(work: impl std::future::Future<Output = T>) -> T {
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut work => return done,
+            () = nap() => {}
+        }
+    }
+}
+
 async fn nap() {
     tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
         .await
@@ -79,7 +91,7 @@ async fn an_unanswered_first_read_retries_with_backoff_on_the_same_usb_link() {
     let handle = td.handle();
     let link = td.device(&id).unwrap().link;
     let session = handle.bluetooth_session(&id);
-    let mut view = session.subscribe();
+    let view = session.subscribe();
 
     // Delay the first reply past the request timeout and make the first retry's reply invalid.
     deck.delay_replies(Duration::from_millis(3200));
@@ -88,23 +100,23 @@ async fn an_unanswered_first_read_retries_with_backoff_on_the_same_usb_link() {
     assert_eq!(session.view().stack, None);
     deck.delay_replies(Duration::ZERO);
     deck.set_ble_capability(Some(0));
-    time::sleep(Duration::from_millis(500)).await;
+    time::pause();
+    time::advance(Duration::from_millis(500)).await;
+    nap().await;
     assert_eq!(reads(&deck), 1, "the first retry waits");
-    time::timeout(Duration::from_secs(3), async {
-        while reads(&deck) == 1 {
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the worker retried the read");
+    time::advance(Duration::from_millis(510)).await;
+    eventually(|| reads(&deck) == 2, "the worker retried the read").await;
     // Wait for the Device actor to finish the invalid reply before restoring valid replies.
-    handle.devices().call(&id, |_| ()).await.unwrap();
+    still(handle.devices().call(&id, |_| ())).await.unwrap();
     assert_eq!(session.view().problem, Some(BluetoothProblem::ReadFailed));
     deck.set_ble_capability(Some(4));
-    time::sleep(Duration::from_millis(1250)).await;
+    time::advance(Duration::from_millis(1250)).await;
+    nap().await;
     assert_eq!(reads(&deck), 2, "the second retry waits longer");
 
-    let ready = until(&mut view, |view| view.stack == Some(BluetoothStack::Off)).await;
+    time::advance(Duration::from_millis(760)).await;
+    let ready = settled(&view, |view| view.stack == Some(BluetoothStack::Off)).await;
+    time::resume();
     assert_eq!(reads(&deck), 3);
     assert_eq!(ready.problem, None);
     assert_eq!(td.device(&id).unwrap().link, link);
