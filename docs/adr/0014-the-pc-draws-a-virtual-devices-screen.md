@@ -4,7 +4,7 @@ Decided 2026-12-05. Amends ADR 0004 for Virtual Devices only. Boards keep ADR 00
 
 A Virtual Device is a Device that the Companion shows on a touchscreen monitor attached to the PC ([#429](https://github.com/Duresa7/OpenTouchDeck/issues/429)). Its screen is a window on that PC, so the PC draws it: a Slint deck renderer in the app draws its Tiles, Live tiles, GIFs, idle screen and dimming, following the Firmware's drawing rules.
 
-The Virtual Device still speaks the Device link. An engine inside the Companion answers the same link messages as the Firmware over an in-memory Carrier: Layout transfer, Assets, `v2.live.set`, idle and photo messages, `v2.page`, `press`, `v2.input` and `key.report`. The Companion opens a normal link Session over that Carrier. Layout send, the live router, the Volume and Media controls, the key mirror and command approval (ADR 0006) therefore run the same code for a board and a Virtual Device.
+The Virtual Device still speaks the Device link. An engine inside the Companion exchanges the same link messages as the Firmware over an in-memory Carrier. It handles Layout transfer, Assets, `v2.live.set` and the idle and photo messages, and it sends `v2.page`, `press`, `v2.input` and `key.report` when someone touches the screen. The Companion opens a normal link Session over that Carrier. Layout send, the live router, the Volume and Media controls, the key mirror and command approval (ADR 0006) therefore run the same code for a board and a Virtual Device.
 
 ADR 0004 rejected streaming frames because a full frame costs about a second of USB-Serial/JTAG bandwidth and the link also carries taps. Neither applies here: the frames never leave the PC.
 

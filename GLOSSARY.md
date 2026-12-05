@@ -19,7 +19,7 @@ A board connected to the computer that doesn't run Open TouchDeck Firmware yet. 
 _Avoid_: blank deck, recovery deck
 
 **Firmware**:
-The software running on a Device. It belongs to that Device and is updated from the app.
+The software running on a board. It belongs to that board and is updated from the app. A Virtual Device has no Firmware.
 _Avoid_: deck software
 
 ### Computer
@@ -29,7 +29,7 @@ The background program on the user's computer that runs the Devices, Integration
 _Avoid_: daemon, service, backend, host
 
 **Carrier**:
-How the Companion reaches a Device: USB today, Wi-Fi and Bluetooth later, and an in-memory Carrier inside the Companion for a Virtual Device. Every carrier moves the same link frames, so everything the Companion does with a Device works the same on each.
+How the Companion reaches a Device: USB today, Wi-Fi and Bluetooth later, and an in-memory Carrier inside the Companion for a Virtual Device. Every carrier moves the same link frames, so the link works the same on each. What a Device supports, such as Firmware updates or the Bluetooth keyboard, depends on the Device, not the Carrier.
 _Avoid_: transport, connection type
 
 ### Layout
