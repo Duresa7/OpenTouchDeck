@@ -205,6 +205,35 @@ pub(crate) fn refuse(reason: &str, message: impl Into<String>) -> Reply {
     Err(fields)
 }
 
+fn hex4(bytes: &[u8]) -> Option<u16> {
+    bytes.iter().try_fold(0u16, |value, byte| {
+        (*byte as char)
+            .to_digit(16)
+            .map(|digit| value * 16 + digit as u16)
+    })
+}
+
+fn recovered_message(bytes: &[u8]) -> Option<String> {
+    let mut recovered = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let unit = if bytes[at] == b'\\' && bytes.get(at + 1) == Some(&b'u') {
+            bytes.get(at + 2..at + 6).and_then(hex4)
+        } else {
+            None
+        };
+        if matches!(unit, Some(0xd800..=0xdfff)) {
+            recovered.extend_from_slice(b"\\ufffd");
+            at += 6;
+        } else {
+            recovered.push(bytes[at]);
+            at += 1;
+        }
+    }
+    let request: Value = serde_json::from_slice(&recovered).ok()?;
+    request.get("m")?.as_str().map(str::to_owned)
+}
+
 impl DeckState {
     fn receive(deck: &mut MutexGuard<'_, Self>, frame: &Frame) {
         deck.sync_idle();
@@ -225,8 +254,31 @@ impl DeckState {
         deck.protocol.last_rx = Some(now);
         match (frame.role, &frame.body) {
             (Role::Request(seq), Body::Message(bytes)) => {
-                let Ok(request) = serde_json::from_slice::<Value>(bytes) else {
-                    return;
+                let request = match serde_json::from_slice::<Value>(bytes) {
+                    Ok(request) => request,
+                    Err(_) => {
+                        let Some(message) = recovered_message(bytes) else {
+                            return;
+                        };
+                        if !(message.starts_with("v2.")
+                            || message.starts_with("wifi.")
+                            || message == "hello")
+                        {
+                            return;
+                        }
+                        let echo: String = message.chars().take(64).collect();
+                        let fields = json!({
+                            "m":echo,
+                            "ok":false,
+                            "reason":"args",
+                            "error":"Invalid request fields",
+                        });
+                        deck.send(Frame::message(
+                            Role::Response(seq),
+                            serde_json::to_vec(&fields).expect("replies serialize"),
+                        ));
+                        return;
+                    }
                 };
                 let Some(message) = request["m"].as_str() else {
                     return;
