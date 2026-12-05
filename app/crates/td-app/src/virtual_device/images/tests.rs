@@ -54,6 +54,13 @@ fn sent_gif_supplies_frames_at_their_delays_and_a_damaged_asset_shows_the_placeh
     let gif = gif();
     let sent = asset::put_asset(&session, &gif, asset::AssetFormat::Gif).unwrap();
     let reference = format!("sha256:{}", sent.id);
+    // The Firmware refuses GIF frame delays under 100 ms.
+    assert_eq!(
+        asset::put_asset(&session, &gif_with_delays([5, 25]), asset::AssetFormat::Gif)
+            .unwrap_err()
+            .reason(),
+        Some(&td_link::AssetReason::Format)
+    );
     let layout = |reference: &str| {
         serde_json::to_vec(&json!({
             "schema": 2, "name": "GIF test", "orientation": "landscape",
