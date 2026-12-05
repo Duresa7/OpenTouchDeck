@@ -1,12 +1,15 @@
 name: main
 
-# After a merge, reruns the checks its changed paths need. These runs save the caches that pull requests restore,
-# and they add one check no pull request runs: the release program is built on Windows.
+# After a merge, reruns the checks its changed paths need. These runs save the caches that pull requests restore.
 # Run it by hand from the Actions tab to run every check on a branch before it merges.
+# A scheduled run checks main twice a week. GitHub drops a cache nobody has read for seven days, and every restore
+# resets that clock, so a quiet week no longer leaves the next pull request to build from nothing.
 on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "37 4 * * 1,4"
 
 permissions:
   contents: read
@@ -39,7 +42,7 @@ jobs:
           if [ "$EVENT_NAME" = push ] && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
             git diff --name-only -z "$BEFORE_SHA" "$AFTER_SHA" | bash .github/scripts/changed-areas.sh | tee -a "$GITHUB_OUTPUT"
           else
-            # A manual run, or a push whose previous commit is not in the clone: run everything.
+            # A manual or scheduled run, or a push whose previous commit is not in the clone: run everything.
             printf '%s=true\n' rust scripts firmware | tee -a "$GITHUB_OUTPUT"
           fi
 
