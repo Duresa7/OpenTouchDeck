@@ -495,58 +495,6 @@ async fn a_key_test_discards_its_result_after_an_http_key_change() {
         let result = testing.await.unwrap();
         let view = session.view();
         assert_eq!(view.test_result, KeyTestResult::NotTested);
-        assert_eq!(view.key_set, replace);
-        assert!(matches!(result, Err(BrandfetchError::KeyChanged)));
-        assert!(!format!("{view:?} {result:?}").contains(KEY));
-    }
-    assert!(td.stop(std::time::Duration::from_secs(5)).await);
-}
-
-#[tokio::test]
-async fn a_stale_key_test_reports_key_changed() {
-    use td_companion::{
-        api::NoQuery,
-        checkpoints::Checkpoint,
-        features::brandfetch::{ApiKeyBody, KeyDelete, KeyPut},
-        testing::TestCompanion,
-    };
-    let mut td = TestCompanion::start().await;
-    let session = BrandfetchSession::new(
-        td.handle(),
-        Dirs {
-            config: td.data_dir().join("config"),
-        },
-    );
-    let points = td.checkpoints();
-    let at = Checkpoint::BeforeBrandfetchKeyRequest;
-    for replace in [true, false] {
-        session.save_key(ApiKey::from(KEY)).await.unwrap();
-        points.hold_once(at);
-        let release = ReleaseCheckpoint { points, at };
-        let testing = tokio::spawn({
-            let session = session.clone();
-            async move { session.test_key().await }
-        });
-        td.until(|_| points.waiting(at)).await;
-        assert_eq!(session.view().test_result, KeyTestResult::Testing);
-        let status = if replace {
-            td.call::<KeyPut>(
-                (),
-                NoQuery,
-                ApiKeyBody {
-                    value: "fixture-replacement-value".into(),
-                },
-            )
-            .await
-        } else {
-            td.call::<KeyDelete>((), NoQuery, ()).await
-        }
-        .unwrap();
-        assert_eq!(status.key_set, replace);
-        drop(release);
-        let result = testing.await.unwrap();
-        let view = session.view();
-        assert_eq!(view.test_result, KeyTestResult::NotTested);
         assert_eq!(view.problem, Some(Problem::KeyChanged));
         assert_eq!(view.key_set, replace);
         assert!(matches!(result, Err(BrandfetchError::KeyChanged)));

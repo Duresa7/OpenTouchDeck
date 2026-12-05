@@ -597,6 +597,8 @@ impl Endpoint for KeyTest {
                     .checkpoints
                     .pass(crate::checkpoints::Checkpoint::BeforeBrandfetchKeyRequest);
             });
+            // The guard is dropped before `status()` reads the keychain, so key writes don't wait
+            // on that read. A write that lands after this check shows in the returned status.
             let key_changed = {
                 let current_revision = ctx.brandfetch.0.key_revision.read();
                 revision != *current_revision
