@@ -1075,6 +1075,8 @@ impl IntegrationsSession {
                 });
                 if let (Some((id, opened)), Some(runtime)) = (reload, runtime) {
                     let session = self.clone();
+                    // A runtime that has shut down drops this task and leaves `reloading` set. That
+                    // only happens while the app closes, when nothing reads the page again.
                     runtime.spawn(async move { session.reload(id, opened).await });
                 }
             }
