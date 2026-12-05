@@ -38,15 +38,39 @@ pub struct LiveStreamView {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum ControlLook {
-    Part(&'static str),
+    Part(ControlPart),
     Bar(f64),
+}
+
+impl ControlLook {
+    fn stream(self) -> &'static str {
+        match self {
+            Self::Bar(_) | Self::Part(ControlPart::Mute) => "value",
+            Self::Part(ControlPart::NowPlaying(_)) => "state",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum ControlPart {
+    Mute,
+    NowPlaying(&'static str),
+}
+
+impl ControlPart {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Mute => "mute",
+            Self::NowPlaying(part) => part,
+        }
+    }
 }
 
 impl super::TileView {
     /// The live control held by the pointer, if any.
     pub fn pressed_part(&self) -> Option<&'static str> {
         self.live.iter().find_map(|stream| match stream.control? {
-            ControlLook::Part(part) => Some(part),
+            ControlLook::Part(part) => Some(part.name()),
             ControlLook::Bar(_) => Some("value"),
         })
     }
@@ -61,7 +85,7 @@ impl super::TileView {
 }
 
 pub(super) enum Hit {
-    Part(&'static str),
+    Part(ControlPart),
     Bar(BarDrag),
 }
 
@@ -269,14 +293,7 @@ impl Live {
                 let update = slot.update.as_ref()?;
                 let mut view = update.view.clone();
                 view.settled_level = update.bar_settle.as_ref().map(|settle| settle.level);
-                let control_stream = match control {
-                    Some(ControlLook::Part("mute") | ControlLook::Bar(_)) => "value",
-                    Some(ControlLook::Part(_)) => "state",
-                    None => return Some(view),
-                };
-                if slot.id == control_stream {
-                    view.control = control;
-                }
+                view.control = control.filter(|control| slot.id == control.stream());
                 Some(view)
             })
             .collect()
@@ -349,7 +366,8 @@ impl Live {
                             width: f64::from(rect.w) - 2.0 * pad,
                         }))
                     }
-                    part => Some(Hit::Part(part)),
+                    "mute" => Some(Hit::Part(ControlPart::Mute)),
+                    _ => None,
                 }
             }
             Some(TileRender::NowPlaying) => {
@@ -365,7 +383,7 @@ impl Live {
                 };
                 now_playing_layout(w as u16, h as u16)
                     .part_at(x, y, state)
-                    .map(Hit::Part)
+                    .map(|part| Hit::Part(ControlPart::NowPlaying(part)))
             }
             _ => None,
         }

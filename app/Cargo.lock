@@ -6214,6 +6214,7 @@ dependencies = [
  "i-slint-backend-testing",
  "image",
  "open",
+ "parking_lot",
  "png 0.17.16",
  "semver",
  "serde",

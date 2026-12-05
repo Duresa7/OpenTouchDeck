@@ -26,6 +26,7 @@ export component VirtualWindow inherits Window {
     in property <string> page-title;
     in property <int> page-index;
     in property <int> page-count;
+    in property <int> layout-generation;
     // A full-screen Layout draws no title and no pager.
     in property <bool> strips: true;
     callback touch-down(float, float);
@@ -52,6 +53,9 @@ export component VirtualWindow inherits Window {
 
     in property <int> page-bounce;
     callback page-slide-finished();
+    public function snap-page(index: int) {
+        pages.snap-page(index);
+    }
 
     pages := DeckPageStrip {
         width: root.width;

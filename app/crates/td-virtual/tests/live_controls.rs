@@ -2,14 +2,14 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
-        mpsc::RecvTimeoutError,
+        mpsc::TryRecvError,
     },
     time::{Duration, Instant},
 };
 
 use serde_json::Value;
 use td_core::{
-    Layout,
+    Layout, Request,
     live::{LiveValue, ScreenSize},
 };
 use td_link::{
@@ -20,7 +20,6 @@ use td_link::{
 use td_virtual::Deck;
 
 const WAIT: Duration = Duration::from_secs(2);
-const QUIET: Duration = Duration::from_millis(60);
 const SCREEN: ScreenSize = ScreenSize { w: 1024, h: 600 };
 const MEDIA: &[u8] = include_bytes!("../../../../schema/examples/media.json");
 
@@ -103,10 +102,14 @@ impl Link {
     }
 
     fn assert_quiet(&self) {
-        assert_eq!(
-            self.incoming.recv_timeout(QUIET),
-            Err(RecvTimeoutError::Timeout)
-        );
+        // Reading the first reply can flush the input mailbox. The next reply follows
+        // any events that flush emitted through the same FIFO.
+        for n in [1, 2] {
+            self.session
+                .request(&Request::Ping { n: Some(n) }, WAIT)
+                .unwrap();
+        }
+        assert_eq!(self.incoming.try_recv(), Err(TryRecvError::Empty));
     }
 
     fn tap(&self, index: usize, x: i32, y: i32) {

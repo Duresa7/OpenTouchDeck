@@ -18,6 +18,9 @@ export component DeckPageStrip inherits Rectangle {
     clip: true;
 
     changed page => {
+        if root.page == root.previous {
+            return;
+        }
         bounce-return.stop();
         if root.previous >= 0 && root.page >= 0 {
             // Rebase the current position on the new Page's rest position.
@@ -35,6 +38,11 @@ export component DeckPageStrip inherits Rectangle {
             root.finish-departure();
         }
         root.previous = root.page;
+    }
+
+    public function snap-page(index: int) {
+        root.previous = index;
+        root.settle();
     }
 
     // A new touch uses the destination Page's hit boxes, so settle before drawing it.
