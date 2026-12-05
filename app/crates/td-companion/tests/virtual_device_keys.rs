@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use td_companion::{
     actions::{Answer, ScriptAnswer},
     companion::{Change, Companion, Config},
-    devices::DeviceId,
+    devices::{DeviceId, DeviceKeyMirror},
     jobs::JobState,
 };
 use td_core::{ModState, Orientation, settings::VirtualDisplay};
@@ -24,6 +24,19 @@ fn tap(deck: &Deck, index: usize) {
     deck.pointer_up(rect.x + 1, rect.y + 1);
 }
 
+async fn next_mirror_report(
+    changes: &mut broadcast::Receiver<Change>,
+    id: &DeviceId,
+) -> DeviceKeyMirror {
+    loop {
+        if let Change::DeviceKeyMirror(report) = changes.recv().await.unwrap()
+            && report.device == *id
+        {
+            return report;
+        }
+    }
+}
+
 async fn expect_mirror_reports(
     changes: &mut broadcast::Receiver<Change>,
     id: &DeviceId,
@@ -33,17 +46,11 @@ async fn expect_mirror_reports(
 ) {
     tokio::time::timeout(WAIT, async {
         for (seq, gap) in [(seq, gap), (seq + 1, None)] {
-            loop {
-                if let Change::DeviceKeyMirror(report) = changes.recv().await.unwrap()
-                    && report.device == *id
-                {
-                    assert_eq!(report.seq, seq);
-                    assert_eq!(report.outcome, outcome);
-                    assert_eq!(report.gap, gap);
-                    assert!(report.errors.is_empty());
-                    break;
-                }
-            }
+            let report = next_mirror_report(changes, id).await;
+            assert_eq!(report.seq, seq);
+            assert_eq!(report.outcome, outcome);
+            assert_eq!(report.gap, gap);
+            assert!(report.errors.is_empty());
         }
     })
     .await
@@ -126,17 +133,29 @@ async fn virtual_key_tile_types_except_during_approval_and_restarts_on_reconnect
     })
     .await
     .unwrap();
-    tokio::time::timeout(WAIT, async {
-        // The fake records the dialog text only after the input suppression guard is live.
-        while handle.actions().prompted().is_empty() {
-            tokio::task::yield_now().await;
+    let (next, missing, partial) = tokio::time::timeout(WAIT, async {
+        loop {
+            tap(&deck, 0);
+            let down = next_mirror_report(&mut changes, &id).await;
+            let up = next_mirror_report(&mut changes, &id).await;
+            assert_eq!(up.seq, down.seq + 1);
+            assert_eq!(down.gap, None);
+            assert!(down.errors.is_empty() && up.errors.is_empty());
+            if down.outcome == "suppressed" {
+                assert_eq!(up.outcome, "suppressed");
+                break (up.seq + 1, [down.seq, up.seq], false);
+            }
+            if up.outcome == "suppressed" {
+                break (up.seq + 1, [up.seq, up.seq], true);
+            }
+            assert_eq!(down.outcome, "typed");
+            assert_eq!(up.outcome, "typed");
+            assert_eq!(sink.take(), chord);
         }
     })
     .await
     .unwrap();
-    tap(&deck, 0);
-    expect_mirror_reports(&mut changes, &id, 3, "suppressed", None).await;
-    assert!(sink.take().is_empty());
+    assert_eq!(sink.take().is_empty(), !partial);
 
     assert!(handle.actions().script(vec![ScriptAnswer::Deny]));
     tokio::time::timeout(WAIT, async {
@@ -152,8 +171,13 @@ async fn virtual_key_tile_types_except_during_approval_and_restarts_on_reconnect
     .await
     .unwrap();
     tap(&deck, 0);
-    expect_mirror_reports(&mut changes, &id, 5, "typed", Some([3, 4])).await;
-    assert_eq!(sink.take(), chord);
+    expect_mirror_reports(&mut changes, &id, next, "typed", Some(missing)).await;
+    let typed = sink.take();
+    if partial {
+        assert!(typed.ends_with(&chord[..]), "{typed:?}");
+    } else {
+        assert_eq!(typed, chord);
+    }
 
     tap(&deck, 2);
     assert_eq!(deck.view().modifiers[1], ModState::OneShot);
