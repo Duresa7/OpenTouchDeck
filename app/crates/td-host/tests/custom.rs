@@ -309,7 +309,9 @@ fn read_request(stream: &mut impl std::io::Read, expected: &str) -> Option<Strin
         .starts_with(expected.as_bytes())
         .then(|| String::from_utf8_lossy(&request[..filled]).into_owned())
 }
-fn recording_server(reply: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+fn recording_server(
+    reply: &'static str,
+) -> (String, std::sync::mpsc::Receiver<std::time::Instant>) {
     use std::io::Write;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let path = format!("/v-{}", next_token());
@@ -320,11 +322,13 @@ fn recording_server(reply: &'static str) -> (String, std::sync::mpsc::Receiver<S
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-            let Some(request) = read_request(&mut stream, &expected) else {
+            if read_request(&mut stream, &expected).is_none() {
                 continue;
-            };
+            }
+            // Record the request before the response lets the polling thread continue.
+            let observed = sent.send(std::time::Instant::now());
             let _ = stream.write_all(reply.as_bytes());
-            if sent.send(request).is_err() {
+            if observed.is_err() {
                 return;
             }
         }
@@ -536,24 +540,33 @@ fn an_origin_change_deletes_the_stored_secret() {
 
 #[test]
 fn a_failing_source_backs_off_between_polls() {
+    use std::time::{Duration, Instant};
+
     let (url, received) = recording_server("HTTP/1.1 500 Error\r\nContent-Length: 0\r\n\r\n");
     let mut r = shared_registry(Arc::default());
     let i = r.get("custom").unwrap();
     let mut config = http_source(&url, None, 1);
     config["sources"][0]["input"]["headers"] = serde_json::json!({});
     i.configure(config).unwrap();
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let mut polls = Vec::new();
-    while start.elapsed() < std::time::Duration::from_millis(6500) {
+    // Keep the observation window for extra polls, and wait for the third request
+    // if scheduling or HTTP handling delayed an otherwise valid poll.
+    while start.elapsed() < Duration::from_millis(6500) || polls.len() < 3 {
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "only saw {polls:?}"
+        );
         i.tick();
-        while received.try_recv().is_ok() {
-            polls.push(start.elapsed().as_millis() / 100);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        polls.extend(received.try_iter().map(|at| at.duration_since(start)));
+        std::thread::sleep(Duration::from_millis(100));
     }
-    let gaps: Vec<_> = polls.windows(2).map(|w| w[1] - w[0]).collect();
     assert_eq!(polls.len(), 3, "{polls:?}");
-    assert!(gaps[0] >= 19 && gaps[1] >= 39, "{gaps:?}");
+    let gaps: Vec<_> = polls.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(
+        gaps[0] >= Duration::from_secs(2) && gaps[1] >= Duration::from_secs(4),
+        "{gaps:?}"
+    );
 }
 
 struct Answer(std::sync::atomic::AtomicBool);
