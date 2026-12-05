@@ -430,3 +430,34 @@ fn at_the_largest_text_size_the_page_fits_the_narrowest_window() {
     rig.until("the problem", |r| r.has("Retry"));
     assert_fits(&rig, 500.0, "Icon packs");
 }
+
+#[test]
+fn at_the_largest_text_size_a_long_pack_name_stays_inside_its_row() {
+    // An imported pack names itself, so its name can be one long word wider than the window.
+    let archive = archive();
+    let mut long = listed("mono", &archive);
+    long.name = "Pictogrammers Materialdesigniconscommunityextended".into();
+    let rig = Rig::start_with_packs(
+        500.0,
+        vec![long],
+        Box::new(Registry {
+            archive,
+            broken: Arc::new(AtomicBool::new(false)),
+            attempts: Arc::new(AtomicUsize::new(0)),
+            held_retry: None,
+        }),
+    );
+    rig.app
+        .ui
+        .window()
+        .set_size(LogicalSize::new(500.0, 12000.0));
+    look::apply(
+        &rig.app.ui,
+        &look::Look {
+            text_scale: 2.25,
+            ..Default::default()
+        },
+    );
+    open_page(&rig);
+    super::integrations::fits(&rig, "Icon packs, long name");
+}

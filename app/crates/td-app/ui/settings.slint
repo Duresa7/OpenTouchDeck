@@ -357,6 +357,77 @@ component AddKeyboardHost inherits Rectangle {
     }
 }
 
+// Forget for one host: the button says Forget, and screen readers hear which host.
+component KeyboardHostForget inherits HorizontalLayout {
+    in property <KeyboardHost> host;
+    in property <bool> forgetting;
+    in property <bool> enabled;
+    alignment: start;
+    ActionButton {
+        text: root.forgetting ? "Forgetting…" : "Forget";
+        label: root.forgetting ? "Forgetting " + root.host.address + "…" : "Forget " + root.host.address;
+        enabled: root.enabled;
+        clicked => {
+            BluetoothKeyboard.confirming = root.host.address;
+        }
+    }
+}
+
+// One host in the list: its address and state, with Forget beside them, or under them when the
+// text is large or the window narrow.
+component KeyboardHostRow inherits Rectangle {
+    in property <KeyboardHost> host;
+    in property <bool> forgetting;
+    in property <bool> enabled;
+    property <bool> stacked: root.width < 440px * Theme.text-scale;
+    min-height: layout.preferred-height;
+
+    layout := VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    accessible-role: list-item;
+                    accessible-label: root.host.address;
+                    accessible-description: root.host.connected ? "Connected" : "Not connected";
+                    text: root.host.address;
+                    font-size: Theme.body;
+                    color: Theme.text;
+                    // An address has no spaces, so large text breaks it anywhere.
+                    wrap: char-wrap;
+                }
+
+                Text {
+                    accessible-role: none;
+                    text: root.host.connected ? "Connected" : "Not connected";
+                    font-size: Theme.caption;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                }
+            }
+
+            if !root.stacked: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                KeyboardHostForget {
+                    host: root.host;
+                    forgetting: root.forgetting;
+                    enabled: root.enabled;
+                }
+            }
+        }
+
+        if root.stacked: KeyboardHostForget {
+            host: root.host;
+            forgetting: root.forgetting;
+            enabled: root.enabled;
+        }
+    }
+}
+
 // The radio build's Bluetooth keyboard: its switch, adding a computer or phone, and the Keyboard
 // hosts the Device keeps.
 component KeyboardBlock inherits VerticalLayout {
@@ -391,41 +462,10 @@ component KeyboardBlock inherits VerticalLayout {
             accessible-item-count: BluetoothKeyboard.hosts.length;
             VerticalLayout {
                 spacing: 4px;
-                for host in BluetoothKeyboard.hosts: HorizontalLayout {
-                    spacing: 12px;
-                    VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 1;
-                        Text {
-                            accessible-role: list-item;
-                            accessible-label: host.address;
-                            accessible-description: host.connected ? "Connected" : "Not connected";
-                            text: host.address;
-                            font-size: Theme.body;
-                            color: Theme.text;
-                            // An address has no spaces, so large text breaks it anywhere.
-                            wrap: char-wrap;
-                        }
-
-                        Text {
-                            accessible-role: none;
-                            text: host.connected ? "Connected" : "Not connected";
-                            font-size: Theme.caption;
-                            color: Theme.secondary-text;
-                            wrap: word-wrap;
-                        }
-                    }
-
-                    ActionButton {
-                        property <bool> working: root.view.forgetting == host.address;
-                        text: self.working ? "Forgetting…" : "Forget";
-                        label: self.working ? "Forgetting " + host.address + "…" : "Forget " + host.address;
-                        horizontal-stretch: 0;
-                        enabled: root.view.forget-enabled;
-                        clicked => {
-                            BluetoothKeyboard.confirming = host.address;
-                        }
-                    }
+                for host in BluetoothKeyboard.hosts: KeyboardHostRow {
+                    host: host;
+                    forgetting: root.view.forgetting == host.address;
+                    enabled: root.view.forget-enabled;
                 }
             }
         }
