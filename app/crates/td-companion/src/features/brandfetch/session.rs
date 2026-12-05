@@ -224,6 +224,14 @@ impl BrandfetchSession {
         let guard = RefreshGuard(brandfetch.clone());
         self.run_with_report(Operation::RefreshLogos, Some(guard), |inner| {
             let handle = &inner.handle;
+            let http = handle.brandfetch().0.net.read().http.clone();
+            let mut shutdown = tokio::task::JoinSet::new();
+            let stopping = handle.clone();
+            // The blocking worker owns the shutdown listener even if the caller leaves.
+            shutdown.spawn(async move {
+                stopping.stopping().await;
+                http.shutdown();
+            });
             let mut report = RefreshReport::default();
             let result = handle.brandfetch().refresh(
                 &handle.assets,

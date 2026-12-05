@@ -4,7 +4,7 @@ use super::{BrandHit, BrandfetchError, BrandfetchLogo, LogoTheme, LogoType};
 use crate::features::assets::Fit;
 use image::RgbaImage;
 use serde::Deserialize;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use td_host::icon_pack::{self, SvgSource};
 
 pub const API_BASE: &str = "https://api.brandfetch.io";
@@ -15,6 +15,7 @@ pub const API_BASE: &str = "https://api.brandfetch.io";
 pub const FILE_ORIGINS: &[&str] = &["https://cdn.brandfetch.io", "https://asset.brandfetch.io"];
 const FILE_BYTES_MAX: u64 = 4 << 20;
 const TIMEOUT: Duration = Duration::from_secs(20);
+const CONNECT_PHASE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Logo files one pick downloads at most before it gives up.
 const FILE_TRIES: usize = 4;
 
@@ -64,36 +65,67 @@ pub struct Response {
 /// so a bearer key can't travel to another host.
 pub trait Http: Send + Sync {
     fn get(&self, url: &str, bearer: Option<&ApiKey>) -> Result<Response, String>;
+
+    /// Interrupts in-flight requests when the Companion stops.
+    fn shutdown(&self) {}
+
+    /// Runs a GET for an operation that can be stopped.
+    fn get_cancellable(
+        &self,
+        url: &str,
+        bearer: Option<&ApiKey>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Response, String> {
+        if stopped() {
+            return Err("the request was cancelled".into());
+        }
+        self.get(url, bearer)
+    }
 }
 /// Real HTTP. It refuses anything but HTTPS, except for a test's local stand-in.
 pub struct UreqHttp {
-    https_only: bool,
+    agent: ureq::Agent,
 }
 impl UreqHttp {
     pub fn https() -> Self {
-        Self { https_only: true }
+        Self::new(true)
     }
     /// Plain HTTP as well, for tests against a server on loopback.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn local() -> Self {
-        Self { https_only: false }
+        Self::new(false)
     }
-}
-impl Http for UreqHttp {
-    fn get(&self, url: &str, bearer: Option<&ApiKey>) -> Result<Response, String> {
-        let mut request = ureq::get(url);
+
+    fn new(https_only: bool) -> Self {
+        let config = ureq::Agent::config_builder()
+            .https_only(https_only)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_idle_connections(0)
+            .build();
+        Self {
+            agent: config.into(),
+        }
+    }
+
+    fn request(
+        &self,
+        url: &str,
+        bearer: Option<&ApiKey>,
+        timeout: Duration,
+        connect_phase_timeout: Option<Duration>,
+    ) -> Result<Response, ureq::Error> {
+        let mut request = self.agent.get(url);
         if let Some(key) = bearer {
             request = request.header("Authorization", &format!("Bearer {}", key.expose()));
         }
         let mut response = request
             .config()
-            .https_only(self.https_only)
-            .timeout_global(Some(TIMEOUT))
-            .http_status_as_error(false)
-            .max_redirects(0)
+            .timeout_global(Some(timeout))
+            .timeout_resolve(connect_phase_timeout)
+            .timeout_connect(connect_phase_timeout)
             .build()
-            .call()
-            .map_err(|e| e.to_string())?;
+            .call()?;
         let status = response.status().as_u16();
         let reason = response
             .headers()
@@ -104,13 +136,45 @@ impl Http for UreqHttp {
             .body_mut()
             .with_config()
             .limit(FILE_BYTES_MAX)
-            .read_to_vec()
-            .map_err(|e| e.to_string())?;
+            .read_to_vec()?;
         Ok(Response {
             status,
             reason,
             body,
         })
+    }
+}
+
+impl Http for UreqHttp {
+    fn get(&self, url: &str, bearer: Option<&ApiKey>) -> Result<Response, String> {
+        self.request(url, bearer, TIMEOUT, None)
+            .map_err(|e| e.to_string())
+    }
+
+    fn shutdown(&self) {
+        self.agent.clone().shutdown();
+    }
+
+    fn get_cancellable(
+        &self,
+        url: &str,
+        bearer: Option<&ApiKey>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Response, String> {
+        // Agent shutdown interrupts socket I/O once connected. Only DNS and connection setup
+        // need short timeouts and retries. Those phases finish before the GET is sent.
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if stopped() {
+                return Err("the request was cancelled".into());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.request(url, bearer, remaining, Some(CONNECT_PHASE_TIMEOUT)) {
+                Err(ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect))
+                    if remaining > CONNECT_PHASE_TIMEOUT => {}
+                result => return result.map_err(|e| e.to_string()),
+            }
+        }
     }
 }
 
@@ -239,7 +303,7 @@ fn on_origin(url: &str, origin: &str) -> bool {
 
 /// Calls the Brand API and downloads the best file of the requested logo type, or of the
 /// next type when the brand has none. `files` lists the origins a logo file may come from.
-/// Between downloads it stops once `cancelled` says so.
+/// Requests stop once `cancelled` says so.
 pub fn fetch(
     http: &dyn Http,
     base: &str,
@@ -248,7 +312,9 @@ pub fn fetch(
     logo: &BrandfetchLogo,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Original, BrandfetchError> {
-    let brand = brand(http, base, key, &logo.brand)?;
+    let brand = brand(base, key, &logo.brand, |url| {
+        http.get_cancellable(url, Some(key), cancelled)
+    })?;
     let candidates = choose(&brand, logo.logo_type, logo.theme, files);
     if candidates.is_empty() {
         return Err(BrandfetchError::NoLogo);
@@ -260,7 +326,7 @@ pub fn fetch(
                 "the pick was cancelled".into(),
             ));
         }
-        match http.get(&src, None) {
+        match http.get_cancellable(&src, None, cancelled) {
             Ok(file) if file.status == 200 && !file.body.is_empty() => {
                 return Ok(Original {
                     bytes: file.body,
@@ -278,16 +344,19 @@ pub fn fetch(
 
 /// One Brand API call. The key travels only as a Bearer header, only over HTTPS (or to a
 /// loopback stand-in in tests), and never in the URL.
-fn brand(http: &dyn Http, base: &str, key: &ApiKey, brand: &str) -> Result<Brand, BrandfetchError> {
+fn brand(
+    base: &str,
+    key: &ApiKey,
+    brand: &str,
+    get: impl FnOnce(&str) -> Result<Response, String>,
+) -> Result<Brand, BrandfetchError> {
     if !valid_brand(brand) {
         return Err(BrandfetchError::NotFound);
     }
     td_host::integrations::secrets::credential_transport(base)
         .map_err(|_| BrandfetchError::Unavailable("the Brand API address must use HTTPS".into()))?;
     let url = format!("{base}/v2/brands/{brand}");
-    let response = http
-        .get(&url, Some(key))
-        .map_err(|e| BrandfetchError::Unavailable(key.scrub(e)))?;
+    let response = get(&url).map_err(|e| BrandfetchError::Unavailable(key.scrub(e)))?;
     match (response.status, response.reason.as_deref()) {
         (200, _) => {}
         (401 | 402, _) => return Err(BrandfetchError::KeyRefused),
@@ -308,7 +377,7 @@ fn brand(http: &dyn Http, base: &str, key: &ApiKey, brand: &str) -> Result<Brand
 const FREE_BRAND: &str = "brandfetch.com";
 /// Checks the key with one Brand API call for Brandfetch's own brand.
 pub fn check(http: &dyn Http, base: &str, key: &ApiKey) -> Result<(), BrandfetchError> {
-    brand(http, base, key, FREE_BRAND).map(|_| ())
+    brand(base, key, FREE_BRAND, |url| http.get(url, Some(key))).map(|_| ())
 }
 
 /// Every downloadable file, best first: the requested type, then the other types in the order

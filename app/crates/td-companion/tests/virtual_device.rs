@@ -643,8 +643,13 @@ async fn virtual_device_send_tap_approval_and_restart() {
     let other = storage.join("other");
     std::fs::create_dir(&other).unwrap();
     std::fs::write(other.join("landscape.json"), b"other Device").unwrap();
+    let drafts = data.path().join("editor-drafts-v1");
+    std::fs::create_dir(&drafts).unwrap();
+    let draft = drafts.join(format!("{}.json", config.id));
+    std::fs::write(&draft, b"{\"version\":1,\"drafts\":[]}").unwrap();
     service.remove(&config.id).unwrap();
     assert!(!slots.exists());
+    assert!(!draft.exists());
     assert_eq!(
         std::fs::read(other.join("landscape.json")).unwrap(),
         b"other Device"

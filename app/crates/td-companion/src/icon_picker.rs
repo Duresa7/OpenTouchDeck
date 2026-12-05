@@ -17,7 +17,7 @@ use std::{
 };
 use td_core::{app_dirs::Dirs, settings::AppSettings};
 use td_host::{catalog, deck_assets::decode_tdi1, icon_pack, icons, packs::PackHit};
-use tokio::sync::watch;
+use tokio::{sync::watch, task::JoinHandle};
 
 pub const PACK_DEBOUNCE: Duration = Duration::from_millis(150);
 pub const BRAND_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -89,6 +89,9 @@ pub struct IconPickerView {
 pub struct IconPickerSession {
     inner: Arc<Inner>,
     dirs: Dirs,
+    // When both locks are needed, take this before the watch write lock.
+    // Search tasks only hold Inner, so dropping the last session drops their owner.
+    pick_work: Arc<Mutex<PickWork>>,
 }
 
 struct Inner {
@@ -97,8 +100,6 @@ struct Inner {
     // Advance the generation under the watch value's write lock, so a new query or close
     // cannot race the check just before old results would be published.
     generation: AtomicU64,
-    // Accessed under the watch value's write lock to keep it in sync with the view.
-    pick_work: Mutex<PickWork>,
     #[cfg(test)]
     pack_searches: Mutex<Vec<String>>,
 }
@@ -107,6 +108,21 @@ struct Inner {
 struct PickWork {
     job: Option<String>,
     queued_search_now: Option<bool>,
+    search: Option<JoinHandle<()>>,
+}
+
+impl PickWork {
+    fn abort_search(&mut self) {
+        if let Some(search) = self.search.take() {
+            search.abort();
+        }
+    }
+}
+
+impl Drop for PickWork {
+    fn drop(&mut self) {
+        self.abort_search();
+    }
 }
 
 enum SearchResult {
@@ -121,11 +137,11 @@ impl IconPickerSession {
             dirs: Dirs {
                 config: handle.editor_root.join("config"),
             },
+            pick_work: Arc::default(),
             inner: Arc::new(Inner {
                 handle,
                 view: watch::channel(IconPickerView::default()).0,
                 generation: AtomicU64::new(0),
-                pick_work: Mutex::default(),
                 #[cfg(test)]
                 pack_searches: Default::default(),
             }),
@@ -148,17 +164,14 @@ impl IconPickerSession {
 
     /// Reads source availability and runs its empty-query search.
     pub async fn open(&self, source: Source) {
-        let mut generation = 0;
-        self.inner.view.send_modify(|view| {
-            generation = self.next_generation();
-            self.cancel_pick();
-            *view = IconPickerView {
-                source,
-                searching: source != Source::Brandfetch,
-                ..Default::default()
-            };
+        let generation = self.reset(IconPickerView {
+            source,
+            searching: source != Source::Brandfetch,
+            ..Default::default()
         });
-        self.run_search(source, String::new(), generation).await;
+        self.inner
+            .run_search(&self.dirs, source, String::new(), generation)
+            .await;
     }
 
     /// Debounces by source. Enter skips the debounce. During a pick, the latest query
@@ -166,17 +179,22 @@ impl IconPickerSession {
     pub async fn search(&self, query: String, now: bool) {
         let query = query.trim().to_owned();
         let mut request = None;
-        self.inner.view.send_modify(|view| {
-            view.query.clone_from(&query);
-            if view.preparing.is_some() {
-                view.searched = false;
-                self.inner.pick_work.lock().queued_search_now = Some(now);
-            } else {
-                request = Some((view.source, self.begin_search(view)));
-            }
-        });
+        {
+            let mut pick_work = self.pick_work.lock();
+            self.inner.view.send_modify(|view| {
+                view.query.clone_from(&query);
+                if view.preparing.is_some() {
+                    view.searched = false;
+                    pick_work.queued_search_now = Some(now);
+                } else {
+                    request = Some((view.source, self.begin_search(view)));
+                }
+            });
+        }
         if let Some((source, generation)) = request {
-            self.search_query(source, query, generation, now).await;
+            self.inner
+                .search_query(&self.dirs, source, query, generation, now)
+                .await;
         }
     }
 
@@ -186,23 +204,7 @@ impl IconPickerSession {
             && (view.source != Source::Brandfetch || brand_query(&view.query));
         view.searched = false;
         view.problem = None;
-        self.next_generation()
-    }
-
-    async fn search_query(&self, source: Source, query: String, generation: u64, now: bool) {
-        if !now && (source != Source::Brandfetch || brand_query(&query)) {
-            let delay = match source {
-                Source::Builtin | Source::Packs => PACK_DEBOUNCE,
-                Source::Brandfetch => BRAND_DEBOUNCE,
-            };
-            let mut view = self.subscribe();
-            tokio::select! {
-                biased;
-                _ = view.wait_for(|_| !self.is_current(generation)) => return,
-                _ = tokio::time::sleep(delay) => {}
-            }
-        }
-        self.run_search(source, query, generation).await;
+        self.inner.next_generation()
     }
 
     /// Prepares a hit through the Companion's RenderJob queue.
@@ -211,12 +213,15 @@ impl IconPickerSession {
     pub async fn pick(&self, key: &str) -> Result<String, Problem> {
         let handle = &self.inner.handle;
         let changes = handle.observe();
-        let mut started = Err(Problem::Worker);
-        self.inner.view.send_if_modified(|view| {
-            if view.preparing.is_some() || !view.hits.iter().any(|hit| hit.key == key) {
-                return false;
+        let (generation, id) = {
+            let mut pick_work = self.pick_work.lock();
+            {
+                let view = self.inner.view.borrow();
+                if view.preparing.is_some() || !view.hits.iter().any(|hit| hit.key == key) {
+                    return Err(Problem::Worker);
+                }
             }
-            started = icon_source(key)
+            let started = icon_source(key)
                 .ok_or(Problem::RenderFailed)
                 .and_then(|pick| {
                     assets::start_icon(handle, pick).map_err(|error| match error {
@@ -226,21 +231,22 @@ impl IconPickerSession {
                     })
                 })
                 .map(|job| {
-                    self.inner.pick_work.lock().job = Some(job.id.clone());
-                    view.preparing = Some(key.into());
+                    pick_work.job = Some(job.id.clone());
                     (self.inner.generation.load(Ordering::SeqCst), job.id)
                 });
-            view.problem = started.as_ref().err().copied();
-            true
-        });
-        let (generation, id) = started?;
+            self.inner.view.send_modify(|view| {
+                view.preparing = started.is_ok().then(|| key.into());
+                view.problem = started.as_ref().err().copied();
+            });
+            started?
+        };
         let result = self.wait_for_pick(&id, changes).await;
+        let mut pick_work = self.pick_work.lock();
         let mut request = None;
         let published = self.inner.view.send_if_modified(|view| {
-            if !self.is_current(generation) {
+            if !self.inner.is_current(generation) {
                 return false;
             }
-            let mut pick_work = self.inner.pick_work.lock();
             pick_work.job = None;
             view.preparing = None;
             if let Some(now) = pick_work.queued_search_now.take() {
@@ -258,26 +264,36 @@ impl IconPickerSession {
             return Err(Problem::Worker);
         }
         if let Some((source, query, generation, now)) = request {
-            let picker = self.clone();
-            tokio::spawn(async move { picker.search_query(source, query, generation, now).await });
+            let inner = self.inner.clone();
+            let dirs = self.dirs.clone();
+            pick_work.abort_search();
+            pick_work.search = Some(tokio::spawn(async move {
+                inner
+                    .search_query(&dirs, source, query, generation, now)
+                    .await;
+            }));
         }
         result
     }
 
     /// Cancels a pending pick, invalidates searches and clears the view.
     pub fn close(&self) {
-        self.inner.view.send_modify(|view| {
-            self.next_generation();
-            self.cancel_pick();
-            *view = IconPickerView::default();
-        });
+        self.reset(IconPickerView::default());
     }
 
-    fn cancel_pick(&self) {
-        let pick_work = std::mem::take(&mut *self.inner.pick_work.lock());
-        if let Some(id) = pick_work.job {
+    fn reset(&self, next: IconPickerView) -> u64 {
+        let mut pick_work = self.pick_work.lock();
+        let mut generation = 0;
+        self.inner.view.send_modify(|view| {
+            generation = self.inner.next_generation();
+            *view = next;
+        });
+        pick_work.abort_search();
+        pick_work.queued_search_now = None;
+        if let Some(id) = pick_work.job.take() {
             let _ = self.inner.handle.jobs.cancel(&id);
         }
+        generation
     }
 
     /// Gets the TDI1 bytes of a `file:<id>` icon from this PC's Asset store.
@@ -288,119 +304,6 @@ impl IconPickerSession {
             .assets
             .get(id)
             .filter(|file| icon_pack::is_icon(file))
-    }
-
-    fn next_generation(&self) -> u64 {
-        self.inner
-            .generation
-            .fetch_add(1, Ordering::SeqCst)
-            .wrapping_add(1)
-    }
-
-    fn is_current(&self, generation: u64) -> bool {
-        self.inner.generation.load(Ordering::SeqCst) == generation
-    }
-
-    async fn run_search(&self, source: Source, query: String, generation: u64) {
-        if !self.is_current(generation) {
-            return;
-        }
-        let packs_enabled = if source == Source::Packs {
-            self.inner.handle.icon_packs().enabled().await
-        } else {
-            Ok(true)
-        };
-        let outcome = match packs_enabled {
-            Ok(true) => {
-                let work = self.clone();
-                match tokio::task::spawn_blocking(move || {
-                    work.is_current(generation)
-                        .then(|| work.lookup(source, &query))
-                })
-                .await
-                {
-                    Ok(Some(outcome)) => outcome,
-                    Ok(None) => return,
-                    Err(_) => Err(Problem::Worker),
-                }
-            }
-            Ok(false) => Ok(SearchResult::Unavailable(Unavailable::PacksOff)),
-            Err(_) => Err(Problem::Worker),
-        };
-        self.inner.view.send_if_modified(|view| {
-            if !self.is_current(generation) {
-                return false;
-            }
-            view.searching = false;
-            view.unavailable = None;
-            match outcome {
-                Ok(SearchResult::Unavailable(reason)) => view.unavailable = Some(reason),
-                Ok(SearchResult::Idle) => {}
-                Ok(SearchResult::Hits(hits)) => {
-                    view.hits = hits;
-                    view.searched = true;
-                }
-                Err(problem) => {
-                    view.problem = Some(problem);
-                    view.searched = source != Source::Brandfetch || brand_query(&view.query);
-                }
-            }
-            true
-        });
-    }
-
-    fn lookup(&self, source: Source, query: &str) -> Result<SearchResult, Problem> {
-        let handle = &self.inner.handle;
-        match source {
-            Source::Builtin => Ok(SearchResult::Hits(builtin_hits(query))),
-            Source::Packs => {
-                if !handle.packs.list().iter().any(|pack| pack.installed) {
-                    return Ok(SearchResult::Unavailable(Unavailable::NoPacks));
-                }
-                #[cfg(test)]
-                self.inner.pack_searches.lock().push(query.into());
-                let hits = handle.packs.search(query, None, LOCAL_LIMIT);
-                Ok(SearchResult::Hits(
-                    hits.into_iter()
-                        .map(|(_, hit)| pack_hit(handle, hit))
-                        .collect(),
-                ))
-            }
-            Source::Brandfetch => {
-                let settings = AppSettings::load(&self.dirs).map_err(|_| Problem::Worker)?;
-                if !settings.brandfetch_enabled {
-                    return Ok(SearchResult::Unavailable(Unavailable::BrandfetchOff));
-                }
-                let status = handle.brandfetch.status().map_err(|_| Problem::Worker)?;
-                if status.client_id.is_none() || !status.key_set {
-                    return Ok(SearchResult::Unavailable(Unavailable::NoCredentials));
-                }
-                if !brand_query(query) {
-                    return Ok(SearchResult::Idle);
-                }
-                let hits = match handle.brandfetch.search(query, BRAND_LIMIT) {
-                    Ok(hits) => hits,
-                    Err(BrandfetchError::NoClientId) => {
-                        return Ok(SearchResult::Unavailable(Unavailable::NoCredentials));
-                    }
-                    Err(BrandfetchError::RateLimited) => return Err(Problem::RateLimited),
-                    Err(BrandfetchError::BadQuery) => return Err(Problem::BadQuery),
-                    Err(BrandfetchError::Offline) => return Err(Problem::Offline),
-                    Err(_) => return Err(Problem::Unavailable),
-                };
-                Ok(SearchResult::Hits(
-                    hits.into_iter()
-                        .map(|hit| Hit {
-                            key: format!("brand:{}", hit.brand_id),
-                            name: hit.name.unwrap_or_else(|| hit.domain.clone()),
-                            detail: hit.domain,
-                            attribution: String::new(),
-                            thumb: None,
-                        })
-                        .collect(),
-                ))
-            }
-        }
     }
 
     async fn wait_for_pick(
@@ -438,6 +341,150 @@ impl IconPickerSession {
         let result = finished.result.ok_or(Problem::Worker)?;
         let asset: AssetRef = serde_json::from_value(result).map_err(|_| Problem::Worker)?;
         Ok(format!("file:{}", asset.id))
+    }
+}
+
+impl Inner {
+    fn next_generation(&self) -> u64 {
+        self.generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1)
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.generation.load(Ordering::SeqCst) == generation
+    }
+
+    async fn search_query(
+        self: &Arc<Self>,
+        dirs: &Dirs,
+        source: Source,
+        query: String,
+        generation: u64,
+        now: bool,
+    ) {
+        if !now && (source != Source::Brandfetch || brand_query(&query)) {
+            let delay = match source {
+                Source::Builtin | Source::Packs => PACK_DEBOUNCE,
+                Source::Brandfetch => BRAND_DEBOUNCE,
+            };
+            let mut view = self.view.subscribe();
+            tokio::select! {
+                biased;
+                _ = view.wait_for(|_| !self.is_current(generation)) => return,
+                _ = tokio::time::sleep(delay) => {}
+            }
+        }
+        self.run_search(dirs, source, query, generation).await;
+    }
+
+    async fn run_search(
+        self: &Arc<Self>,
+        dirs: &Dirs,
+        source: Source,
+        query: String,
+        generation: u64,
+    ) {
+        if !self.is_current(generation) {
+            return;
+        }
+        let packs_enabled = if source == Source::Packs {
+            self.handle.icon_packs().enabled().await
+        } else {
+            Ok(true)
+        };
+        let outcome = match packs_enabled {
+            Ok(true) => {
+                let work = self.clone();
+                let dirs = dirs.clone();
+                match tokio::task::spawn_blocking(move || {
+                    work.is_current(generation)
+                        .then(|| work.lookup(&dirs, source, &query))
+                })
+                .await
+                {
+                    Ok(Some(outcome)) => outcome,
+                    Ok(None) => return,
+                    Err(_) => Err(Problem::Worker),
+                }
+            }
+            Ok(false) => Ok(SearchResult::Unavailable(Unavailable::PacksOff)),
+            Err(_) => Err(Problem::Worker),
+        };
+        self.view.send_if_modified(|view| {
+            if !self.is_current(generation) {
+                return false;
+            }
+            view.searching = false;
+            view.unavailable = None;
+            match outcome {
+                Ok(SearchResult::Unavailable(reason)) => view.unavailable = Some(reason),
+                Ok(SearchResult::Idle) => {}
+                Ok(SearchResult::Hits(hits)) => {
+                    view.hits = hits;
+                    view.searched = true;
+                }
+                Err(problem) => {
+                    view.problem = Some(problem);
+                    view.searched = source != Source::Brandfetch || brand_query(&view.query);
+                }
+            }
+            true
+        });
+    }
+
+    fn lookup(&self, dirs: &Dirs, source: Source, query: &str) -> Result<SearchResult, Problem> {
+        let handle = &self.handle;
+        match source {
+            Source::Builtin => Ok(SearchResult::Hits(builtin_hits(query))),
+            Source::Packs => {
+                if !handle.packs.list().iter().any(|pack| pack.installed) {
+                    return Ok(SearchResult::Unavailable(Unavailable::NoPacks));
+                }
+                #[cfg(test)]
+                self.pack_searches.lock().push(query.into());
+                let hits = handle.packs.search(query, None, LOCAL_LIMIT);
+                Ok(SearchResult::Hits(
+                    hits.into_iter()
+                        .map(|(_, hit)| pack_hit(handle, hit))
+                        .collect(),
+                ))
+            }
+            Source::Brandfetch => {
+                let settings = AppSettings::load(dirs).map_err(|_| Problem::Worker)?;
+                if !settings.brandfetch_enabled {
+                    return Ok(SearchResult::Unavailable(Unavailable::BrandfetchOff));
+                }
+                let status = handle.brandfetch.status().map_err(|_| Problem::Worker)?;
+                if status.client_id.is_none() || !status.key_set {
+                    return Ok(SearchResult::Unavailable(Unavailable::NoCredentials));
+                }
+                if !brand_query(query) {
+                    return Ok(SearchResult::Idle);
+                }
+                let hits = match handle.brandfetch.search(query, BRAND_LIMIT) {
+                    Ok(hits) => hits,
+                    Err(BrandfetchError::NoClientId) => {
+                        return Ok(SearchResult::Unavailable(Unavailable::NoCredentials));
+                    }
+                    Err(BrandfetchError::RateLimited) => return Err(Problem::RateLimited),
+                    Err(BrandfetchError::BadQuery) => return Err(Problem::BadQuery),
+                    Err(BrandfetchError::Offline) => return Err(Problem::Offline),
+                    Err(_) => return Err(Problem::Unavailable),
+                };
+                Ok(SearchResult::Hits(
+                    hits.into_iter()
+                        .map(|hit| Hit {
+                            key: format!("brand:{}", hit.brand_id),
+                            name: hit.name.unwrap_or_else(|| hit.domain.clone()),
+                            detail: hit.domain,
+                            attribution: String::new(),
+                            thumb: None,
+                        })
+                        .collect(),
+                ))
+            }
+        }
     }
 }
 
