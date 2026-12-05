@@ -26,8 +26,6 @@ use windows::Win32::{
     },
 };
 
-const REPIN_MONITOR: u32 = WM_APP + 1;
-
 thread_local! {
     static CREATING: Cell<bool> = const { Cell::new(false) };
 }
@@ -141,6 +139,7 @@ impl MonitorWindow {
             actions: companion.actions().clone(),
             companion: companion.clone(),
             bounds: Cell::new(bounds),
+            repin_message: register_repin_message()?,
         });
         subclass(hwnd, &placement)?;
         pin(hwnd, bounds, SWP_FRAMECHANGED)?;
@@ -219,6 +218,19 @@ struct Placement {
     actions: Actions,
     companion: Handle,
     bounds: Cell<RectPx>,
+    repin_message: u32,
+}
+
+fn register_repin_message() -> windows::core::Result<u32> {
+    let message = unsafe {
+        RegisterWindowMessageW(windows::core::w!(
+            "io.github.duresa7.touchdeck.VirtualDevice.Repin"
+        ))
+    };
+    if message == 0 {
+        return Err(windows::core::Error::from_thread());
+    }
+    Ok(message)
 }
 
 fn deck_ex_style(style: u32) -> u32 {
@@ -283,10 +295,12 @@ unsafe extern "system" fn deck_proc(
                 .notify_display_change();
             if message == WM_DPICHANGED {
                 // Let winit apply its DPI update first, then restore the physical monitor bounds.
-                let _ = unsafe { PostMessageW(Some(hwnd), REPIN_MONITOR, WPARAM(0), LPARAM(0)) };
+                let _ = unsafe {
+                    PostMessageW(Some(hwnd), placement.repin_message, WPARAM(0), LPARAM(0))
+                };
             }
         }
-        REPIN_MONITOR => {
+        message if message == unsafe { &*(data as *const Placement) }.repin_message => {
             let bounds = unsafe { &*(data as *const Placement) }.bounds.get();
             let _ = pin(hwnd, bounds, SET_WINDOW_POS_FLAGS::default());
             return LRESULT(0);
@@ -324,6 +338,13 @@ unsafe extern "system" fn deck_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repin_uses_a_registered_window_message() {
+        let message = register_repin_message().unwrap();
+        assert!((0xc000..=0xffff).contains(&message));
+        assert_eq!(register_repin_message().unwrap(), message);
+    }
 
     #[test]
     fn raising_the_deck_inserts_it_below_an_open_approval() {
