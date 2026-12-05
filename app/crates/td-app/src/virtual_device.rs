@@ -1,5 +1,9 @@
 use td_companion::companion::Handle;
 
+#[cfg(any(windows, test))]
+mod label;
+#[cfg(any(windows, test))]
+mod tiles;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -48,21 +52,7 @@ pub(crate) fn start(
 
 #[cfg(any(windows, test))]
 fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
-    use crate::DeckTile;
-    let width = f32::from(view.screen.w);
-    let height = f32::from(view.screen.h);
-    let tiles: Vec<_> = view
-        .tiles
-        .iter()
-        .map(|tile| DeckTile {
-            label: tile.label.as_str().into(),
-            left: tile.rect.x as f32 / width,
-            top: tile.rect.y as f32 / height,
-            width: f32::from(tile.rect.w) / width,
-            height: f32::from(tile.rect.h) / height,
-        })
-        .collect();
-    ui.set_tiles(slint::ModelRc::new(slint::VecModel::from(tiles)));
+    tiles::render(ui, view);
 }
 
 #[cfg(test)]

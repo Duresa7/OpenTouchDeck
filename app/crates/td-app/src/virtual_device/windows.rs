@@ -140,6 +140,11 @@ fn bind_input(ui: &VirtualWindow, deck: &Deck) {
         let (x, y) = position(x, y);
         pressed.pointer_down(x, y);
     });
+    let moved = deck.clone();
+    ui.on_touch_move(move |x, y| {
+        let (x, y) = position(x, y);
+        moved.pointer_move(x, y);
+    });
     let released = deck.clone();
     ui.on_touch_up(move |x, y| {
         let (x, y) = position(x, y);

@@ -1,0 +1,151 @@
+// A Tile drawn as the Firmware draws it (`build_tile`, `stack_icon` and `fit_label` in
+// `firmware/components/ui/ui_deck.c`, the modifier looks in `ui_tile_keys.c`). The renderer
+// decides the label's font and lines in Rust; this file only places them.
+import { DeckTheme } from "deck-theme.slint";
+
+export struct DeckTile {
+    // Screen fractions of the Tile's rect.
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+    // The accessible name: the label, or what the Tile does when it has none.
+    name: string,
+    // The fitted label, one entry per line, in design pixels.
+    lines: [string],
+    text-size: float,
+    line-height: float,
+    base-line: float,
+    // The label block's height: its lines, or the Tile's height when the lines are cut.
+    text-block: float,
+    // The glyphs of an `lv:` icon, or empty.
+    symbol: string,
+    // A `file:` icon decoded from TDI1, shown when has-image is true.
+    image: image,
+    has-image: bool,
+    pressed: bool,
+    // 0 off, 1 one-shot (accent ring), 2 locked (ink ring and lock glyph).
+    modifier: int,
+}
+
+// Lines of text placed by baseline, so they sit where the Firmware's fonts put them. The block
+// is `block` design pixels tall and centred in this element.
+export component DeckText {
+    in property <[string]> lines;
+    in property <float> size;
+    in property <float> line-height;
+    in property <float> base-line;
+    in property <float> block: lines.length * line-height;
+    in property <length> unit;
+    in property <color> color: DeckTheme.ink;
+    in property <string> family: DeckTheme.text-font;
+    in property <int> weight: 400;
+    accessible-role: none;
+
+    for line[index] in root.lines: Text {
+        x: 0;
+        width: root.width;
+        y: (root.height - root.block * root.unit) / 2 + ((index + 1) * root.line-height - root.base-line) * root.unit - self.font-metrics.ascent;
+        text: line;
+        font-family: root.family;
+        font-weight: root.weight;
+        font-size: root.size * root.unit;
+        color: root.color;
+        horizontal-alignment: center;
+        vertical-alignment: top;
+        wrap: no-wrap;
+        overflow: clip;
+        accessible-role: none;
+    }
+}
+
+// The Tile's frame: a flat fill that rises while pressed, and the modifier ring and lock glyph.
+// Live tiles draw their content inside it.
+export component DeckTileFrame inherits Rectangle {
+    in property <length> unit;
+    in property <bool> pressed;
+    in property <int> modifier;
+    background: root.pressed ? DeckTheme.tile-raised : DeckTheme.tile;
+    animate background {
+        duration: DeckTheme.anim-press;
+        easing: ease-out;
+    }
+    border-radius: DeckTheme.tile-radius * root.unit;
+    clip: true;
+
+    @children
+
+    // A border draws inside the Tile, so it is the design's inset ring. It appears at once.
+    if root.modifier != 0: Rectangle {
+        border-radius: parent.border-radius;
+        border-width: DeckTheme.ring-width * root.unit;
+        border-color: root.modifier == 1 ? DeckTheme.accent : DeckTheme.ink;
+    }
+    if root.modifier == 2: Rectangle {
+        // The shackle's open bottom hides under the body.
+        x: root.width - (DeckTheme.lock-inset + (DeckTheme.lock-w + DeckTheme.lock-shackle-w) / 2) * root.unit;
+        y: root.height / 2 - DeckTheme.lock-h / 2 * root.unit;
+        width: DeckTheme.lock-shackle-w * root.unit;
+        height: DeckTheme.lock-shackle-h * root.unit;
+        border-radius: self.width / 2;
+        border-width: DeckTheme.lock-stroke * root.unit;
+        border-color: DeckTheme.ink;
+    }
+    if root.modifier == 2: Rectangle {
+        x: root.width - (DeckTheme.lock-inset + DeckTheme.lock-w) * root.unit;
+        y: root.height / 2 + (DeckTheme.lock-h / 2 - DeckTheme.lock-body-h) * root.unit;
+        width: DeckTheme.lock-w * root.unit;
+        height: DeckTheme.lock-body-h * root.unit;
+        border-radius: DeckTheme.lock-radius * root.unit;
+        background: DeckTheme.ink;
+    }
+}
+
+// An action Tile: its label alone, or its icon centred and raised with the label under it.
+export component DeckTileView inherits DeckTileFrame {
+    in property <DeckTile> tile;
+    pressed: root.tile.pressed;
+    modifier: root.tile.modifier;
+    accessible-role: button;
+    accessible-label: root.tile.name;
+
+    property <bool> has-icon: root.tile.has-image || root.tile.symbol != "";
+    // The label font's line height, which a caption under an icon is.
+    property <float> caption-h: 30;
+    property <float> icon-h: root.tile.has-image ? DeckTheme.image-icon-size : DeckTheme.icon-line-height;
+    property <length> icon-dy: -(root.caption-h + DeckTheme.media-gap) / 2 * root.unit;
+
+    if root.tile.symbol != "": DeckText {
+        y: root.icon-dy;
+        width: root.width;
+        height: root.height;
+        unit: root.unit;
+        lines: [root.tile.symbol];
+        size: DeckTheme.icon-size;
+        line-height: DeckTheme.icon-line-height;
+        base-line: 9;
+        family: DeckTheme.symbol-font;
+        weight: 900;
+    }
+    if root.tile.has-image: Image {
+        width: DeckTheme.image-icon-size * root.unit;
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2 + root.icon-dy;
+        source: root.tile.image;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+    DeckText {
+        y: root.has-icon ? (root.icon-h + DeckTheme.media-gap) / 2 * root.unit : 0;
+        width: root.width;
+        height: root.height;
+        unit: root.unit;
+        lines: root.tile.lines;
+        size: root.tile.text-size;
+        line-height: root.tile.line-height;
+        base-line: root.tile.base-line;
+        block: root.tile.text-block;
+        color: root.has-icon ? DeckTheme.ink-2 : DeckTheme.ink;
+    }
+}

@@ -6220,11 +6220,13 @@ dependencies = [
  "slint-build",
  "td-companion",
  "td-core",
+ "td-host",
  "td-link",
  "td-updater",
  "td-virtual",
  "tempfile",
  "tokio",
+ "ttf-parser",
  "windows",
  "zbus",
 ]

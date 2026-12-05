@@ -1,45 +1,63 @@
-export struct DeckTile {
-    label: string,
-    left: float,
-    top: float,
-    width: float,
-    height: float,
-}
+import { DeckTheme } from "deck-theme.slint";
+import { DeckTile, DeckTileView } from "deck-tile.slint";
+import { DeckTitle, DeckPager } from "deck-pages.slint";
+
+export { DeckTile }
 
 export component VirtualWindow inherits Window {
     title: "Open TouchDeck Virtual Device";
     no-frame: true;
     always-on-top: true;
-    background: #101318;
+    background: DeckTheme.bg;
 
     in property <[DeckTile]> tiles;
+    // The deck's screen in its own pixels, and the Page on it.
+    in property <float> screen-w: 1024;
+    in property <float> screen-h: 600;
+    in property <string> page-title;
+    in property <int> page-index;
+    in property <int> page-count;
+    // A full-screen Layout draws no title and no pager.
+    in property <bool> strips: true;
     callback touch-down(float, float);
+    callback touch-move(float, float);
     callback touch-up(float, float);
     callback touch-cancel();
 
-    for tile in root.tiles: Rectangle {
+    // One design pixel of the board's 1024 by 600 screen, scaled by the short side.
+    property <length> unit: root.width / max(1, root.screen-w) * min(root.screen-w, root.screen-h) / 600;
+
+    if root.strips: DeckTitle {
+        width: root.width;
+        height: root.height;
+        text: root.page-title;
+        unit: root.unit;
+    }
+    if root.strips: DeckPager {
+        width: root.width;
+        height: root.height;
+        count: root.page-count;
+        current: root.page-index;
+        unit: root.unit;
+    }
+
+    for tile in root.tiles: DeckTileView {
         x: tile.left * root.width;
         y: tile.top * root.height;
         width: tile.width * root.width;
         height: tile.height * root.height;
-        background: #252d38;
-        border-radius: 8px;
-        accessible-role: list-item;
-        accessible-label: tile.label;
-
-        Text {
-            text: tile.label;
-            color: #f1f5fb;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: none;
-        }
+        tile: tile;
+        unit: root.unit;
     }
 
     touch := TouchArea {
         width: parent.width;
         height: parent.height;
+        moved => {
+            if self.pressed {
+                root.touch-move(self.mouse-x / self.width, self.mouse-y / self.height);
+            }
+        }
         pointer-event(event) => {
             if event.kind == PointerEventKind.cancel {
                 root.touch-cancel();
