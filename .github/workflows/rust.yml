@@ -40,9 +40,7 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           cache: ${{ inputs.cache }}
-      # Eight test threads on the four-core runners: most tests wait on timeouts rather than use the CPU, and
-      # cargo runs each test binary in turn, so each one lasts as long as its slowest tests.
-      - run: cargo test --workspace -- --test-threads=8
+      - run: cargo test --workspace
 
   clippy:
     name: clippy ${{ matrix.os }}
