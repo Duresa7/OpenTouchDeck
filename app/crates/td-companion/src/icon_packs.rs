@@ -187,24 +187,30 @@ impl Service {
         .await
     }
 
-    // Reads and writes of the installed-set revision happen under the operation gate.
-    fn revision(&self) -> u64 {
-        self.0.icon_packs_revision.load(Ordering::Relaxed)
+    // Each pack's revision is read and updated under the operation gate.
+    fn revision(&self, prefix: &str) -> u64 {
+        self.0
+            .icon_packs_revisions
+            .lock()
+            .get(prefix)
+            .copied()
+            .unwrap_or_default()
     }
 
-    fn packs_changed(&self) {
-        self.0.icon_packs_revision.fetch_add(1, Ordering::Relaxed);
+    fn pack_changed(&self, prefix: &str) {
+        let mut revisions = self.0.icon_packs_revisions.lock();
+        *revisions.entry(prefix.into()).or_default() += 1;
     }
 
     fn import_blocking(&self, bytes: &[u8]) -> std::result::Result<PackInfo, Error> {
         let pack = self.0.packs.import(bytes)?;
-        self.packs_changed();
+        self.pack_changed(&pack.prefix);
         Ok(pack)
     }
 
     fn remove_blocking(&self, prefix: &str) -> std::result::Result<(), Error> {
         self.0.packs.remove(prefix)?;
-        self.packs_changed();
+        self.pack_changed(prefix);
         Ok(())
     }
 
@@ -222,7 +228,7 @@ impl Service {
             prefix,
             &|step| {
                 if step == PackStage::Done {
-                    self.packs_changed();
+                    self.pack_changed(prefix);
                 }
                 stage(step);
             },
@@ -295,7 +301,7 @@ pub fn pick_file() -> std::result::Result<Option<Vec<u8>>, String> {
 pub struct IconPacksSession {
     service: Service,
     view: watch::Sender<IconPacksView>,
-    // The installed set a failed remove referred to. Accessed under the operation gate.
+    // The revision of the pack a failed remove targeted. Accessed under the operation gate.
     remove_retry_revision: Arc<AtomicU64>,
 }
 impl IconPacksSession {
@@ -337,7 +343,7 @@ impl IconPacksSession {
                 Some(self.view.clone()),
                 Kind::Change(Some(Retry::Remove(prefix.clone()))),
                 move |s| {
-                    revision.store(s.revision(), Ordering::Relaxed);
+                    revision.store(s.revision(&prefix), Ordering::Relaxed);
                     s.remove_blocking(&prefix)
                 },
             )
@@ -361,27 +367,22 @@ impl IconPacksSession {
                 Ok(Err(text)) => Err(Arc::new(Error::File(text))),
                 Err(_) => Err(Arc::new(Error::Worker)),
             };
-            let _gate = if picked.is_err() {
-                Some(session.service.lock().await)
-            } else {
-                None
-            };
-            session.view.send_modify(|v| {
-                v.picking = false;
-                if let Err(error) = &picked {
-                    v.fail(error.clone(), None);
+            session.view.send_modify(|v| v.picking = false);
+            match picked {
+                Ok(Some(bytes)) => session.import(bytes).await.map(Some),
+                Ok(None) => Ok(None),
+                Err(error) => {
+                    let _gate = session.service.lock().await;
+                    session.view.send_modify(|v| v.fail(error.clone(), None));
+                    Err(error)
                 }
-            });
-            match picked? {
-                Some(bytes) => session.import(bytes).await.map(Some),
-                None => Ok(None),
             }
         })
         .await
         .map_err(|_| Arc::new(Error::Worker))?
     }
     /// Repeats the operation in the view's `retry`. None when there is nothing to repeat, or
-    /// when the failure has been replaced or the installed set has changed since a failed remove.
+    /// when the failure has been replaced or the target pack has changed since a failed remove.
     pub async fn retry(&self) -> Option<Result<()>> {
         let (action, seen_error) = {
             let view = self.view.borrow();
@@ -399,8 +400,8 @@ impl IconPacksSession {
                 return None;
             }
         }
-        if matches!(action, Retry::Remove(_))
-            && self.remove_retry_revision.load(Ordering::Relaxed) != self.service.revision()
+        if let Retry::Remove(prefix) = &action
+            && self.remove_retry_revision.load(Ordering::Relaxed) != self.service.revision(prefix)
         {
             self.view.send_modify(|v| {
                 v.error = None;

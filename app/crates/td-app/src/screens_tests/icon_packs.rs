@@ -262,6 +262,53 @@ fn a_failed_download_shows_the_problem_and_retry_installs_it() {
 }
 
 #[test]
+fn a_failed_picker_enables_import_while_another_session_installs() {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (rig, broken, _) = counting(
+        960.0,
+        true,
+        Some(HeldRetry {
+            entered: entered_tx,
+            release: Mutex::new(release_rx),
+        }),
+    );
+    open_page(&rig);
+    let service = rig.handle().icon_packs();
+    assert!(rig.runtime.block_on(service.install("mono")).is_err());
+    broken.store(false, Ordering::SeqCst);
+    let install = rig
+        .runtime
+        .spawn(async move { service.install("mono").await });
+    entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let (opened_tx, opened_rx) = mpsc::channel();
+    let (fail_tx, fail_rx) = mpsc::channel();
+    let fail_rx = Mutex::new(fail_rx);
+    rig.screens.set_pack_picker(Arc::new(move || {
+        opened_tx.send(()).unwrap();
+        fail_rx.lock().unwrap().recv().unwrap();
+        Err("The file dialog failed.".into())
+    }));
+    rig.press("Import a pack file");
+    opened_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    rig.until("Import to wait for the dialog", |r| {
+        disabled(r, "Import a pack file")
+    });
+    fail_tx.send(()).unwrap();
+    rig.until("Import to become available with the install held", |r| {
+        !disabled(r, "Import a pack file")
+    });
+    assert!(!install.is_finished());
+    assert!(!rig.text_containing("The file dialog failed."));
+    release_tx.send(()).unwrap();
+    rig.runtime.block_on(install).unwrap().unwrap();
+    rig.until("the picker error to publish", |r| {
+        r.text_containing("The file dialog failed.")
+    });
+}
+
+#[test]
 fn import_reads_the_file_the_person_chooses() {
     let (rig, _) = with_mono(960.0, false);
     open_page(&rig);
@@ -342,6 +389,23 @@ fn import_reads_the_file_the_person_chooses() {
             == Some(2)
     });
     assert_eq!(installed(&rig), ["third", "yours"]);
+}
+
+#[test]
+fn an_uninstalled_pack_does_not_disambiguate_the_integrations_summary() {
+    let (rig, _) = with_mono(960.0, false);
+    let mine = br#"{"prefix":"mine","info":{"name":"Mono"},"icons":{"star":{"body":"<path d=\"M0 0h16v16z\"/>"}}}"#;
+    open_page(&rig);
+    rig.screens
+        .set_pack_picker(Arc::new(move || Ok(Some(mine.to_vec()))));
+    rig.press("Import a pack file");
+    rig.until("the summary to show the imported pack", |r| {
+        line(r).starts_with("1 installed:")
+    });
+    assert_eq!(line(&rig), "1 installed: Mono");
+
+    rig.one("Download Mono (mono)", AccessibleRole::Button);
+    rig.one("Remove Mono (mine)", AccessibleRole::Button);
 }
 
 #[test]

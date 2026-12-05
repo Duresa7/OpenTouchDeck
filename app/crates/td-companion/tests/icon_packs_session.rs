@@ -494,6 +494,28 @@ async fn remove_retry_preserves_a_replacement_from_another_session() {
 }
 
 #[tokio::test]
+async fn remove_retry_still_removes_after_an_unrelated_install() {
+    let td = start().await;
+    let service = td.handle().icon_packs();
+    let page = IconPacksSession::new(service.clone());
+    page.import(named("mine")).await.unwrap();
+
+    // Make the pack temporarily unreadable without replacing it.
+    let metadata = td.data_dir().join("packs/mine/pack.json");
+    let backup = metadata.with_extension("bak");
+    std::fs::rename(&metadata, &backup).unwrap();
+    assert!(page.remove("mine").await.is_err());
+    std::fs::rename(&backup, &metadata).unwrap();
+
+    service.install("mono").await.unwrap();
+    page.retry().await.expect("Retry should still run").unwrap();
+    let view = page.view();
+    assert!(!view.packs.iter().any(|p| p.prefix == "mine"));
+    assert!(view.packs.iter().any(|p| p.prefix == "mono" && p.installed));
+    assert!(view.error.is_none() && view.retry.is_none());
+}
+
+#[tokio::test]
 async fn picker_failure_publishes_after_an_in_flight_retry() {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
@@ -509,7 +531,7 @@ async fn picker_failure_publishes_after_an_in_flight_retry() {
     let (fail_tx, fail_rx) = mpsc::channel();
     let fail_rx = Mutex::new(fail_rx);
     let importer = page.clone();
-    let mut import = tokio::spawn(async move {
+    let import = tokio::spawn(async move {
         importer
             .import_file(Arc::new(move || {
                 opened_tx.send(()).unwrap();
@@ -527,13 +549,22 @@ async fn picker_failure_publishes_after_an_in_flight_retry() {
     let retrying = page.clone();
     let retry = tokio::spawn(async move { retrying.retry().await });
     started(entered).await;
+    let mut view = page.subscribe();
+    assert!(view.borrow().picking);
     fail_tx.send(()).unwrap();
-    let published_early = tokio::time::timeout(Duration::from_millis(500), &mut import).await;
+    let closed = tokio::time::timeout(
+        Duration::from_secs(3),
+        view.wait_for(|v| !v.picking && v.busy && v.error.is_none()),
+    )
+    .await
+    .is_ok_and(|result| result.is_ok());
+    let published_early = import.is_finished();
     answer.send(false).unwrap();
     assert!(retry.await.unwrap().unwrap().is_err());
 
+    assert!(closed, "the dialog should close while Retry holds the gate");
     assert!(
-        published_early.is_err(),
+        !published_early,
         "the picker published while Retry held the gate"
     );
     assert!(import.await.unwrap().is_err());

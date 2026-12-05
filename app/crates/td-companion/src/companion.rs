@@ -30,11 +30,7 @@
 //! ```
 pub use crate::events::Change;
 use crate::{clock::Clock, events::Events};
-use std::{
-    path::PathBuf,
-    sync::{Arc, atomic::AtomicU64},
-    time::Duration,
-};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 pub use tokio::sync::broadcast::error::RecvError;
 
 /// Construction inputs that survive deletion of the local web adapter.
@@ -90,7 +86,7 @@ pub struct Snapshot {
 pub struct Handle {
     pub(crate) editor_root: PathBuf,
     pub(crate) icon_packs_gate: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) icon_packs_revision: Arc<AtomicU64>,
+    pub(crate) icon_packs_revisions: Arc<parking_lot::Mutex<HashMap<String, u64>>>,
     pub(crate) editor_gif_sources:
         Arc<parking_lot::Mutex<std::collections::BTreeMap<String, crate::editor::GifSource>>>,
     updates: crate::updates::Updates,
@@ -188,7 +184,7 @@ impl Handle {
         Self {
             editor_root: data.to_path_buf(),
             icon_packs_gate: Arc::default(),
-            icon_packs_revision: Arc::default(),
+            icon_packs_revisions: Arc::default(),
             editor_gif_sources: Default::default(),
             updates: Default::default(),
             actions,

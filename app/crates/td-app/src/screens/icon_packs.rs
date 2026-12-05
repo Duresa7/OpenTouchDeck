@@ -127,16 +127,15 @@ fn line(view: &IconPacksView) -> String {
     if !view.loaded {
         return ABOUT.into();
     }
-    let installed: Vec<String> = view
-        .packs
-        .iter()
-        .filter(|p| p.installed)
-        .map(|p| shown_name(view, p))
+    let installed = view.packs.iter().filter(|p| p.installed);
+    let names: Vec<String> = installed
+        .clone()
+        .map(|p| shown_name(p, installed.clone()))
         .collect();
-    let packs = if installed.is_empty() {
+    let packs = if names.is_empty() {
         format!("None installed. {ABOUT}")
     } else {
-        format!("{} installed: {}", installed.len(), installed.join(", "))
+        format!("{} installed: {}", names.len(), names.join(", "))
     };
     if view.enabled == Some(false) {
         format!("Off. {packs}")
@@ -149,7 +148,7 @@ fn name_of(view: &IconPacksView, prefix: &str) -> String {
     view.packs
         .iter()
         .find(|p| p.prefix == prefix)
-        .map_or_else(|| prefix.to_owned(), |p| shown_name(view, p))
+        .map_or_else(|| prefix.to_owned(), |p| shown_name(p, view.packs.iter()))
 }
 
 /// What went wrong, naming the pack when there is one, and the raw cause behind it.
@@ -171,12 +170,12 @@ fn problem(view: &IconPacksView) -> (String, String) {
     (text, detail)
 }
 
-/// Append the prefix when the raw name matches another pack's raw or suffixed name.
+/// Append the prefix if the name matches another pack's name or its name followed by its prefix.
 /// Prefixes are unique and contain no parentheses, so suffixed names can't collide.
-fn shown_name(view: &IconPacksView, pack: &PackInfo) -> String {
+fn shown_name<'a>(pack: &PackInfo, mut packs: impl Iterator<Item = &'a PackInfo>) -> String {
     let name = pack.name.trim();
     let suffix = name.strip_suffix(')').and_then(|s| s.rsplit_once(" ("));
-    let shared = view.packs.iter().any(|other| {
+    let shared = packs.any(|other| {
         let other_name = other.name.trim();
         other.prefix != pack.prefix
             && (name.eq_ignore_ascii_case(other_name)
@@ -188,7 +187,7 @@ fn shown_name(view: &IconPacksView, pack: &PackInfo) -> String {
     if shared {
         format!("{name} ({})", pack.prefix)
     } else {
-        pack.name.clone()
+        name.to_owned()
     }
 }
 
@@ -196,7 +195,7 @@ fn item(view: &IconPacksView, pack: &PackInfo) -> IconPackItem {
     let installing = view.installing.as_deref() == Some(pack.prefix.as_str());
     IconPackItem {
         prefix: pack.prefix.as_str().into(),
-        name: shown_name(view, pack).into(),
+        name: shown_name(pack, view.packs.iter()).into(),
         facts: facts(pack).into(),
         credit: credit(pack).into(),
         licence_url: pack
@@ -437,8 +436,8 @@ mod tests {
         yours.origin = PackOrigin::Imported;
         let view = IconPacksView {
             packs: vec![
-                pack("mono", "Mono", false),
-                pack("mine", "My Icons", true),
+                pack("mono", " Mono ", false),
+                pack("mine", " My Icons ", true),
                 yours,
             ],
             ..Default::default()
