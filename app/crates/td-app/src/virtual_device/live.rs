@@ -15,7 +15,10 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
     let stream = |id| tile.live.iter().find(|stream| stream.id == id);
     let reading = stream("value");
     let unit = f64::from(screen.w.min(screen.h)) / 600.0;
-    let mut data = DeckLiveData::default();
+    let mut data = DeckLiveData {
+        pressed_part: tile.pressed_part().unwrap_or_default().into(),
+        ..DeckLiveData::default()
+    };
     match tile.render {
         Some(TileRender::Graph) => {
             data.kind = DeckLiveKind::Graph;
@@ -37,7 +40,10 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             data.kind = DeckLiveKind::Bar;
             data.available = reading.is_some();
             data.stale = stale(reading);
-            data.level = number(reading).unwrap_or_default() as f32;
+            data.level = tile
+                .drag_level()
+                .or_else(|| number(reading))
+                .unwrap_or_default() as f32;
             data.muted = number(stream("muted")).is_some_and(|muted| muted != 0.0);
         }
         Some(TileRender::NowPlaying) => {
