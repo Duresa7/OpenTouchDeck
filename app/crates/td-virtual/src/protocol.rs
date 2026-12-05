@@ -356,8 +356,12 @@ impl DeckState {
     }
 
     fn begin_upload(&mut self, bytes: usize, target: PutTarget) -> Reply {
-        if self.protocol.transfer.is_some() {
-            return refuse("busy", "Another transfer is open");
+        if matches!(target, PutTarget::Photo { .. }) {
+            if self.protocol.transfer.is_some() {
+                return refuse("busy", "Another transfer is open");
+            }
+        } else {
+            self.replace_transfer();
         }
         let id = self.protocol.next_xfer();
         self.protocol.transfer = Some(Transfer::Put(Put {
@@ -371,10 +375,13 @@ impl DeckState {
         Ok(json!({"xfer":id}))
     }
 
+    /// Closes any open transfer, as the Firmware's buffered Layout transfers do.
+    fn replace_transfer(&mut self) {
+        self.protocol.transfer = None;
+        self.protocol.photo_end = None;
+    }
+
     fn begin_get(&mut self, request: &Value) -> Reply {
-        if self.protocol.transfer.is_some() {
-            return refuse("busy", "Another transfer is open");
-        }
         let Ok(orientation) = Orientation::deserialize(&request["orientation"]) else {
             return refuse("args", "Invalid orientation");
         };
@@ -384,6 +391,8 @@ impl DeckState {
                 format!("no stored layout for {}", slot_name(orientation)),
             );
         };
+        let (bytes, crc32) = (stored.bytes.len(), crc32(&stored.bytes));
+        self.replace_transfer();
         let id = self.protocol.next_xfer();
         self.protocol.transfer = Some(Transfer::Get(Get {
             id,
@@ -391,7 +400,7 @@ impl DeckState {
             next: 0,
             progress: Instant::now(),
         }));
-        Ok(json!({"xfer":id,"bytes":stored.bytes.len(),"crc32":crc32(&stored.bytes)}))
+        Ok(json!({"xfer":id,"bytes":bytes,"crc32":crc32}))
     }
 
     fn end(deck: &mut MutexGuard<'_, Self>, request: &Value, report_page: &mut bool) -> Reply {

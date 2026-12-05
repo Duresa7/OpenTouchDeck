@@ -215,7 +215,7 @@ fn the_idle_face_falls_back_to_clock_until_a_photo_arrives_and_again_when_it_exp
 }
 
 #[test]
-fn photo_and_layout_uploads_share_one_slot_and_waking_cancels_the_photo() {
+fn a_photo_waits_for_a_layout_but_a_layout_replaces_a_photo_and_waking_cancels_it() {
     let rig = Rig::open(DeckIdleSettings {
         photo_frame_enabled: true,
         photo_timeout_s: 10,
@@ -232,14 +232,26 @@ fn photo_and_layout_uploads_share_one_slot_and_waking_cancels_the_photo() {
         !rig.call(json!({"m":"xfer.end","xfer":layout.fields["xfer"]}))
             .ok
     );
-    let photo = rig.call(photo_put);
+    let photo = rig.call(photo_put.clone());
     assert!(photo.ok);
     let xfer = &photo.fields["xfer"];
     assert_eq!(
         rig.call(json!({"m":"v2.photo.end","xfer":xfer})).fields["reason"],
         "incomplete"
     );
-    assert_eq!(rig.call(layout_put.clone()).fields["reason"], "busy");
+    let layout = rig.call(layout_put.clone());
+    assert!(layout.ok);
+    assert_eq!(
+        rig.call(json!({"m":"v2.photo.end","xfer":xfer})).fields["reason"],
+        "state"
+    );
+    assert!(
+        !rig.call(json!({"m":"xfer.end","xfer":layout.fields["xfer"]}))
+            .ok
+    );
+    let photo = rig.call(photo_put);
+    assert!(photo.ok);
+    let xfer = &photo.fields["xfer"];
     rig.tap_tile();
     assert_eq!(
         rig.call(json!({"m":"v2.photo.end","xfer":xfer})).fields["reason"],
