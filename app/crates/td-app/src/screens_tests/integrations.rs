@@ -123,7 +123,7 @@ fn the_rail_opens_integrations_between_settings_and_about() {
     // Their pages are slots of their own, and the way back leads to the list.
     rig.press("Open Icon packs");
     rig.until("the Icon packs page", |r| page_id(r) == "icon-packs");
-    assert!(rig.text_containing("Downloading and importing icon packs"));
+    rig.until("its packs", |r| r.has("Import a pack file"));
     back(&rig);
     rig.press("Open Brandfetch logos");
     rig.until("the Brandfetch page", |r| page_id(r) == "brandfetch");
