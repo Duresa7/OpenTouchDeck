@@ -438,17 +438,13 @@ async fn a_changed_logo_is_offered_as_a_replacement_and_never_pushed() {
     let copy = td.call::<LastSeen>(path(), NoQuery, ()).await.unwrap();
     let tile = serde_json::to_value(&copy.layout).unwrap()["pages"][0]["tiles"][0].clone();
     assert_eq!(tile["asset"], format!("sha256:{old}"));
+    // The link's heartbeat (ping, then link.state) keeps running; nothing else may reach the Device.
     let received = deck.received();
-    let writes: Vec<_> = received[sent..]
+    let pushed: Vec<_> = received[sent..]
         .iter()
-        .filter(|frame| {
-            matches!(
-                frame["m"].as_str(),
-                Some("layout.put" | "v2.asset.put" | "icon.put")
-            )
-        })
+        .filter(|frame| !matches!(frame["m"].as_str(), Some("ping" | "link.state")))
         .collect();
-    assert!(writes.is_empty(), "no Layout or Asset pushes: {writes:?}");
+    assert!(pushed.is_empty(), "nothing went to the Device: {pushed:?}");
     assert!(
         deck.assets().contains_key(&old),
         "the Device keeps its Asset"
