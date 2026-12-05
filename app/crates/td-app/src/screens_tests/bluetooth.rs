@@ -66,7 +66,8 @@ fn adding_group(rig: &Rig) {
             .query_descendants()
             .match_accessible_role(AccessibleRole::Text)
             .match_predicate(move |text| {
-                text.accessible_label().as_deref() == Some(format!("{} left", view.countdown).as_str())
+                text.accessible_label().as_deref()
+                    == Some(format!("{} left", view.countdown).as_str())
             })
             .find_first()
             .is_some()
