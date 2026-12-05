@@ -1,7 +1,7 @@
 // The Open TouchDeck window: a navigation pane, the current page, and the one-time close notice.
 import { Palette } from "std-widgets.slint";
 import { Theme, ContrastColors } from "theme.slint";
-import { NavItem } from "controls.slint";
+import { Choice, NavItem } from "controls.slint";
 import { HomePage, DeviceRow, Tone } from "home.slint";
 import { AboutPage, Component } from "about.slint";
 import { SetupPage, BoardCard, SetupLater, Wizard } from "setup.slint";
@@ -16,6 +16,7 @@ export { EditorTools, ToolbarState, EditorField, PresetChoice }
 import { Brandfetch } from "brandfetch.slint";
 export { DeckTile, VirtualWindow } from "virtual-device.slint";
 export { DeckLiveData, DeckLiveKind } from "deck-live.slint";
+export { Choice }
 
 export { Theme, ContrastColors, DeviceRow, Tone, Component, BoardCard, SetupLater, Wizard, PcSettings, DeviceEntry, DevicePage, PairedApp, EditorState, EditorFocus, FilmPage, ThumbTile, CanvasTile, CanvasCell, DropTarget, EditorDevice }
 export { Integrations, IntegrationRow, IntegrationField, IntegrationSecret, IntegrationPage, DeliveryProblem, UsageAccount, TableCell, IconPacks, Brandfetch }
@@ -78,6 +79,10 @@ export component AppWindow inherits Window {
     in property <DevicePage> device-page;
     in property <[PairedApp]> paired-apps;
     in property <[string]> after-choices;
+    in property <[Choice]> device-displays;
+    in property <[string]> brightness-choices;
+    in property <[string]> sleep-choices;
+    in-out property <bool> confirming-remove;
     in-out property <bool> confirming-forget-all;
     in-out property <bool> confirming-build;
     callback set-start(bool);
@@ -91,6 +96,10 @@ export component AppWindow inherits Window {
     callback set-photo(bool);
     callback set-after(int);
     callback choose-folder();
+    callback set-display(string);
+    callback set-brightness(int);
+    callback set-sleep(int);
+    callback remove-virtual();
     callback forget-app(string);
     callback forget-all();
     callback update-firmware();
@@ -342,6 +351,10 @@ export component AppWindow inherits Window {
                 device: root.device-page;
                 paired: root.paired-apps;
                 after-choices: root.after-choices;
+                device-displays: root.device-displays;
+                brightness-choices: root.brightness-choices;
+                sleep-choices: root.sleep-choices;
+                confirming-remove <=> root.confirming-remove;
                 confirming-forget-all <=> root.confirming-forget-all;
                 confirming-build <=> root.confirming-build;
                 set-start(on) => {
@@ -383,6 +396,18 @@ export component AppWindow inherits Window {
                 }
                 choose-folder => {
                     root.choose-folder();
+                }
+                set-display(value) => {
+                    root.set-display(value);
+                }
+                set-brightness(index) => {
+                    root.set-brightness(index);
+                }
+                set-sleep(index) => {
+                    root.set-sleep(index);
+                }
+                remove-virtual => {
+                    root.remove-virtual();
                 }
                 forget(app) => {
                     root.forget-app(app);

@@ -166,6 +166,22 @@ fn idle_timer_shows_the_clock_then_sleeps_and_touch_only_wakes() {
     assert_eq!(rig.next_press()["seq"], 2);
 }
 
+#[test]
+fn changing_the_sleep_timeout_applies_to_the_running_deck() {
+    let rig = Rig::open(DeckIdleSettings {
+        idle_timeout_s: 1,
+        ..Default::default()
+    });
+    rig.at(1_000);
+    assert!(matches!(rig.overlay().idle, IdleView::Clock(_)));
+
+    rig.deck.set_sleep_after(2);
+    rig.at(2_999);
+    assert!(matches!(rig.overlay().idle, IdleView::Clock(_)));
+    rig.at(3_000);
+    assert_eq!(rig.overlay().idle, IdleView::Asleep);
+}
+
 fn jpeg() -> Vec<u8> {
     let mut data = Vec::new();
     image::codecs::jpeg::JpegEncoder::new(&mut data)

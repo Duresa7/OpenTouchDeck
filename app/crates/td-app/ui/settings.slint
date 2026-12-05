@@ -113,6 +113,10 @@ export struct DevicePage {
     status: string,
     offline: string,
     editable: bool,
+    display: string,
+    brightness-index: int,
+    sleep-index: int,
+    removing: bool,
     name-value: string,
     name-hint: string,
     name-invalid: bool,
@@ -637,6 +641,10 @@ export component SettingsPage inherits ScrollingPage {
     in property <DevicePage> device;
     in property <[PairedApp]> paired;
     in property <[string]> after-choices;
+    in property <[Choice]> device-displays;
+    in property <[string]> brightness-choices;
+    in property <[string]> sleep-choices;
+    in-out property <bool> confirming-remove;
     in-out property <bool> confirming-forget-all;
     // The build switch's question is open.
     in-out property <bool> confirming-build;
@@ -652,6 +660,10 @@ export component SettingsPage inherits ScrollingPage {
     callback set-photo(bool);
     callback set-after(int);
     callback choose-folder();
+    callback set-display(string);
+    callback set-brightness(int);
+    callback set-sleep(int);
+    callback remove-virtual();
     callback forget(string);
     callback forget-all();
     callback update-firmware();
@@ -845,7 +857,130 @@ export component SettingsPage inherits ScrollingPage {
             }
         }
 
-        if root.device.pairings-shown || BluetoothKeyboard.view.shown: Group {
+        if root.device.virtual-device: Hint {
+            text: "Key Tiles can't type into apps running as administrator.";
+        }
+
+        if root.device.virtual-device: Group {
+            title: "Screen";
+            SettingBlock {
+                first: true;
+                title: "Shows on";
+                Choices {
+                    label: "Shows on";
+                    choices: root.device-displays;
+                    value: root.device.display;
+                    chose(value) => {
+                        root.set-display(value);
+                    }
+                }
+            }
+            SettingBlock {
+                title: "Brightness";
+                description: "Dims the Virtual Device on screen. Your monitor's own brightness doesn't change.";
+                ComboBox {
+                    accessible-label: "Brightness";
+                    model: root.brightness-choices;
+                    current-index: root.device.brightness-index;
+                    enabled: root.device.editable;
+                    selected => {
+                        root.set-brightness(self.current-index);
+                    }
+                }
+            }
+        }
+
+        if root.device.virtual-device: Group {
+            title: "Idle screen";
+            SwitchRow {
+                first: true;
+                title: "Photo frame";
+                description: root.device.photo-hint;
+                checked: root.device.photo-on;
+                enabled: root.device.photo-enabled;
+                toggled(on) => {
+                    root.set-photo(on);
+                }
+            }
+            SettingBlock {
+                title: "Start after";
+                ComboBox {
+                    accessible-label: "Start after";
+                    enabled: root.device.photo-enabled;
+                    model: root.after-choices;
+                    current-index: root.device.after-index;
+                    selected => {
+                        root.set-after(self.current-index);
+                    }
+                }
+            }
+            if root.device.photo-on: SettingBlock {
+                title: "Folder";
+                description: root.device.folder;
+                problem: root.device.folder-problem;
+                Hint {
+                    text: root.device.folder-hint;
+                }
+
+                if root.device.can-pick: HorizontalLayout {
+                    alignment: start;
+                    ActionButton {
+                        text: "Choose folder";
+                        enabled: root.device.photo-enabled;
+                        clicked => {
+                            root.choose-folder();
+                        }
+                    }
+                }
+            }
+            SettingBlock {
+                title: "Go dark after";
+                description: "Counted from when the idle screen starts. The first touch wakes " + root.device.name + " without pressing a Tile.";
+                ComboBox {
+                    accessible-label: "Go dark after";
+                    model: root.sleep-choices;
+                    current-index: root.device.sleep-index;
+                    enabled: root.device.editable;
+                    selected => {
+                        root.set-sleep(self.current-index);
+                    }
+                }
+            }
+        }
+
+        if root.device.virtual-device: Group {
+            title: "Remove";
+            SettingBlock {
+                first: true;
+                description: "Closes its window and deletes " + root.device.name + "'s Layout and settings from this PC.";
+                if !root.confirming-remove: HorizontalLayout {
+                    alignment: start;
+                    ActionButton {
+                        text: "Remove Virtual Device";
+                        enabled: !root.device.removing;
+                        clicked => {
+                            root.confirming-remove = true;
+                        }
+                    }
+                }
+                if root.confirming-remove: Confirm {
+                    title: "Remove " + root.device.name + "?";
+                    text: "Its window closes, and its Layout and settings are deleted from this PC. A board's Layout isn't touched.";
+                    action: root.device.removing ? "Removing…" : "Remove";
+                    action-label: root.device.removing ? self.action : "Remove " + root.device.name;
+                    enabled: !root.device.removing;
+                    cancel-enabled: !root.device.removing;
+                    cancel => {
+                        root.confirming-remove = false;
+                    }
+                    confirm => {
+                        root.remove-virtual();
+                    }
+                }
+            }
+        }
+
+        if !root.device.virtual-device && (root.device.pairings-shown || BluetoothKeyboard.view.shown): Group {
             title: "Wireless";
             if root.device.pairings-shown: SettingBlock {
                 first: true;
