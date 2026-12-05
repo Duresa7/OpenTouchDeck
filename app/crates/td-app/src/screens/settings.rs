@@ -76,17 +76,22 @@ impl Screens {
         ));
         on!(self, ui, on_set_after, |s, index: i32| {
             if let Some(device) = s.selected() {
-                let current = s
-                    .settings(&device.id)
-                    .view()
-                    .shown
-                    .and_then(|v| v.photo_frame);
-                let choices = start_after_choices(current.map_or(600, |f| f.timeout_s));
-                if let Some(seconds) = usize::try_from(index).ok().and_then(|i| choices.get(i)) {
-                    s.photo(PhotoFramePatch {
-                        timeout_s: Some(*seconds),
-                        ..Default::default()
-                    });
+                if device.carrier == Some(Carrier::Virtual) {
+                    s.set_virtual_after(&device, index);
+                } else {
+                    let current = s
+                        .settings(&device.id)
+                        .view()
+                        .shown
+                        .and_then(|v| v.photo_frame);
+                    let choices = start_after_choices(current.map_or(600, |f| f.timeout_s));
+                    if let Some(seconds) = usize::try_from(index).ok().and_then(|i| choices.get(i))
+                    {
+                        s.photo(PhotoFramePatch {
+                            timeout_s: Some(*seconds),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
         });
@@ -145,7 +150,7 @@ impl Screens {
         self.wire_bluetooth(ui);
     }
 
-    fn settings(&self, id: &DeviceId) -> SettingsSession {
+    pub(super) fn settings(&self, id: &DeviceId) -> SettingsSession {
         let session = self.handle.device_operations().settings_session(id);
         self.watch(format!("settings:{id}"), session.subscribe());
         session
@@ -157,7 +162,7 @@ impl Screens {
         session
     }
 
-    fn selected(&self) -> Option<DeviceSummary> {
+    pub(super) fn selected(&self) -> Option<DeviceSummary> {
         let ui = self.ui.upgrade()?;
         self.device(&ui.get_settings_device())
     }
@@ -231,14 +236,15 @@ impl Screens {
     }
 
     fn open_device(&self, id: &str) {
-        if let Some(device) = self.device(id)
-            && device.carrier != Some(Carrier::Virtual)
-        {
+        if let Some(device) = self.device(id) {
             let settings = self.settings(&device.id);
-            let pairings = self.pairings(&device.id);
+            let pairings =
+                (device.carrier != Some(Carrier::Virtual)).then(|| self.pairings(&device.id));
             self.spawn(async move {
                 settings.load().await;
-                pairings.load().await;
+                if let Some(pairings) = pairings {
+                    pairings.load().await;
+                }
             });
         }
         self.refresh();
@@ -246,6 +252,7 @@ impl Screens {
 
     fn photo(&self, change: PhotoFramePatch) {
         if let Some(device) = self.selected() {
+            self.clear_virtual_notice(&device);
             let session = self.settings(&device.id);
             self.spawn(async move {
                 session.set_photo_frame(change).await;
@@ -257,6 +264,7 @@ impl Screens {
         let Some(device) = self.selected() else {
             return;
         };
+        self.clear_virtual_notice(&device);
         let session = self.settings(&device.id);
         let picker = self.picker.borrow().clone();
         self.spawn(async move {
@@ -297,11 +305,11 @@ impl Screens {
                 if was == Some(false) || session.view().load == td_companion::devices::Load::Idle {
                     self.spawn(async move { session.load().await });
                 }
-                let pairings = self.pairings(&device.id);
-                if offers_pairings(device)
-                    && pairings.view().load == td_companion::devices::Load::Idle
-                {
-                    self.spawn(async move { pairings.load().await });
+                if offers_pairings(device) {
+                    let pairings = self.pairings(&device.id);
+                    if pairings.view().load == td_companion::devices::Load::Idle {
+                        self.spawn(async move { pairings.load().await });
+                    }
                 }
             }
             if self
@@ -318,7 +326,9 @@ impl Screens {
 
         let selected = ui.get_settings_device();
         let device = devices.iter().find(|d| selected == d.id.as_str());
-        self.refresh_bluetooth(ui, device);
+        let virtual_device = device.filter(|d| d.carrier == Some(Carrier::Virtual));
+        let virtual_page = self.refresh_virtual_page(ui, virtual_device);
+        self.refresh_bluetooth(ui, device.filter(|d| d.carrier != Some(Carrier::Virtual)));
         if selected.is_empty() {
             return;
         }
@@ -328,7 +338,7 @@ impl Screens {
             ui.set_confirming_forget_all(false);
             return;
         };
-        let mut page = self.device_page(ui, device);
+        let mut page = virtual_page.unwrap_or_else(|| self.device_page(ui, device));
         self.apply_virtual_add_notice(&mut page);
         ui.set_device_page(page);
     }
@@ -357,15 +367,6 @@ impl Screens {
     }
 
     fn device_page(&self, ui: &AppWindow, device: &DeviceSummary) -> DevicePage {
-        if device.carrier == Some(Carrier::Virtual) {
-            return DevicePage {
-                virtual_device: true,
-                id: device.id.as_str().into(),
-                name: device.name.as_deref().unwrap_or("Virtual Device").into(),
-                status: home::status(&device.link, device.carrier).0.into(),
-                ..Default::default()
-            };
-        }
         let settings = self.settings(&device.id);
         let view = settings.view();
         let task = self.task(Target::Device(device.id.clone())).view();
@@ -607,6 +608,7 @@ impl Screens {
                 .and_then(|n| n.detail)
                 .unwrap_or_default()
                 .into(),
+            ..Default::default()
         }
     }
 }

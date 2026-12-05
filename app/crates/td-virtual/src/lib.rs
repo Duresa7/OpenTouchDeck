@@ -267,6 +267,11 @@ impl Deck {
         self.0.state.lock().view.subscribe()
     }
 
+    /// Applies the Companion's saved sleep timeout without going through the Firmware protocol.
+    pub fn set_sleep_after(&self, seconds: u32) {
+        self.0.state.lock().set_sleep_after(seconds);
+    }
+
     /// Returns shared encoded bytes for a `sha256:` Asset or a legacy `file:` icon.
     pub fn asset(&self, reference: &str) -> Option<Arc<[u8]>> {
         let assets = self.0.state.lock().assets.clone();

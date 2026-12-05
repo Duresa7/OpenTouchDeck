@@ -49,6 +49,7 @@ mod integrations;
 mod settings;
 mod setup;
 mod virtual_add;
+mod virtual_page;
 
 #[cfg(test)]
 pub(crate) use bluetooth::keyboard_view;
@@ -156,6 +157,7 @@ pub(crate) struct Screens {
     live: RefCell<BTreeMap<DeviceId, bool>>,
     /// The open Device page's Bluetooth keyboard.
     keyboard: RefCell<Option<bluetooth::Keyboard>>,
+    virtual_page: virtual_page::State,
     start: Arc<std::sync::Mutex<StartAtSignIn>>,
     updates: RefCell<UpdateChecks>,
     integrations: IntegrationsSession,
@@ -215,6 +217,7 @@ impl Screens {
             workers: RefCell::default(),
             live: RefCell::default(),
             keyboard: RefCell::default(),
+            virtual_page: virtual_page::State::default(),
             start: Arc::new(std::sync::Mutex::new(StartAtSignIn::Reading)),
             updates: RefCell::new(updates),
             integrations,
@@ -237,6 +240,7 @@ impl Screens {
         screens.wire_setup(ui);
         screens.wire_settings(ui);
         screens.wire_virtual_add(ui);
+        screens.wire_virtual_page(ui);
         screens.wire_editor(ui);
         screens.wire_integrations(ui);
         screens.wire_icon_packs(ui);

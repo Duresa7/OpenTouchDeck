@@ -215,7 +215,7 @@ impl State {
 
     fn apply_idle_settings(
         deck: &mut MutexGuard<'_, Self>,
-        settings: DeckIdleSettings,
+        mut settings: DeckIdleSettings,
     ) -> Result<(), Value> {
         if let Some(dirs) = deck.idle.dirs.clone() {
             let id = deck.id.clone();
@@ -226,12 +226,24 @@ impl State {
                 return Err(json!({"reason":"storage","error":"Settings not saved"}));
             }
         }
-        let was_idle = deck.idle.in_idle();
-        let now = deck.idle.now();
-        deck.idle.deck.set_settings(settings, now);
-        deck.idle.transition(was_idle);
-        deck.sync_idle();
+        // The Companion may have changed this field while the link write released the lock.
+        settings.sleep_after_s = deck.idle.deck.settings().sleep_after_s;
+        deck.update_idle_settings(settings);
         Ok(())
+    }
+
+    pub(crate) fn set_sleep_after(&mut self, seconds: u32) {
+        let mut settings = self.idle.deck.settings();
+        settings.sleep_after_s = seconds;
+        self.update_idle_settings(settings);
+    }
+
+    fn update_idle_settings(&mut self, settings: DeckIdleSettings) {
+        let was_idle = self.idle.in_idle();
+        let now = self.idle.now();
+        self.idle.deck.set_settings(settings, now);
+        self.idle.transition(was_idle);
+        self.sync_idle();
     }
 
     pub(crate) fn settings_request(

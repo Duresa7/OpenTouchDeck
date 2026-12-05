@@ -156,6 +156,29 @@ impl AppSettings {
         id: &str,
         idle: DeckIdleSettings,
     ) -> std::io::Result<()> {
+        let Value::Object(mut updates) = serde_json::to_value(idle)? else {
+            unreachable!("idle settings are an object");
+        };
+        // The Companion owns this field. A link write must keep its most recent saved value.
+        updates.remove("sleep_after_s");
+        Self::edit_virtual_device_idle(dirs, id, |device| device.append(&mut updates))
+    }
+
+    pub fn set_virtual_device_sleep_after(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        seconds: u32,
+    ) -> std::io::Result<()> {
+        Self::edit_virtual_device_idle(dirs, id, |device| {
+            device.insert("sleep_after_s".into(), Value::from(seconds));
+        })
+    }
+
+    fn edit_virtual_device_idle(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        edit: impl FnOnce(&mut serde_json::Map<String, Value>),
+    ) -> std::io::Result<()> {
         Self::edit(dirs, |fields| {
             let device = fields
                 .get_mut("virtual_device")
@@ -167,11 +190,7 @@ impl AppSettings {
                         "The Virtual Device is no longer configured.",
                     )
                 })?;
-            let Value::Object(mut updates) = serde_json::to_value(idle)? else {
-                unreachable!("idle settings are an object");
-            };
-            updates.remove("sleep_after_s");
-            device.append(&mut updates);
+            edit(device);
             Ok(())
         })?;
         Ok(())

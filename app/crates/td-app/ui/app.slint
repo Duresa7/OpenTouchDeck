@@ -80,6 +80,10 @@ export component AppWindow inherits Window {
     in property <DevicePage> device-page;
     in property <[PairedApp]> paired-apps;
     in property <[string]> after-choices;
+    in property <[Choice]> device-displays;
+    in property <[string]> brightness-choices;
+    in property <[string]> sleep-choices;
+    in-out property <bool> confirming-remove;
     in-out property <bool> confirming-forget-all;
     in-out property <bool> confirming-build;
     callback set-start(bool);
@@ -93,6 +97,10 @@ export component AppWindow inherits Window {
     callback set-photo(bool);
     callback set-after(int);
     callback choose-folder();
+    callback set-display(string);
+    callback set-brightness(int);
+    callback set-sleep(int);
+    callback remove-virtual();
     callback forget-app(string);
     callback forget-all();
     callback update-firmware();
@@ -383,6 +391,10 @@ export component AppWindow inherits Window {
                 add-cancel => {
                     root.add-cancel();
                 }
+                device-displays: root.device-displays;
+                brightness-choices: root.brightness-choices;
+                sleep-choices: root.sleep-choices;
+                confirming-remove <=> root.confirming-remove;
                 confirming-forget-all <=> root.confirming-forget-all;
                 confirming-build <=> root.confirming-build;
                 set-start(on) => {
@@ -424,6 +436,18 @@ export component AppWindow inherits Window {
                 }
                 choose-folder => {
                     root.choose-folder();
+                }
+                set-display(value) => {
+                    root.set-display(value);
+                }
+                set-brightness(index) => {
+                    root.set-brightness(index);
+                }
+                set-sleep(index) => {
+                    root.set-sleep(index);
+                }
+                remove-virtual => {
+                    root.remove-virtual();
                 }
                 forget(app) => {
                     root.forget-app(app);
