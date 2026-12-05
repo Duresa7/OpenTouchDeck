@@ -4,7 +4,9 @@
 mod client;
 mod refresh;
 mod session;
-pub use session::{BrandfetchSession, BrandfetchView, KeyTestResult, Operation, Problem};
+pub use session::{
+    BrandfetchSession, BrandfetchView, KeyTestResult, Operation, Outcome, Problem, RECENT,
+};
 
 use crate::{
     api::{ApiError, CommonError, Ctx, Endpoint, Feature, NoQuery, Registration, Req},
@@ -159,6 +161,8 @@ struct Inner {
     book: Mutex<()>,
     refreshing: Mutex<()>,
     operations: Arc<tokio::sync::Mutex<()>>,
+    /// Counts each stored or forgotten key, so a key test's result belongs to one key.
+    key_revision: std::sync::atomic::AtomicU64,
 }
 /// The Brandfetch settings, the API key and each Brandfetch Asset's provenance, kept under
 /// `<data>/brandfetch/`. The key lives in the OS credential store.
@@ -217,6 +221,7 @@ impl Brandfetch {
             book: Mutex::new(()),
             refreshing: Mutex::new(()),
             operations: Arc::new(tokio::sync::Mutex::new(())),
+            key_revision: Default::default(),
         }))
     }
     /// Whether the user turned Brandfetch search on by saving a client ID. The Companion's CSP
@@ -305,6 +310,7 @@ impl Brandfetch {
             .secrets
             .put(OWNER, KEY_FIELD, secret)
             .map_err(|_| BrandfetchError::NoKeychain)?;
+        self.next_key_revision();
         if self.resume_after_new_key().is_err() {
             eprintln!("Companion: couldn't resume Brandfetch refreshes after a new key.");
         }
@@ -315,7 +321,20 @@ impl Brandfetch {
         self.0
             .secrets
             .delete(OWNER, KEY_FIELD)
-            .map_err(|_| BrandfetchError::NoKeychain)
+            .map_err(|_| BrandfetchError::NoKeychain)?;
+        self.next_key_revision();
+        Ok(())
+    }
+    fn next_key_revision(&self) {
+        self.0
+            .key_revision
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    /// Changes whenever this Companion stores or forgets the key, from any window or endpoint.
+    pub(crate) fn key_revision(&self) -> u64 {
+        self.0
+            .key_revision
+            .load(std::sync::atomic::Ordering::Acquire)
     }
     /// Blocking network call for Brandfetch's own brand. Use the session from a UI thread.
     pub fn test_key(&self) -> Result<(), BrandfetchError> {

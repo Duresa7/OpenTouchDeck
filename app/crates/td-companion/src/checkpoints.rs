@@ -18,6 +18,8 @@ pub enum Checkpoint {
     AfterOrientationPut,
     /// The Integrations session rendered a view and has not yet sent it to the window.
     IntegrationsPublish,
+    /// A Brandfetch session operation holds the operation gate and hasn't published busy yet.
+    BrandfetchOperation,
 }
 
 #[derive(Default)]

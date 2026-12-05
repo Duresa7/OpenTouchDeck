@@ -362,3 +362,144 @@ async fn load_publishes_logo_counts_and_expiry_after_asset_changes() {
     assert_eq!(view.expired, vec![id]);
     assert!(!format!("{view:?}").contains(KEY));
 }
+
+fn session_in(td: &InProcessCompanion, folder: &tempfile::TempDir) -> (BrandfetchSession, Dirs) {
+    let dirs = Dirs {
+        config: folder.path().join("config"),
+    };
+    (
+        BrandfetchSession::new(td.handle.clone(), dirs.clone()),
+        dirs,
+    )
+}
+
+/// A key test's result belongs to the key it tested. Reading the settings again keeps it, but a
+/// key stored or forgotten anywhere else, in another window or an endpoint, clears it.
+#[tokio::test]
+async fn a_test_result_is_cleared_when_the_key_changes_elsewhere() {
+    let mut td = InProcessCompanion::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let (session, dirs) = session_in(&td, &folder);
+    let other = BrandfetchSession::new(td.handle.clone(), dirs);
+    session.save_key(ApiKey::from(KEY)).await.unwrap();
+    session.test_key().await.unwrap();
+    session.load().await.unwrap();
+    assert_eq!(session.view().test_result, KeyTestResult::Passed);
+
+    other
+        .save_key(ApiKey::from("fixture-other-value"))
+        .await
+        .unwrap();
+    session.load().await.unwrap();
+    assert!(session.view().key_set);
+    assert_eq!(session.view().test_result, KeyTestResult::NotTested);
+
+    session.test_key().await.unwrap();
+    td.handle.brandfetch().forget_key().unwrap();
+    session.load().await.unwrap();
+    assert!(!session.view().key_set);
+    assert_eq!(session.view().test_result, KeyTestResult::NotTested);
+    td.shutdown().await;
+}
+
+/// Outcomes come from the session in the order its operations ran. A Load held before it
+/// publishes busy finishes first, and the Save queued behind it is the outcome left.
+#[tokio::test]
+async fn outcomes_are_published_in_the_order_the_operations_ran() {
+    use std::time::Duration;
+    use td_companion::{
+        checkpoints::Checkpoint,
+        features::brandfetch::{Operation, Outcome, Problem},
+    };
+    use tokio::time::timeout;
+    let mut td = InProcessCompanion::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let (session, _) = session_in(&td, &folder);
+    session.load().await.unwrap();
+    let first = session.view().outcome.unwrap().seq;
+
+    let points = td.checkpoints().clone();
+    points.hold_once(Checkpoint::BrandfetchOperation);
+    let load = tokio::spawn({
+        let session = session.clone();
+        async move { session.load().await }
+    });
+    timeout(Duration::from_secs(5), async {
+        while !points.waiting(Checkpoint::BrandfetchOperation) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(session.view().busy, None, "held before busy is published");
+    let save = tokio::spawn({
+        let session = session.clone();
+        async move { session.save_client_id("not a client id".into()).await }
+    });
+    // The Save waits for the gate the held Load keeps.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!save.is_finished());
+    points.release(Checkpoint::BrandfetchOperation, false);
+    load.await.unwrap().unwrap();
+    assert!(matches!(
+        save.await.unwrap(),
+        Err(BrandfetchError::Common(_))
+    ));
+    assert_eq!(
+        session.view().outcome,
+        Some(Outcome {
+            seq: first + 2,
+            operation: Operation::SaveClientId,
+            problem: Some(Problem::InvalidInput),
+            refresh: None,
+        })
+    );
+    let recent: Vec<_> = session
+        .view()
+        .recent
+        .iter()
+        .map(|o| (o.seq, o.operation))
+        .collect();
+    assert_eq!(
+        recent,
+        [
+            (first, Operation::Load),
+            (first + 1, Operation::Load),
+            (first + 2, Operation::SaveClientId)
+        ]
+    );
+    td.shutdown().await;
+}
+
+/// The key is stored before the settings are read back. When that read fails, the outcome says
+/// the key was stored and the read failed, and the view shows the key as saved.
+#[tokio::test]
+async fn a_failed_read_after_storing_the_key_is_reported_apart_from_the_write() {
+    use td_companion::features::brandfetch::{Operation, Problem};
+    let mut td = InProcessCompanion::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let (session, dirs) = session_in(&td, &folder);
+    session.load().await.unwrap();
+    std::fs::create_dir_all(&dirs.config).unwrap();
+    std::fs::write(dirs.app_settings(), "{bad").unwrap();
+
+    // The combined result stays an error, as callers have always seen it.
+    assert!(matches!(
+        session.save_key(ApiKey::from(KEY)).await,
+        Err(BrandfetchError::Store(_))
+    ));
+    let view = session.view();
+    let outcome = view.outcome.unwrap();
+    assert_eq!(outcome.operation, Operation::SaveKey);
+    assert_eq!(outcome.problem, None, "the key was stored");
+    assert_eq!(outcome.refresh, Some(Problem::Storage));
+    assert!(view.key_set);
+    assert!(td.handle.brandfetch().status(0).unwrap().key_set);
+    assert!(!format!("{view:?}").contains(KEY));
+
+    assert!(session.forget_key().await.is_err());
+    let view = session.view();
+    assert_eq!(view.outcome.unwrap().problem, None);
+    assert!(!view.key_set);
+    td.shutdown().await;
+}

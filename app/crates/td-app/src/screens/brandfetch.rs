@@ -9,38 +9,64 @@ use super::{Screens, integrations::KEYCHAIN, wake};
 use crate::{AppWindow, Brandfetch};
 use slint::{ComponentHandle, SharedString};
 use std::{
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 use td_companion::{
     companion::Handle,
     features::brandfetch::{
         ApiKey, BrandfetchError, BrandfetchSession, BrandfetchView, KeyTestResult, Operation,
-        Problem,
+        Outcome, Problem,
     },
 };
 use td_core::app_dirs::Dirs;
 
 /// What the row and the page say about Brandfetch while nothing needs doing.
 const ABOUT: &str = "Brand logos in the icon picker, with your own Brandfetch keys.";
+/// Reading the settings failed, on its own or after a change.
+const READ_PROBLEM: &str =
+    "Couldn't read the Brandfetch settings. Restart Open TouchDeck, then retry.";
 
-/// How the last operation this window started ended. Kept from its own result, so two
-/// failures in a row with the same words are still two outcomes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Outcome {
-    operation: Operation,
-    problem: Option<Problem>,
+/// What the last operations couldn't do, by the part of the page each belongs under.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Notices {
+    page: Option<&'static str>,
+    switch: Option<&'static str>,
+    client_id: Option<&'static str>,
+    key: Option<&'static str>,
+}
+
+impl Notices {
+    /// Takes in one finished operation, in the order the session ran them.
+    fn take(&mut self, outcome: &Outcome) {
+        let text = outcome.problem.map(|p| problem_text(p, outcome.operation));
+        match outcome.operation {
+            Operation::SetEnabled => self.switch = text,
+            Operation::SaveClientId | Operation::ForgetClientId => self.client_id = text,
+            Operation::SaveKey | Operation::ForgetKey => self.key = text,
+            // A key test's problem shows as its result; Load does no work of its own.
+            Operation::TestKey | Operation::Load => {}
+        }
+        // A read that works again clears an earlier read problem.
+        self.page = outcome.refresh.map(|_| READ_PROBLEM);
+    }
 }
 
 /// The window's Brandfetch session and the little the page itself remembers.
 pub(super) struct Page {
     session: BrandfetchSession,
     /// Replace was chosen, so the key's field shows instead of "Saved".
-    replacing: Arc<AtomicBool>,
-    outcome: Arc<Mutex<Option<Outcome>>>,
+    replacing: Cell<bool>,
+    /// Operations this window started that haven't returned. The page takes no input while any
+    /// run, from the moment a callback starts one, before the session's worker says it's busy.
+    pending: Arc<AtomicUsize>,
+    /// The last outcome taken into `notices`.
+    handled: Cell<u64>,
+    notices: RefCell<Notices>,
 }
 
 impl Page {
@@ -48,13 +74,28 @@ impl Page {
     pub(super) fn new(handle: &Handle, config: &Dirs) -> Self {
         Self {
             session: BrandfetchSession::new(handle.clone(), config.clone()),
-            replacing: Arc::default(),
-            outcome: Arc::default(),
+            replacing: Cell::new(false),
+            pending: Arc::default(),
+            handled: Cell::new(0),
+            notices: RefCell::default(),
         }
     }
 
-    fn outcome(&self) -> Option<Outcome> {
-        *self.outcome.lock().unwrap_or_else(|e| e.into_inner())
+    /// Takes in every outcome the session finished since the last refresh, oldest first.
+    fn catch_up(&self, view: &BrandfetchView) {
+        for outcome in &view.recent {
+            if outcome.seq <= self.handled.get() {
+                continue;
+            }
+            self.handled.set(outcome.seq);
+            self.notices.borrow_mut().take(outcome);
+            // A stored or forgotten key ends a Replace, even when reading back failed.
+            if outcome.problem.is_none()
+                && matches!(outcome.operation, Operation::SaveKey | Operation::ForgetKey)
+            {
+                self.replacing.set(false);
+            }
+        }
     }
 }
 
@@ -128,21 +169,8 @@ fn problem_text(problem: Problem, operation: Operation) -> &'static str {
             "No system keychain is available. Start GNOME Keyring or KWallet and try again."
         }
         Problem::NoKeychain => "No system keychain is available. Start it and try again.",
-        _ if operation == Operation::Load => {
-            "Couldn't read the Brandfetch settings. Restart Open TouchDeck, then retry."
-        }
+        _ if operation == Operation::Load => READ_PROBLEM,
         _ => "Couldn't save the Brandfetch settings. Retry, or restart Open TouchDeck.",
-    }
-}
-
-/// The part of the page an operation's problem shows under. A key test's shows as its result.
-fn place(operation: Operation) -> Option<&'static str> {
-    match operation {
-        Operation::Load => Some("page"),
-        Operation::SetEnabled => Some("switch"),
-        Operation::SaveClientId | Operation::ForgetClientId => Some("client-id"),
-        Operation::SaveKey | Operation::ForgetKey => Some("key"),
-        Operation::TestKey => None,
     }
 }
 
@@ -161,43 +189,33 @@ impl Screens {
         let page = ui.global::<Brandfetch>();
         page.set_keychain(KEYCHAIN.into());
         on!(self, page, on_flip, |s, on: bool| {
-            s.brandfetch_run(Operation::SetEnabled, move |b| async move {
-                b.set_enabled(on).await
-            });
+            s.brandfetch_run(move |b| async move { b.set_enabled(on).await });
         });
         on!(self, page, on_save_client_id, |s, id: SharedString| {
             let id = id.to_string();
-            s.brandfetch_run(Operation::SaveClientId, move |b| async move {
-                b.save_client_id(id).await
-            });
+            s.brandfetch_run(move |b| async move { b.save_client_id(id).await });
         });
         on!(self, page, on_forget_client_id, |s| {
-            s.brandfetch_run(Operation::ForgetClientId, |b| async move {
-                b.forget_client_id().await
-            });
+            s.brandfetch_run(|b| async move { b.forget_client_id().await });
         });
         on!(self, page, on_save_key, |s, key: SharedString| {
             let key = ApiKey::new(key.to_string());
-            s.brandfetch_run(
-                Operation::SaveKey,
-                move |b| async move { b.save_key(key).await },
-            );
+            s.brandfetch_run(move |b| async move { b.save_key(key).await });
         });
         on!(self, page, on_forget_key, |s| {
-            s.brandfetch_run(
-                Operation::ForgetKey,
-                |b| async move { b.forget_key().await },
-            );
+            s.brandfetch_run(|b| async move { b.forget_key().await });
         });
         on!(self, page, on_test_key, |s| {
-            s.brandfetch_run(Operation::TestKey, |b| async move { b.test_key().await });
+            s.brandfetch_run(|b| async move { b.test_key().await });
         });
         on!(self, page, on_replace_key, |s| {
-            s.brandfetch.replacing.store(true, Ordering::Release);
+            s.brandfetch.replacing.set(true);
             s.refresh();
         });
+        // Keeping the saved key drops the draft and what its failed Save said.
         on!(self, page, on_keep_key, |s| {
-            s.brandfetch.replacing.store(false, Ordering::Release);
+            s.brandfetch.replacing.set(false);
+            s.brandfetch.notices.borrow_mut().key = None;
             s.refresh();
         });
         let window = ui.as_weak();
@@ -213,8 +231,15 @@ impl Screens {
 
     /// Opening the page reads the settings again: another window may have changed them, or
     /// Assets may have changed the logo counts.
+    /// A switch that couldn't be written keeps saying so until the next flip.
     pub(super) fn open_brandfetch(&self) {
-        self.brandfetch.replacing.store(false, Ordering::Release);
+        self.brandfetch.replacing.set(false);
+        {
+            let mut notices = self.brandfetch.notices.borrow_mut();
+            notices.page = None;
+            notices.client_id = None;
+            notices.key = None;
+        }
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<Brandfetch>()
                 .set_confirming_forget(SharedString::new());
@@ -223,66 +248,67 @@ impl Screens {
     }
 
     fn load_brandfetch(&self) {
-        self.brandfetch_run(Operation::Load, |b| async move { b.load().await });
+        self.brandfetch_run(|b| async move { b.load().await });
     }
 
-    /// Starts one operation on the runtime and keeps its result for the page.
-    fn brandfetch_run<F, W>(&self, operation: Operation, work: W)
+    /// Starts one operation on the runtime. Its outcome comes back through the session's view,
+    /// in the order the session ran it; the page takes no input until it returns.
+    fn brandfetch_run<F, W>(&self, work: W)
     where
         W: FnOnce(BrandfetchSession) -> F,
         F: Future<Output = Result<(), BrandfetchError>> + Send + 'static,
     {
-        let page = &self.brandfetch;
-        *page.outcome.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let outcome = page.outcome.clone();
-        let replacing = page.replacing.clone();
-        let work = work(page.session.clone());
+        let pending = self.brandfetch.pending.clone();
+        pending.fetch_add(1, Ordering::AcqRel);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<Brandfetch>().set_busy(true);
+        }
+        let work = work(self.brandfetch.session.clone());
         self.spawn(async move {
-            let result = work.await;
-            if result.is_ok() && matches!(operation, Operation::SaveKey | Operation::ForgetKey) {
-                replacing.store(false, Ordering::Release);
-            }
-            *outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(Outcome {
-                operation,
-                problem: result.as_ref().err().map(Problem::from),
-            });
+            // The session publishes the outcome before this returns.
+            let _ = work.await;
+            pending.fetch_sub(1, Ordering::AcqRel);
             wake();
         });
     }
 
     pub(super) fn refresh_brandfetch(&self, ui: &AppWindow) {
-        let view = self.brandfetch.session.view();
+        let state = &self.brandfetch;
+        let view = state.session.view();
+        state.catch_up(&view);
+        let notices = state.notices.borrow().clone();
         let page = ui.global::<Brandfetch>();
-        let (words, tone) = line(&view);
-        page.set_line(words.into());
-        page.set_tone(tone.into());
+        let (status, tone) = line(&view);
+        // The row says when the switch couldn't be written; the page says it under the switch.
+        match notices.switch {
+            Some(text) => {
+                page.set_line(text.into());
+                page.set_tone("bad".into());
+            }
+            None => {
+                page.set_line(status.as_str().into());
+                page.set_tone(tone.into());
+            }
+        }
+        page.set_status(status.into());
         page.set_loaded(view.loaded);
         page.set_enabled(view.enabled);
         page.set_ready(view.client_id.is_some() && view.key_set);
-        page.set_busy(view.busy.is_some());
+        page.set_busy(view.busy.is_some() || state.pending.load(Ordering::Acquire) > 0);
         page.set_testing(view.busy == Some(Operation::TestKey));
         page.set_client_id(view.client_id.as_deref().unwrap_or_default().into());
         page.set_key_set(view.key_set);
-        page.set_key_typing(!view.key_set || self.brandfetch.replacing.load(Ordering::Acquire));
+        page.set_key_typing(!view.key_set || state.replacing.get());
         page.set_logos(logos(&view).into());
         page.set_expiry(expiry(&view).into());
         let (words, tone) = result(view.test_result);
         page.set_result(words.into());
         page.set_result_tone(tone.into());
-        let notice = self
-            .brandfetch
-            .outcome()
-            .and_then(|o| Some((o.problem?, o.operation, place(o.operation)?)));
-        match notice {
-            Some((problem, operation, at)) => {
-                page.set_notice(problem_text(problem, operation).into());
-                page.set_notice_at(at.into());
-            }
-            None => {
-                page.set_notice(SharedString::new());
-                page.set_notice_at(SharedString::new());
-            }
-        }
+        let text = |notice: Option<&'static str>| SharedString::from(notice.unwrap_or_default());
+        page.set_page_notice(text(notices.page));
+        page.set_switch_notice(text(notices.switch));
+        page.set_client_id_notice(text(notices.client_id));
+        page.set_key_notice(text(notices.key));
     }
 }
 
@@ -355,15 +381,55 @@ mod tests {
     fn problems_are_worded_for_their_operation_and_test_results_have_a_tone() {
         assert!(problem_text(Problem::InvalidInput, Operation::SaveClientId).contains("client ID"));
         assert!(problem_text(Problem::InvalidInput, Operation::SaveKey).contains("API key"));
-        assert!(problem_text(Problem::Storage, Operation::Load).starts_with("Couldn't read"));
+        assert_eq!(
+            problem_text(Problem::Storage, Operation::Load),
+            READ_PROBLEM
+        );
         assert!(problem_text(Problem::Storage, Operation::SetEnabled).starts_with("Couldn't save"));
-        assert_eq!(place(Operation::TestKey), None);
-        assert_eq!(place(Operation::ForgetKey), Some("key"));
         assert_eq!(result(KeyTestResult::NotTested), ("", ""));
         assert_eq!(result(KeyTestResult::Passed).1, "ok");
         assert_eq!(
             result(KeyTestResult::Failed(Problem::KeyRefused)),
             (problem_text(Problem::KeyRefused, Operation::TestKey), "bad")
         );
+    }
+
+    #[test]
+    fn notices_follow_the_operations_in_order_and_a_read_problem_shows_apart() {
+        let outcome = |seq, operation, problem, refresh| Outcome {
+            seq,
+            operation,
+            problem,
+            refresh,
+        };
+        let mut notices = Notices::default();
+        notices.take(&outcome(
+            1,
+            Operation::SetEnabled,
+            Some(Problem::Storage),
+            None,
+        ));
+        notices.take(&outcome(
+            2,
+            Operation::SaveClientId,
+            Some(Problem::InvalidInput),
+            None,
+        ));
+        // A Load after them keeps both: it did nothing that could fail but the read.
+        notices.take(&outcome(3, Operation::Load, None, None));
+        assert!(notices.switch.unwrap().starts_with("Couldn't save"));
+        assert!(notices.client_id.unwrap().contains("client ID"));
+        // A key stored before the read failed: no key problem, a read problem for the page.
+        notices.take(&outcome(
+            4,
+            Operation::SaveKey,
+            None,
+            Some(Problem::Storage),
+        ));
+        assert_eq!(notices.key, None);
+        assert_eq!(notices.page, Some(READ_PROBLEM));
+        notices.take(&outcome(5, Operation::SetEnabled, None, None));
+        assert_eq!(notices.switch, None);
+        assert_eq!(notices.page, None);
     }
 }

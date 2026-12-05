@@ -3,7 +3,11 @@
 //! Cancelling its caller does not abandon persistence or leave a busy view behind.
 use super::{ApiKey, BrandfetchError};
 use crate::{api::CommonError, companion::Handle};
-use std::sync::Arc;
+use parking_lot::Mutex;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use td_core::{app_dirs::Dirs, settings::AppSettings};
 use tokio::sync::watch;
 
@@ -53,6 +57,21 @@ pub enum Operation {
     SetEnabled,
 }
 
+/// How one finished operation went. The session publishes these in the order its operations
+/// ran, so a page reads its notices from here rather than from each caller's own result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// Counts this session's finished operations from 1, so two identical outcomes stay two.
+    pub seq: u64,
+    pub operation: Operation,
+    /// Why the operation's own work failed. `None` means it was done: the value was stored or
+    /// forgotten, the switch written, or the key test passed.
+    pub problem: Option<Problem>,
+    /// Reading the settings back afterwards failed, so the view may be out of date even when
+    /// the work itself was done.
+    pub refresh: Option<Problem>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BrandfetchView {
     pub loaded: bool,
@@ -66,12 +85,23 @@ pub struct BrandfetchView {
     /// Asset IDs whose cached originals have expired.
     pub expired: Vec<String>,
     pub busy: Option<Operation>,
+    /// The last operation's work or refresh problem, combined, as its result reports it.
     pub problem: Option<Problem>,
+    /// The last finished operation, with the work and the refresh reported apart.
+    pub outcome: Option<Outcome>,
+    /// The last few outcomes, oldest first, so a page that refreshes after two operations
+    /// finished still sees both.
+    pub recent: Vec<Outcome>,
 }
+/// How many outcomes `recent` keeps.
+pub const RECENT: usize = 16;
 struct Inner {
     handle: Handle,
     dirs: Dirs,
     view: watch::Sender<BrandfetchView>,
+    finished: AtomicU64,
+    /// The key revision the current test result belongs to.
+    tested: Mutex<Option<u64>>,
 }
 /// One window's Brandfetch settings. Clones share the watch view. Call `load` when opening
 /// the page or refreshing counts after Asset changes; it rereads saved state from other windows.
@@ -88,6 +118,8 @@ impl BrandfetchSession {
                 handle,
                 dirs,
                 view: watch::channel(BrandfetchView::default()).0,
+                finished: AtomicU64::new(0),
+                tested: Mutex::new(None),
             }),
         }
     }
@@ -160,6 +192,13 @@ impl BrandfetchSession {
         // publication stay serialized with the next operation from any window.
         tokio::task::spawn_blocking(move || {
             let _gate = gate;
+            #[cfg(any(test, feature = "test-hooks"))]
+            let _ = inner
+                .handle
+                .checkpoints
+                .pass(crate::checkpoints::Checkpoint::BrandfetchOperation);
+            let brandfetch = inner.handle.brandfetch();
+            let revision = brandfetch.key_revision();
             inner.view.send_modify(|view| {
                 view.busy = Some(operation);
                 view.problem = None;
@@ -168,9 +207,10 @@ impl BrandfetchSession {
                 }
             });
             let result = work(&inner);
-            let snapshot = inner
-                .handle
-                .brandfetch()
+            if operation == Operation::TestKey {
+                *inner.tested.lock() = Some(revision);
+            }
+            let snapshot = brandfetch
                 .status(inner.handle.clock.unix_s())
                 .and_then(|status| {
                     AppSettings::load(&inner.dirs)
@@ -179,10 +219,17 @@ impl BrandfetchSession {
                             BrandfetchError::Store("Couldn't read app preferences.".into())
                         })
                 });
+            let work_problem = result.as_ref().err().map(Problem::from);
+            let refresh = snapshot.as_ref().err().map(|_| Problem::Storage);
+            let done = result.is_ok();
+            // Callers keep one result for the work and the refresh together.
             let result =
                 result.and(snapshot.as_ref().map(|_| ()).map_err(|_| {
                     BrandfetchError::Store("Couldn't read Brandfetch settings.".into())
                 }));
+            let seq = inner.finished.fetch_add(1, Ordering::AcqRel) + 1;
+            let tested = *inner.tested.lock();
+            let revision = brandfetch.key_revision();
             inner.view.send_modify(|view| {
                 if let Ok((status, settings)) = snapshot {
                     view.loaded = true;
@@ -193,18 +240,34 @@ impl BrandfetchSession {
                     view.need_refresh = status.need_refresh;
                     view.expired = status.expired;
                 }
+                // A stored or forgotten key shows even when reading the settings back failed.
+                match operation {
+                    Operation::SaveKey if done => view.key_set = true,
+                    Operation::ForgetKey if done => view.key_set = false,
+                    _ => {}
+                }
                 view.busy = None;
                 view.problem = result.as_ref().err().map(Problem::from);
                 if operation == Operation::TestKey {
-                    view.test_result = match &result {
-                        Ok(()) => KeyTestResult::Passed,
-                        Err(error) => KeyTestResult::Failed(Problem::from(error)),
+                    view.test_result = match work_problem {
+                        None => KeyTestResult::Passed,
+                        Some(problem) => KeyTestResult::Failed(problem),
                     };
-                } else if result.is_ok()
-                    && matches!(operation, Operation::SaveKey | Operation::ForgetKey)
-                {
+                } else if tested != Some(revision) {
+                    // The key changed since the test, here or in another window.
                     view.test_result = KeyTestResult::NotTested;
                 }
+                let outcome = Outcome {
+                    seq,
+                    operation,
+                    problem: work_problem,
+                    refresh,
+                };
+                view.outcome = Some(outcome);
+                if view.recent.len() == RECENT {
+                    view.recent.remove(0);
+                }
+                view.recent.push(outcome);
             });
             result
         })

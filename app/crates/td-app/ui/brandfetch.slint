@@ -6,9 +6,12 @@ import { ActionButton, Body, Card, GroupTitle, Hint, InfoBar, Link, PageTitle, P
 import { BackToIntegrations, IntegrationItem, StatusText } from "integration-item.slint";
 
 export global Brandfetch {
-    // The line under its name in the list and on its page, and its tone (ok, bad, wait or "").
+    // The line under its name in the list, and its tone (ok, bad, wait or ""). It says when the
+    // switch couldn't be written.
     in property <string> line: "Brand logos in the icon picker, with your own Brandfetch keys.";
     in property <string> tone;
+    // The same line without that problem, under the switch on its page.
+    in property <string> status: "Brand logos in the icon picker, with your own Brandfetch keys.";
     // The settings have been read.
     in property <bool> loaded;
     // The switch: the icon picker offers Brandfetch logos.
@@ -32,10 +35,12 @@ export global Brandfetch {
     // The last Test key, and its tone.
     in property <string> result;
     in property <string> result-tone;
-    // What the last change from this window couldn't do, and the part of the page it belongs
-    // under: page, switch, client-id or key.
-    in property <string> notice;
-    in property <string> notice-at;
+    // What the last changes couldn't do, each under the part of the page it belongs to, or "".
+    // The page's one says the settings couldn't be read back.
+    in property <string> page-notice;
+    in property <string> switch-notice;
+    in property <string> client-id-notice;
+    in property <string> key-notice;
     // The value whose Forget waits for an answer: client-id, key or "".
     in-out property <string> confirming-forget;
     callback flip(bool);
@@ -69,9 +74,8 @@ export component BrandfetchRow inherits IntegrationItem {
     }
 }
 
-// What the last change couldn't do, under the part of the page it came from.
+// What a change couldn't do, under the part of the page it came from.
 component Problem inherits InfoBar {
-    text: Brandfetch.notice;
     severity: Severity.error;
 }
 
@@ -262,7 +266,9 @@ component ClientId inherits SettingBlock {
         }
     }
 
-    if Brandfetch.notice != "" && Brandfetch.notice-at == "client-id": Problem { }
+    if Brandfetch.client-id-notice != "": Problem {
+        text: Brandfetch.client-id-notice;
+    }
 
     if Brandfetch.confirming-forget == "client-id": ForgetQuestion {
         what: "client-id";
@@ -371,7 +377,9 @@ component Key inherits SettingBlock {
         }
     }
 
-    if Brandfetch.notice != "" && Brandfetch.notice-at == "key": Problem { }
+    if Brandfetch.key-notice != "": Problem {
+        text: Brandfetch.key-notice;
+    }
 
     if Brandfetch.confirming-forget == "key": ForgetQuestion {
         what: "key";
@@ -439,8 +447,8 @@ export component BrandfetchPage inherits VerticalLayout {
         SwitchRow {
             first: true;
             title: "Brandfetch logos";
-            description: Brandfetch.line;
-            problem: Brandfetch.notice-at == "switch" ? Brandfetch.notice : "";
+            description: Brandfetch.status;
+            problem: Brandfetch.switch-notice;
             checked: Brandfetch.enabled;
             enabled: root.editable;
             toggled(on) => {
@@ -449,9 +457,11 @@ export component BrandfetchPage inherits VerticalLayout {
         }
     }
 
-    if Brandfetch.notice != "" && Brandfetch.notice-at == "page": Problem { }
+    if Brandfetch.page-notice != "": Problem {
+        text: Brandfetch.page-notice;
+    }
 
-    if !Brandfetch.loaded && Brandfetch.notice == "": Hint {
+    if !Brandfetch.loaded && Brandfetch.page-notice == "": Hint {
         text: "Reading the Brandfetch settings…";
     }
 
