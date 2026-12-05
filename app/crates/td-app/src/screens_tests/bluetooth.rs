@@ -611,10 +611,12 @@ fn usb_only_and_every_keyboard_state_fit_at_the_largest_text_size() {
         .ui
         .window()
         .set_size(LogicalSize::new(500.0, 12000.0));
+    // A step past the largest text size (2.25), so the layout keeps room for wider fonts than
+    // this platform's: Linux's UI font is wider than Windows'.
     look::apply(
         &rig.app.ui,
         &look::Look {
-            text_scale: 2.25,
+            text_scale: 2.5,
             ..Default::default()
         },
     );

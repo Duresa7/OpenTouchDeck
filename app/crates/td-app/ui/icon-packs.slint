@@ -117,6 +117,8 @@ component PackItem inherits Rectangle {
                     text: root.pack.name;
                     font-size: Theme.body;
                     color: Theme.text;
+                    // A pack names itself, so a word wider than the row breaks inside the row.
+                    min-width: 0;
                     wrap: word-wrap;
                 }
 
