@@ -200,7 +200,7 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
     // A replacement that isn't a key is refused and stays in its field. Keeping the saved one
     // then drops that draft and its problem, and the saved key stays.
     rig.press_when_enabled("Replace the API key");
-    rig.until("the key field", |r| key_field(r));
+    rig.until("the key field", key_field);
     type_in(&rig, "API key", "not a key");
     rig.press_when_enabled("Save the API key");
     rig.until("the problem", |r| {
@@ -386,7 +386,7 @@ fn a_replacement_stored_before_a_failed_read_leaves_no_draft() {
     });
     open(&rig);
     rig.press_when_enabled("Replace the API key");
-    rig.until("the key field", |r| key_field(r));
+    rig.until("the key field", key_field);
     damage_settings(&rig);
     type_in(&rig, "API key", KEY);
     rig.press_when_enabled("Save the API key");
@@ -497,7 +497,7 @@ fn at_the_largest_text_size_the_page_fits_the_narrowest_window() {
     rig.press("Cancel");
 
     rig.press("Replace the API key");
-    rig.until("the key field", |r| key_field(r));
+    rig.until("the key field", key_field);
     type_in(&rig, "Client ID", "not a client id");
     rig.press_when_enabled("Save the client ID");
     rig.until("the problem", |r| {
