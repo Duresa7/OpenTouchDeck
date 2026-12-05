@@ -297,7 +297,13 @@ impl Service {
                 .map(Registry::list)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|summary| (summary.id.clone(), serde_json::to_value(&summary).unwrap()))
+                .map(|summary| {
+                    (
+                        summary.id.clone(),
+                        serde_json::to_value(&summary)
+                            .expect("an Integration summary is plain data and always serializes"),
+                    )
+                })
                 .collect(),
         ));
         let service = Self {
@@ -533,7 +539,8 @@ fn publish(registry: &Registry, events: &Events, published: &Published) {
         summaries
             .into_iter()
             .filter_map(|summary| {
-                let value = serde_json::to_value(&summary).unwrap();
+                let value = serde_json::to_value(&summary)
+                    .expect("an Integration summary is plain data and always serializes");
                 if published.get(&summary.id) == Some(&value) {
                     None
                 } else {
