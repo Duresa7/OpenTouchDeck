@@ -1584,6 +1584,7 @@ Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). In 
 | Test key, no key saved (`brandfetch.no_key`) | Save an API key first. |
 | Test key, refused (`brandfetch.key_refused`) | Brandfetch refused the key. Replace it with the API key from the Brandfetch developer portal. |
 | Test key, used up (`brandfetch.quota`) | Your Brandfetch API requests are used up. Check your plan in the Brandfetch developer portal. |
+| Test key, key changed (`brandfetch.key_changed`) | The key changed during the test. Test it again. |
 | Test key, any other failure | Brandfetch didn't answer. Check the internet connection, then retry. |
 | No keychain, Windows (`brandfetch.no_keychain`) | Windows Credential Manager isn't available. Restart Open TouchDeck and try again. |
 | No keychain, Linux | No system keychain is available. Start GNOME Keyring or KWallet and try again. |

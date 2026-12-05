@@ -12,6 +12,7 @@ use tokio::sync::watch;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
     NoKey,
+    KeyChanged,
     KeyRefused,
     Quota,
     Unavailable,
@@ -24,6 +25,7 @@ impl From<&BrandfetchError> for Problem {
     fn from(error: &BrandfetchError) -> Self {
         match error {
             BrandfetchError::NoKey => Self::NoKey,
+            BrandfetchError::KeyChanged => Self::KeyChanged,
             BrandfetchError::KeyRefused => Self::KeyRefused,
             BrandfetchError::Quota => Self::Quota,
             BrandfetchError::NoKeychain => Self::NoKeychain,

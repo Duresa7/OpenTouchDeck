@@ -597,8 +597,11 @@ impl Endpoint for KeyTest {
                     .checkpoints
                     .pass(crate::checkpoints::Checkpoint::BeforeBrandfetchKeyRequest);
             });
-            let current_revision = ctx.brandfetch.0.key_revision.read();
-            if revision != *current_revision {
+            let key_changed = {
+                let current_revision = ctx.brandfetch.0.key_revision.read();
+                revision != *current_revision
+            };
+            if key_changed {
                 return Err(BrandfetchError::KeyChanged);
             }
             result?;
