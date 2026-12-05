@@ -349,6 +349,8 @@ impl Deck {
         if let Some(bar) = state.bar.take() {
             state.pager.release();
             if let Some(value) = bar.finger {
+                let page = state.pager.index();
+                state.live.settle_bar(page, bar.tile, value);
                 state.queue_input(bar.tile, InputPhase::End, value);
             }
             state.publish_view();
@@ -483,7 +485,9 @@ impl State {
             return;
         }
         let (page, tiles) = self.page();
-        let tile = &tiles[index];
+        let Some(tile) = tiles.get(index) else {
+            return;
+        };
         let kind = match &tile.action {
             Action::Key { .. } => "key",
             Action::Mod { .. } => "mod",
@@ -526,14 +530,16 @@ impl State {
     fn expire_live(&mut self) {
         let online = self.online();
         let changed = self.live.expire(online);
-        let bar_stale = self
-            .bar
-            .as_ref()
-            .is_some_and(|bar| !online || !self.live.bar_is_fresh(self.pager.index(), bar.tile));
-        if bar_stale {
+        // Layout and protocol resets cancel separately when they clear the live values.
+        if changed
+            && self
+                .bar
+                .as_ref()
+                .is_some_and(|bar| !self.live.bar_is_fresh(self.pager.index(), bar.tile))
+        {
             self.cancel_live_input();
         }
-        if changed || bar_stale || self.view.borrow().online != online {
+        if changed || self.view.borrow().online != online {
             self.publish_view();
         }
     }
