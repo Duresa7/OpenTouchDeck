@@ -72,6 +72,11 @@ impl Displays {
         });
     }
 
+    /// Publishes a placement and wakes observers even when it hasn't changed.
+    fn repin(&self, state: VirtualDisplayState) {
+        self.state.send_replace(state);
+    }
+
     pub(super) fn accepts(&self, target: &VirtualMonitor) -> bool {
         matches!(&*self.state.borrow(), VirtualDisplayState::OnMonitor(current) if current.same_session(target))
     }
@@ -173,30 +178,29 @@ impl VirtualDevices {
             return Ok(());
         };
         let diff = changes(&previous, &watch.previous);
-        let arrived = diff.added.contains(&monitor);
-        if arrived || diff.changed.contains(&monitor) {
-            let bounds_px = monitor.bounds_px;
-            let new_session = arrived
-                || find(&previous, &monitor.id).is_some_and(|old| {
-                    old.bounds_px.w != bounds_px.w
-                        || old.bounds_px.h != bounds_px.h
-                        || old.orientation != monitor.orientation
-                });
-            if new_session {
-                watch.generation += 1;
-            }
-            let target = VirtualMonitor {
-                device_id: device.id.clone(),
-                bounds_px,
-                scale: monitor.scale,
-                generation: watch.generation,
-            };
-            if new_session {
-                self.unlink(device);
-            }
-            self.displays
-                .publish(VirtualDisplayState::OnMonitor(target));
+        let bounds_px = monitor.bounds_px;
+        let new_session = diff.added.contains(&monitor)
+            || find(&previous, &monitor.id).is_some_and(|old| {
+                old.bounds_px.w != bounds_px.w
+                    || old.bounds_px.h != bounds_px.h
+                    || old.orientation != monitor.orientation
+            });
+        if new_session {
+            watch.generation += 1;
         }
+        let target = VirtualMonitor {
+            device_id: device.id.clone(),
+            bounds_px,
+            scale: monitor.scale,
+            generation: watch.generation,
+        };
+        if new_session {
+            self.unlink(device);
+        }
+        // Windows may have moved the deck while its monitor was briefly gone, even when the
+        // settled snapshot matches the last one. Signal every settled placement so the host
+        // re-pins the same session to its monitor.
+        self.displays.repin(VirtualDisplayState::OnMonitor(target));
         Ok(())
     }
 

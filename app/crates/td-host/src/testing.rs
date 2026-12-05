@@ -45,6 +45,11 @@ impl FakeMonitorSource {
             .count()
     }
 
+    /// Change the desktop during a debounce interval, before the next notification.
+    pub fn set_snapshot_silently(&self, snapshot: MonitorSnapshot) {
+        self.state.lock().unwrap().snapshot = snapshot;
+    }
+
     /// Replace the desktop snapshot before invoking each watcher.
     pub fn set_snapshot(&self, snapshot: MonitorSnapshot) {
         let callbacks = {

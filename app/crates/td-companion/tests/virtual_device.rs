@@ -67,6 +67,44 @@ async fn target(devices: &VirtualDevices) -> VirtualMonitor {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_replug_between_snapshots_repins_without_relinking() {
+    let data = tempfile::tempdir().unwrap();
+    let primary = monitor("fixture-primary", 1, 1920, 1080);
+    let chosen = monitor("fixture-deck", 2, 1280, 720);
+    let snapshot = MonitorSnapshot(vec![primary.clone(), chosen.clone()]);
+    let source = FakeMonitorSource::new(snapshot.clone());
+    let companion = Companion::start(monitored_config(data.path(), &source))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    devices
+        .add("Desk", VirtualDisplay::Monitor(chosen.id))
+        .unwrap();
+    let initial = target(devices).await;
+    devices.display_ready(&initial).unwrap();
+    let link = handle.devices().session(&initial.device_id).unwrap();
+    let mut placements = devices.observe_display();
+
+    source.set_snapshot_silently(MonitorSnapshot(vec![primary]));
+    source.set_snapshot(snapshot);
+
+    tokio::time::timeout(WAIT, placements.changed())
+        .await
+        .expect("the settled refresh must signal the host to re-pin")
+        .unwrap();
+    assert_eq!(
+        *placements.borrow_and_update(),
+        VirtualDisplayState::OnMonitor(initial.clone())
+    );
+    assert!(Arc::ptr_eq(
+        &handle.devices().session(&initial.device_id).unwrap(),
+        &link
+    ));
+    companion.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn virtual_device_send_tap_approval_and_restart() {
     let data = tempfile::tempdir().unwrap();
     let dirs = Dirs {
