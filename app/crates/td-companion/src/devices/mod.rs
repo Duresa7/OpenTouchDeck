@@ -30,7 +30,10 @@ mod pairings;
 mod ports;
 mod scan;
 mod store;
+mod virtual_device;
 mod wifi;
+pub(crate) use virtual_device::orientation as virtual_orientation;
+pub use virtual_device::{VirtualDeviceError, VirtualDevices};
 
 #[cfg(any(test, feature = "test-hooks"))]
 pub use ports::{BoardKind, MockPorts};
@@ -244,6 +247,7 @@ pub enum LinkState {
 pub enum Carrier {
     Usb,
     Wifi,
+    Virtual,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
@@ -359,7 +363,7 @@ pub struct DeviceSummary {
     pub setup: SetupState,
     /// While connected, `port` is the serial port over USB and `host:port` over Wi-Fi.
     pub link: LinkState,
-    /// The Carrier of the link, `null` unless connected.
+    /// The Carrier of the link. A configured Virtual Device keeps its Carrier while disconnected.
     pub carrier: Option<Carrier>,
     pub firmware: Option<FirmwareInfo>,
     pub diagnostics: Option<DeviceDiagnostics>,
@@ -655,7 +659,9 @@ impl Inner {
             entry.shown = None;
             entry.reported_page = None;
         }
-        if !matches!(next.link, LinkState::Connected { .. }) {
+        if next.carrier != Some(Carrier::Virtual)
+            && !matches!(next.link, LinkState::Connected { .. })
+        {
             next.carrier = None;
         }
         next.layout = entry
@@ -692,6 +698,7 @@ impl Inner {
         let saved: Vec<_> = reg
             .devices
             .values()
+            .filter(|e| e.summary.carrier != Some(Carrier::Virtual))
             .map(|e| store::Saved {
                 id: e.summary.id.clone(),
                 name: e.summary.name.clone(),
@@ -912,6 +919,9 @@ impl DeviceManager {
             return reg.devices.get(id).map(|e| e.summary.clone());
         }
         let entry = reg.devices.get_mut(id)?;
+        if entry.summary.carrier == Some(Carrier::Virtual) {
+            return Some(entry.summary.clone());
+        }
         entry.auto = true;
         let linked = entry.actor.is_some();
         let port = reg.ports.values_mut().find(|r| &r.id == id);
@@ -946,6 +956,9 @@ impl DeviceManager {
             return reg.devices.get(id).map(|e| e.summary.clone());
         }
         let entry = reg.devices.get_mut(id)?;
+        if entry.summary.carrier == Some(Carrier::Virtual) {
+            return Some(entry.summary.clone());
+        }
         entry.auto = false;
         // Dropping the handle ends the actor thread, which closes the session and the port.
         let actor = entry.actor.take();
@@ -962,7 +975,7 @@ impl DeviceManager {
             return Err(Forget::Connected);
         }
         let entry = reg.devices.get(id).ok_or(Forget::NotFound)?;
-        if entry.actor.is_some() {
+        if entry.actor.is_some() || entry.summary.carrier == Some(Carrier::Virtual) {
             return Err(Forget::Connected);
         }
         reg.devices.remove(id);

@@ -1,0 +1,55 @@
+export struct DeckTile {
+    label: string,
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+}
+
+export component VirtualWindow inherits Window {
+    title: "Open TouchDeck Virtual Device";
+    no-frame: true;
+    always-on-top: true;
+    background: #101318;
+
+    in property <[DeckTile]> tiles;
+    callback touch-down(float, float);
+    callback touch-up(float, float);
+    callback touch-cancel();
+
+    for tile in root.tiles: Rectangle {
+        x: tile.left * root.width;
+        y: tile.top * root.height;
+        width: tile.width * root.width;
+        height: tile.height * root.height;
+        background: #252d38;
+        border-radius: 8px;
+        accessible-role: list-item;
+        accessible-label: tile.label;
+
+        Text {
+            text: tile.label;
+            color: #f1f5fb;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.cancel {
+                root.touch-cancel();
+            } else if event.button == PointerEventButton.left {
+                if event.kind == PointerEventKind.down {
+                    root.touch-down(self.mouse-x / self.width, self.mouse-y / self.height);
+                } else if event.kind == PointerEventKind.up {
+                    root.touch-up(self.mouse-x / self.width, self.mouse-y / self.height);
+                }
+            }
+        }
+    }
+}

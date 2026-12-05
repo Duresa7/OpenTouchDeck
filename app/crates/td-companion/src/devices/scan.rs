@@ -404,13 +404,13 @@ impl Inner {
                     d.name = identity.name.clone().or(saved_name);
                     d.link = link;
                     d.carrier = Some(carrier);
-                    d.firmware = Some(firmware);
+                    d.firmware = (carrier != Carrier::Virtual).then_some(firmware);
                     d.diagnostics = Some(diagnostics);
                     d.capabilities = capabilities;
                     d.key_mirror = key_mirror;
                     d.stable_id = stable;
                 });
-                if identity.name.is_some() {
+                if identity.name.is_some() && carrier != Carrier::Virtual {
                     self.save(reg);
                 }
                 old

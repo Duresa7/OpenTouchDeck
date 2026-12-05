@@ -123,11 +123,19 @@ pub struct LiveCaps {
     pub live_images: u32,
     pub image: [u32; 2],
     pub screen: [u32; 2],
+    virtual_orientation: Option<Orientation>,
 }
 
 impl LiveCaps {
     /// The caps of a Device that takes live values, or None.
     pub fn of(caps: &crate::devices::Capabilities) -> Option<LiveCaps> {
+        Self::for_device(caps, None)
+    }
+
+    pub(super) fn for_device(
+        caps: &crate::devices::Capabilities,
+        virtual_orientation: Option<Orientation>,
+    ) -> Option<LiveCaps> {
         let caps = LiveCaps {
             live_hz: caps.live_hz,
             live_total_hz: caps.live_total_hz,
@@ -136,8 +144,10 @@ impl LiveCaps {
             live_images: caps.live_images,
             image: caps.image,
             screen: caps.screen,
+            virtual_orientation,
         };
-        (caps.live_hz > 0 && caps.live_total_hz > 0).then_some(caps)
+        (virtual_orientation.is_some() || (caps.live_hz > 0 && caps.live_total_hz > 0))
+            .then_some(caps)
     }
 
     /// The shortest gap between two values of one stream: `max(500 ms, 1000 / live_hz)` for a Control's stream and
@@ -430,7 +440,7 @@ impl Router {
             _ => false,
         };
         if state.active.is_none() || stale {
-            match read_active(session) {
+            match read_active(session, caps.virtual_orientation) {
                 Ok(active) => {
                     state.read_failed = false;
                     state.checked_at = Some(now);
@@ -897,7 +907,29 @@ fn key(binding: &Binding) -> (String, String, String) {
 }
 
 /// Reads which Layout the Device shows: the built-in one, or the stored one, whose exact bytes name it.
-fn read_active(session: &Session) -> Result<Active, String> {
+fn read_active(
+    session: &Session,
+    virtual_orientation: Option<Orientation>,
+) -> Result<Active, String> {
+    if let Some(orientation) = virtual_orientation {
+        let (layout, reference, slot) = match crate::layouts::read_stored(session, orientation)
+            .map_err(|error| error.to_string())?
+        {
+            Some(report) => {
+                let reference = live::layout_ref(&report.data);
+                let layout = Layout::parse(&report.data)
+                    .map_err(|errors| format!("{} Layout problems", errors.len()))?;
+                (layout, reference.clone(), Some(reference))
+            }
+            None => (td_virtual::builtin(orientation), live::BUILTIN.into(), None),
+        };
+        return Ok(Active {
+            reference,
+            bindings: Vec::new(),
+            layout: Arc::new(layout),
+            slots: vec![(orientation, slot)],
+        });
+    }
     let state = session
         .layout_state(LAYOUT_STATE_TIMEOUT)
         .map_err(|error| error.to_string())?;
@@ -964,6 +996,7 @@ mod tests {
         live_images: 0,
         image: [64, 64],
         screen: [1024, 600],
+        virtual_orientation: None,
     };
 
     fn open(device: &MockDeck) -> Session {

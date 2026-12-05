@@ -17,6 +17,7 @@ td-core = { workspace = true, features = ["ts"] }
 td-host.workspace = true
 td-updater = { path = "../td-updater" }
 td-link.workspace = true
+td-virtual.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ts-rs = { version = "11", features = ["serde-json-impl"] }
 inventory = "0.3"

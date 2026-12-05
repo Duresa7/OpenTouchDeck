@@ -94,6 +94,8 @@ pub struct NativePrompter {
     notifier: std::sync::Arc<dyn TrayNotifier>,
     #[cfg(windows)]
     active: parking_lot::Mutex<(String, isize)>,
+    #[cfg(windows)]
+    virtual_deck: Box<dyn Fn() -> bool + Send + Sync>,
 }
 impl Default for NativePrompter {
     fn default() -> Self {
@@ -106,7 +108,18 @@ impl NativePrompter {
             notifier,
             #[cfg(windows)]
             active: Default::default(),
+            #[cfg(windows)]
+            virtual_deck: Box::new(|| false),
         }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn with_virtual_deck(
+        mut self,
+        connected: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.virtual_deck = Box::new(connected);
+        self
     }
 }
 #[cfg(not(windows))]
@@ -144,6 +157,7 @@ mod windows {
         let context = unsafe { &*(data as *const Callback<'_>) };
         if msg == TDN_CREATED as u32 {
             *context.owner.active.lock() = (context.request.id.clone(), hwnd as isize);
+            context.owner.raise_above_deck(hwnd);
             if unsafe { SetForegroundWindow(hwnd) } == 0 {
                 context.owner.notifier.waiting(context.request);
             }
@@ -160,6 +174,24 @@ mod windows {
     }
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
+    }
+    impl NativePrompter {
+        fn raise_above_deck(&self, hwnd: HWND) {
+            if (self.virtual_deck)() {
+                // The confirmation must be visible even when centered on the deck's monitor.
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
     }
     impl ApprovalPrompter for NativePrompter {
         fn prompt(
@@ -230,6 +262,7 @@ mod windows {
         fn show(&self, id: &str) {
             let active = self.active.lock();
             if active.0 == id && active.1 != 0 {
+                self.raise_above_deck(active.1 as HWND);
                 unsafe {
                     SetForegroundWindow(active.1 as HWND);
                 }

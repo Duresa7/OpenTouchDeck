@@ -107,14 +107,22 @@ fn read(
     session: &Session,
     orientation: Orientation,
 ) -> Result<Option<(Vec<u8>, String)>, LayoutError> {
+    Ok(read_stored(session, orientation)?.map(|report| (report.data, revision(report.crc32))))
+}
+
+/// Reads a Layout slot, preserving the distinction between an empty slot and a failed read.
+pub(crate) fn read_stored(
+    session: &Session,
+    orientation: Orientation,
+) -> Result<Option<xfer::GetReport>, DeviceLinkError> {
     match xfer::get_layout(session, orientation) {
-        Ok(report) => Ok(Some((report.data, revision(report.crc32)))),
+        Ok(report) => Ok(Some(report)),
         Err(XferError::Link(LinkError::Reply(ReplyError::Failed(reason))))
             if reason.starts_with("no stored layout") =>
         {
             Ok(None)
         }
-        Err(e) => Err(DeviceLinkError::from_xfer(e).into()),
+        Err(error) => Err(DeviceLinkError::from_xfer(error)),
     }
 }
 
@@ -150,9 +158,16 @@ fn push(
             .validate_sinks(sinks)
             .map_err(|e| LayoutError::Invalid(issues(e)))?;
         check_animations(ctx, device, layout)?;
-        let mut assets = send_missing_assets(ctx, session, layout, job)?;
-        let wanted = td_host::icons::asset_ids(layout);
-        if layout.schema == 2 {
+        // Virtual Devices in this slice draw the labels in the Layout alone. Their file
+        // references stay in the Layout for later, and the engine has no Asset messages yet.
+        let virtual_device = summary.carrier == Some(crate::devices::Carrier::Virtual);
+        let mut assets = if virtual_device {
+            AssetSync::default()
+        } else {
+            send_missing_assets(ctx, session, layout, job)?
+        };
+        if layout.schema == 2 && !virtual_device {
+            let wanted = td_host::icons::asset_ids(layout);
             let (summary, _) = ctx.links.connected(device)?;
             if !summary.capabilities.as_ref().is_some_and(|c| {
                 c.layout_schemas.contains(&2)

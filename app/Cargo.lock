@@ -6222,6 +6222,7 @@ dependencies = [
  "td-core",
  "td-link",
  "td-updater",
+ "td-virtual",
  "tempfile",
  "tokio",
  "windows",
@@ -6259,6 +6260,7 @@ dependencies = [
  "td-host",
  "td-link",
  "td-updater",
+ "td-virtual",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -6361,6 +6363,17 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "ureq",
+]
+
+[[package]]
+name = "td-virtual"
+version = "2.0.0"
+dependencies = [
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "td-core",
+ "td-link",
 ]
 
 [[package]]

@@ -35,20 +35,50 @@ struct Args {
     packaged: bool,
     /// The mock Devices and boards to plug in, if any.
     mock: Option<Vec<String>>,
+    #[cfg(windows)]
+    start_hidden: bool,
+    #[cfg(feature = "mock")]
+    virtual_device: Option<td_core::settings::VirtualDisplay>,
 }
 
 fn parse(args: &[String]) -> Result<Args, Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    if let Some((flag, rest)) = args.split_last()
+        && flag == "--start-hidden"
+    {
+        let mut parsed = parse(rest)?;
+        if parsed.start_hidden {
+            return Err("Repeated --start-hidden argument.".into());
+        }
+        parsed.start_hidden = true;
+        return Ok(parsed);
+    }
+    #[cfg(feature = "mock")]
+    if let [rest @ .., flag, display] = args
+        && flag == "--virtual-device"
+    {
+        if display != "primary" {
+            return Err("The Virtual Device display must be primary.".into());
+        }
+        let mut parsed = parse(rest)?;
+        if parsed.packaged || parsed.virtual_device.is_some() {
+            return Err("--virtual-device is available only for mock runs.".into());
+        }
+        parsed.virtual_device = Some(td_core::settings::VirtualDisplay::Primary);
+        parsed.mock.get_or_insert_with(Vec::new);
+        return Ok(parsed);
+    }
     match args {
         [] => Ok(Args::default()),
         // Start at sign-in registers this command line (td-companion's startup.rs).
         [flag] if flag == "--packaged" => Ok(Args {
             packaged: true,
-            mock: None,
+            ..Args::default()
         }),
         #[cfg(feature = "mock")]
         [flag, count] if flag == "--mock-devices" => Ok(Args {
-            packaged: false,
             mock: Some(vec!["device".into(); count.parse()?]),
+            ..Args::default()
         }),
         #[cfg(feature = "mock")]
         [flag, kinds] if flag == "--mock" => {
@@ -60,8 +90,8 @@ fn parse(args: &[String]) -> Result<Args, Box<dyn std::error::Error>> {
                 return Err(format!("unknown mock kind {unknown:?}").into());
             }
             Ok(Args {
-                packaged: false,
                 mock: Some(kinds),
+                ..Args::default()
             })
         }
         _ => Err("unknown argument. Run td-app with no arguments.".into()),
@@ -73,14 +103,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     td_companion::tray::set_app_identity()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Args { packaged, mock } = parse(&args)?;
+    let args = parse(&args)?;
     let data = td_core::app_dirs::data_dir().ok_or("no app data folder")?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("companion")
         .build()?;
 
-    let config = match mock {
+    let config = match args.mock {
         None => Config::real(data.clone()),
         #[cfg(feature = "mock")]
         Some(_) => {
@@ -95,7 +125,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let companion = runtime.block_on(Companion::start(config))?;
     let handle = companion.handle();
     #[cfg(feature = "mock")]
-    if let (Some(kinds), Some((ports, _))) = (&mock, handle.devices().mock()) {
+    if let Some(display) = args.virtual_device
+        && handle.virtual_devices().get().is_none()
+    {
+        handle.virtual_devices().add("Virtual Device", display)?;
+    }
+    #[cfg(feature = "mock")]
+    if let (Some(kinds), Some((ports, _))) = (&args.mock, handle.devices().mock()) {
         use td_companion::{devices::BoardKind, features::firmware::ConsentAnswer};
         handle.firmware().script(vec![ConsentAnswer::Accept; 1024]);
         for (n, kind) in kinds.iter().enumerate() {
@@ -191,7 +227,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    if packaged {
+    if args.packaged {
         // On by default the first time an installed copy runs, unless Windows already says off.
         let (first, folder) = (handle.clone(), data.clone());
         // `Runtime::spawn_blocking`, not `tokio::task::spawn_blocking`: the main thread is not
@@ -218,6 +254,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             })
         })
         .and_then(|app| {
+            #[cfg(windows)]
+            let app = if args.start_hidden {
+                app.start_hidden()
+            } else {
+                app
+            };
             #[cfg(feature = "mock")]
             if let Ok(page) = std::env::var("TOUCHDECK_MOCK_PAGE") {
                 app.open_page(&page);
@@ -276,10 +318,28 @@ mod tests {
             parse(&args(&["--packaged"])).unwrap(),
             Args {
                 packaged: true,
-                mock: None
+                ..Args::default()
             }
         );
         assert!(parse(&args(&["--packaged", "extra"])).is_err());
         assert!(parse(&args(&["--open-in-browser"])).is_err());
+    }
+
+    #[cfg(feature = "mock")]
+    #[test]
+    fn a_virtual_device_can_run_alongside_mock_boards() {
+        let parsed = parse(&args(&[
+            "--mock-devices",
+            "1",
+            "--virtual-device",
+            "primary",
+        ]))
+        .unwrap();
+        assert_eq!(parsed.mock, Some(vec!["device".into()]));
+        assert_eq!(
+            parsed.virtual_device,
+            Some(td_core::settings::VirtualDisplay::Primary)
+        );
+        assert!(parse(&args(&["--virtual-device", "other"])).is_err());
     }
 }
