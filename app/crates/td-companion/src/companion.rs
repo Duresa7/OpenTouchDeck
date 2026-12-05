@@ -205,6 +205,7 @@ impl Handle {
             links,
             assets: crate::store::AssetStore::new(
                 data.join("assets"),
+                Some(data.to_path_buf()),
                 layouts.clone(),
                 clock.clone(),
                 asset_store_bytes,
