@@ -1,6 +1,7 @@
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use td_core::live::LiveValue;
 use td_host::integrations::{Control, ControlError, LiveSample};
@@ -15,7 +16,7 @@ pub(crate) struct FakeControl {
     pub acts: Mutex<Vec<(String, String, Duration)>>,
     pub set_times: Mutex<Vec<std::time::Instant>>,
     pub sets: Mutex<Vec<(String, String, f64)>>,
-    pub act_delay: Mutex<Duration>,
+    pub act_release: Mutex<Option<Receiver<()>>>,
     pub act_result: Mutex<Option<ControlError>>,
     pub set_result: Mutex<Option<ControlError>>,
 }
@@ -64,18 +65,23 @@ impl Control for FakeControl {
         *self.wake.lock() = Some(wake);
     }
     fn act(&self, account: &str, action: &str, timeout: Duration) -> Result<(), ControlError> {
+        let release = self.act_release.lock().take();
         self.acts
             .lock()
             .push((account.to_owned(), action.to_owned(), timeout));
-        std::thread::sleep(*self.act_delay.lock());
+        if let Some(release) = release {
+            // A dropped test sender releases the blocked control during unwinding.
+            let _ = release.recv();
+        }
         self.act_result.lock().clone().map_or(Ok(()), Err)
     }
     fn set(&self, account: &str, stream: &str, value: f64) -> Result<(), ControlError> {
+        let result = self.set_result.lock().clone().map_or(Ok(()), Err);
         self.set_times.lock().push(std::time::Instant::now());
         self.sets
             .lock()
             .push((account.to_owned(), stream.to_owned(), value));
-        self.set_result.lock().clone().map_or(Ok(()), Err)
+        result
     }
     fn picture(&self, id: &str) -> Option<Arc<[u8]>> {
         *self.picture_calls.lock() += 1;
