@@ -393,6 +393,7 @@ impl DeckState {
 
     fn begin_buffered(&mut self, target: PutTarget, bytes: usize, crc32: u32) -> Reply {
         self.reset_transfer();
+        self.assets.lock().store.bulk_opened();
         let id = self.protocol.next_xfer();
         self.protocol.transfer = Some(Transfer::Put(Put {
             id,
@@ -420,6 +421,7 @@ impl DeckState {
             );
         };
         self.reset_transfer();
+        self.assets.lock().store.bulk_opened();
         let id = self.protocol.next_xfer();
         self.protocol.transfer = Some(Transfer::Get(Get {
             id,

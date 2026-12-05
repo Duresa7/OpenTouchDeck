@@ -361,8 +361,15 @@ impl AssetStore {
         Ok(AssetDeleted { deleted: true })
     }
 
-    /// Drops the reservation and the cached end reply when the engine resets its bulk slot.
+    /// Drops the reservation when the engine resets its bulk slot. The cached end reply
+    /// stays until a new bulk transfer opens, as in the Firmware.
     pub fn abort_upload(&mut self) {
+        self.upload = None;
+    }
+
+    /// Drops the reservation and the cached end reply when the engine opens another
+    /// bulk transfer.
+    pub fn bulk_opened(&mut self) {
         self.upload = None;
         self.last_end = None;
     }
