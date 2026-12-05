@@ -489,7 +489,12 @@ impl State {
                     label: tile.label.clone(),
                     render: tile.render,
                     live: self.live.views(index, position),
-                    asset: tile.asset.clone(),
+                    asset: tile.asset.clone().or_else(|| {
+                        tile.icon
+                            .as_ref()
+                            .filter(|icon| icon.starts_with("file:"))
+                            .cloned()
+                    }),
                     gif: tile.render == Some(TileRender::Gif),
                     name: tiles::accessible_name(tile),
                     icon: TileIcon::of(tile),

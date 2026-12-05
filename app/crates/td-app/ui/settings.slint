@@ -6,6 +6,28 @@ import { ActionButton, Body, Card, Choice, Choices, Details, GroupTitle, Hint, I
 import { ScrollingPage, Focus } from "page.slint";
 
 // This PC's settings.
+// The way back, as Windows 11 Settings shows it above a page.
+export component BackToSettings inherits HorizontalLayout {
+    callback open();
+    alignment: start;
+    spacing: 4px;
+    Link {
+        text: "Settings";
+        url: "settings";
+        open => {
+            root.open();
+        }
+    }
+
+    Text {
+        accessible-role: none;
+        text: "›";
+        color: Theme.secondary-text;
+        font-size: Theme.body;
+        vertical-alignment: center;
+    }
+}
+
 export struct PcSettings {
     // Start at sign-in is a Windows setting.
     start-shown: bool,
@@ -706,24 +728,9 @@ export component SettingsPage inherits ScrollingPage {
 
     if root.device-id != "": VerticalLayout {
         spacing: 12px;
-        // The way back, as Windows 11 Settings shows it above a page.
-        HorizontalLayout {
-            alignment: start;
-            spacing: 4px;
-            Link {
-                text: "Settings";
-                url: "settings";
-                open => {
-                    root.close-device();
-                }
-            }
-
-            Text {
-                accessible-role: none;
-                text: "›";
-                color: Theme.secondary-text;
-                font-size: Theme.body;
-                vertical-alignment: center;
+        BackToSettings {
+            open => {
+                root.close-device();
             }
         }
 
