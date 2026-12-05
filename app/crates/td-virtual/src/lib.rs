@@ -1,5 +1,8 @@
 //! The Virtual Device's screen, input and frame-level link.
+mod assets;
 mod protocol;
+
+pub use assets::gif_decode_limits;
 
 use parking_lot::Mutex;
 use std::{
@@ -69,6 +72,7 @@ pub fn remove_saved_layouts(storage: &Path) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
+    assets::remove_saved(storage)?;
     match fs::remove_dir(storage) {
         Ok(()) => Ok(()),
         Err(error)
@@ -87,6 +91,8 @@ pub fn remove_saved_layouts(storage: &Path) -> io::Result<()> {
 pub struct TileView {
     pub rect: PixelRect,
     pub label: String,
+    pub asset: Option<String>,
+    pub gif: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -129,6 +135,10 @@ impl Deck {
             }
         }
         let (output, input) = mpsc::channel();
+        let assets = Arc::new(Mutex::new(assets::Assets::open(
+            storage.as_deref(),
+            screen,
+        )?));
         let mut state = State {
             id,
             name,
@@ -145,6 +155,7 @@ impl Deck {
             seq: 0,
             started: Instant::now(),
             protocol: protocol::State::default(),
+            assets,
             output: Some(output),
         };
         state.refresh();
@@ -163,6 +174,12 @@ impl Deck {
     /// Starts at the current view and receives the latest snapshot when it changes.
     pub fn subscribe_view(&self) -> watch::Receiver<Arc<View>> {
         self.0.state.lock().view.subscribe()
+    }
+
+    /// Returns shared encoded bytes for a `sha256:` Asset or a legacy `file:` icon.
+    pub fn asset(&self, reference: &str) -> Option<Arc<[u8]>> {
+        let assets = self.0.state.lock().assets.clone();
+        assets.lock().get(reference)
     }
 
     pub fn pointer_down(&self, x: i32, y: i32) {
@@ -209,6 +226,7 @@ impl Deck {
         let mut state = self.0.state.lock();
         state.target = None;
         state.output = None;
+        state.assets.lock().store.abort_upload();
     }
 }
 
@@ -238,6 +256,7 @@ struct State {
     seq: u32,
     started: Instant,
     protocol: protocol::State,
+    assets: Arc<Mutex<assets::Assets>>,
     output: Option<mpsc::Sender<Frame>>,
 }
 
@@ -287,6 +306,13 @@ impl State {
                         h: 0,
                     }),
                     label: tile.label.clone(),
+                    asset: tile.asset.clone().or_else(|| {
+                        tile.icon
+                            .as_ref()
+                            .filter(|icon| icon.starts_with("file:"))
+                            .cloned()
+                    }),
+                    gif: tile.render == Some(td_core::layout::TileRender::Gif),
                 })
                 .collect(),
             Page::Dashboard { .. } => Vec::new(),

@@ -193,8 +193,16 @@ impl GifPlayer {
     /// Selects a frame by elapsed time modulo the cycle, as Firmware's ui_gif_player_tick does.
     /// Frame zero is the poster. Pass elapsed time from a fresh epoch when restarting playback.
     pub fn frame_index(&self, elapsed: Duration) -> usize {
+        self.frame_with_remaining(elapsed).0
+    }
+
+    /// Returns the current frame and the wait until the next frame boundary.
+    pub fn frame_with_remaining(&self, elapsed: Duration) -> (usize, Duration) {
         let within_cycle = elapsed.as_millis() % self.cycle_ms;
-        self.frame_ends_ms
-            .partition_point(|&end| end <= within_cycle)
+        let index = self
+            .frame_ends_ms
+            .partition_point(|&end| end <= within_cycle);
+        let remaining = self.frame_ends_ms[index] - within_cycle;
+        (index, Duration::from_millis(remaining as u64))
     }
 }

@@ -11,11 +11,11 @@ use td_core::{
     Body, Event, Frame, Item, Orientation, Role, frame::CHUNK_DATA_MAX, layout::UPLOAD_MAX,
 };
 use td_link::{
-    Capabilities, FrameReader, FrameWriter, Outbound, READ_TICK, Received, SendWindow,
-    xfer::{LayoutState, crc32},
+    AssetReason, Capabilities, FrameReader, FrameWriter, Outbound, READ_TICK, Received, SendWindow,
+    xfer::{ICON_BYTES, LayoutState, crc32},
 };
 
-use crate::{Deck, State as DeckState, Stored, parse_slot, slot, slot_name};
+use crate::{Deck, State as DeckState, Stored, assets, parse_slot, slot, slot_name};
 
 const LINK_TIMEOUT: Duration = Duration::from_secs(5);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -95,15 +95,45 @@ impl State {
         self.proto != 0 && self.last_rx.is_some_and(|rx| rx.elapsed() < LINK_TIMEOUT)
     }
 
+    fn peek_xfer(&self) -> u8 {
+        self.last_xfer % u8::MAX + 1
+    }
+
     fn next_xfer(&mut self) -> u8 {
-        self.last_xfer = self.last_xfer % u8::MAX + 1;
+        self.last_xfer = self.peek_xfer();
         self.last_xfer
+    }
+
+    pub(super) fn available_xfer(&self) -> Option<u8> {
+        self.transfer.is_none().then(|| self.peek_xfer())
+    }
+
+    pub(super) fn start_asset(&mut self) {
+        self.transfer = Some(Transfer::Asset {
+            id: self.next_xfer(),
+            next: 0,
+            progress: Instant::now(),
+        });
+    }
+
+    pub(super) fn finish_asset(&mut self, id: u8) -> bool {
+        if matches!(self.transfer, Some(Transfer::Asset { id: open, .. }) if open == id) {
+            self.transfer = None;
+            true
+        } else {
+            false
+        }
     }
 }
 
 enum Transfer {
     Put(Put),
     Get(Get),
+    Asset {
+        id: u8,
+        next: u16,
+        progress: Instant,
+    },
 }
 
 impl Transfer {
@@ -111,18 +141,24 @@ impl Transfer {
         match self {
             Transfer::Put(put) => put.progress + TRANSFER_TIMEOUT,
             Transfer::Get(get) => get.progress + TRANSFER_TIMEOUT,
+            Transfer::Asset { progress, .. } => *progress + TRANSFER_TIMEOUT,
         }
     }
 }
 
 struct Put {
     id: u8,
-    orientation: Orientation,
+    target: PutTarget,
     bytes: usize,
     crc32: u32,
     data: Vec<u8>,
     next: u16,
     progress: Instant,
+}
+
+enum PutTarget {
+    Layout(Orientation),
+    Icon(String),
 }
 
 struct Get {
@@ -139,17 +175,17 @@ struct PutArgs {
     crc32: u32,
 }
 
-type Reply = Result<Value, (&'static str, String)>;
+pub(super) type Reply = Result<Value, (String, String)>;
 
-fn refuse(reason: &'static str, message: impl Into<String>) -> Reply {
-    Err((reason, message.into()))
+fn refuse(reason: &str, message: impl Into<String>) -> Reply {
+    Err((reason.into(), message.into()))
 }
 
 impl DeckState {
     fn receive(deck: &mut MutexGuard<'_, Self>, frame: &Frame) {
         if !deck.protocol.online() {
             deck.protocol.proto = 0;
-            deck.protocol.transfer = None;
+            deck.reset_transfer();
             deck.target = None;
         }
         let now = Instant::now();
@@ -159,7 +195,7 @@ impl DeckState {
             .as_ref()
             .is_some_and(|transfer| transfer.expires() <= now)
         {
-            deck.protocol.transfer = None;
+            deck.reset_transfer();
         }
         deck.protocol.last_rx = Some(now);
         match (frame.role, &frame.body) {
@@ -171,10 +207,12 @@ impl DeckState {
                     return;
                 };
                 let mut report_page = false;
-                let reply = if message == "xfer.end" {
-                    Self::end(deck, &request, &mut report_page)
-                } else {
-                    deck.request(message, &request, &mut report_page)
+                let reply = match message {
+                    "xfer.end" => Self::end(deck, &request, &mut report_page),
+                    _ if message.starts_with("v2.asset.") && deck.protocol.proto == 2 => {
+                        Self::asset_request(deck, message, &request)
+                    }
+                    _ => deck.request(message, &request, &mut report_page),
                 };
                 let ok = reply.is_ok();
                 let mut fields = reply.unwrap_or_else(|(reason, error)| {
@@ -200,6 +238,22 @@ impl DeckState {
                 }
             }
             (Role::Request(seq), Body::Chunk { xfer, idx, data }) => {
+                let assets = deck.assets.clone();
+                if let Some(Transfer::Asset { next, progress, .. }) = &mut deck.protocol.transfer {
+                    if let Some(body @ Body::Ack { next: ack, .. }) =
+                        assets.lock().store.chunk(*xfer, *idx, data)
+                    {
+                        if ack > *next {
+                            *next = ack;
+                            *progress = now;
+                        }
+                        deck.send(Frame {
+                            role: Role::Response(seq),
+                            body,
+                        });
+                    }
+                    return;
+                }
                 let Some(Transfer::Put(put)) = &mut deck.protocol.transfer else {
                     return;
                 };
@@ -238,6 +292,8 @@ impl DeckState {
             "ping" => Ok(json!({"t":self.uptime(),"n":request["n"]})),
             "layout.put" => self.begin_put(request),
             "layout.get" => self.begin_get(request),
+            "icon.list" => Ok(self.assets.lock().list_icons(request)),
+            "icon.put" => self.begin_icon(request),
             _ if message.starts_with("v2.") && self.protocol.proto != 2 => {
                 refuse("not-negotiated", "Select protocol 2 first")
             }
@@ -261,7 +317,7 @@ impl DeckState {
             Some(_) => return refuse("args", "Invalid protocol selector"),
         };
         self.protocol.proto = proto;
-        self.protocol.transfer = None;
+        self.reset_transfer();
         self.target = None;
         let mut reply = json!({
             "product":"touchdeck", "proto":proto, "protocols":[1,2],
@@ -275,7 +331,7 @@ impl DeckState {
             reply["id"] = json!(self.id);
             reply["name"] = json!(self.name);
             reply["caps"] = json!(Capabilities {
-                anim: None,
+                anim: Some(assets::animation()),
                 ble_hid: None,
                 screen,
                 grid: [8, 8],
@@ -283,13 +339,16 @@ impl DeckState {
                 tiles: 64,
                 layout_bytes: UPLOAD_MAX as u32,
                 layout_schemas: vec![1, 2],
-                free_bytes: 0,
-                tile_kinds: vec!["static".into()],
-                asset_bytes: 1,
-                formats: vec!["tdi1".into()],
-                image: [0, 0],
-                gif_frames: 0,
-                gif_pixels: 0,
+                free_bytes: self.assets.lock().store.stat().free_bytes as u32,
+                tile_kinds: vec!["static".into(), "gif".into()],
+                asset_bytes: assets::MAX_BYTES,
+                formats: assets::FORMATS
+                    .into_iter()
+                    .map(|format| format.name().into())
+                    .collect(),
+                image: assets::image_size(self.screen),
+                gif_frames: assets::GIF_FRAMES,
+                gif_pixels: assets::GIF_PIXELS,
                 photo_bytes: 0,
                 live_hz: 0,
                 live_total_hz: 0,
@@ -310,13 +369,40 @@ impl DeckState {
         if !(1..=UPLOAD_MAX).contains(&args.bytes) {
             return refuse("size", "Invalid Layout size");
         }
+        self.begin_buffered(PutTarget::Layout(args.orientation), args.bytes, args.crc32)
+    }
+
+    fn begin_icon(&mut self, request: &Value) -> Reply {
+        let Some(id) = request["id"]
+            .as_str()
+            .filter(|id| assets::valid_icon_id(id))
+        else {
+            return refuse("args", "Invalid icon id");
+        };
+        let Some(crc) = request["crc32"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+        else {
+            return refuse("args", "Invalid icon CRC");
+        };
+        if request["bytes"].as_u64() != Some(ICON_BYTES as u64) {
+            return refuse("size", "Invalid icon size");
+        }
+        self.begin_buffered(PutTarget::Icon(id.into()), ICON_BYTES, crc)
+    }
+
+    fn begin_buffered(&mut self, target: PutTarget, bytes: usize, crc32: u32) -> Reply {
+        if matches!(self.protocol.transfer, Some(Transfer::Asset { .. })) {
+            return refuse("busy", "Another transfer is open");
+        }
+        self.reset_transfer();
         let id = self.protocol.next_xfer();
         self.protocol.transfer = Some(Transfer::Put(Put {
             id,
-            orientation: args.orientation,
-            bytes: args.bytes,
-            crc32: args.crc32,
-            data: Vec::with_capacity(args.bytes),
+            target,
+            bytes,
+            crc32,
+            data: Vec::with_capacity(bytes),
             next: 0,
             progress: Instant::now(),
         }));
@@ -327,12 +413,19 @@ impl DeckState {
         let Ok(orientation) = Orientation::deserialize(&request["orientation"]) else {
             return refuse("args", "Invalid orientation");
         };
-        let Some(stored) = &self.slots[slot(orientation)] else {
+        if matches!(self.protocol.transfer, Some(Transfer::Asset { .. })) {
+            return refuse("busy", "Another transfer is open");
+        }
+        let Some((bytes, crc)) = self.slots[slot(orientation)]
+            .as_ref()
+            .map(|stored| (stored.bytes.len(), crc32(&stored.bytes)))
+        else {
             return refuse(
                 "",
                 format!("no stored layout for {}", slot_name(orientation)),
             );
         };
+        self.reset_transfer();
         let id = self.protocol.next_xfer();
         self.protocol.transfer = Some(Transfer::Get(Get {
             id,
@@ -340,7 +433,12 @@ impl DeckState {
             next: 0,
             progress: Instant::now(),
         }));
-        Ok(json!({"xfer":id,"bytes":stored.bytes.len(),"crc32":crc32(&stored.bytes)}))
+        Ok(json!({"xfer":id,"bytes":bytes,"crc32":crc}))
+    }
+
+    fn reset_transfer(&mut self) {
+        self.protocol.transfer = None;
+        self.assets.lock().store.abort_upload();
     }
 
     fn end(deck: &mut MutexGuard<'_, Self>, request: &Value, report_page: &mut bool) -> Reply {
@@ -353,7 +451,10 @@ impl DeckState {
         let current = match &deck.protocol.transfer {
             Some(Transfer::Get(get)) => Some(get.id),
             Some(Transfer::Put(put)) => Some(put.id),
-            None => None,
+            Some(Transfer::Asset { id: open, .. }) if *open == id => {
+                return refuse("transfer", "End an Asset with v2.asset.end");
+            }
+            _ => None,
         };
         if current != Some(id) {
             return refuse("transfer", "no transfer with that xfer");
@@ -362,17 +463,39 @@ impl DeckState {
             return Ok(json!({}));
         };
         if put.data.len() != put.bytes || crc32(&put.data) != put.crc32 {
-            return refuse("crc", "incomplete Layout or crc32 mismatch");
+            return refuse("crc", "Incomplete transfer or CRC mismatch");
         }
-        let layout = match parse_slot(&put.data, put.orientation) {
+        let orientation = match put.target {
+            PutTarget::Layout(orientation) => orientation,
+            PutTarget::Icon(id) => {
+                let assets = deck.assets.clone();
+                if let Err(error) =
+                    MutexGuard::unlocked(deck, || assets.lock().save_icon(id, put.data))
+                {
+                    return refuse("storage", error);
+                }
+                deck.view.send_modify(|_| {});
+                return Ok(json!({}));
+            }
+        };
+        let layout = match parse_slot(&put.data, orientation) {
             Ok(layout) => layout,
             Err(error) => return refuse("layout", error),
         };
         if layout.schema == 2 && deck.protocol.proto != 2 {
             return refuse("not-negotiated", "Select protocol 2 for a schema 2 Layout");
         }
+        let admission = deck.assets.lock().check_layout(&layout);
+        if let Err(reason) = admission {
+            let message = if reason == AssetReason::Size {
+                "Page exceeds the GIF Tile or pixel limit"
+            } else {
+                "Layout references an absent or incompatible Asset"
+            };
+            return refuse(reason.name(), message);
+        }
         if let Some(dir) = &deck.storage {
-            let path = dir.join(slot_name(put.orientation)).with_extension("json");
+            let path = dir.join(slot_name(orientation)).with_extension("json");
             // The writer still owns the transfer while the window reads and hits its old Layout.
             let saved =
                 MutexGuard::unlocked(deck, || td_core::app_dirs::write_atomic(&path, &put.data));
@@ -380,11 +503,11 @@ impl DeckState {
                 return refuse("storage", "Could not save the Layout");
             }
         }
-        deck.slots[slot(put.orientation)] = Some(Stored {
+        deck.slots[slot(orientation)] = Some(Stored {
             bytes: put.data,
             layout,
         });
-        if put.orientation == deck.orientation {
+        if orientation == deck.orientation {
             deck.refresh();
             *report_page = true;
         }

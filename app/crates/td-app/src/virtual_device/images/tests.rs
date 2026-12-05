@@ -1,0 +1,115 @@
+use super::*;
+use i_slint_backend_testing::ElementHandle;
+use serde_json::json;
+use slint::ComponentHandle;
+use std::borrow::Cow;
+use td_core::{Orientation, live::ScreenSize};
+use td_link::{Session, SessionConfig, asset, xfer};
+
+const WAIT: Duration = Duration::from_secs(2);
+
+fn gif() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut bytes, 1, 1, &[255, 0, 0, 0, 0, 255]).unwrap();
+        encoder.set_repeat(gif::Repeat::Infinite).unwrap();
+        for (color, delay) in [(0, 10), (1, 25)] {
+            encoder
+                .write_frame(&gif::Frame {
+                    width: 1,
+                    height: 1,
+                    delay,
+                    buffer: Cow::Owned(vec![color]),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+    }
+    bytes
+}
+
+#[test]
+fn sent_gif_supplies_frames_at_their_delays_and_a_damaged_asset_shows_the_placeholder() {
+    crate::ui_tests::init();
+    let ui = VirtualWindow::new().unwrap();
+    ui.show().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let open = || {
+        Deck::open(
+            "020000000001".into(),
+            "Desk".into(),
+            ScreenSize { w: 800, h: 480 },
+            Some(directory.path().into()),
+        )
+        .unwrap()
+    };
+    let (deck, carrier) = open();
+    let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+    session.identity(WAIT).unwrap();
+    let gif = gif();
+    let sent = asset::put_asset(&session, &gif, asset::AssetFormat::Gif).unwrap();
+    let reference = format!("sha256:{}", sent.id);
+    let bytes = serde_json::to_vec(&json!({
+        "schema": 2, "name": "GIF test", "orientation": "landscape",
+        "pages": [{"id": "page", "title": "GIF test", "kind": "grid", "rows": 1, "cols": 2, "tiles": [
+            {"id": "loop", "label": "Animation", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 1,
+             "icon": null, "asset": reference, "render": "gif", "action": {"type": "none"}}
+        ]}]
+    })).unwrap();
+    xfer::put_bytes(&session, Orientation::Landscape, &bytes).unwrap();
+    assert_eq!(
+        asset::delete_asset(&session, &sent.id)
+            .unwrap_err()
+            .reason(),
+        Some(&td_link::AssetReason::InUse)
+    );
+    session.close();
+    deck.disconnect();
+
+    // The disk-backed Device recovers the Layout and GIF on a new display connection.
+    let (deck, _carrier) = open();
+    let mut state = State::default();
+    ui.set_tile_images(state.model.clone().into());
+    let view = deck.view();
+    super::super::render(&ui, &view);
+    state.set_rows(&view);
+    let placeholder = || ElementHandle::find_by_element_id(&ui, "DeckGif::gif-placeholder").count();
+    assert_eq!(placeholder(), 1);
+    state.cache(runtime.block_on(load(runtime.handle(), deck, state.pending())));
+    let source = state.rows[0].as_ref().unwrap();
+    let Cached::Gif {
+        frames, started, ..
+    } = state.cache[source].as_ref().unwrap()
+    else {
+        panic!("expected decoded GIF")
+    };
+    let start = *started;
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0].to_rgba8().unwrap().as_bytes(), &[255, 0, 0, 255]);
+    assert_eq!(frames[1].to_rgba8().unwrap().as_bytes(), &[0, 0, 255, 255]);
+    for (time, index, next) in [
+        (0, 0, 100),
+        (99, 0, 1),
+        (100, 1, 250),
+        (349, 1, 1),
+        (350, 0, 100),
+    ] {
+        assert_eq!(
+            state.paint(start + Duration::from_millis(time)),
+            Some(Duration::from_millis(next))
+        );
+        assert_eq!(state.model.row_data(0).as_ref(), Some(&frames[index]));
+        assert_eq!(placeholder(), 0);
+    }
+
+    let bad = b"GIF89a";
+    assert!(decode(source, bad).is_none());
+    std::fs::write(directory.path().join("assets").join(sent.id), bad).unwrap();
+    let (deck, _carrier) = open();
+    state.cache.clear();
+    state.set_rows(&deck.view());
+    state.cache(runtime.block_on(load(runtime.handle(), deck, state.pending())));
+    assert_eq!(state.paint(Instant::now()), None);
+    assert_eq!(placeholder(), 1);
+}

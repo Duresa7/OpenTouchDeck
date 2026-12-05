@@ -6210,7 +6210,9 @@ name = "td-app"
 version = "2.0.0"
 dependencies = [
  "embed-resource",
+ "gif",
  "i-slint-backend-testing",
+ "image",
  "open",
  "png 0.17.16",
  "semver",
@@ -6220,6 +6222,7 @@ dependencies = [
  "slint-build",
  "td-companion",
  "td-core",
+ "td-host",
  "td-link",
  "td-updater",
  "td-virtual",
@@ -6373,6 +6376,7 @@ dependencies = [
  "serde",
  "serde_json",
  "td-core",
+ "td-host",
  "td-link",
  "tokio",
 ]

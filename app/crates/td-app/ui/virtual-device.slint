@@ -1,9 +1,12 @@
+import { DeckGif } from "deck-gif.slint";
+
 export struct DeckTile {
     label: string,
     left: float,
     top: float,
     width: float,
     height: float,
+    gif: bool,
 }
 
 export component VirtualWindow inherits Window {
@@ -13,11 +16,12 @@ export component VirtualWindow inherits Window {
     background: #101318;
 
     in property <[DeckTile]> tiles;
+    in property <[image]> tile-images;
     callback touch-down(float, float);
     callback touch-up(float, float);
     callback touch-cancel();
 
-    for tile in root.tiles: Rectangle {
+    for tile[index] in root.tiles: Rectangle {
         x: tile.left * root.width;
         y: tile.top * root.height;
         width: tile.width * root.width;
@@ -26,8 +30,15 @@ export component VirtualWindow inherits Window {
         border-radius: 8px;
         accessible-role: list-item;
         accessible-label: tile.label;
+        property <image> tile-image: index < root.tile-images.length ? root.tile-images[index] : @image-url("");
 
-        Text {
+        if tile.gif: DeckGif {
+            width: parent.width;
+            height: parent.height;
+            frame: parent.tile-image;
+        }
+
+        if !tile.gif: Text {
             text: tile.label;
             color: #f1f5fb;
             horizontal-alignment: center;

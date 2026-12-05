@@ -1,0 +1,19 @@
+export component DeckGif inherits Rectangle {
+    in property <image> frame;
+    clip: true;
+
+    if root.frame.width > 0: gif-frame := Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.frame;
+        image-fit: contain;
+    }
+
+    if root.frame.width == 0: gif-placeholder := Text {
+        text: "GIF";
+        color: #f1f5fb;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}

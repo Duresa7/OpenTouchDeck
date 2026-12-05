@@ -1,4 +1,4 @@
-use super::{Handle, render};
+use super::{Handle, images::Images, render};
 use crate::VirtualWindow;
 use slint::{
     ComponentHandle, PhysicalSize,
@@ -11,7 +11,7 @@ use slint::{
         },
     },
 };
-use std::{cell::Cell, error::Error, sync::Arc};
+use std::{cell::Cell, error::Error};
 use td_companion::{
     actions::Actions,
     companion::{Change, RecvError},
@@ -78,7 +78,12 @@ pub(super) async fn run(
                 .display_ready(&device, width, height)
         })
         .await?;
-    let mut views = show_linked(&ui, link, || place(hwnd, bounds, companion.actions()))?;
+    let deck = show_linked(&ui, link, || place(hwnd, bounds, companion.actions()))?;
+    let mut views = deck.subscribe_view();
+    let images = Images::new(&ui, deck, runtime)?;
+    let first = views.borrow_and_update().clone();
+    render(&ui, &first);
+    images.update(&first);
 
     loop {
         let change = tokio::select! {
@@ -89,6 +94,7 @@ pub(super) async fn run(
                 }
                 let view = views.borrow_and_update().clone();
                 render(&ui, &view);
+                images.update(&view);
                 continue;
             }
         };
@@ -116,15 +122,12 @@ fn show_linked(
     ui: &VirtualWindow,
     link: Result<Deck, VirtualDeviceError>,
     place: impl FnOnce() -> windows::core::Result<()>,
-) -> Result<tokio::sync::watch::Receiver<Arc<td_virtual::View>>, Box<dyn Error>> {
+) -> Result<Deck, Box<dyn Error>> {
     let deck = link?;
     bind_input(ui, &deck);
-    let mut views = deck.subscribe_view();
-    let first = views.borrow_and_update().clone();
-    render(ui, &first);
     place()?;
     ui.show()?;
-    Ok(views)
+    Ok(deck)
 }
 
 fn bind_input(ui: &VirtualWindow, deck: &Deck) {
