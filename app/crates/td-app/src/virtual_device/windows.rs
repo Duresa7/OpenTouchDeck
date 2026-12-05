@@ -79,6 +79,9 @@ pub(super) async fn run(
         })
         .await?;
     let mut views = show_linked(&ui, link, || place(hwnd, bounds, companion.actions()))?;
+    #[cfg(feature = "mock")]
+    let _snapshots = std::env::var_os("TOUCHDECK_SNAPSHOT_DIR")
+        .map(|dir| crate::snapshot_timer(dir.into(), "virtual-device.request", ui.as_weak()));
 
     loop {
         let change = tokio::select! {

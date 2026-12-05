@@ -1,4 +1,5 @@
 import { DeckLive, DeckLiveData, DeckLiveKind } from "deck-live.slint";
+import { DeckOverlays } from "deck-overlays.slint";
 
 export struct DeckTile {
     label: string,
@@ -16,6 +17,12 @@ export component VirtualWindow inherits Window {
     background: #101318;
 
     in property <[DeckTile]> tiles;
+    in property <string> clock-text;
+    in property <image> idle-photo;
+    in property <float> idle-photo-width;
+    in property <float> idle-photo-height;
+    in property <float> dim-opacity;
+    in property <bool> asleep;
     callback touch-down(float, float);
     callback touch-up(float, float);
     callback touch-cancel();
@@ -46,6 +53,18 @@ export component VirtualWindow inherits Window {
             value: tile.live;
             unit: min(root.width, root.height) / 600;
         }
+    }
+
+    // The idle face, dimming and sleep cover all Page content.
+    DeckOverlays {
+        width: parent.width;
+        height: parent.height;
+        clock-text: root.clock-text;
+        photo: root.idle-photo;
+        photo-width: root.idle-photo-width;
+        photo-height: root.idle-photo-height;
+        dim-opacity: root.dim-opacity;
+        asleep: root.asleep;
     }
 
     touch := TouchArea {

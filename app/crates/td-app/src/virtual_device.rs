@@ -51,9 +51,55 @@ pub(crate) fn start(
 
 #[cfg(any(windows, test))]
 fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
+    use std::{cell::RefCell, sync::Arc};
+
     use crate::DeckTile;
+    use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+    use td_virtual::{IdleView, Photo};
+
+    thread_local! {
+        // The last photo uploaded to Slint, so other view changes reuse it.
+        static PHOTO: RefCell<Option<(Arc<Photo>, Image)>> = const { RefCell::new(None) };
+    }
+
+    let (clock, photo) = match &view.overlay.idle {
+        IdleView::Clock(time) => {
+            let text = time.map_or_else(
+                || "--:--".into(),
+                |time| format!("{:02}:{:02}", time.hour, time.minute),
+            );
+            (text, Image::default())
+        }
+        IdleView::Photo(photo) => (
+            String::new(),
+            PHOTO.with_borrow_mut(|cached| match cached {
+                Some((shown, image)) if Arc::ptr_eq(shown, photo) => image.clone(),
+                _ => {
+                    let image = Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                        &photo.rgb,
+                        photo.width,
+                        photo.height,
+                    ));
+                    *cached = Some((photo.clone(), image.clone()));
+                    image
+                }
+            }),
+        ),
+        _ => (String::new(), Image::default()),
+    };
+    if !matches!(view.overlay.idle, IdleView::Photo(_)) {
+        PHOTO.set(None);
+    }
     let width = f32::from(view.screen.w);
     let height = f32::from(view.screen.h);
+    let photo_size = photo.size();
+    ui.set_clock_text(clock.into());
+    ui.set_idle_photo(photo);
+    ui.set_idle_photo_width(photo_size.width as f32 / width);
+    ui.set_idle_photo_height(photo_size.height as f32 / height);
+    ui.set_dim_opacity(f32::from(view.overlay.dim_percent) / 100.0);
+    ui.set_asleep(matches!(view.overlay.idle, IdleView::Asleep));
+
     let tiles: Vec<_> = view
         .tiles
         .iter()

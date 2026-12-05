@@ -1,3 +1,5 @@
+mod photo;
+
 use std::{
     io::{self, ErrorKind},
     sync::mpsc::{Receiver, RecvTimeoutError},
@@ -12,6 +14,7 @@ use td_core::{
 };
 use td_link::{
     Capabilities, FrameReader, FrameWriter, Outbound, READ_TICK, Received, SendWindow,
+    photo::PHOTO_BYTES_MAX,
     xfer::{LayoutState, crc32},
 };
 
@@ -27,19 +30,29 @@ pub(crate) struct Link {
 
 impl td_link::Carrier for Link {
     fn split(self: Box<Self>) -> io::Result<(Box<dyn FrameReader>, Box<dyn FrameWriter>)> {
-        Ok((
-            Box::new(Reader(self.input, self.deck.clone())),
-            Box::new(Writer(self.deck)),
-        ))
+        let reader = Reader {
+            input: self.input,
+            connection: std::sync::Arc::downgrade(&self.deck.0),
+        };
+        Ok((Box::new(reader), Box::new(Writer(self.deck))))
     }
 }
 
-struct Reader(Receiver<Frame>, Deck);
+struct Reader {
+    input: Receiver<Frame>,
+    connection: std::sync::Weak<crate::Connection>,
+}
 
 impl FrameReader for Reader {
     fn recv(&mut self) -> io::Result<Received> {
-        let received = self.0.recv_timeout(READ_TICK);
-        self.1.0.state.lock().expire_live();
+        let received = self.input.recv_timeout(READ_TICK);
+        // The link already has a periodic read deadline, even when nothing is sent.
+        if let Some(connection) = self.connection.upgrade()
+            && let Some(mut deck) = connection.state.try_lock()
+        {
+            deck.sync_idle();
+            deck.expire_live();
+        }
         match received {
             Ok(frame) => Ok(Received::Items(vec![Item::Frame(frame)])),
             Err(RecvTimeoutError::Timeout) => Ok(Received::Items(Vec::new())),
@@ -93,6 +106,7 @@ pub(crate) struct State {
     proto: u32,
     last_xfer: u8,
     transfer: Option<Transfer>,
+    photo_end: Option<(u8, Reply)>,
 }
 
 impl State {
@@ -122,12 +136,22 @@ impl Transfer {
 
 struct Put {
     id: u8,
-    orientation: Orientation,
+    target: PutTarget,
     bytes: usize,
-    crc32: u32,
     data: Vec<u8>,
     next: u16,
     progress: Instant,
+}
+
+enum PutTarget {
+    Layout {
+        orientation: Orientation,
+        crc32: u32,
+    },
+    Photo {
+        sha256: String,
+        entry: u64,
+    },
 }
 
 struct Get {
@@ -144,14 +168,19 @@ struct PutArgs {
     crc32: u32,
 }
 
-type Reply = Result<Value, (&'static str, String)>;
+pub(crate) type Reply = Result<Value, Value>;
 
-fn refuse(reason: &'static str, message: impl Into<String>) -> Reply {
-    Err((reason, message.into()))
+pub(crate) fn refuse(reason: &'static str, message: impl Into<String>) -> Reply {
+    let mut fields = json!({"error":message.into()});
+    if !reason.is_empty() {
+        fields["reason"] = json!(reason);
+    }
+    Err(fields)
 }
 
 impl DeckState {
     fn receive(deck: &mut MutexGuard<'_, Self>, frame: &Frame) {
+        deck.sync_idle();
         if !deck.protocol.online() {
             deck.protocol.proto = 0;
             deck.protocol.transfer = None;
@@ -184,19 +213,20 @@ impl DeckState {
                     return;
                 }
                 let mut report_page = false;
-                let reply = if message == "xfer.end" {
-                    Self::end(deck, &request, &mut report_page)
-                } else {
-                    deck.request(message, &request, &mut report_page)
+                let reply = match message {
+                    "xfer.end" => Self::end(deck, &request, &mut report_page),
+                    "settings.get" | "settings.put" => {
+                        Self::settings_request(deck, message, &request)
+                    }
+                    "v2.idle.get" | "v2.idle.set" | "v2.clock.set" if deck.protocol.proto == 2 => {
+                        Self::settings_request(deck, message, &request)
+                    }
+                    "v2.photo.put" if deck.protocol.proto == 2 => deck.begin_photo(&request),
+                    "v2.photo.end" if deck.protocol.proto == 2 => Self::end_photo(deck, &request),
+                    _ => deck.request(message, &request, &mut report_page),
                 };
                 let ok = reply.is_ok();
-                let mut fields = reply.unwrap_or_else(|(reason, error)| {
-                    if reason.is_empty() {
-                        json!({"error":error})
-                    } else {
-                        json!({"reason":reason,"error":error})
-                    }
-                });
+                let mut fields = reply.unwrap_or_else(|fields| fields);
                 fields["m"] = json!(message);
                 fields["ok"] = json!(ok);
                 deck.send(Frame::message(
@@ -275,8 +305,10 @@ impl DeckState {
         };
         self.protocol.proto = proto;
         self.protocol.transfer = None;
+        self.protocol.photo_end = None;
         self.target = None;
         self.live.select();
+        self.sync_idle();
         self.publish_view();
         let mut reply = json!({
             "product":"touchdeck", "proto":proto, "protocols":[1,2],
@@ -299,15 +331,22 @@ impl DeckState {
                 layout_bytes: UPLOAD_MAX as u32,
                 layout_schemas: vec![1, 2],
                 free_bytes: 0,
-                tile_kinds: ["static", "graph", "bar", "now-playing"]
-                    .map(str::to_owned)
-                    .to_vec(),
+                tile_kinds: [
+                    "static",
+                    "graph",
+                    "bar",
+                    "now-playing",
+                    "photo-frame",
+                    "clock"
+                ]
+                .map(str::to_owned)
+                .to_vec(),
                 asset_bytes: 1,
                 formats: vec!["tdi1".into()],
                 image: [0, 0],
                 gif_frames: 0,
                 gif_pixels: 0,
-                photo_bytes: 0,
+                photo_bytes: PHOTO_BYTES_MAX as u32,
                 live_hz: live::HZ,
                 live_total_hz: live::TOTAL_HZ,
                 series: live::SERIES,
@@ -327,17 +366,39 @@ impl DeckState {
         if !(1..=UPLOAD_MAX).contains(&args.bytes) {
             return refuse("size", "Invalid Layout size");
         }
+        self.begin_upload(
+            args.bytes,
+            PutTarget::Layout {
+                orientation: args.orientation,
+                crc32: args.crc32,
+            },
+        )
+    }
+
+    fn begin_upload(&mut self, bytes: usize, target: PutTarget) -> Reply {
+        if matches!(target, PutTarget::Photo { .. }) {
+            if self.protocol.transfer.is_some() {
+                return refuse("busy", "Another transfer is open");
+            }
+        } else {
+            self.replace_transfer();
+        }
         let id = self.protocol.next_xfer();
         self.protocol.transfer = Some(Transfer::Put(Put {
             id,
-            orientation: args.orientation,
-            bytes: args.bytes,
-            crc32: args.crc32,
-            data: Vec::with_capacity(args.bytes),
+            target,
+            bytes,
+            data: Vec::with_capacity(bytes),
             next: 0,
             progress: Instant::now(),
         }));
         Ok(json!({"xfer":id}))
+    }
+
+    /// Closes any open transfer, as the Firmware's buffered Layout transfers do.
+    fn replace_transfer(&mut self) {
+        self.protocol.transfer = None;
+        self.protocol.photo_end = None;
     }
 
     fn begin_get(&mut self, request: &Value) -> Reply {
@@ -350,6 +411,8 @@ impl DeckState {
                 format!("no stored layout for {}", slot_name(orientation)),
             );
         };
+        let (bytes, crc32) = (stored.bytes.len(), crc32(&stored.bytes));
+        self.replace_transfer();
         let id = self.protocol.next_xfer();
         self.protocol.transfer = Some(Transfer::Get(Get {
             id,
@@ -357,7 +420,7 @@ impl DeckState {
             next: 0,
             progress: Instant::now(),
         }));
-        Ok(json!({"xfer":id,"bytes":stored.bytes.len(),"crc32":crc32(&stored.bytes)}))
+        Ok(json!({"xfer":id,"bytes":bytes,"crc32":crc32}))
     }
 
     fn end(deck: &mut MutexGuard<'_, Self>, request: &Value, report_page: &mut bool) -> Reply {
@@ -369,19 +432,33 @@ impl DeckState {
         };
         let current = match &deck.protocol.transfer {
             Some(Transfer::Get(get)) => Some(get.id),
-            Some(Transfer::Put(put)) => Some(put.id),
-            None => None,
+            Some(Transfer::Put(Put {
+                id,
+                target: PutTarget::Layout { .. },
+                ..
+            })) => Some(*id),
+            _ => None,
         };
         if current != Some(id) {
             return refuse("transfer", "no transfer with that xfer");
         }
-        let Some(Transfer::Put(put)) = deck.protocol.transfer.take() else {
+        let Some(Transfer::Put(Put {
+            target:
+                PutTarget::Layout {
+                    orientation,
+                    crc32: expected_crc,
+                },
+            data,
+            bytes,
+            ..
+        })) = deck.protocol.transfer.take()
+        else {
             return Ok(json!({}));
         };
-        if put.data.len() != put.bytes || crc32(&put.data) != put.crc32 {
+        if data.len() != bytes || crc32(&data) != expected_crc {
             return refuse("crc", "incomplete Layout or crc32 mismatch");
         }
-        let layout = match parse_slot(&put.data, put.orientation) {
+        let layout = match parse_slot(&data, orientation) {
             Ok(layout) => layout,
             Err(error) => return refuse("layout", error),
         };
@@ -389,22 +466,22 @@ impl DeckState {
             return refuse("not-negotiated", "Select protocol 2 for a schema 2 Layout");
         }
         if let Some(dir) = &deck.storage {
-            let path = dir.join(slot_name(put.orientation)).with_extension("json");
+            let path = dir.join(slot_name(orientation)).with_extension("json");
             // The writer still owns the transfer while the window reads and hits its old Layout.
             let saved =
-                MutexGuard::unlocked(deck, || td_core::app_dirs::write_atomic(&path, &put.data));
+                MutexGuard::unlocked(deck, || td_core::app_dirs::write_atomic(&path, &data));
             if saved.is_err() {
                 return refuse("storage", "Could not save the Layout");
             }
         }
-        if put.orientation == deck.orientation {
-            deck.live.bind(&layout, Some(&put.data));
+        if orientation == deck.orientation {
+            deck.live.bind(&layout, Some(&data));
         }
-        deck.slots[slot(put.orientation)] = Some(Stored {
-            bytes: put.data,
+        deck.slots[slot(orientation)] = Some(Stored {
+            bytes: data,
             layout,
         });
-        if put.orientation == deck.orientation {
+        if orientation == deck.orientation {
             deck.refresh();
             *report_page = true;
         }

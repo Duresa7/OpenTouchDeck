@@ -1,8 +1,10 @@
 //! The Virtual Device's screen, input and frame-level link.
+mod idle;
 mod keys;
 mod live;
 mod protocol;
 
+pub use idle::{IdleView, Overlay, Photo};
 pub use live::LiveStreamView;
 use parking_lot::Mutex;
 use std::{
@@ -86,7 +88,7 @@ pub fn remove_saved_layouts(storage: &Path) -> io::Result<()> {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TileView {
     pub rect: PixelRect,
     pub label: String,
@@ -94,12 +96,13 @@ pub struct TileView {
     pub live: Vec<LiveStreamView>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct View {
     pub screen: ScreenSize,
     pub tiles: Vec<TileView>,
     /// Modifier Tile states in HID bit order: Ctrl, Shift, Alt, Win.
     pub modifiers: [ModState; 4],
+    pub overlay: Overlay,
 }
 
 /// A display host's handle to the deck. A new display connection has its own carrier.
@@ -130,6 +133,35 @@ impl Deck {
         name: String,
         screen: ScreenSize,
         storage: Option<PathBuf>,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+    ) -> io::Result<(Self, Box<dyn td_link::Carrier>)> {
+        Self::open_with_idle(id, name, screen, storage, idle::Idle::default(), clock)
+    }
+
+    /// Open a configured deck whose wire settings are durable in the app settings.
+    pub fn open_configured(
+        settings: &td_core::settings::VirtualDeviceSettings,
+        dirs: td_core::app_dirs::Dirs,
+        screen: ScreenSize,
+        storage: PathBuf,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+    ) -> io::Result<(Self, Box<dyn td_link::Carrier>)> {
+        Self::open_with_idle(
+            settings.id.clone(),
+            settings.name.clone(),
+            screen,
+            Some(storage),
+            idle::Idle::configured(settings, dirs),
+            clock,
+        )
+    }
+
+    fn open_with_idle(
+        id: String,
+        name: String,
+        screen: ScreenSize,
+        storage: Option<PathBuf>,
+        idle: idle::Idle,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
     ) -> io::Result<(Self, Box<dyn td_link::Carrier>)> {
         let orientation = orientation(u32::from(screen.w), u32::from(screen.h));
@@ -167,7 +199,9 @@ impl Deck {
                 screen,
                 tiles: Vec::new(),
                 modifiers: [ModState::Off; 4],
+                overlay: idle.view(),
             })),
+            idle,
             target: None,
             seq: 0,
             keys: KeyEngine::new(),
@@ -197,15 +231,21 @@ impl Deck {
 
     pub fn pointer_down(&self, x: i32, y: i32) {
         let mut state = self.0.state.lock();
+        if !state.begin_touch() {
+            return;
+        }
         state.target = state.hit(x, y);
     }
 
     pub fn pointer_cancel(&self) {
-        self.0.state.lock().target = None;
+        let mut state = self.0.state.lock();
+        state.end_touch();
+        state.target = None;
     }
 
     pub fn pointer_up(&self, x: i32, y: i32) {
         let mut state = self.0.state.lock();
+        state.end_touch();
         let Some(target) = state.target.take() else {
             return;
         };
@@ -246,6 +286,7 @@ impl Deck {
         state.target = None;
         state.output = None;
         state.expire_live();
+        state.sync_idle();
     }
 }
 
@@ -272,6 +313,7 @@ struct State {
     builtin: Layout,
     live: live::Live,
     view: watch::Sender<Arc<View>>,
+    idle: idle::Idle,
     target: Option<usize>,
     seq: u32,
     keys: KeyEngine,
@@ -350,6 +392,7 @@ impl State {
             screen: self.screen,
             tiles,
             modifiers: self.modifiers(),
+            overlay: self.idle.view(),
         };
         self.view.send_if_modified(|current| {
             if **current == view {

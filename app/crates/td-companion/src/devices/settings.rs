@@ -1,8 +1,9 @@
 //! Coordinated Device settings: validation, actor work, Layout authority and PC photo state.
 use super::DeviceError;
-use super::{DeviceId, DeviceSummary, Operations};
+use super::{Carrier, DeviceId, DeviceSummary, Operations};
 use crate::api::CommonError;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::time::Duration;
 use td_core::{Request, Settings};
 use td_link::{
@@ -75,6 +76,7 @@ pub struct SettingsPatched {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsField {
     IdleTimeout,
+    Brightness,
     Orientation,
     Name,
     PhotoFrame,
@@ -97,6 +99,13 @@ fn orientation_name(settings: &Settings) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+struct SettingsRead {
+    #[serde(flatten)]
+    settings: Settings,
+    brightness: Option<u8>,
 }
 /// The v2 fields the Device's Firmware supports: its name, if it speaks protocol 2.
 fn name_if_v2(summary: &DeviceSummary) -> Option<String> {
@@ -134,10 +143,16 @@ impl Operations {
         let id = id.clone();
         let summary = ctx.devices.get(&id).ok_or(DeviceError::NotFound)?;
         let photos = has_photo_frame(&summary);
-        let (settings, idle) = ctx
+        let (
+            SettingsRead {
+                settings,
+                brightness,
+            },
+            idle,
+        ) = ctx
             .devices
             .call(&id, move |s| -> Result<_, DeviceError> {
-                let settings: Settings = s
+                let settings: SettingsRead = s
                     .request(&Request::SettingsGet, SETTINGS_TIMEOUT)?
                     .fields()
                     .map_err(LinkError::Reply)?;
@@ -150,7 +165,7 @@ impl Operations {
             idle_timeout_s: settings.idle_timeout_s,
             orientation: orientation_name(&settings),
             name: name_if_v2(&summary),
-            brightness: None,
+            brightness,
             photo_frame: photo_frame(ctx, &id, idle),
         })
     }
@@ -187,12 +202,6 @@ impl Operations {
         if patch.brightness.is_some_and(|b| b > BRIGHTNESS_MAX) {
             return Err(invalid("brightness is a percentage from 0 to 100"));
         }
-        // No Firmware reports brightness yet.
-        if patch.brightness.is_some() {
-            return Err(DeviceError::NeedsFirmware {
-                field: "brightness",
-            });
-        }
         let frame = patch.photo_frame.clone();
         if let Some(frame) = &frame {
             if frame
@@ -218,6 +227,12 @@ impl Operations {
             }
         }
         let summary = ctx.devices.get(&id).ok_or(DeviceError::NotFound)?;
+        let virtual_device = summary.carrier == Some(Carrier::Virtual);
+        if patch.brightness.is_some() && !virtual_device {
+            return Err(DeviceError::NeedsFirmware {
+                field: "brightness",
+            });
+        }
         if patch.name.is_some() && summary.firmware.as_ref().is_some_and(|f| f.protocol < 2) {
             return Err(DeviceError::NeedsFirmware { field: "name" });
         }
@@ -230,6 +245,9 @@ impl Operations {
         let mut requested = Vec::new();
         if patch.idle_timeout_s.is_some() {
             requested.push(SettingsField::IdleTimeout);
+        }
+        if patch.brightness.is_some() {
+            requested.push(SettingsField::Brightness);
         }
         if orientation.is_some() {
             requested.push(SettingsField::Orientation);
@@ -249,10 +267,19 @@ impl Operations {
         let authority = ctx.authority.clone();
         #[cfg(any(test, feature = "test-hooks"))]
         let checkpoints = ctx.checkpoints.clone();
-        let (settings, restart_required, idle, mut applied, mut error) = ctx
+        let (
+            SettingsRead {
+                settings,
+                brightness,
+            },
+            restart_required,
+            idle,
+            mut applied,
+            mut error,
+        ) = ctx
             .devices
             .call(&id, move |s| -> Result<_, DeviceError> {
-                let mut settings: Settings = s
+                let mut readback: SettingsRead = s
                     .request(&Request::SettingsGet, SETTINGS_TIMEOUT)?
                     .fields()
                     .map_err(LinkError::Reply)?;
@@ -260,10 +287,15 @@ impl Operations {
                 let mut applied = Vec::new();
                 let mut idle = None;
                 let result = (|| -> Result<(), DeviceError> {
-                    if patch.idle_timeout_s.is_some() || orientation.is_some() {
+                    if patch.idle_timeout_s.is_some()
+                        || orientation.is_some()
+                        || patch.brightness.is_some()
+                    {
                         let proposed = Settings {
-                            idle_timeout_s: patch.idle_timeout_s.unwrap_or(settings.idle_timeout_s),
-                            orientation: orientation.unwrap_or(settings.orientation),
+                            idle_timeout_s: patch
+                                .idle_timeout_s
+                                .unwrap_or(readback.settings.idle_timeout_s),
+                            orientation: orientation.unwrap_or(readback.settings.orientation),
                         };
                         let mut reply = None;
                         let mut write = || {
@@ -272,8 +304,21 @@ impl Operations {
                                 let _ = checkpoints
                                     .pass(crate::checkpoints::Checkpoint::BeforeOrientationPut);
                             }
-                            reply =
-                                Some(s.request(&Request::SettingsPut(proposed), SETTINGS_TIMEOUT));
+                            reply = Some(if virtual_device {
+                                let mut request = json!({"m":"settings.put"});
+                                if let Some(seconds) = patch.idle_timeout_s {
+                                    request["idle_timeout_s"] = json!(seconds);
+                                }
+                                if let Some(orientation) = orientation {
+                                    request["orientation"] = json!(orientation);
+                                }
+                                if let Some(brightness) = patch.brightness {
+                                    request["brightness"] = json!(brightness);
+                                }
+                                s.call(&request, SETTINGS_TIMEOUT)
+                            } else {
+                                s.request(&Request::SettingsPut(proposed), SETTINGS_TIMEOUT)
+                            });
                             Ok::<_, LinkError>(None)
                         };
                         if orientation.is_some() {
@@ -291,11 +336,18 @@ impl Operations {
                             write()?;
                         }
                         let reply = reply.unwrap()?;
-                        let fields = serde_json::Value::Object(reply.fields.clone());
+                        let fields: Value = reply.fields().map_err(LinkError::Reply)?;
                         restart = fields["reboot_required"].as_bool().unwrap_or(false);
-                        settings = Settings::from_value(&fields);
+                        readback.settings = Settings::from_value(&fields);
+                        readback.brightness = fields["brightness"]
+                            .as_u64()
+                            .and_then(|value| u8::try_from(value).ok())
+                            .filter(|&value| value <= BRIGHTNESS_MAX);
                         if patch.idle_timeout_s.is_some() {
                             applied.push(SettingsField::IdleTimeout);
+                        }
+                        if patch.brightness.is_some() {
+                            applied.push(SettingsField::Brightness);
                         }
                         if orientation.is_some() {
                             applied.push(SettingsField::Orientation);
@@ -324,7 +376,7 @@ impl Operations {
                     };
                     Ok(())
                 })();
-                Ok((settings, restart, idle, applied, result.err()))
+                Ok((readback, restart, idle, applied, result.err()))
             })
             .await??;
         if error.is_none()
@@ -355,7 +407,7 @@ impl Operations {
                 idle_timeout_s: settings.idle_timeout_s,
                 orientation: orientation_name(&settings),
                 name: name_if_v2(&summary),
-                brightness: None,
+                brightness,
                 photo_frame: photo_frame(ctx, &id, idle),
             },
             restart_required,

@@ -12,6 +12,80 @@ use td_link::xfer;
 const WAIT: Duration = Duration::from_secs(5);
 
 #[tokio::test(flavor = "multi_thread")]
+async fn virtual_device_settings_reach_the_engine_and_survive_reconnecting() {
+    use td_companion::devices::{DeviceSettingsPatch, SettingsField};
+    use td_virtual::IdleView;
+
+    let data = tempfile::tempdir().unwrap();
+    let dirs = Dirs {
+        config: data.path().join("config"),
+    };
+    std::fs::create_dir(&dirs.config).unwrap();
+    let initial = json!({
+        "virtual_device": {
+            "id":"020000000001", "name":"Desk", "display":"primary",
+            "sleep_after_s":5, "future_display_setting":true
+        },
+        "future_preference":42
+    });
+    std::fs::write(dirs.app_settings(), initial.to_string()).unwrap();
+    let companion = Companion::start(Config::mock(data.path().into()))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let service = handle.virtual_devices();
+    let id = DeviceId::parse("020000000001").unwrap();
+    let deck = service.display_ready(id.as_str(), 1920, 1080).unwrap();
+    let settings = handle.device_operations();
+    let before = settings.settings_get(&id).await.unwrap();
+    assert_eq!(before.brightness, Some(100));
+    assert_eq!(before.idle_timeout_s, 600);
+    assert_eq!(service.get().unwrap().idle.sleep_after_s, 5);
+
+    let mut views = deck.subscribe_view();
+    let result = settings
+        .settings_patch(
+            &id,
+            DeviceSettingsPatch {
+                idle_timeout_s: Some(1),
+                brightness: Some(50),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(result.error.is_none(), "{:?}", result.error);
+    assert_eq!(
+        result.applied,
+        [SettingsField::IdleTimeout, SettingsField::Brightness]
+    );
+    let read = settings.settings_get(&id).await.unwrap();
+    assert_eq!(read, result.settings);
+    assert_eq!(read.brightness, Some(50));
+    assert_eq!(read.idle_timeout_s, 1);
+    assert_eq!(deck.view().overlay.dim_percent, 50);
+    tokio::time::timeout(
+        WAIT,
+        views.wait_for(|view| matches!(view.overlay.idle, IdleView::Clock(_))),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dirs.app_settings()).unwrap()).unwrap();
+    assert_eq!(saved["future_preference"], 42);
+    assert_eq!(saved["virtual_device"]["future_display_setting"], true);
+    assert_eq!(saved["virtual_device"]["sleep_after_s"], 5);
+
+    service.display_lost(id.as_str()).unwrap();
+    let deck = service.display_ready(id.as_str(), 1920, 1080).unwrap();
+    assert_eq!(settings.settings_get(&id).await.unwrap(), read);
+    assert_eq!(deck.view().overlay.dim_percent, 50);
+    companion.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn virtual_device_send_tap_approval_and_restart() {
     let data = tempfile::tempdir().unwrap();
     let dirs = Dirs {

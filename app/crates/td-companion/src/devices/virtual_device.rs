@@ -122,6 +122,7 @@ impl VirtualDevices {
             id,
             name: name.into(),
             display,
+            idle: Default::default(),
         };
         *configured = Some(self.register(settings.clone(), true)?);
         Ok(settings)
@@ -161,12 +162,16 @@ impl VirtualDevices {
         let mut configured = self.configured.lock();
         let state = matching(&mut configured, id)?;
         self.unlink(state);
+        let saved = AppSettings::load(&self.dirs)?
+            .virtual_device
+            .filter(|settings| settings.id == id)
+            .ok_or(VirtualDeviceError::NotConfigured)?;
         let clock = self.clock.clone();
-        let (deck, carrier) = Deck::open_with_clock(
-            id.into(),
-            state.settings.name.clone(),
+        let (deck, carrier) = Deck::open_configured(
+            &saved,
+            self.dirs.clone(),
             screen,
-            Some(self.storage.join(id)),
+            self.storage.join(id),
             move || clock.now(),
         )?;
         let (session, incoming) = Session::over(
