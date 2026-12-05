@@ -1254,7 +1254,7 @@ export component EditorScreen inherits Rectangle {
     }
 
     if root.ready && EditorTools.popup != "": TouchArea {
-        clicked => { EditorTools.escape(); }
+        clicked => { EditorTools.close(); }
     }
     if root.ready && EditorTools.popup != "": EditorPopover {
         window-width: root.window-width;

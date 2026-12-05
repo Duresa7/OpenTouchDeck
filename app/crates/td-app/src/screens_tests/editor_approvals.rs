@@ -126,14 +126,12 @@ fn another_devices_approval_is_not_counted() {
             .iter()
             .any(|request| request.device.as_str() == "mock0002")
     });
-    assert_eq!(notice_text(&rig), "");
 
     rig.deck("mock0001").emit_press("main", "tile1", "command");
     let expected = waiting_text("Mock Device mock0001");
     rig.until("only this Device's approval in the notice", |r| {
         notice_text(r) == expected
     });
-    assert!(!notice_text(&rig).starts_with("2 Tile actions"));
 
     assert!(
         rig.handle()

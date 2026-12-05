@@ -307,7 +307,9 @@ pub(super) fn controls_notice(state: &ControlLayout) -> &'static str {
     }
 }
 fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<EditorField>) {
-    let Some((layout, _, page)) = current(view) else {
+    let current = current(view);
+    icons.forget_missing_images(current.map(|(_, _, page)| page));
+    let Some((layout, _, page)) = current else {
         return (
             ToolbarState {
                 portrait: view.orientation == Orientation::Portrait,
@@ -346,7 +348,7 @@ fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<Ed
     state.col = i32::from(t.col) + 1;
     state.row_span = t.row_span.into();
     state.col_span = t.col_span.into();
-    state.icon_applicable = matches!(t.render, None | Some(TileRender::Gif));
+    state.icon_applicable = t.render.is_none();
     state.has_icon = t.icon.is_some();
     state.icon_image = t
         .icon

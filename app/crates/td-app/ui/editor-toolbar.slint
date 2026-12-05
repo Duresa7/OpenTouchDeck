@@ -45,12 +45,16 @@ export global EditorTools {
     callback gif(string);
     callback done();
     callback open-picker(int, int);
+    public function close() {
+        if self.popup == "icon" { IconPicker.closed(); }
+        self.popup = "";
+    }
     public function escape() {
         if self.popup == "icon" {
             self.popup = "look";
             IconPicker.closed();
         }
-        else if self.popup != "" { self.popup = ""; }
+        else if self.popup != "" { self.close(); }
         else if self.preview { self.preview = false; }
         else { self.done(); }
     }
@@ -410,7 +414,7 @@ export component EditorPopover inherits Rectangle {
                         if root.window-width < 1050px * Theme.text-scale: ToolButton { text: "Remove Tile"; clicked => { EditorTools.popup = ""; EditorTools.edit("remove", ""); } }
                     }
                 }
-                ToolButton { text: "Close"; clicked => { EditorTools.escape(); } }
+                ToolButton { text: "Close"; clicked => { EditorTools.close(); } }
             }
         }
     }

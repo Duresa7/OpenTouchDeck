@@ -1,6 +1,6 @@
 //! Wires the Layout editor's icon picker to the Companion and draws stored file icons.
 
-use super::{AppWindow, Command, Edit, Page, Screens, sync};
+use super::{AppWindow, Command, Edit, Page, PageView, Screens, sync};
 use crate::screens::wake;
 use crate::{EditorTools, IconHit, IconPicker, Integrations};
 use slint::{
@@ -24,7 +24,7 @@ pub(super) struct Icons {
     shown: RefCell<Option<IconPickerView>>,
     hits: Rc<VecModel<IconHit>>,
     pick: RefCell<Option<Pick>>,
-    images: RefCell<HashMap<String, Image>>,
+    images: RefCell<HashMap<String, Option<Image>>>,
 }
 
 enum Request {
@@ -49,22 +49,41 @@ impl Icons {
     }
 
     fn close(&self) {
-        if self.open.replace(false) && self.pick.borrow().is_none() {
+        self.pick.borrow_mut().take();
+        if self.open.replace(false) {
             self.send(Request::Close);
         }
+    }
+
+    /// Let an icon be looked up again once it has left the Page.
+    pub(super) fn forget_missing_images(&self, page: Option<&PageView>) {
+        self.images.borrow_mut().retain(|id, image| {
+            image.is_some()
+                || page.is_some_and(|page| {
+                    page.tiles.iter().any(|tile| {
+                        tile.tile
+                            .icon
+                            .as_deref()
+                            .and_then(|icon| icon.strip_prefix("file:"))
+                            == Some(id.as_str())
+                    })
+                })
+        });
     }
 
     pub(super) fn file_image(&self, icon: &str) -> Option<Image> {
         let id = icon.strip_prefix("file:")?;
         let mut images = self.images.borrow_mut();
         if let Some(image) = images.get(id) {
-            return Some(image.clone());
+            return image.clone();
         }
         let (session, _) = self.connection.get()?;
-        let rgba = td_host::deck_assets::decode_tdi1(&session.icon_file(icon)?).ok()?;
-        let image = rgba_image(rgba.as_raw(), rgba.width(), rgba.height());
+        let image = session
+            .icon_file(icon)
+            .and_then(|file| td_host::deck_assets::decode_tdi1(&file).ok())
+            .map(|rgba| rgba_image(rgba.as_raw(), rgba.width(), rgba.height()));
         images.insert(id.into(), image.clone());
-        Some(image)
+        image
     }
 }
 
@@ -82,6 +101,7 @@ async fn run(session: IconPickerSession, mut requests: mpsc::UnboundedReceiver<R
             request = requests.recv() => request,
         };
         let Some(request) = request else {
+            session.close();
             return;
         };
         let session = session.clone();
@@ -161,8 +181,6 @@ impl Screens {
         if icons.open.get() && icons.pick.borrow().is_some() {
             return;
         }
-        // Reopening starts a new picker even if a dismissed picker was still preparing an icon.
-        *icons.pick.borrow_mut() = None;
         icons.open.set(true);
         let picker = ui.global::<IconPicker>();
         picker.set_source(name.into());
@@ -232,12 +250,9 @@ impl Screens {
                 Err(oneshot::error::TryRecvError::Empty) => return,
                 Err(oneshot::error::TryRecvError::Closed) => None,
             };
-            (pending.take().unwrap(), file)
+            (pending.take(), file)
         };
-        if !icons.open.get() {
-            icons.send(Request::Close);
-        }
-        let Some(file) = file else {
+        let (Some(pick), Some(file)) = (pick, file) else {
             return;
         };
         let Some(worker) = self.editor.worker.borrow().clone() else {
@@ -254,6 +269,10 @@ impl Screens {
             })
         {
             return;
+        }
+        // Preparing the Asset may have filled an earlier miss for the same file.
+        if let Some(id) = file.strip_prefix("file:") {
+            icons.images.borrow_mut().remove(id);
         }
         let same_tile = view.tile.as_deref() == Some(pick.tile.as_str());
         worker.dispatch(Command::Edit(Edit::Renderer {

@@ -47,7 +47,7 @@ export component IconResults inherits VerticalLayout {
             property <length> cell-width: 72px * min(1.4, Theme.text-scale);
             property <int> columns: max(1, floor(self.width / self.cell-width));
             property <int> count: min(48, IconPicker.hits.length);
-            property <length> button-height: max(48px, 27px + Theme.caption * 1.4);
+            property <length> button-height: max(48px, 33px + Theme.caption * 1.25);
             property <length> stride: self.button-height + 6px;
             height: max(0px, ceil(self.count / self.columns) * self.stride - 6px);
 
@@ -71,15 +71,15 @@ export component IconResults inherits VerticalLayout {
                     source: button.hit.image;
                     image-fit: contain;
                     x: (button.width - self.width) / 2;
-                    y: 3px;
-                    width: 24px;
-                    height: 24px;
+                    y: 1px;
+                    width: 32px;
+                    height: 32px;
                 }
                 Text {
                     accessible-role: none;
                     text: button.hit.preparing ? "Preparing…" : button.hit.name;
                     x: 2px;
-                    y: button.hit.preparing ? 0px : 27px;
+                    y: button.hit.preparing ? 0px : 33px;
                     width: max(0px, button.width - 4px);
                     height: button.height - self.y;
                     horizontal-alignment: center;
