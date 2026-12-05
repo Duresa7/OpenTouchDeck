@@ -142,7 +142,10 @@ impl AssetStore {
             total_bytes: self.total_bytes,
             used_bytes: self.used_bytes,
             reserved_bytes,
-            free_bytes: self.total_bytes - self.used_bytes - reserved_bytes,
+            free_bytes: self
+                .total_bytes
+                .saturating_sub(self.used_bytes)
+                .saturating_sub(reserved_bytes),
         }
     }
 
@@ -195,6 +198,7 @@ impl AssetStore {
         if !valid_asset_id(id) || bytes == 0 {
             return Err(AssetReason::Args);
         }
+        // Matches td_link_files.c td_link_asset_put, which refuses an oversized TDI1 with size at put.
         if bytes > self.format_limit(format)? as u64 {
             return Err(AssetReason::Size);
         }
