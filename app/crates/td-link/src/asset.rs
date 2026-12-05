@@ -121,6 +121,12 @@ pub struct AssetCommitted {
     pub bytes: u64,
 }
 
+/// What `v2.asset.delete` answers, including when the Asset was already absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetDeleted {
+    pub deleted: bool,
+}
+
 /// What one [`put_asset`] did. `sent` is false when the Device already had the Asset, and then no
 /// chunk went.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -486,11 +492,7 @@ pub fn delete_asset(session: &Session, id: &str) -> Result<bool, AssetError> {
     if !valid_asset_id(id) {
         return Err(AssetError::Id(id.to_owned()));
     }
-    #[derive(Deserialize)]
-    struct Deleted {
-        deleted: bool,
-    }
-    let deleted: Deleted = call(session, &AssetRequest::Delete { id }, REQUEST_TIMEOUT)?;
+    let deleted: AssetDeleted = call(session, &AssetRequest::Delete { id }, REQUEST_TIMEOUT)?;
     Ok(deleted.deleted)
 }
 
@@ -501,4 +503,42 @@ pub fn refusal(reason: &str, error: &str) -> Map<String, Value> {
         ("reason".to_owned(), Value::String(reason.to_owned())),
         ("error".to_owned(), Value::String(error.to_owned())),
     ])
+}
+
+/// Reads the dimensions of a baseline three-component JPEG for the in-memory Device models.
+/// This checks the header and end marker. Firmware also decodes the scan data.
+pub(crate) fn jpeg_size(data: &[u8]) -> Option<(u16, u16)> {
+    if !data.starts_with(&[0xFF, 0xD8]) || !data.ends_with(&[0xFF, 0xD9]) {
+        return None;
+    }
+    let mut at = 2;
+    let mut size = None;
+    loop {
+        if *data.get(at)? != 0xFF {
+            return None;
+        }
+        let marker = *data.get(at + 1)?;
+        if marker == 0xFF {
+            at += 1;
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes([*data.get(at + 2)?, *data.get(at + 3)?]));
+        let segment = data.get(at + 4..at + 2 + length).filter(|_| length >= 2)?;
+        match marker {
+            0xC0 => {
+                let [precision, h0, h1, w0, w1, components, ..] = *segment else {
+                    return None;
+                };
+                let (w, h) = (u16::from_be_bytes([w0, w1]), u16::from_be_bytes([h0, h1]));
+                if precision != 8 || components != 3 || w == 0 || h == 0 {
+                    return None;
+                }
+                size = Some((w, h));
+            }
+            0xC1..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => return None,
+            0xDA => return size,
+            _ => {}
+        }
+        at += 2 + length;
+    }
 }
