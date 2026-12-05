@@ -4,9 +4,11 @@
 //! `td-app --mock KIND,KIND…`, where a KIND is `device`, `radio` (the radio build, with two
 //! paired apps), `v1` (Firmware too old to keep a name), `board` (a New board) or `fresh` (a New
 //! board whose Firmware install starts at once, so setup opens). Mock builds accept every
-//! Firmware install on their own. For screenshots, `TOUCHDECK_MOCK_PAGE` selects the startup
-//! page (see `App::open_page`), `TOUCHDECK_TEXT_SCALE` sets the text size, and
+//! Firmware install on their own. `TOUCHDECK_MOCK_PAGE` selects the startup page (see
+//! `App::open_page`) and `TOUCHDECK_TEXT_SCALE` sets the text size.
 //! `TOUCHDECK_SNAPSHOT_DIR` saves the window to `<dir>/<name>` when `<dir>/request` names a file.
+//! Use `<dir>/deck-request` or `<dir>/virtual-device.request` for the Virtual Device window.
+//! `TOUCHDECK_VIRTUAL_SIZE` (`WIDTHxHEIGHT`) controls the Virtual Device size.
 //! `--packaged` marks an installed copy, as Start at sign-in runs it.
 //! `TOUCHDECK_APP_DATA_DIR` moves the app data folder, as it does for the Companion.
 //!

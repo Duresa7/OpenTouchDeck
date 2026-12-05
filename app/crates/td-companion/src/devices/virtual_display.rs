@@ -23,6 +23,14 @@ impl VirtualMonitor {
         self.bounds_px
     }
 
+    /// Sets the simulated window size while keeping the selected monitor session.
+    #[cfg(feature = "test-hooks")]
+    pub fn with_mock_size(mut self, w: u32, h: u32) -> Self {
+        self.bounds_px.w = w;
+        self.bounds_px.h = h;
+        self
+    }
+
     pub fn same_session(&self, other: &Self) -> bool {
         self.device_id == other.device_id && self.generation == other.generation
     }

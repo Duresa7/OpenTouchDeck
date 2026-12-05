@@ -114,6 +114,10 @@ impl State {
         self.proto != 0 && self.last_rx.is_some_and(|rx| rx.elapsed() < LINK_TIMEOUT)
     }
 
+    pub fn reports_pages(&self) -> bool {
+        self.proto == 2
+    }
+
     fn next_xfer(&mut self) -> u8 {
         self.last_xfer = self.peek_xfer();
         self.last_xfer
@@ -193,7 +197,7 @@ struct PutArgs {
 
 pub(crate) type Reply = Result<Value, Value>;
 
-pub(crate) fn refuse(reason: &'static str, message: impl Into<String>) -> Reply {
+pub(crate) fn refuse(reason: &str, message: impl Into<String>) -> Reply {
     let mut fields = json!({"error":message.into()});
     if !reason.is_empty() {
         fields["reason"] = json!(reason);
@@ -351,6 +355,7 @@ impl DeckState {
         self.reset_transfer();
         self.protocol.photo_end = None;
         self.target = None;
+        self.pager.release();
         self.live.select();
         self.sync_idle();
         self.publish_view();
@@ -601,7 +606,7 @@ impl DeckState {
             layout,
         });
         if orientation == deck.orientation {
-            deck.refresh();
+            deck.show_layout();
             *report_page = true;
         }
         Ok(json!(deck.layout_state()))

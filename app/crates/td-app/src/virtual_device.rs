@@ -3,8 +3,13 @@ use td_companion::companion::Handle;
 #[cfg(any(windows, test))]
 mod images;
 #[cfg(any(windows, test))]
+mod label;
+#[cfg(any(windows, test))]
 mod live;
-
+#[cfg(all(windows, feature = "mock"))]
+mod snapshot;
+#[cfg(any(windows, test))]
+mod tiles;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -55,7 +60,6 @@ pub(crate) fn start(
 fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
     use std::{cell::RefCell, sync::Arc};
 
-    use crate::DeckTile;
     use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
     use td_virtual::{IdleView, Photo};
 
@@ -102,20 +106,7 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
     ui.set_dim_opacity(f32::from(view.overlay.dim_percent) / 100.0);
     ui.set_asleep(matches!(view.overlay.idle, IdleView::Asleep));
 
-    let tiles: Vec<_> = view
-        .tiles
-        .iter()
-        .map(|tile| DeckTile {
-            label: tile.label.as_str().into(),
-            left: tile.rect.x as f32 / width,
-            top: tile.rect.y as f32 / height,
-            width: f32::from(tile.rect.w) / width,
-            height: f32::from(tile.rect.h) / height,
-            live: live::render(tile, view.screen),
-            gif: tile.gif,
-        })
-        .collect();
-    ui.set_tiles(slint::ModelRc::new(slint::VecModel::from(tiles)));
+    tiles::render(ui, view);
 }
 
 #[cfg(test)]

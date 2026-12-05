@@ -58,7 +58,9 @@ pub(super) async fn run(
                 .as_ref()
                 .filter(|window| window.target.same_session(&target))
             {
-                current.pin(target.bounds_px()).map_err(Into::into)
+                current
+                    .pin(window_bounds(target.bounds_px()))
+                    .map_err(Into::into)
             } else {
                 drop(window.take());
                 MonitorWindow::open(&companion, &runtime, &displays, &target)
@@ -116,7 +118,7 @@ struct MonitorWindow {
     views: tokio::sync::watch::Receiver<Arc<td_virtual::View>>,
     images: Images,
     #[cfg(feature = "mock")]
-    _snapshots: Option<slint::Timer>,
+    _snapshots: Option<[slint::Timer; 2]>,
 }
 
 impl MonitorWindow {
@@ -126,7 +128,7 @@ impl MonitorWindow {
         displays: &tokio::sync::watch::Receiver<VirtualDisplayState>,
         target: &VirtualMonitor,
     ) -> Result<Self, Box<dyn Error>> {
-        let bounds = target.bounds_px();
+        let bounds = window_bounds(target.bounds_px());
         let ui = CREATING.with(|creating| {
             creating.set(true);
             let ui = VirtualWindow::new();
@@ -149,12 +151,14 @@ impl MonitorWindow {
         pin(hwnd, bounds, SWP_FRAMECHANGED)?;
         let handle = companion.clone();
         let ready = target.clone();
+        #[cfg(feature = "mock")]
+        let ready = ready.with_mock_size(bounds.w, bounds.h);
         let link = runtime
             .spawn_blocking(move || handle.virtual_devices().display_ready(&ready))
             .await?;
         let bounds = match &*displays.borrow() {
             VirtualDisplayState::OnMonitor(current) if current.same_session(target) => {
-                current.bounds_px()
+                window_bounds(current.bounds_px())
             }
             _ => return Err(VirtualDeviceError::DisplayChanged.into()),
         };
@@ -166,8 +170,7 @@ impl MonitorWindow {
         render(&ui, &first);
         images.update(&first);
         #[cfg(feature = "mock")]
-        let snapshots = std::env::var_os("TOUCHDECK_SNAPSHOT_DIR")
-            .map(|dir| crate::snapshot_timer(dir.into(), "virtual-device.request", ui.as_weak()));
+        let snapshots = super::snapshot::watch(&ui);
         Ok(Self {
             ui,
             hwnd,
@@ -190,6 +193,12 @@ impl Drop for MonitorWindow {
     fn drop(&mut self) {
         let _ = self.ui.hide();
     }
+}
+
+fn window_bounds(bounds: RectPx) -> RectPx {
+    #[cfg(feature = "mock")]
+    let bounds = super::snapshot::sized(bounds);
+    bounds
 }
 
 fn show_linked(
@@ -216,6 +225,11 @@ fn bind_input(ui: &VirtualWindow, deck: &Deck) {
     ui.on_touch_down(move |x, y| {
         let (x, y) = position(x, y);
         pressed.pointer_down(x, y);
+    });
+    let moved = deck.clone();
+    ui.on_touch_move(move |x, y| {
+        let (x, y) = position(x, y);
+        moved.pointer_move(x, y);
     });
     let released = deck.clone();
     ui.on_touch_up(move |x, y| {

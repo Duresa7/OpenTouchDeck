@@ -1,0 +1,164 @@
+//! Pages over a real link Session: Page Tiles and swipes change the Page and report `v2.page`,
+//! as the Firmware's pager does (`firmware/components/td_ui_core/ui_pager.c`).
+use serde_json::{Value, json};
+use std::{sync::mpsc::RecvTimeoutError, time::Duration};
+use td_core::{Orientation, live::ScreenSize};
+use td_link::{Incoming, IncomingReceiver as Receiver, Session, SessionConfig, xfer};
+use td_virtual::Deck;
+
+const WAIT: Duration = Duration::from_secs(2);
+const QUIET: Duration = Duration::from_millis(60);
+/// At 1024 by 600 the Firmware's slop is 16 px and its swipe distance 96 px.
+const SCREEN: ScreenSize = ScreenSize { w: 1024, h: 600 };
+
+fn page(id: &str, title: &str, tiles: Value) -> Value {
+    json!({"id":id,"title":title,"kind":"grid","rows":2,"cols":2,"tiles":tiles})
+}
+
+fn tile(id: &str, col: u8, action: Value) -> Value {
+    json!({"id":id,"label":id,"row":0,"col":col,"rowSpan":1,"colSpan":1,"icon":null,"action":action})
+}
+
+fn linked() -> (Deck, Session, Receiver) {
+    let (deck, carrier) = Deck::open("020000000001".into(), "Desk".into(), SCREEN, None).unwrap();
+    let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+    session.identity(WAIT).unwrap();
+    assert_eq!(
+        incoming.recv_timeout(WAIT),
+        Ok(Incoming::Event(json!({"m":"v2.page","page":"fkeys"})))
+    );
+    let launch = json!({"type":"launch","path":"fixture.exe","args":[],"cwd":""});
+    let layout = json!({
+        "schema": 2, "name": "Pages", "orientation": "landscape",
+        "pages": [
+            page("desk", "Desk", json!([
+                tile("launch", 0, launch.clone()),
+                tile("jump", 1, json!({"type":"page","page":"media"})),
+            ])),
+            page("media", "Media", json!([tile("back", 0, json!({"type":"page","page":"desk"}))])),
+            page("last", "Last", json!([tile("run", 0, launch)])),
+        ]
+    });
+    xfer::put_bytes(
+        &session,
+        Orientation::Landscape,
+        &serde_json::to_vec(&layout).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page_event(&incoming), "desk");
+    (deck, session, incoming)
+}
+
+fn page_event(incoming: &Receiver) -> String {
+    match incoming.recv_timeout(WAIT) {
+        Ok(Incoming::Event(event)) if event["m"] == "v2.page" => {
+            event["page"].as_str().unwrap().to_owned()
+        }
+        other => panic!("expected v2.page, got {other:?}"),
+    }
+}
+
+fn quiet(incoming: &Receiver) {
+    assert_eq!(incoming.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+}
+
+fn centre(deck: &Deck, index: usize) -> (i32, i32) {
+    let rect = deck.view().tiles[index].rect;
+    (
+        rect.x + i32::from(rect.w) / 2,
+        rect.y + i32::from(rect.h) / 2,
+    )
+}
+
+fn tap(deck: &Deck, (x, y): (i32, i32)) {
+    deck.pointer_down(x, y);
+    deck.pointer_up(x, y);
+}
+
+fn swipe(deck: &Deck, (x, y): (i32, i32), dx: i32) {
+    deck.pointer_down(x, y);
+    for step in 1..=4 {
+        deck.pointer_move(x + dx * step / 4, y);
+    }
+    deck.pointer_up(x + dx, y);
+}
+
+#[test]
+fn page_tiles_switch_pages_and_report_each_change() {
+    let (deck, _session, incoming) = linked();
+    let view = deck.view();
+    assert_eq!((view.page.index, view.page.count), (0, 3));
+    assert_eq!(view.page.title, "Desk");
+
+    tap(&deck, centre(&deck, 1));
+    assert_eq!(page_event(&incoming), "media");
+    let view = deck.view();
+    assert_eq!((view.page.index, view.page.title.as_str()), (1, "Media"));
+    assert_eq!(view.tiles[0].label, "back");
+
+    tap(&deck, centre(&deck, 0));
+    assert_eq!(page_event(&incoming), "desk");
+    quiet(&incoming);
+}
+
+#[test]
+fn a_swipe_changes_the_page_on_the_move_and_presses_nothing() {
+    let (deck, _session, incoming) = linked();
+    let start = centre(&deck, 0);
+    deck.pointer_down(start.0, start.1);
+    assert!(deck.view().tiles[0].pressed);
+    deck.pointer_move(start.0 - 17, start.1);
+    assert!(
+        !deck.view().tiles[0].pressed,
+        "leaving the slop releases the look"
+    );
+    deck.pointer_move(start.0 - 96, start.1);
+    assert_eq!(page_event(&incoming), "media");
+    assert_eq!(deck.view().page.index, 1);
+    deck.pointer_up(start.0 - 300, start.1);
+    quiet(&incoming);
+
+    swipe(&deck, start, -200);
+    assert_eq!(page_event(&incoming), "last");
+    // Past the last Page a swipe changes nothing and reports nothing.
+    swipe(&deck, start, -200);
+    quiet(&incoming);
+    swipe(&deck, start, 200);
+    assert_eq!(page_event(&incoming), "media");
+    swipe(&deck, start, 96);
+    assert_eq!(page_event(&incoming), "desk");
+    quiet(&incoming);
+}
+
+#[test]
+fn a_swipe_shorter_than_the_threshold_presses_nothing() {
+    let (deck, _session, incoming) = linked();
+    let launch = centre(&deck, 0);
+    swipe(&deck, launch, -95);
+    swipe(&deck, launch, 95);
+    // Down here and up 40 px away with no move in between is no tap either.
+    deck.pointer_down(launch.0, launch.1);
+    deck.pointer_up(launch.0 + 40, launch.1);
+    // A mostly vertical drag never swipes.
+    deck.pointer_down(launch.0, launch.1);
+    deck.pointer_move(launch.0 - 30, launch.1 + 40);
+    deck.pointer_move(launch.0 - 200, launch.1 + 40);
+    deck.pointer_up(launch.0 - 200, launch.1 + 40);
+    quiet(&incoming);
+    assert_eq!(deck.view().page.index, 0);
+    assert!(deck.view().tiles.iter().all(|tile| !tile.pressed));
+
+    // A tap that stays inside the slop still presses.
+    deck.pointer_down(launch.0, launch.1);
+    deck.pointer_move(launch.0 + 16, launch.1 - 16);
+    deck.pointer_up(launch.0 + 16, launch.1 - 16);
+    match incoming.recv_timeout(WAIT) {
+        Ok(Incoming::Event(event)) => {
+            assert_eq!(
+                (&event["m"], &event["tile"]),
+                (&json!("press"), &json!("launch"))
+            );
+        }
+        other => panic!("expected a press, got {other:?}"),
+    }
+}

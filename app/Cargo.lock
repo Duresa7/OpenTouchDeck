@@ -6228,6 +6228,7 @@ dependencies = [
  "td-virtual",
  "tempfile",
  "tokio",
+ "ttf-parser",
  "windows",
  "zbus",
 ]
