@@ -4,8 +4,8 @@
 //! `td-app --mock KIND,KIND…`, where a KIND is `device`, `radio` (the radio build, with two
 //! paired apps), `v1` (Firmware too old to keep a name), `board` (a New board) or `fresh` (a New
 //! board whose Firmware install starts at once, so setup opens). Mock builds accept every
-//! Firmware install on their own. For screenshots, `TOUCHDECK_MOCK_PAGE` opens `setup`,
-//! `settings` or `device:<id>` first, `TOUCHDECK_TEXT_SCALE` sets the text size, and
+//! Firmware install on their own. For screenshots, `TOUCHDECK_MOCK_PAGE` selects the startup
+//! page (see `App::open_page`), `TOUCHDECK_TEXT_SCALE` sets the text size, and
 //! `TOUCHDECK_SNAPSHOT_DIR` saves the window to `<dir>/<name>` when `<dir>/request` names a file.
 //! `--packaged` marks an installed copy, as Start at sign-in runs it.
 //! `TOUCHDECK_APP_DATA_DIR` moves the app data folder, as it does for the Companion.
@@ -135,6 +135,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    #[cfg(feature = "mock")]
+    let mock_page = std::env::var("TOUCHDECK_MOCK_PAGE").ok();
+    #[cfg(feature = "mock")]
+    if let (Some(kinds), Some(serial)) = (
+        &mock,
+        mock_page
+            .as_deref()
+            .and_then(|page| page.strip_prefix("device:")),
+    ) && kinds.iter().enumerate().any(|(n, kind)| {
+        matches!(kind.as_str(), "device" | "radio" | "v1") && serial == format!("mock{:04}", n + 1)
+    }) {
+        use td_companion::{companion::RecvError, devices::DeviceId};
+        // Settings would otherwise return to its list before the mock ports finish discovery.
+        let id = DeviceId::parse(serial).expect("a mock serial");
+        let mut changes = handle.observe();
+        let _ = runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while handle.devices().get(&id).is_none() {
+                    if matches!(changes.recv().await, Err(RecvError::Closed)) {
+                        break;
+                    }
+                }
+            })
+            .await
+        });
+    }
+
     // Only Windows starts update checks. Blocking HTTP never runs on the UI/runtime thread.
     #[cfg(windows)]
     let update_worker = {
@@ -219,7 +246,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .and_then(|app| {
             #[cfg(feature = "mock")]
-            if let Ok(page) = std::env::var("TOUCHDECK_MOCK_PAGE") {
+            if let Some(page) = mock_page {
                 app.open_page(&page);
             }
             #[cfg(feature = "mock")]

@@ -56,10 +56,17 @@ cargo test -p td-app                                   # includes headless UI te
 `v1` (Firmware too old to keep a name), `board` (a New
 board) and `fresh` (a New board whose Firmware install starts at once, so setup opens). Mock
 builds accept every Firmware install on their own. For screenshots, `TOUCHDECK_MOCK_PAGE` opens
-`setup`, `settings` or `device:<id>` first, `TOUCHDECK_TEXT_SCALE` sets the text size, so the
-desktop's own settings stay as they are, and `TOUCHDECK_SNAPSHOT_DIR` saves the window as drawn
-to `<dir>/<name>` whenever `<dir>/request` holds a file name. Settings > Appearance chooses light
-or dark.
+`layout`, `setup`, `settings`, `integrations`, `integration:<id>` (for example,
+`integration:cliproxyapi`), `icon-packs`, `brandfetch`, `device:<id>` or `about` at startup. Use
+`device:mock0001` with `--mock radio` to open the first mock Device's settings with Wireless.
+`TOUCHDECK_TEXT_SCALE` changes the app's text size for the capture. `TOUCHDECK_SNAPSHOT_DIR` saves
+the window as drawn to `<dir>/<name>` when `<dir>/request` holds a file name. Settings > Appearance
+chooses light or dark.
+
+The [Windows evidence workflow](../.github/workflows/windows-evidence.yml) captures Home, About
+and the M4 pages in light, dark, a contrast theme and 225% text. Its artifact includes UI Automation
+trees, check results and screenshots. See the [Windows evidence script guide](../.github/scripts/windows-evidence/README.md)
+for the disposable desktop run and what the hosted runner can show.
 
 Setup and Settings follow the Companion through typed sessions in `td-companion`
 (`devices::SettingsSession`, `devices::PairingsSession`, `setup::SetupSession`,

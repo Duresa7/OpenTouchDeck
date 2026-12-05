@@ -40,7 +40,13 @@ foreach ($name in 'environment', 'look', 'memory', 'tray') {
         $checks.Add([pscustomobject]@{ id = "part-$name"; name = "$name.ps1 ran to the end"; pass = $false; detail = "exit code $code; see logs/$name.log" })
     }
 }
-$expected = 'uia-home', 'uia-about', 'min-width', 'screenshots', 'memory', 'tray-1', 'tray-2', 'tray-3', 'tray-4', 'tray-5', 'tray-6', 'tray-7', 'tray-8'
+$expected = @(
+    'uia-home', 'uia-about'
+    foreach ($appearance in 'light', 'text-225') {
+        foreach ($page in 'integrations', 'cliproxyapi', 'icon-packs', 'brandfetch', 'device') { "uia-$appearance-$page" }
+    }
+    'contrast-theme', 'text-scale-225', 'min-width', 'screenshots', 'memory', 'tray-1', 'tray-2', 'tray-3', 'tray-4', 'tray-5', 'tray-6', 'tray-7', 'tray-8'
+)
 foreach ($id in $expected) {
     if (-not @($checks | Where-Object { $_.id -eq $id }).Count) {
         $checks.Add([pscustomobject]@{ id = $id; name = 'did not run'; pass = $false; detail = 'the script stopped before this check' })
@@ -52,7 +58,7 @@ $checks = @($checks | Sort-Object { if ($order.ContainsKey($_.id)) { $order[$_.i
 $failed = @($checks | Where-Object { -not $_.pass })
 
 $lines = New-Object System.Collections.Generic.List[string]
-$lines.Add('# Windows evidence: Open TouchDeck 2.0 M1')
+$lines.Add('# Windows evidence for Open TouchDeck 2.0')
 $lines.Add('')
 if ($environment) {
     $os = $environment.os
@@ -128,10 +134,17 @@ if ($look) {
         $lines.Add('')
         $lines.Add("Contrast theme: $($contrast.theme), high contrast flag on: $(Format-Bool $contrast.on), system colours: $colors.")
     }
+    $textScale = Get-Field $look.changes 'textScale225'
+    if ($textScale) {
+        $lines.Add('')
+        $scale = Get-Field $textScale 'systemTextScaleFactor'
+        $scaleLabel = if ($null -eq $scale) { 'unavailable' } else { '{0:P0}' -f $scale }
+        $lines.Add("Windows reported $scaleLabel text size for the 225% captures.")
+    }
     $width = Get-Field $look 'minimumWidth'
     if ($width) {
         $lines.Add('')
-        $lines.Add("Minimum width: the client area stops at $($width.clientWidthPixels) px at $($width.systemDpi) DPI ($($width.clientWidthAtText200) px at 200% text).")
+        $lines.Add("Minimum width: the client area stops at $($width.clientWidthPixels) px at $($width.systemDpi) DPI ($($width.clientWidthAtText225) px at 225% text).")
     }
     $lines.Add('')
     $lines.Add("App restarts needed to show a setting: $($look.restarts).")
@@ -159,8 +172,8 @@ if ($said.Count) { foreach ($line in $said) { $lines.Add($line) } } else { $line
 $lines.Add('')
 $lines.Add('## Files in the artifact')
 $lines.Add('')
-$lines.Add('- `screenshots/`: Home and About in each look, the close notice, the notification area, the tray menu and the exe icon.')
-$lines.Add('- `uia/`: the UI Automation tree of Home, About, the close notice, the tray menu and the taskbar.')
+$lines.Add('- `screenshots/` has Home, About and the M4 pages in each look, plus the close notice, notification area, tray menu and exe icon.')
+$lines.Add('- `uia/` has the page trees in light mode, the M4 page trees at 225% text, the close notice, the tray menu and the taskbar.')
 $lines.Add('- `environment.json`, `look.json`, `memory.json`, `tray.json`, `results.json`: the facts behind this summary.')
 $lines.Add('- `logs/`: each script''s output and td-app''s stderr.')
 

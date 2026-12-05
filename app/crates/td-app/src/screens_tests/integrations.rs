@@ -50,6 +50,22 @@ fn open_list(rig: &Rig) {
     });
 }
 
+#[test]
+fn mock_startup_opens_the_requested_integrations_page() {
+    for (requested, id, label) in [
+        ("integrations", "", "CLIProxyAPI settings"),
+        ("integration:cliproxyapi", "cliproxyapi", "Management key"),
+        ("icon-packs", "icon-packs", "Icon packs"),
+        ("brandfetch", "brandfetch", "Brandfetch logos"),
+        ("integration:icon-packs", "icon-packs", "Icon packs"),
+        ("integration:brandfetch", "brandfetch", "Brandfetch logos"),
+    ] {
+        let rig = Rig::start_at(960.0, Some(requested), |_| {});
+        assert_eq!(rig.app.ui.get_page(), Page::Integrations, "{requested}");
+        rig.until(requested, |r| page_id(r) == id && r.has(label));
+    }
+}
+
 /// Presses Save once the form has something to save.
 fn save(rig: &Rig) {
     rig.until("Save to be enabled", |r| {

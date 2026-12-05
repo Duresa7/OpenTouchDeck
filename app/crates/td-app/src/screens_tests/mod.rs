@@ -37,6 +37,14 @@ impl Rig {
 
     /// As [`Rig::start`], with `prepare` run on the Companion before the window connects.
     fn start_with(width: f32, prepare: impl FnOnce(&td_companion::companion::Handle)) -> Self {
+        Self::start_at(width, None, prepare)
+    }
+
+    fn start_at(
+        width: f32,
+        page: Option<&str>,
+        prepare: impl FnOnce(&td_companion::companion::Handle),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -59,6 +67,9 @@ impl Rig {
             close_to_tray: false,
         })
         .unwrap();
+        if let Some(page) = page {
+            app.open_page(page);
+        }
         app.ui.window().set_size(LogicalSize::new(width, 2000.0));
         app.ui.show().unwrap();
         let screens = app.connect(&handle, runtime.handle());
