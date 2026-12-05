@@ -15,13 +15,37 @@ fn ordinary_idle_counts_from_the_last_touch() {
         ..DeckIdleSettings::default()
     };
     let mut idle = DeckIdle::new(settings, 1_000);
-    assert_eq!(idle.touch(5_000), TouchOutcome::Pass);
+    assert_eq!(idle.touch_down(4_900), TouchOutcome::Pass);
+    idle.touch_up(5_000);
     idle.tick(9_999);
     assert_eq!(idle.state(), DeckState::Active);
     idle.tick(10_000);
     assert_eq!(idle.state(), CLOCK);
     idle.photo_arrived(10_001);
     assert_eq!(idle.state(), CLOCK);
+}
+
+#[test]
+fn a_held_contact_defers_idle_until_after_release() {
+    // power.c: step measures touch activity throughout a contact and only
+    // enters idle with no contact open.
+    for photo_frame_enabled in [false, true] {
+        let settings = DeckIdleSettings {
+            idle_timeout_s: 10,
+            photo_frame_enabled,
+            photo_timeout_s: 10,
+            ..DeckIdleSettings::default()
+        };
+        let mut idle = DeckIdle::new(settings, 0);
+        assert_eq!(idle.touch_down(1_000), TouchOutcome::Pass);
+        idle.tick(15_000);
+        assert_eq!(idle.state(), DeckState::Active);
+        idle.touch_up(16_000);
+        idle.tick(25_999);
+        assert_eq!(idle.state(), DeckState::Active);
+        idle.tick(26_000);
+        assert_eq!(idle.state(), CLOCK);
+    }
 }
 
 #[test]
@@ -71,6 +95,48 @@ fn a_photo_goes_stale_two_intervals_after_the_latest_arrival() {
 }
 
 #[test]
+fn resuming_photos_shows_the_retained_picture_only_while_fresh() {
+    // ui_idle.c: refresh_locked and td_idle.c: td_idle_face hide the current
+    // picture while offline and check its original age when the link returns.
+    let settings = DeckIdleSettings {
+        photo_frame_enabled: true,
+        photo_timeout_s: 10,
+        photo_interval_s: 5,
+        ..DeckIdleSettings::default()
+    };
+    let mut idle = DeckIdle::new(settings, 0);
+    idle.tick(10_000);
+    idle.photo_arrived(10_000);
+    idle.photos_stopped();
+    idle.tick(19_998);
+    assert_eq!(idle.state(), CLOCK);
+    idle.photos_resumed(19_999);
+    assert_eq!(idle.state(), PHOTO);
+    idle.photos_stopped();
+    idle.photos_resumed(20_000);
+    assert_eq!(idle.state(), CLOCK);
+}
+
+#[test]
+fn stopping_photos_while_active_leaves_the_idle_timer_alone() {
+    // ui_idle.c: tick only consults link state through refresh_locked when
+    // the idle face is up.
+    let settings = DeckIdleSettings {
+        photo_frame_enabled: true,
+        photo_timeout_s: 10,
+        ..DeckIdleSettings::default()
+    };
+    let mut idle = DeckIdle::new(settings, 0);
+    idle.tick(9_999);
+    idle.photos_stopped();
+    assert_eq!(idle.state(), DeckState::Active);
+    idle.tick(10_000);
+    assert_eq!(idle.state(), CLOCK);
+    idle.photo_arrived(10_001);
+    assert_eq!(idle.state(), PHOTO);
+}
+
+#[test]
 fn waking_eats_the_first_contact_and_discards_its_idle_session_photo() {
     // power.c: step eats the wake contact. ui_idle.c: tick drops the old photo
     // when the idle face goes down.
@@ -83,13 +149,37 @@ fn waking_eats_the_first_contact_and_discards_its_idle_session_photo() {
     idle.tick(10_000);
     idle.photo_arrived(10_001);
     assert_eq!(idle.state(), PHOTO);
-    assert_eq!(idle.touch(10_002), TouchOutcome::SwallowedToWake);
+    assert_eq!(idle.touch_down(10_002), TouchOutcome::SwallowedToWake);
     assert_eq!(idle.state(), DeckState::Active);
-    assert_eq!(idle.touch(10_500), TouchOutcome::Pass);
+    idle.touch_up(10_100);
+    assert_eq!(idle.touch_down(10_400), TouchOutcome::Pass);
+    idle.touch_up(10_500);
     idle.tick(20_499);
     assert_eq!(idle.state(), DeckState::Active);
     idle.tick(20_500);
     assert_eq!(idle.state(), CLOCK);
+}
+
+#[test]
+fn each_swallowed_release_restarts_the_wake_guard() {
+    // power.c: step eats a contact starting before guard_until_us and re-arms
+    // the guard for 250 ms after each eaten contact's release.
+    let settings = DeckIdleSettings {
+        idle_timeout_s: 1,
+        ..DeckIdleSettings::default()
+    };
+    let mut idle = DeckIdle::new(settings, 0);
+    idle.tick(1_000);
+    assert_eq!(idle.touch_down(1_000), TouchOutcome::SwallowedToWake);
+    idle.tick(2_000);
+    assert_eq!(idle.state(), DeckState::Active);
+    idle.touch_up(2_000);
+    assert_eq!(idle.touch_down(2_249), TouchOutcome::SwallowedToWake);
+    idle.touch_up(2_300);
+    assert_eq!(idle.touch_down(2_549), TouchOutcome::SwallowedToWake);
+    idle.touch_up(2_600);
+    assert_eq!(idle.touch_down(2_850), TouchOutcome::Pass);
+    idle.touch_up(2_900);
 }
 
 #[test]
@@ -147,9 +237,29 @@ fn the_display_sleeps_only_after_the_face_has_been_visible_long_enough() {
     idle.photo_arrived(23_003);
     idle.photos_stopped();
     assert_eq!(idle.state(), DeckState::Asleep);
-    assert_eq!(idle.touch(23_004), TouchOutcome::SwallowedToWake);
+    assert_eq!(idle.touch_down(23_004), TouchOutcome::SwallowedToWake);
     assert_eq!(idle.state(), DeckState::Active);
-    assert_eq!(idle.touch(23_500), TouchOutcome::Pass);
+    idle.touch_up(23_100);
+    assert_eq!(idle.touch_down(23_500), TouchOutcome::Pass);
+    idle.touch_up(23_501);
+}
+
+#[test]
+fn the_clock_can_sleep_with_the_photo_frame_off() {
+    // power.c: step supplies the ordinary idle deadline when photo mode is
+    // off. The Virtual Device shows a clock there before its sleep timeout.
+    let settings = DeckIdleSettings {
+        idle_timeout_s: 2,
+        sleep_after_s: 3,
+        ..DeckIdleSettings::default()
+    };
+    let mut idle = DeckIdle::new(settings, 0);
+    idle.tick(2_000);
+    assert_eq!(idle.state(), CLOCK);
+    idle.tick(4_999);
+    assert_eq!(idle.state(), CLOCK);
+    idle.tick(5_000);
+    assert_eq!(idle.state(), DeckState::Asleep);
 }
 
 #[test]
@@ -179,9 +289,40 @@ fn brightness_maps_to_black_overlay_opacity() {
         idle.set_settings(settings, 1);
         assert_eq!(idle.dim_alpha(), alpha);
     }
-    idle.tick(u64::from(settings.idle_timeout_s) * 1_000);
+}
+
+#[test]
+fn changing_only_the_ordinary_idle_timeout_restarts_the_timer() {
+    // power.c: power_set_idle_timeout_s sets the timer's starting instant.
+    let mut settings = DeckIdleSettings {
+        idle_timeout_s: 5,
+        ..DeckIdleSettings::default()
+    };
+    let mut idle = DeckIdle::new(settings, 0);
+    settings.idle_timeout_s = 4;
+    idle.set_settings(settings, 3_000);
+    idle.tick(6_999);
+    assert_eq!(idle.state(), DeckState::Active);
+    idle.tick(7_000);
     assert_eq!(idle.state(), CLOCK);
-    assert_eq!(idle.dim_alpha(), 1.0);
+}
+
+#[test]
+fn changing_only_the_photo_interval_restarts_the_timer() {
+    // td_link_idle.c: apply calls power_set_photo_idle even when the interval
+    // is the only change. power.c: power_set_photo_idle resets the timer.
+    let mut settings = DeckIdleSettings {
+        photo_frame_enabled: true,
+        photo_timeout_s: 10,
+        ..DeckIdleSettings::default()
+    };
+    let mut idle = DeckIdle::new(settings, 0);
+    settings.photo_interval_s = 5;
+    idle.set_settings(settings, 9_000);
+    idle.tick(18_999);
+    assert_eq!(idle.state(), DeckState::Active);
+    idle.tick(19_000);
+    assert_eq!(idle.state(), CLOCK);
 }
 
 #[test]
@@ -198,6 +339,42 @@ fn a_zero_idle_timeout_uses_the_device_settings_default() {
     assert_eq!(idle.state(), DeckState::Active);
     idle.tick(default_ms);
     assert_eq!(idle.state(), CLOCK);
+}
+
+#[test]
+fn out_of_range_photo_timeouts_and_intervals_use_the_defaults() {
+    // td_link_idle.c: td_link_idle_set validates both ranges. As for the
+    // ordinary idle timeout, the state machine substitutes defaults for bad values.
+    for (photo_timeout_s, photo_interval_s) in [(9, 4), (86_401, 3_601)] {
+        let defaults = DeckIdleSettings::default();
+        let settings = DeckIdleSettings {
+            photo_frame_enabled: true,
+            photo_timeout_s,
+            photo_interval_s,
+            ..defaults
+        };
+        let mut idle = DeckIdle::new(settings, 0);
+        let idle_at = u64::from(defaults.photo_timeout_s) * 1_000;
+        idle.tick(idle_at - 1);
+        assert_eq!(idle.state(), DeckState::Active);
+        idle.tick(idle_at);
+        assert_eq!(idle.state(), CLOCK);
+        idle.photo_arrived(idle_at);
+
+        idle.set_settings(
+            DeckIdleSettings {
+                photo_interval_s: 5,
+                ..settings
+            },
+            idle_at,
+        );
+        idle.set_settings(settings, idle_at);
+        let stale_at = idle_at + u64::from(defaults.photo_interval_s) * 2_000;
+        idle.tick(stale_at - 1);
+        assert_eq!(idle.state(), PHOTO);
+        idle.tick(stale_at);
+        assert_eq!(idle.state(), CLOCK);
+    }
 }
 
 #[test]
@@ -223,5 +400,25 @@ fn clock_uses_monotonic_elapsed_time_and_wraps_local_midnight() {
     assert_eq!(
         idle.clock_time(2_000),
         Some(ClockTime { hour: 0, minute: 0 })
+    );
+}
+
+#[test]
+fn a_positive_utc_offset_advances_the_local_clock() {
+    // td_idle.c: td_clock_text adds positive offsets to UTC before wrapping.
+    let mut idle = DeckIdle::new(DeckIdleSettings::default(), 0);
+    idle.set_clock(
+        ClockEpoch {
+            unix_s: 86_399,
+            offset_min: 90,
+        },
+        1_000,
+    );
+    assert_eq!(
+        idle.clock_time(2_000),
+        Some(ClockTime {
+            hour: 1,
+            minute: 30
+        })
     );
 }

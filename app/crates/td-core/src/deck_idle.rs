@@ -1,10 +1,15 @@
 //! Idle behavior for a Virtual Device. The caller supplies monotonic milliseconds
 //! from one time base and drives `tick` to advance the display timers.
-//! Layout loads and Page changes do not count as touch activity. With the photo
-//! frame off, the Virtual Device shows the clock at the Firmware's backlight timeout.
+//! Layout loads and Page changes do not count as touch activity.
+//!
+//! Virtual Device behavior from #438. With the photo frame off, the display shows
+//! the clock at the timeout the Firmware uses to turn off its backlight.
 
 use crate::settings::{IDLE_TIMEOUT_MAX_S, IDLE_TIMEOUT_MIN_S, Settings};
 
+const WAKE_GUARD_MS: u64 = 250;
+
+/// What the Virtual Device displays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeckState {
     Active,
@@ -12,15 +17,18 @@ pub enum DeckState {
     Asleep,
 }
 
+/// The content shown on the idle screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdleFace {
     Photo,
     Clock,
 }
 
+/// Whether the caller should deliver this contact to Tile input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchOutcome {
     Pass,
+    /// Consume the wake contact or a contact that starts within the wake guard.
     SwallowedToWake,
 }
 
@@ -32,9 +40,11 @@ pub struct DeckIdleSettings {
     /// uses the Device settings default, including zero.
     pub idle_timeout_s: u32,
     pub photo_frame_enabled: bool,
-    /// Time to the idle face when the photo frame is on.
+    /// Time to the idle face when the photo frame is on. Values outside 10 to
+    /// 86400 seconds use the default.
     pub photo_timeout_s: u32,
     /// A photo expires after two of these intervals without a replacement.
+    /// Values outside 5 to 3600 seconds use the default.
     pub photo_interval_s: u32,
     /// Brightness as a percentage from 0 to 100.
     pub brightness: u8,
@@ -56,6 +66,23 @@ impl Default for DeckIdleSettings {
     }
 }
 
+impl DeckIdleSettings {
+    fn with_valid_timeouts(mut self) -> Self {
+        let defaults = Self::default();
+        if !(IDLE_TIMEOUT_MIN_S..=IDLE_TIMEOUT_MAX_S).contains(&self.idle_timeout_s) {
+            self.idle_timeout_s = defaults.idle_timeout_s;
+        }
+        if !(10..=86_400).contains(&self.photo_timeout_s) {
+            self.photo_timeout_s = defaults.photo_timeout_s;
+        }
+        if !(5..=3_600).contains(&self.photo_interval_s) {
+            self.photo_interval_s = defaults.photo_interval_s;
+        }
+        self
+    }
+}
+
+/// Wall-clock sample from `v2.clock.set` at a caller-supplied monotonic instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockEpoch {
     pub unix_s: u64,
@@ -63,6 +90,7 @@ pub struct ClockEpoch {
     pub offset_min: i32,
 }
 
+/// Local hour and minute for the 24-hour idle clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockTime {
     pub hour: u8,
@@ -70,23 +98,30 @@ pub struct ClockTime {
 }
 
 /// Tracks the display state. The caller owns photo pixels and Tile input.
+#[derive(Debug)]
 pub struct DeckIdle {
     settings: DeckIdleSettings,
     state: DeckState,
     last_activity_ms: u64,
     idle_started_ms: u64,
+    contact: Option<TouchOutcome>,
+    wake_released_ms: Option<u64>,
     photo_ms: Option<u64>,
+    photos_online: bool,
     clock: Option<(ClockEpoch, u64)>,
 }
 
 impl DeckIdle {
     pub fn new(settings: DeckIdleSettings, now_ms: u64) -> Self {
         Self {
-            settings,
+            settings: settings.with_valid_timeouts(),
             state: DeckState::Active,
             last_activity_ms: now_ms,
             idle_started_ms: now_ms,
+            contact: None,
+            wake_released_ms: None,
             photo_ms: None,
+            photos_online: false,
             clock: None,
         }
     }
@@ -95,29 +130,45 @@ impl DeckIdle {
         self.state
     }
 
-    /// Call once per contact. If it wakes the display, consume the whole contact
-    /// through release, as `power.c`'s `step` does.
-    pub fn touch(&mut self, now_ms: u64) -> TouchOutcome {
-        self.last_activity_ms = now_ms;
-        if self.state == DeckState::Active {
-            return TouchOutcome::Pass;
+    /// Begin a contact. Apply its outcome to the whole contact through release.
+    pub fn touch_down(&mut self, now_ms: u64) -> TouchOutcome {
+        if let Some(outcome) = self.contact {
+            return outcome;
         }
-        self.state = DeckState::Active;
-        self.photo_ms = None;
-        TouchOutcome::SwallowedToWake
+        let within_wake_guard = self
+            .wake_released_ms
+            .is_some_and(|released_ms| now_ms.saturating_sub(released_ms) < WAKE_GUARD_MS);
+        let outcome = if self.state != DeckState::Active || within_wake_guard {
+            self.state = DeckState::Active;
+            self.photo_ms = None;
+            TouchOutcome::SwallowedToWake
+        } else {
+            TouchOutcome::Pass
+        };
+        self.contact = Some(outcome);
+        outcome
+    }
+
+    /// End the open contact and start the inactivity timer from its release.
+    pub fn touch_up(&mut self, now_ms: u64) {
+        if let Some(outcome) = self.contact.take() {
+            self.last_activity_ms = now_ms;
+            if outcome == TouchOutcome::SwallowedToWake {
+                self.wake_released_ms = Some(now_ms);
+            }
+        }
     }
 
     pub fn tick(&mut self, now_ms: u64) {
+        if self.contact.is_some() {
+            return;
+        }
         match self.state {
             DeckState::Active => {
                 let timeout_s = if self.settings.photo_frame_enabled {
                     self.settings.photo_timeout_s
-                } else if (IDLE_TIMEOUT_MIN_S..=IDLE_TIMEOUT_MAX_S)
-                    .contains(&self.settings.idle_timeout_s)
-                {
-                    self.settings.idle_timeout_s
                 } else {
-                    Settings::default().idle_timeout_s
+                    self.settings.idle_timeout_s
                 };
                 if now_ms.saturating_sub(self.last_activity_ms) >= u64::from(timeout_s) * 1_000 {
                     self.idle_started_ms = now_ms;
@@ -143,22 +194,33 @@ impl DeckIdle {
     pub fn photo_arrived(&mut self, now_ms: u64) {
         if self.settings.photo_frame_enabled && matches!(self.state, DeckState::Idle(_)) {
             self.photo_ms = Some(now_ms);
+            self.photos_online = true;
             self.state = DeckState::Idle(IdleFace::Photo);
         }
     }
 
-    /// Fall back to the clock immediately when the photo stream stops.
+    /// Show the clock while the stream is stopped. The caller retains the last
+    /// photo's pixels for this idle session so a fresh photo can reappear on resume.
     pub fn photos_stopped(&mut self) {
-        self.photo_ms = None;
         if matches!(self.state, DeckState::Idle(_)) {
+            self.photos_online = false;
             self.state = DeckState::Idle(IdleFace::Clock);
         }
     }
 
-    /// A change to idle or photo-frame settings restarts the inactivity timer.
+    /// Resume the stream during idle and show the last photo if it is still fresh.
+    pub fn photos_resumed(&mut self, now_ms: u64) {
+        if matches!(self.state, DeckState::Idle(_)) {
+            self.photos_online = true;
+            self.refresh_face(now_ms);
+        }
+    }
+
+    /// A change to the effective idle or photo settings restarts the inactivity timer.
     /// Turning off photo mode exits its idle face. A sleeping display waits for touch.
     pub fn set_settings(&mut self, settings: DeckIdleSettings, now_ms: u64) {
         let old = self.settings;
+        let settings = settings.with_valid_timeouts();
         self.settings = settings;
         if old.idle_timeout_s != settings.idle_timeout_s
             || old.photo_frame_enabled != settings.photo_frame_enabled
@@ -200,9 +262,10 @@ impl DeckIdle {
 
     fn refresh_face(&mut self, now_ms: u64) {
         let photo_lifetime_ms = u64::from(self.settings.photo_interval_s) * 2_000;
-        let face = if self
-            .photo_ms
-            .is_some_and(|at_ms| now_ms.saturating_sub(at_ms) < photo_lifetime_ms)
+        let face = if self.photos_online
+            && self
+                .photo_ms
+                .is_some_and(|at_ms| now_ms.saturating_sub(at_ms) < photo_lifetime_ms)
         {
             IdleFace::Photo
         } else {
