@@ -18,7 +18,7 @@ use td_companion::{
             ApiKeyBody, ClientIdBody, ClientIdDelete, ClientIdPut, Get, KeyDelete, KeyPut, KeyTest,
         },
         jobs::List as JobList,
-        layouts::{LastSeen, LayoutBody, LayoutPath, Push},
+        layouts::{Get as GetLayout, LastSeen, LayoutBody, LayoutPath, Push},
     },
     jobs::{Job, JobState},
     testing::TestCompanion,
@@ -418,7 +418,8 @@ async fn a_changed_logo_is_offered_as_a_replacement_and_never_pushed() {
         .await
         .unwrap();
     assert_eq!(td.wait(&job).await.state, JobState::Succeeded);
-    let sent = td.deck(&device).received().len();
+    let deck = td.deck(&device);
+    let sent = deck.received().len();
 
     fake.lock().svg = SVG.replace("#e01020", "#2040f0").into_bytes();
     let now = std::time::SystemTime::now()
@@ -437,13 +438,37 @@ async fn a_changed_logo_is_offered_as_a_replacement_and_never_pushed() {
     let copy = td.call::<LastSeen>(path(), NoQuery, ()).await.unwrap();
     let tile = serde_json::to_value(&copy.layout).unwrap()["pages"][0]["tiles"][0].clone();
     assert_eq!(tile["asset"], format!("sha256:{old}"));
+
+    // Complete a Layout read inside the observation window, as the live worker can after a push.
+    let stored = td.call::<GetLayout>(path(), NoQuery, ()).await.unwrap();
     assert_eq!(
-        td.deck(&device).received().len(),
-        sent,
-        "nothing went to the Device"
+        stored.layout.to_canonical_json(),
+        layout.to_canonical_json()
+    );
+
+    // Layout reads and writes both use xfer.end. A write must open with layout.put or icon.put.
+    let received = deck.received();
+    let writes: Vec<_> = received[sent..]
+        .iter()
+        .filter_map(|frame| frame["m"].as_str())
+        .filter(|method| {
+            matches!(
+                *method,
+                "layout.put"
+                    | "icon.put"
+                    | "icon.rm"
+                    | "v2.asset.put"
+                    | "v2.asset.end"
+                    | "v2.asset.delete"
+            )
+        })
+        .collect();
+    assert!(
+        writes.is_empty(),
+        "refresh sent Layout or Asset writes to the Device: {writes:?}"
     );
     assert!(
-        td.deck(&device).assets().contains_key(&old),
+        deck.assets().contains_key(&old),
         "the Device keeps its Asset"
     );
 }
