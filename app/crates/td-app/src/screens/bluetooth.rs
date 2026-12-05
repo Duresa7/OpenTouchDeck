@@ -3,7 +3,7 @@
 //! the session's view to the `BluetoothKeyboard` global and sends the block's callbacks back.
 use super::{Screens, connected, needs_firmware_text, shown_name, sync, wake};
 use crate::{AppWindow, BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost};
-use slint::{ComponentHandle, ModelRc, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::{
     rc::Rc,
     sync::{
@@ -13,42 +13,45 @@ use std::{
 };
 use td_companion::devices::{
     BluetoothPairingWindow, BluetoothProblem, BluetoothSession, BluetoothStack, BluetoothView,
-    Carrier, DeviceId, DeviceSummary, FirmwareChannel, over_usb,
+    Carrier, DeviceId, DeviceSummary, FirmwareChannel, LinkState, over_usb,
 };
 
 /// The open Device page's keyboard session.
 pub(super) struct Keyboard {
     id: DeviceId,
     session: BluetoothSession,
+    watcher: tokio::task::JoinHandle<()>,
     /// What the last read went with. The session reads again when it changes.
     seen: Option<Seen>,
     /// A forget went through since the page opened or the last Add.
     forgot: Arc<AtomicBool>,
 }
 
+impl Drop for Keyboard {
+    fn drop(&mut self) {
+        self.watcher.abort();
+    }
+}
+
 /// The Device's Carrier, link and Firmware.
 #[derive(PartialEq)]
 struct Seen {
     carrier: Option<Carrier>,
-    connected: bool,
-    firmware: Option<(String, FirmwareChannel)>,
+    link: LinkState,
+    firmware: Option<(String, FirmwareChannel, String)>,
 }
 
 impl Seen {
     fn of(device: &DeviceSummary) -> Self {
         Self {
             carrier: device.carrier,
-            connected: connected(device),
+            link: device.link.clone(),
             firmware: device
                 .firmware
                 .as_ref()
-                .map(|f| (f.version.clone(), f.channel)),
+                .map(|f| (f.version.clone(), f.channel, f.build.clone())),
         }
     }
-}
-
-fn key(id: &DeviceId) -> String {
-    format!("bluetooth:{id}")
 }
 
 impl Screens {
@@ -108,15 +111,14 @@ impl Screens {
     }
 
     /// Follows the open Device page, or drops the session when none is open.
-    pub(super) fn refresh_bluetooth(&self, ui: &AppWindow, device: Option<&DeviceSummary>) {
+    pub(crate) fn refresh_bluetooth(&self, ui: &AppWindow, device: Option<&DeviceSummary>) {
         let global = ui.global::<BluetoothKeyboard>();
         let mut slot = self.keyboard.borrow_mut();
         if slot
             .as_ref()
             .is_some_and(|k| Some(&k.id) != device.map(|d| &d.id))
-            && let Some(old) = slot.take()
         {
-            self.watched.borrow_mut().remove(&key(&old.id));
+            *slot = None;
             global.set_confirming(SharedString::new());
         }
         let Some(device) = device else {
@@ -126,10 +128,11 @@ impl Screens {
         };
         let keyboard = slot.get_or_insert_with(|| {
             let session = self.handle.bluetooth_session(&device.id);
-            self.watch(key(&device.id), session.subscribe());
+            let watcher = self.watch_view(session.subscribe());
             Keyboard {
                 id: device.id.clone(),
                 session,
+                watcher,
                 seen: None,
                 forgot: Arc::default(),
             }
@@ -146,13 +149,27 @@ impl Screens {
         let forgot = keyboard.forgot.load(Ordering::Acquire);
         drop(slot);
 
-        global.set_view(keyboard_view(
+        let mut mapped = keyboard_view(
             &view,
             &shown_name(device),
             connected(device),
             over_usb(device),
             forgot,
-        ));
+        );
+        if mapped.can_add && mapped.adding_status.is_empty() {
+            let previous = global.get_view();
+            mapped.adding_status = if previous.adding {
+                if view.hosts.len() > self.models.hosts.row_count() {
+                    "A computer or phone was added."
+                } else {
+                    "Stopped adding."
+                }
+                .into()
+            } else {
+                previous.adding_status
+            };
+        }
+        global.set_view(mapped);
         sync(
             &self.models.hosts,
             view.hosts
@@ -263,7 +280,7 @@ pub(crate) fn keyboard_view(
         .into(),
         adding,
         countdown: if adding {
-            format!("{}:{:02} left", seconds / 60, seconds % 60)
+            format!("{}:{:02}", seconds / 60, seconds % 60)
         } else {
             String::new()
         }
@@ -272,10 +289,10 @@ pub(crate) fn keyboard_view(
             "Open Bluetooth on the computer or phone and choose {name}. {name} shows a 6-digit code; type it on the computer or phone."
         )
         .into(),
-        expired: if reachable && view.pairing_window == BluetoothPairingWindow::Expired {
-            "No computer or phone was added in time."
-        } else {
-            ""
+        adding_status: match (reachable, view.pairing_window) {
+            (true, BluetoothPairingWindow::Open) => "Adding a computer or phone",
+            (true, BluetoothPairingWindow::Expired) => "No computer or phone was added in time.",
+            _ => "",
         }
         .into(),
         forget_enabled: editable && running,
@@ -424,12 +441,12 @@ mod tests {
         adding.seconds_left = 102;
         let view = keyboard_view(&adding, "Desk", true, true, false);
         assert!(view.adding && !view.can_add);
-        assert_eq!(view.countdown, "1:42 left");
+        assert_eq!(view.countdown, "1:42");
         assert_eq!(view.status, "Waiting for a computer or phone…");
         adding.showing_passkey = true;
         adding.seconds_left = 7;
         let view = keyboard_view(&adding, "Desk", true, true, false);
-        assert_eq!(view.countdown, "0:07 left");
+        assert_eq!(view.countdown, "0:07");
         assert_eq!(
             view.status,
             "Desk shows a 6-digit code. Type it on the computer or phone."
@@ -439,7 +456,10 @@ mod tests {
         adding.seconds_left = 0;
         let view = keyboard_view(&adding, "Desk", true, true, false);
         assert!(!view.adding && view.can_add);
-        assert_eq!(view.expired, "No computer or phone was added in time.");
+        assert_eq!(
+            view.adding_status,
+            "No computer or phone was added in time."
+        );
     }
 
     #[test]

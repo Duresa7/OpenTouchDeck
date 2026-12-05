@@ -225,6 +225,7 @@ impl Screens {
         ui.set_paired_apps(ModelRc::from(screens.models.paired.clone()));
         ui.set_after_choices(ModelRc::from(screens.models.after.clone()));
         ui.set_appearance(scheme(screens.window.appearance()));
+        on!(&screens, ui, on_page_changed, |s| s.refresh());
         screens.wire_setup(ui);
         screens.wire_settings(ui);
         screens.wire_editor(ui);
@@ -283,17 +284,24 @@ impl Screens {
     fn watch<T: Send + Sync + 'static>(
         &self,
         key: String,
-        mut changes: tokio::sync::watch::Receiver<T>,
+        changes: tokio::sync::watch::Receiver<T>,
     ) {
         if !self.watched.borrow_mut().insert(key) {
             return;
         }
-        let worker = self.runtime.spawn(async move {
+        let worker = self.watch_view(changes);
+        self.workers.borrow_mut().push(worker);
+    }
+
+    fn watch_view<T: Send + Sync + 'static>(
+        &self,
+        mut changes: tokio::sync::watch::Receiver<T>,
+    ) -> tokio::task::JoinHandle<()> {
+        self.runtime.spawn(async move {
             while changes.changed().await.is_ok() {
                 wake();
             }
-        });
-        self.workers.borrow_mut().push(worker);
+        })
     }
 
     fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {

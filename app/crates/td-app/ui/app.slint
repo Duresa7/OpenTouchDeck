@@ -33,6 +33,10 @@ export component AppWindow inherits Window {
     default-font-family: Theme.text-font;
 
     in-out property <Page> page: Page.home;
+    callback page-changed();
+    changed page => {
+        root.page-changed();
+    }
     in property <[DeviceRow]> devices;
     in property <string> version;
     in property <[Component]> components;

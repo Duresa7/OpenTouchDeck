@@ -59,11 +59,11 @@ export struct BluetoothKeyboardView {
     // Why Add is disabled, or "".
     full: string,
     adding: bool,
-    // "1:42 left". Not read out: it changes every second.
+    // "1:42", read as "1:42 left" when navigating to it.
     countdown: string,
     adding-hint: string,
-    // Said once the window closed by itself, or "".
-    expired: string,
+    // The latest pairing-window announcement, or "".
+    adding-status: string,
     forget-enabled: bool,
     // After a forget: what to do on the computer or phone, or "".
     forgot: string,
@@ -265,58 +265,74 @@ component Waiting inherits Rectangle {
     }
 }
 
-// While a computer or phone can be added: the time left, what to do on it, and Stop adding.
-component Adding inherits Rectangle {
-    in property <string> countdown;
-    in property <string> hint;
-    in property <bool> enabled;
-    callback stop();
+// Add and Stop share a button so closing the window preserves keyboard focus.
+component AddKeyboardHost inherits Rectangle {
+    in property <BluetoothKeyboardView> view;
+    property <bool> adding: view.adding;
 
-    accessible-role: groupbox;
-    accessible-label: "Adding a computer or phone";
-    accessible-description: self.hint;
     border-radius: 6px;
-    border-width: 1px;
+    border-width: self.adding ? 1px : 0px;
     border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
-    background: Theme.high-contrast ? Theme.contrast.window : Theme.subtle-selected;
+    background: !self.adding ? transparent : Theme.high-contrast ? Theme.contrast.window : Theme.subtle-selected;
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 6px;
+        padding: root.adding ? 12px : 0px;
         Text {
-            accessible-role: none;
-            text: "Adding a computer or phone";
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+            text: root.view.adding-status;
+            min-height: self.text == "" ? 0px : self.preferred-height;
             font-size: Theme.body;
-            font-weight: Theme.semibold;
+            font-weight: root.adding ? Theme.semibold : 400;
             color: Theme.text;
             wrap: word-wrap;
         }
 
-        // Screen readers would read every second, so the group says what this is instead.
-        Text {
-            accessible-role: none;
-            text: root.countdown;
-            font-size: Theme.body;
-            color: Theme.text;
-            wrap: word-wrap;
+        if root.adding: VerticalLayout {
+            accessible-role: groupbox;
+            accessible-label: "Adding a computer or phone";
+            accessible-description: root.view.adding-hint;
+            spacing: 6px;
+            padding-top: 6px;
+            Text {
+                accessible-role: text;
+                accessible-label: self.text + " left";
+                text: root.view.countdown;
+                font-size: Theme.body;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+
+            Hint {
+                text: root.view.adding-hint;
+            }
         }
 
-        Hint {
-            text: root.hint;
-        }
-
-        HorizontalLayout {
-            alignment: end;
-            padding-top: 4px;
+        if root.adding || root.view.can-add: HorizontalLayout {
+            alignment: root.adding ? end : start;
+            padding-top: root.adding ? 10px : root.view.adding-status != "" ? 6px : 0px;
             ActionButton {
-                text: "Stop adding";
-                enabled: root.enabled;
-                clicked => {
-                    root.stop();
-                }
-                // Add went away with the press, so focus moves here and the window is read once.
+                property <bool> adding: root.adding;
+                text: root.adding ? "Stop adding" : "Add a computer or phone";
+                enabled: root.adding ? root.view.switch-enabled : root.view.add-enabled;
+                description: root.adding ? "" : root.view.full;
                 init => {
-                    self.focus();
+                    if self.adding {
+                        self.focus();
+                    }
+                }
+                changed adding => {
+                    if self.adding {
+                        self.focus();
+                    }
+                }
+                clicked => {
+                    if root.adding {
+                        BluetoothKeyboard.stop-adding();
+                    } else {
+                        BluetoothKeyboard.add();
+                    }
                 }
             }
         }
@@ -407,28 +423,8 @@ component KeyboardBlock inherits VerticalLayout {
                 BluetoothKeyboard.confirming = "";
             }
         }
-        if root.view.can-add: HorizontalLayout {
-            alignment: start;
-            ActionButton {
-                text: "Add a computer or phone";
-                enabled: root.view.add-enabled;
-                description: root.view.full;
-                clicked => {
-                    BluetoothKeyboard.add();
-                }
-            }
-        }
-        if root.view.adding: Adding {
-            countdown: root.view.countdown;
-            hint: root.view.adding-hint;
-            enabled: root.view.switch-enabled;
-            stop => {
-                BluetoothKeyboard.stop-adding();
-            }
-        }
-        if root.view.expired != "": InfoBar {
-            text: root.view.expired;
-            severity: Severity.info;
+        AddKeyboardHost {
+            view: root.view;
         }
         if BluetoothKeyboard.hosts.length > 0 && root.confirming != "all": HorizontalLayout {
             alignment: start;

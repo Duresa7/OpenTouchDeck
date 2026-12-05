@@ -3,8 +3,10 @@
 //! USB-only and older-Firmware states. Keyboard hosts are mock bonds; nothing uses a real radio.
 use super::*;
 use crate::{BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost, screens::keyboard_view};
+use i_slint_backend_testing::AccessibleLiveness;
 use td_companion::devices::{
     BluetoothBond, BluetoothPairingWindow, BluetoothProblem, BluetoothStack, BluetoothView,
+    DeviceSummary,
 };
 
 const V1: &[u8] = include_bytes!("../../../td-companion/tests/fixtures/firmware-v1.tdfw");
@@ -27,6 +29,32 @@ fn hosts(rig: &Rig) -> Option<usize> {
 
 fn switch(rig: &Rig) -> ElementHandle {
     rig.one("Bluetooth keyboard", AccessibleRole::Switch)
+}
+
+fn announcement(rig: &Rig, text: &str) -> ElementHandle {
+    let status = rig.one(text, AccessibleRole::Text);
+    assert_eq!(
+        status.accessible_live_region(),
+        Some(AccessibleLiveness::Polite)
+    );
+    status
+}
+
+fn enter(rig: &Rig) {
+    let window = rig.app.ui.window();
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    window.dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
+}
+
+fn reads(deck: &td_link::MockDeck) -> usize {
+    deck.received()
+        .iter()
+        .filter(|r| r["m"] == "ble.state")
+        .count()
 }
 
 /// The radio Device's page, open with its keyboard read.
@@ -73,17 +101,19 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
 
     // Adding: the window counts down, and the code shows only on the Device.
     rig.press_when_enabled("Add a computer or phone");
-    rig.until("the window", |r| r.has("Adding a computer or phone"));
+    rig.until("the window", |r| keyboard(r).adding);
+    let status = announcement(&rig, "Adding a computer or phone");
     let open = keyboard(&rig);
-    let (minutes, seconds) = open
-        .countdown
-        .strip_suffix(" left")
-        .and_then(|time| time.split_once(':'))
-        .expect("m:ss left");
+    let (minutes, seconds) = open.countdown.split_once(':').expect("m:ss");
     assert!(minutes.parse::<u32>().is_ok() && seconds.len() == 2);
-    assert!(
-        !rig.text_containing(&open.countdown),
-        "the countdown isn't read out every second"
+    let countdown = rig.one(&format!("{} left", open.countdown), AccessibleRole::Text);
+    assert_ne!(
+        countdown.accessible_live_region(),
+        Some(AccessibleLiveness::Polite)
+    );
+    assert_ne!(
+        countdown.accessible_live_region(),
+        Some(AccessibleLiveness::Assertive)
     );
     assert!(!rig.has("Add a computer or phone"));
     assert!(rig.text_containing("Mock Device mock0001 shows a 6-digit code"));
@@ -100,6 +130,12 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
         "adding closed the window"
     );
     assert_eq!(keyboard(&rig).count, "2 of 4");
+    announcement(&rig, "A computer or phone was added.");
+    assert_eq!(
+        status.accessible_label().as_deref(),
+        Some("A computer or phone was added."),
+        "the open live region receives the completion announcement"
+    );
     assert_eq!(
         rig.one(PHONE, AccessibleRole::ListItem)
             .accessible_description()
@@ -136,6 +172,21 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
     rig.until("the question", |r| {
         r.has("Forget every computer and phone?")
     });
+    rig.press("Cancel");
+    rig.until("the Forget all question to go", |r| {
+        !r.has("Forget every computer and phone?")
+    });
+    assert_eq!(deck.ble_bonds().len(), 1);
+    assert!(
+        !deck
+            .received()
+            .iter()
+            .any(|r| r["m"] == "ble.forget" && r.get("address").is_none())
+    );
+    rig.press_when_enabled("Forget all computers and phones");
+    rig.until("the question again", |r| {
+        r.has("Forget every computer and phone?")
+    });
     rig.press("Forget all computers and phones");
     rig.until("no hosts", |r| keyboard(r).count == "0 of 4");
     assert_eq!(hosts(&rig), None);
@@ -150,6 +201,119 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
     rig.until("the keyboard read again", |r| keyboard(r).count == "0 of 4");
     assert_eq!(keyboard(&rig).forgot, "", "the note was for the last visit");
     assert_eq!(switch(&rig).accessible_checked(), Some(true));
+}
+
+#[test]
+fn stopping_add_announces_and_keeps_focus_on_add() {
+    let rig = Rig::start(960.0);
+    radio_page(&rig);
+    turn_on(&rig);
+    rig.press_when_enabled("Add a computer or phone");
+    rig.until("the window", |r| {
+        keyboard(r).adding && keyboard(r).switch_enabled
+    });
+    let status = announcement(&rig, "Adding a computer or phone");
+
+    enter(&rig);
+    rig.until("Stop adding to close the window", |r| !keyboard(r).adding);
+    announcement(&rig, "Stopped adding.");
+    assert_eq!(
+        status.accessible_label().as_deref(),
+        Some("Stopped adding.")
+    );
+    assert!(!rig.has("Stop adding"));
+    assert!(rig.has("Add a computer or phone"));
+
+    enter(&rig);
+    rig.until("Add to reopen the window from the keyboard", |r| {
+        keyboard(r).adding
+    });
+    announcement(&rig, "Adding a computer or phone");
+}
+
+#[test]
+fn leaving_settings_stops_polling_and_returning_reads_fresh() {
+    let rig = Rig::start(960.0);
+    let deck = rig.ports.board("mock0001", BoardKind::DeviceRadio);
+    deck.add_ble_bond(LAPTOP, false, false);
+    radio_page(&rig);
+    turn_on(&rig);
+    rig.press_when_enabled("Add a computer or phone");
+    let before = reads(&deck);
+    rig.until("pairing-window polling", |r| {
+        keyboard(r).adding && reads(&deck) > before
+    });
+    rig.press_when_enabled("Forget all computers and phones");
+    assert!(rig.has("Forget every computer and phone?"));
+
+    rig.one("Home", AccessibleRole::Tab)
+        .invoke_accessible_default_action();
+    slint::platform::update_timers_and_animations();
+    settle(&rig.app);
+    assert_eq!(rig.app.ui.get_page(), Page::Home);
+    assert_eq!(rig.app.ui.get_settings_device(), "mock0001");
+    assert!(
+        !keyboard(&rig).shown,
+        "navigation refresh closes the page session"
+    );
+    assert_eq!(
+        rig.app.ui.global::<BluetoothKeyboard>().get_confirming(),
+        ""
+    );
+    let before = reads(&deck);
+    assert!(deck.ble_host_pairs(PHONE, false));
+    // The open session was polling once a second. Allow a full interval for a stray read.
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(reads(&deck), before, "no polling on Home");
+
+    rig.one("Settings", AccessibleRole::Tab)
+        .invoke_accessible_default_action();
+    rig.until("a fresh read on return", |r| keyboard(r).count == "2 of 4");
+    assert!(reads(&deck) > before);
+    assert!(!rig.has("Forget every computer and phone?"));
+}
+
+fn reload_after(change: impl FnOnce(&mut DeviceSummary)) {
+    let rig = Rig::start(960.0);
+    radio_page(&rig);
+    turn_on(&rig);
+    let deck = rig.deck("mock0001");
+    let mut summary = rig
+        .handle()
+        .devices()
+        .get(&DeviceId::parse("mock0001").unwrap())
+        .unwrap();
+    change(&mut summary);
+    deck.add_ble_bond(PHONE, false, false);
+    let started = Instant::now();
+    loop {
+        rig.screens.refresh_bluetooth(&rig.app.ui, Some(&summary));
+        if keyboard(&rig).count == "1 of 4" {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "expected a new keyboard read"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_replacement_usb_link_reloads_the_open_page() {
+    // Feed consecutive connected snapshots to the open page, with no offline refresh.
+    reload_after(|summary| {
+        let LinkState::Connected { since_ms, .. } = &mut summary.link else {
+            panic!("expected the USB link");
+        };
+        *since_ms += 1;
+    });
+}
+
+#[test]
+fn a_same_version_firmware_rebuild_reloads_the_open_page() {
+    // Isolate the build change from link, version, and channel changes.
+    reload_after(|summary| summary.firmware.as_mut().unwrap().build = "rebuilt".into());
 }
 
 #[test]
@@ -265,6 +429,7 @@ fn usb_only_and_every_keyboard_state_fit_at_the_largest_text_size() {
         },
     );
     rig.app.ui.set_page(Page::Settings);
+    slint::platform::update_timers_and_animations();
     rig.app.ui.set_settings_device("mock0001".into());
     rig.app.ui.set_device_page(DevicePage {
         id: "mock0001".into(),
@@ -320,6 +485,9 @@ fn usb_only_and_every_keyboard_state_fit_at_the_largest_text_size() {
     for (name, view, confirming) in states {
         draw(&rig, &view, true, true, confirming);
         assert!(rig.has("Wireless"), "{name}");
+        if name == "expired" {
+            announcement(&rig, "No computer or phone was added in time.");
+        }
         assert_fits(&rig, 500.0, &format!("Bluetooth keyboard, {name}"));
     }
 }
