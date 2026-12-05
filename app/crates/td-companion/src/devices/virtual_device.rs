@@ -131,6 +131,19 @@ impl VirtualDevices {
             .map(|state| state.settings.clone())
     }
 
+    /// Saves when the idle screen goes dark and applies it to the current window, if any.
+    /// Run off the UI thread.
+    pub fn set_sleep_after(&self, id: &str, seconds: u32) -> Result<(), VirtualDeviceError> {
+        let mut configured = self.configured.lock();
+        let state = matching(&mut configured, id)?;
+        AppSettings::set_virtual_device_sleep_after(&self.dirs, id, seconds)?;
+        state.settings.idle.sleep_after_s = seconds;
+        if let Some(deck) = &state.deck {
+            deck.set_sleep_after(seconds);
+        }
+        Ok(())
+    }
+
     /// Configures the Virtual Device on `display`.
     ///
     /// Run it off the UI thread. It enumerates the monitors while holding the configuration

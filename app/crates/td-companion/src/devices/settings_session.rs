@@ -7,7 +7,7 @@
 //! what the Device last saved, unless a newer change to the same field is still on its way. An
 //! answer to one field never overwrites another field that is still pending.
 use super::{
-    DeviceError, DeviceId, DeviceSettings, DeviceSettingsPatch, LinkState, Operations,
+    Carrier, DeviceError, DeviceId, DeviceSettings, DeviceSettingsPatch, LinkState, Operations,
     PhotoFramePatch, SettingsOutcome,
 };
 use crate::api::CommonError;
@@ -42,8 +42,16 @@ pub enum Field {
     Name,
     Orientation,
     PhotoFrame,
+    Brightness,
+    IdleTimeout,
 }
-const FIELDS: [Field; 3] = [Field::Name, Field::Orientation, Field::PhotoFrame];
+const FIELDS: [Field; 5] = [
+    Field::Name,
+    Field::Orientation,
+    Field::PhotoFrame,
+    Field::Brightness,
+    Field::IdleTimeout,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeKind {
@@ -140,6 +148,8 @@ impl Field {
             Field::Name => &[S::Name],
             Field::Orientation => &[S::Orientation],
             Field::PhotoFrame => &[S::PhotoFrame, S::PhotoFolder],
+            Field::Brightness => &[S::Brightness],
+            Field::IdleTimeout => &[S::IdleTimeout, S::PhotoFrame],
         }
     }
 }
@@ -161,6 +171,13 @@ fn take(settings: &mut DeviceSettings, from: &DeviceSettings, field: Field) {
         Field::Name => settings.name.clone_from(&from.name),
         Field::Orientation => settings.orientation.clone_from(&from.orientation),
         Field::PhotoFrame => settings.photo_frame.clone_from(&from.photo_frame),
+        Field::Brightness => settings.brightness = from.brightness,
+        Field::IdleTimeout => {
+            settings.idle_timeout_s = from.idle_timeout_s;
+            if let (Some(frame), Some(saved)) = (&mut settings.photo_frame, &from.photo_frame) {
+                frame.timeout_s = saved.timeout_s;
+            }
+        }
     }
 }
 
@@ -490,6 +507,50 @@ impl SettingsSession {
             |shown| shown.photo_frame = Some(next),
             DeviceSettingsPatch {
                 photo_frame: Some(change),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .is_some()
+    }
+
+    pub async fn set_brightness(&self, brightness: u8) -> bool {
+        self.patch(
+            Field::Brightness,
+            |shown| shown.brightness = Some(brightness),
+            DeviceSettingsPatch {
+                brightness: Some(brightness),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .is_some()
+    }
+
+    /// On a Virtual Device the clock and Photo frame start after the same delay.
+    pub async fn set_idle_timeout(&self, seconds: u32) -> bool {
+        let virtual_device = self
+            .inner
+            .operations
+            .devices
+            .get(&self.inner.id)
+            .is_some_and(|d| d.carrier == Some(Carrier::Virtual));
+        self.patch(
+            Field::IdleTimeout,
+            |shown| {
+                shown.idle_timeout_s = seconds;
+                if virtual_device && let Some(frame) = &mut shown.photo_frame {
+                    frame.timeout_s = seconds;
+                }
+            },
+            DeviceSettingsPatch {
+                idle_timeout_s: Some(seconds),
+                photo_frame: virtual_device.then_some(PhotoFramePatch {
+                    timeout_s: Some(seconds),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             false,
