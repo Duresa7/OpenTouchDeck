@@ -652,11 +652,8 @@ mod tests {
             files: 20,
             downloads: Default::default(),
         };
-        let asked = std::cell::Cell::new(0);
-        let cancelled = || {
-            asked.set(asked.get() + 1);
-            asked.get() > 1
-        };
+        // Cancel as soon as one download has happened, however often the cancel is checked.
+        let cancelled = || *stopped.downloads.lock().unwrap() >= 1;
         assert!(fetch(&stopped, API_BASE, &files(), &key, &logo, &cancelled).is_err());
         assert_eq!(
             *stopped.downloads.lock().unwrap(),
