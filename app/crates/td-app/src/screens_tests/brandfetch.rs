@@ -183,8 +183,9 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
     assert_eq!(status(&rig), (Some(CLIENT_ID.into()), true));
     assert!(rig.has("API key: Saved"));
 
-    // Replace shows an empty field; keeping the saved one puts "Saved" back.
-    rig.press("Replace the API key");
+    // Replace shows an empty field; keeping the saved one puts "Saved" back. The switch's
+    // operation publishes its view before the page takes input again, so wait for Replace.
+    rig.press_when_enabled("Replace the API key");
     rig.until("the key field", |r| {
         key_field(r) && !r.has("API key: Saved")
     });
@@ -496,7 +497,7 @@ fn at_the_largest_text_size_the_page_fits_the_narrowest_window() {
     super::integrations::fits(&rig, "Brandfetch forgetting its key");
     rig.press("Cancel");
 
-    rig.press("Replace the API key");
+    rig.press_when_enabled("Replace the API key");
     rig.until("the key field", key_field);
     type_in(&rig, "Client ID", "not a client id");
     rig.press_when_enabled("Save the client ID");
