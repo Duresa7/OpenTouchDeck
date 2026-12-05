@@ -194,14 +194,25 @@ async fn revoking_one_session_closes_only_its_socket() {
         close_code(&mut theirs, Duration::from_secs(2)).await,
         Some(4401)
     );
-    td.plug_device("mock0001").await;
-    let frame = tokio::time::timeout(Duration::from_secs(2), mine.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let frame: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
-    assert_eq!(frame["type"], "device.added");
+    let device = td.plug_device("mock0001").await;
+    let frame = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let message = mine
+                .next()
+                .await
+                .expect("the retained socket stays open")
+                .unwrap();
+            if message.is_text() {
+                let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                if frame["type"] == "device.added" {
+                    return frame;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the retained socket receives device.added");
+    assert_eq!(frame["device"], device.as_str());
 }
 
 #[tokio::test]

@@ -82,6 +82,10 @@ SUBSYSTEM=="misc", KERNEL=="uinput", GROUP="touchdeck-uinput", MODE="0660"
 
 See the [udev rule and permission reference](https://www.freedesktop.org/software/systemd/man/latest/udev.html). Granting uinput access allows processes under that account to inject system input, regardless of which physical device triggered it. Restrict it to a trusted account/session. Do not make device nodes world-writable, grant access to all input devices, disable desktop security controls, or run the desktop app as root. If local policy disallows virtual keyboard creation, leave that permission unavailable; mirrored typing will not work.
 
+## Debug builds and disk use
+
+Debug and test builds keep line tables for the workspace crates and no debug info for dependencies ([app/Cargo.toml](../app/Cargo.toml)), as Cargo's [build performance guide](https://doc.rust-lang.org/cargo/guide/build-performance.html) suggests. A panic or backtrace still names the file and line. On Windows a test build's `target` folder is about 12 GB instead of 33 GB. To step through workspace code with a debugger, build with `CARGO_PROFILE_DEV_DEBUG=full`.
+
 ## Integration credential storage
 
 The CLIProxyAPI management key is stored through the OS credential store, not in the ordinary Integration configuration ([implementation](../app/crates/td-host/src/integrations/secrets.rs)). The locked `keyring` 4.2 backend uses **Windows Credential Manager** on Windows, **Keychain Services** on macOS, and **Secret Service** on Linux ([upstream platform mapping](https://docs.rs/keyring/4.2.0/keyring/v1/index.html)). This is a credential-store mapping, not a claim that every app feature supports macOS.
