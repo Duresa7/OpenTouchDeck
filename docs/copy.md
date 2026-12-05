@@ -391,7 +391,7 @@ Shown only for a Device whose Firmware has the Bluetooth keyboard (the radio bui
 | Error, full | {device} keeps {n} computers and phones. Forget one to add another. |
 | Error, couldn't save | {device} couldn't save that. Try again. |
 | Error, over Wi-Fi | Plug in {device} with a USB cable to change its Bluetooth keyboard. |
-| Error, no answer (reading again by itself, waiting longer each time) | Couldn't reach {device}. Check that it's plugged in, then retry. |
+| Error, no answer (reading again by itself, waiting longer each time) | Couldn't reach {device}. Check that it's plugged in. Trying again… |
 
 ### Device panel, Paired apps
 

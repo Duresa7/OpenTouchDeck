@@ -5,6 +5,7 @@ use super::{Screens, connected, needs_firmware_text, shown_name, sync, wake};
 use crate::{AppWindow, BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost, Page};
 use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::{
+    mem::{Discriminant, discriminant},
     rc::Rc,
     sync::{
         Arc,
@@ -33,19 +34,23 @@ impl Drop for Keyboard {
     }
 }
 
-/// The Device's Carrier, link and Firmware.
+/// The Device's Carrier, link kind and session, and Firmware.
 #[derive(PartialEq)]
 struct Seen {
     carrier: Option<Carrier>,
-    link: LinkState,
+    link: (Discriminant<LinkState>, Option<u64>),
     firmware: Option<(String, FirmwareChannel, String)>,
 }
 
 impl Seen {
     fn of(device: &DeviceSummary) -> Self {
+        let session = match &device.link {
+            LinkState::Connected { since_ms, .. } => Some(*since_ms),
+            _ => None,
+        };
         Self {
             carrier: device.carrier,
-            link: device.link.clone(),
+            link: (discriminant(&device.link), session),
             firmware: device
                 .firmware
                 .as_ref()
@@ -66,6 +71,9 @@ impl Screens {
         });
         on!(self, keyboard, on_set_on, |s, on: bool| {
             if let Some((session, _)) = s.keyboard() {
+                if !on {
+                    s.clear_adding_status();
+                }
                 s.spawn(async move {
                     session.set_enabled(on).await;
                 });
@@ -88,6 +96,7 @@ impl Screens {
         });
         on!(self, keyboard, on_forget, |s, address: SharedString| {
             if let Some((session, forgot)) = s.keyboard() {
+                s.clear_adding_status();
                 let address = address.to_string();
                 s.spawn(async move {
                     if session.forget(&address).await {
@@ -99,6 +108,7 @@ impl Screens {
         });
         on!(self, keyboard, on_forget_all, |s| {
             if let Some((session, forgot)) = s.keyboard() {
+                s.clear_adding_status();
                 s.spawn(async move {
                     if session.forget_all().await {
                         forgot.store(true, Ordering::Release);
@@ -114,6 +124,17 @@ impl Screens {
             .borrow()
             .as_ref()
             .map(|k| (k.session.clone(), k.forgot.clone()))
+    }
+
+    fn clear_adding_status(&self) {
+        if let Some(ui) = self.ui.upgrade() {
+            let global = ui.global::<BluetoothKeyboard>();
+            let mut view = global.get_view();
+            if !view.adding_status.is_empty() {
+                view.adding_status = SharedString::new();
+                global.set_view(view);
+            }
+        }
     }
 
     /// Follows the open Device page, or drops the session when none is open.
@@ -163,18 +184,18 @@ impl Screens {
             over_usb(device),
             forgot,
         );
-        if mapped.can_add && mapped.adding_status.is_empty() {
+        if mapped.can_add {
             let previous = global.get_view();
-            mapped.adding_status = if previous.adding {
-                if view.hosts.len() > self.models.hosts.row_count() {
+            if !previous.adding {
+                mapped.adding_status = previous.adding_status;
+            } else if mapped.adding_status.is_empty() {
+                mapped.adding_status = if view.hosts.len() > self.models.hosts.row_count() {
                     "A computer or phone was added."
                 } else {
                     "Stopped adding."
                 }
-                .into()
-            } else {
-                previous.adding_status
-            };
+                .into();
+            }
         }
         global.set_view(mapped);
         sync(
@@ -223,7 +244,7 @@ pub(crate) fn keyboard_view(
     let editable = reachable && !view.busy && view.stack.is_some();
     let adding = reachable && view.pairing_window == BluetoothPairingWindow::Open;
     let off = || format!("Off. Turn it on to type on a computer or phone with {name}.");
-    let read_error = || format!("Couldn't reach {name}. Check that it's plugged in, then retry.");
+    let read_error = || format!("Couldn't reach {name}. Check that it's plugged in. Trying again…");
     let progress = match view.running {
         Some(BluetoothCommand::Read) => Some("Reading…"),
         Some(BluetoothCommand::SetEnabled(true)) => Some("Turning on…"),
@@ -308,7 +329,6 @@ pub(crate) fn keyboard_view(
         )
         .into(),
         adding_status: match (reachable, view.pairing_window) {
-            (true, BluetoothPairingWindow::Open) => "Adding a computer or phone",
             (true, BluetoothPairingWindow::Expired) => "No computer or phone was added in time.",
             _ => "",
         }
@@ -333,7 +353,7 @@ pub(crate) fn keyboard_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use td_companion::devices::BluetoothBond;
+    use td_companion::devices::{BluetoothBond, LostReason};
 
     // Documentation-only addresses from RFC 7042.
 
@@ -472,10 +492,37 @@ mod tests {
         );
         assert_eq!(
             view.status,
-            "Couldn't reach Desk. Check that it's plugged in, then retry."
+            "Couldn't reach Desk. Check that it's plugged in. Trying again…"
         );
         assert_eq!(view.problem, "");
         assert!(!view.switch_enabled);
+    }
+
+    #[test]
+    fn a_failed_read_with_a_known_stack_says_it_will_try_again() {
+        let mut state = on(1);
+        state.problem = Some(BluetoothProblem::ReadFailed);
+        let view = keyboard_view(&state, "Desk", true, true, false);
+        assert_eq!(view.status, "On. Connected to a computer or phone.");
+        assert_eq!(
+            view.problem,
+            "Couldn't reach Desk. Check that it's plugged in. Trying again…"
+        );
+    }
+
+    #[test]
+    fn retry_details_on_a_lost_link_do_not_invalidate_the_last_read() {
+        let lost = |at_ms, detail: &str| LinkState::Lost {
+            reason: LostReason::Timeout,
+            detail: detail.into(),
+            at_ms,
+        };
+        let mut device = crate::home::tests::device("mock0001", None, lost(1, "Read timed out"));
+        let seen = Seen::of(&device);
+        device.link = lost(2, "Still waiting");
+        assert!(Seen::of(&device) == seen);
+        device.link = LinkState::Offline;
+        assert!(Seen::of(&device) != seen);
     }
 
     #[test]

@@ -62,7 +62,7 @@ export struct BluetoothKeyboardView {
     // "1:42", read as "1:42 left" when navigating to it.
     countdown: string,
     adding-hint: string,
-    // The latest pairing-window announcement, or "".
+    // The latest announcement after adding ends, or "".
     adding-status: string,
     forget-enabled: bool,
     forgetting: string,
@@ -273,6 +273,11 @@ component Waiting inherits Rectangle {
 component AddKeyboardHost inherits Rectangle {
     in property <BluetoothKeyboardView> view;
     property <bool> adding: view.adding;
+    property <string> adding-title: "Adding a computer or phone";
+
+    accessible-role: groupbox;
+    accessible-label: self.adding ? self.adding-title : "";
+    accessible-description: self.adding ? self.view.adding-hint : "";
 
     border-radius: 6px;
     border-width: self.adding ? 1px : 0px;
@@ -281,24 +286,27 @@ component AddKeyboardHost inherits Rectangle {
 
     VerticalLayout {
         padding: root.adding ? 12px : 0px;
-        Text {
+        if root.view.adding-status != "": Text {
             accessible-role: text;
             accessible-label: self.text;
             accessible-live-region: polite;
             text: root.view.adding-status;
-            min-height: self.text == "" ? 0px : self.preferred-height;
             font-size: Theme.body;
-            font-weight: root.adding ? Theme.semibold : 400;
             color: Theme.text;
             wrap: word-wrap;
         }
 
         if root.adding: VerticalLayout {
-            accessible-role: groupbox;
-            accessible-label: "Adding a computer or phone";
-            accessible-description: root.view.adding-hint;
             spacing: 6px;
-            padding-top: 6px;
+            Text {
+                accessible-role: none;
+                text: root.adding-title;
+                font-size: Theme.body;
+                font-weight: Theme.semibold;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+
             Text {
                 accessible-role: text;
                 accessible-label: self.text + " left";
