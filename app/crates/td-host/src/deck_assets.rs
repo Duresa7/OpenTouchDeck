@@ -90,6 +90,9 @@ impl GifFrames {
 
 /// Composites GIF frames over a transparent canvas, as GIF normalization does for Tiles.
 /// The bounds are checked before allocating pixel buffers for each frame.
+/// This decoder accepts more GIFs than the Firmware does; Assets are validated when stored by
+/// `td_link::asset_store::AssetStore` through `inspect_normalized`, so callers must not treat
+/// `decode_gif` as the validity gate.
 pub fn decode_gif(bytes: &[u8], limits: GifLimits) -> Result<GifFrames, AssetError> {
     let invalid = |_| AssetError::InvalidGif;
     let mut options = DecodeOptions::new();
@@ -168,6 +171,7 @@ pub fn decode_gif(bytes: &[u8], limits: GifLimits) -> Result<GifFrames, AssetErr
 }
 
 /// Playback timing for a decoded GIF. The caller supplies elapsed time from its playback epoch.
+#[derive(Debug)]
 pub struct GifPlayer {
     frame_ends_ms: Vec<u128>,
     cycle_ms: u128,

@@ -81,7 +81,10 @@ impl AssetStore {
             total_bytes: self.total_bytes,
             used_bytes,
             reserved_bytes,
-            free_bytes: self.total_bytes - used_bytes - reserved_bytes,
+            free_bytes: self
+                .total_bytes
+                .saturating_sub(used_bytes)
+                .saturating_sub(reserved_bytes),
         }
     }
 
@@ -118,7 +121,7 @@ impl AssetStore {
             return Err(AssetReason::Args);
         }
         let format_limit = match format {
-            AssetFormat::Tdi1 => icon_pack::FILE_BYTES,
+            AssetFormat::Tdi1 => self.max_asset_bytes,
             AssetFormat::Gif => self.gif.as_ref().ok_or(AssetReason::Format)?.max_bytes,
             AssetFormat::Jpeg => {
                 self.jpeg.ok_or(AssetReason::Format)?;
