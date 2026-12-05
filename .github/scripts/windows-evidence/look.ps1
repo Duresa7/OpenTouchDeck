@@ -159,6 +159,22 @@ function Get-BoundsTop($Node) {
     if ($Node.bounds -match '^-?\d+,(-?\d+) ') { [int]$Matches[1] } else { $null }
 }
 
+function Get-BoundsLeft($Node) {
+    if ($Node.bounds -match '^(-?\d+),-?\d+ ') { [int]$Matches[1] } else { $null }
+}
+
+# The same control seen in two views: same depth, type and name, the same left edge, and a top
+# within 3 px once scrolled. Without bounds, only another node without bounds matches.
+function Test-SameNode($Known, $Node) {
+    if ($null -eq $Known.pageY -or $null -eq $Node.pageY) {
+        return ($null -eq $Known.pageY -and $null -eq $Node.pageY)
+    }
+    $knownLeft = Get-BoundsLeft $Known
+    $left = Get-BoundsLeft $Node
+    ([Math]::Abs($Known.pageY - $Node.pageY) -le 3) -and
+        ($null -eq $knownLeft -or $null -eq $left -or [Math]::Abs($knownLeft - $left) -le 3)
+}
+
 # Slint gives UI Automation only the controls in the page's view. At large text sizes a page is
 # taller than the window, so one tree misses the controls below the fold. This scrolls the page
 # down with the mouse wheel, over its left margin where no control is, and merges what each view
@@ -205,7 +221,7 @@ function Get-PageWalk($Panel, [string]$Ready, [switch]$ToBottom) {
             $top = Get-BoundsTop $node
             $node.pageY = if ($null -eq $top) { $null } elseif ($node.depth -eq 0) { $top } else { $top + $scrolled }
             $key = "$($node.depth)|$($node.type)|$($node.name)"
-            $same = @($byKey[$key] | Where-Object { $_ -and ($null -eq $_.pageY -or $null -eq $node.pageY -or [Math]::Abs($_.pageY - $node.pageY) -le 3) })
+            $same = @($byKey[$key] | Where-Object { $_ -and (Test-SameNode $_ $node) })
             if ($same.Count) {
                 $at = $merged.IndexOf($same[0])
             } else {
