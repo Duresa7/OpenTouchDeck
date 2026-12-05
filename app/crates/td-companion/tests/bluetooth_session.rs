@@ -13,6 +13,7 @@ use tokio::{sync::watch, time};
 // Documentation-only addresses from RFC 7042.
 const PHONE: &str = "00:00:5e:00:53:01";
 const LAPTOP: &str = "00:00:5e:00:53:02";
+const TABLET: &str = "00:00:5e:00:53:05";
 const RADIO: &str = "mockradio";
 
 async fn until(
@@ -63,10 +64,19 @@ async fn a_host_added_on_the_device_appears_and_can_be_forgotten() {
     assert_eq!(open.hosts_max, 4);
     assert!((1..=PAIRING_MS.div_ceil(1000)).contains(&open.seconds_left));
     deck.ble_show_passkey(true);
-    let ticking = until(&mut view, |view| {
-        view.seconds_left < open.seconds_left && view.showing_passkey
-    })
-    .await;
+    time::pause();
+    let open_seconds_left = open.seconds_left;
+    let mut ticking_view = view.clone();
+    let ticking = tokio::spawn(async move {
+        until(&mut ticking_view, |view| {
+            view.seconds_left < open_seconds_left && view.showing_passkey
+        })
+        .await
+    });
+    tokio::task::yield_now().await;
+    time::advance(Duration::from_secs(1)).await;
+    time::resume();
+    let ticking = ticking.await.expect("the countdown observer finished");
     assert_eq!(ticking.pairing_window, BluetoothPairingWindow::Open);
 
     assert!(deck.ble_host_pairs(PHONE, false));
@@ -127,7 +137,11 @@ async fn polling_stops_after_close_timeout_and_last_clone_drop() {
     .await;
     assert_eq!(expired.seconds_left, 0);
     time::advance(Duration::from_secs(3)).await;
-    assert_eq!(reads(&deck), before, "timeout stopped polling");
+    assert_eq!(
+        reads(&deck),
+        before + 1,
+        "one expiry read ran, then timeout stopped polling"
+    );
     time::resume();
 
     assert!(session.open_pairing().await);
@@ -142,6 +156,32 @@ async fn polling_stops_after_close_timeout_and_last_clone_drop() {
             .expect("the polling worker released the view")
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_host_added_just_before_expiry_appears() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_radio_device(RADIO).await;
+    let deck = td.deck(RADIO);
+    let session = td.handle().bluetooth_session(&id);
+    let mut view = session.subscribe();
+    turn_on(&session, &mut view).await;
+
+    assert!(session.open_pairing().await);
+    time::pause();
+    deck.add_ble_bond(TABLET, true, false);
+    assert!(
+        deck.ble_host_pairs(TABLET, true),
+        "the mock Device closes its real-time window"
+    );
+    time::advance(Duration::from_millis(PAIRING_MS.into())).await;
+    let expired = until(&mut view, |view| {
+        view.pairing_window == BluetoothPairingWindow::Expired
+            && view.hosts.iter().any(|host| host.address == TABLET)
+    })
+    .await;
+    assert_eq!(expired.seconds_left, 0);
+    time::resume();
 }
 
 #[tokio::test]
@@ -245,4 +285,30 @@ async fn queued_writes_publish_in_order_and_failures_show_the_device_state() {
     assert!(!failed.busy);
     assert_eq!(failed.stack, Some(BluetoothStack::Failed));
     assert!(matches!(failed.problem, Some(BluetoothProblem::Other(_))));
+}
+
+#[tokio::test]
+async fn a_recovered_stack_clears_its_problem() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_radio_device(RADIO).await;
+    let deck = td.deck(RADIO);
+    let session = td.handle().bluetooth_session(&id);
+    let results = tokio::join!(biased; session.set_enabled(true), session.set_enabled(false));
+    assert_eq!(results, (true, true));
+    assert!(!deck.ble_enabled());
+    assert_eq!(session.view().stack, Some(BluetoothStack::Off));
+
+    deck.fail_ble_start(true);
+    assert!(!session.set_enabled(true).await);
+    assert_eq!(session.view().stack, Some(BluetoothStack::Failed));
+    assert!(matches!(
+        session.view().problem,
+        Some(BluetoothProblem::Other(_))
+    ));
+
+    deck.fail_ble_start(false);
+    assert!(session.set_enabled(true).await);
+    let recovered = session.view();
+    assert_ne!(recovered.stack, Some(BluetoothStack::Failed));
+    assert_eq!(recovered.problem, None);
 }

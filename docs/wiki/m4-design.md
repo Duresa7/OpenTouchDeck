@@ -14,6 +14,8 @@ On 2026-11-13, the [M4 design comment](https://github.com/Duresa7/OpenTouchDeck/
 - Repair and the Firmware console would wait for Troubleshooting work. Command approval and Firmware consent would keep the native prompts required by ADR 0006; CI would use the scripted prompter.
 - The custom Integration would keep its raw JSON field and pending-approval message.
 
+On 2026-12-05, the review of #399 part 1 ([#444](https://github.com/Duresa7/OpenTouchDeck/issues/444)) found that "as 1.x did" was inexact: 1.x showed its Bluetooth field only when the Device reported the keyboard capability (`ble_hid`), and the bundle-or-radio-Firmware rule was 1.x's build-switch rule. The native block follows the rule written in #399, so a radio Device whose Firmware lacks the keyboard shows the block with a needs-Firmware note.
+
 ## Ticket sequence
 
 On 2026-11-13, [#393 through #400](https://github.com/Duresa7/OpenTouchDeck/issues/356#issuecomment-6845285016) divided that plan as follows:
