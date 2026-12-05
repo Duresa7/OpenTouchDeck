@@ -1,5 +1,5 @@
 // Settings: this PC's settings, then one page per Device with its name, orientation, photo
-// frame, paired apps and Firmware.
+// frame, paired apps, Bluetooth keyboard and Firmware.
 import { ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { ActionButton, Body, Card, Choice, Choices, Details, GroupTitle, Hint, InfoBar, Link, PageTitle, ProgressBar, SectionTitle, SettingBlock, Severity, SwitchRow, TextField, ToggleSwitch } from "controls.slint";
@@ -34,6 +34,51 @@ export struct PairedApp {
     name: string,
     this-app: bool,
     forgetting: bool,
+}
+
+// A computer or phone the Device's Bluetooth keyboard types on.
+export struct KeyboardHost {
+    address: string,
+    connected: bool,
+}
+
+// The Device page's Bluetooth keyboard block, from its session (td-app `screens/bluetooth.rs`).
+export struct BluetoothKeyboardView {
+    shown: bool,
+    // Why the Device's Firmware can't change it, or "". Hides the switch.
+    needs: string,
+    on: bool,
+    switch-enabled: bool,
+    // The keyboard's state in words.
+    status: string,
+    problem: string,
+    // The hosts heading and its count, "2 of 4", or "" before the first read.
+    count: string,
+    can-add: bool,
+    add-enabled: bool,
+    // Why Add is disabled, or "".
+    full: string,
+    adding: bool,
+    // "1:42 left". Not read out: it changes every second.
+    countdown: string,
+    adding-hint: string,
+    // Said once the window closed by itself, or "".
+    expired: string,
+    forget-enabled: bool,
+    // After a forget: what to do on the computer or phone, or "".
+    forgot: string,
+}
+
+export global BluetoothKeyboard {
+    in property <BluetoothKeyboardView> view;
+    in property <[KeyboardHost]> hosts;
+    // The open question: "" for none, "all" for Forget all, or the address to forget.
+    in-out property <string> confirming;
+    callback set-on(bool);
+    callback add();
+    callback stop-adding();
+    callback forget(string);
+    callback forget-all();
 }
 
 // One Device's settings page.
@@ -121,6 +166,8 @@ component Confirm inherits Rectangle {
     in property <string> title;
     in property <string> text;
     in property <string> action;
+    // What screen readers call the action, when another button on the page has its words.
+    in property <string> action-label: self.action;
     in property <bool> enabled: true;
     callback cancel();
     callback confirm();
@@ -164,6 +211,7 @@ component Confirm inherits Rectangle {
 
             ActionButton {
                 text: root.action;
+                label: root.action-label;
                 primary: true;
                 enabled: root.enabled;
                 clicked => {
@@ -213,6 +261,203 @@ component Waiting inherits Rectangle {
                     root.cancel();
                 }
             }
+        }
+    }
+}
+
+// While a computer or phone can be added: the time left, what to do on it, and Stop adding.
+component Adding inherits Rectangle {
+    in property <string> countdown;
+    in property <string> hint;
+    in property <bool> enabled;
+    callback stop();
+
+    accessible-role: groupbox;
+    accessible-label: "Adding a computer or phone";
+    accessible-description: self.hint;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
+    background: Theme.high-contrast ? Theme.contrast.window : Theme.subtle-selected;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        Text {
+            accessible-role: none;
+            text: "Adding a computer or phone";
+            font-size: Theme.body;
+            font-weight: Theme.semibold;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+
+        // Screen readers would read every second, so the group says what this is instead.
+        Text {
+            accessible-role: none;
+            text: root.countdown;
+            font-size: Theme.body;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+
+        Hint {
+            text: root.hint;
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            padding-top: 4px;
+            ActionButton {
+                text: "Stop adding";
+                enabled: root.enabled;
+                clicked => {
+                    root.stop();
+                }
+                // Add went away with the press, so focus moves here and the window is read once.
+                init => {
+                    self.focus();
+                }
+            }
+        }
+    }
+}
+
+// The radio build's Bluetooth keyboard: its switch, adding a computer or phone, and the Keyboard
+// hosts the Device keeps.
+component KeyboardBlock inherits VerticalLayout {
+    in property <string> device-name;
+    in property <bool> first;
+    property <BluetoothKeyboardView> view: BluetoothKeyboard.view;
+    property <string> confirming: BluetoothKeyboard.confirming;
+    spacing: 0;
+
+    if root.view.needs != "": SettingBlock {
+        first: root.first;
+        title: "Bluetooth keyboard";
+        description: root.view.needs;
+    }
+    if root.view.needs == "": SwitchRow {
+        first: root.first;
+        title: "Bluetooth keyboard";
+        description: root.view.status;
+        problem: root.view.problem;
+        checked: root.view.on;
+        enabled: root.view.switch-enabled;
+        toggled(on) => {
+            BluetoothKeyboard.set-on(on);
+        }
+    }
+    if root.view.needs == "" && root.view.count != "": SettingBlock {
+        title: "Keyboard hosts · " + root.view.count;
+        description: root.view.full;
+        if BluetoothKeyboard.hosts.length > 0: Rectangle {
+            accessible-role: list;
+            accessible-label: "Keyboard hosts";
+            accessible-item-count: BluetoothKeyboard.hosts.length;
+            VerticalLayout {
+                spacing: 4px;
+                for host in BluetoothKeyboard.hosts: HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text {
+                            accessible-role: list-item;
+                            accessible-label: host.address;
+                            accessible-description: host.connected ? "Connected" : "Not connected";
+                            text: host.address;
+                            font-size: Theme.body;
+                            color: Theme.text;
+                            // An address has no spaces, so large text breaks it anywhere.
+                            wrap: char-wrap;
+                        }
+
+                        Text {
+                            accessible-role: none;
+                            text: host.connected ? "Connected" : "Not connected";
+                            font-size: Theme.caption;
+                            color: Theme.secondary-text;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    ActionButton {
+                        text: "Forget";
+                        label: "Forget " + host.address;
+                        horizontal-stretch: 0;
+                        enabled: root.view.forget-enabled;
+                        clicked => {
+                            BluetoothKeyboard.confirming = host.address;
+                        }
+                    }
+                }
+            }
+        }
+        if root.confirming != "" && root.confirming != "all": Confirm {
+            title: "Forget " + root.confirming + "?";
+            text: "It needs a new code from " + root.device-name + " to be added again.";
+            action: "Forget";
+            enabled: root.view.forget-enabled;
+            cancel => {
+                BluetoothKeyboard.confirming = "";
+            }
+            confirm => {
+                BluetoothKeyboard.forget(root.confirming);
+                BluetoothKeyboard.confirming = "";
+            }
+        }
+        if root.view.can-add: HorizontalLayout {
+            alignment: start;
+            ActionButton {
+                text: "Add a computer or phone";
+                enabled: root.view.add-enabled;
+                description: root.view.full;
+                clicked => {
+                    BluetoothKeyboard.add();
+                }
+            }
+        }
+        if root.view.adding: Adding {
+            countdown: root.view.countdown;
+            hint: root.view.adding-hint;
+            enabled: root.view.switch-enabled;
+            stop => {
+                BluetoothKeyboard.stop-adding();
+            }
+        }
+        if root.view.expired != "": InfoBar {
+            text: root.view.expired;
+            severity: Severity.info;
+        }
+        if BluetoothKeyboard.hosts.length > 0 && root.confirming != "all": HorizontalLayout {
+            alignment: start;
+            ActionButton {
+                text: "Forget all";
+                label: "Forget all computers and phones";
+                enabled: root.view.forget-enabled;
+                clicked => {
+                    BluetoothKeyboard.confirming = "all";
+                }
+            }
+        }
+        if BluetoothKeyboard.hosts.length > 0 && root.confirming == "all": Confirm {
+            title: "Forget every computer and phone?";
+            text: "Each one needs a new code from " + root.device-name + " to be added again.";
+            action: "Forget all";
+            action-label: "Forget all computers and phones";
+            enabled: root.view.forget-enabled;
+            cancel => {
+                BluetoothKeyboard.confirming = "";
+            }
+            confirm => {
+                BluetoothKeyboard.confirming = "";
+                BluetoothKeyboard.forget-all();
+            }
+        }
+        if root.view.forgot != "": InfoBar {
+            text: root.view.forgot;
+            severity: Severity.info;
         }
     }
 }
@@ -537,9 +782,9 @@ export component SettingsPage inherits ScrollingPage {
             }
         }
 
-        if root.device.pairings-shown: Group {
+        if root.device.pairings-shown || BluetoothKeyboard.view.shown: Group {
             title: "Wireless";
-            SettingBlock {
+            if root.device.pairings-shown: SettingBlock {
                 first: true;
                 title: "Paired apps" + (root.device.pairings-count != "" ? " · " + root.device.pairings-count : "");
                 description: root.device.pairings-needs != "" ? root.device.pairings-needs : root.device.pairings-status;
@@ -610,6 +855,10 @@ export component SettingsPage inherits ScrollingPage {
                     text: root.device.pairings-error;
                     severity: Severity.error;
                 }
+            }
+            if BluetoothKeyboard.view.shown: KeyboardBlock {
+                first: !root.device.pairings-shown;
+                device-name: root.device.name;
             }
         }
 

@@ -194,6 +194,7 @@ fn settle(app: &App) {
     });
 }
 
+mod bluetooth;
 mod editor;
 mod firmware;
 mod integrations;
