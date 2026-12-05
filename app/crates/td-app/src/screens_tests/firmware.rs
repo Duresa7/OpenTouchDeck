@@ -104,7 +104,7 @@ fn an_update_from_a_file_waits_for_confirmation_on_this_pc() {
 
     // Cancelled while the dialog waits: nothing changes.
     rig.press_when_enabled("Update from a file…");
-    rig.until("the consent to wait", |r| {
+    rig.until_screen("the consent to wait", |r| {
         r.has("Waiting for confirmation on this PC")
     });
     assert_eq!(rig.app.ui.get_device_page().firmware_step, "waiting");
@@ -115,7 +115,7 @@ fn an_update_from_a_file_waits_for_confirmation_on_this_pc() {
         "one update at a time"
     );
     rig.press("Cancel the update");
-    rig.until("the update to stop", |r| {
+    rig.until_screen("the update to stop", |r| {
         result(r) == format!("Update stopped. {DEVICE} still runs mock.")
     });
     assert!(!rig.has("Waiting for confirmation on this PC"));
@@ -123,11 +123,11 @@ fn an_update_from_a_file_waits_for_confirmation_on_this_pc() {
 
     // Confirmed on this PC.
     rig.press_when_enabled("Update from a file…");
-    rig.until("the consent to wait", |r| {
+    rig.until_screen("the consent to wait", |r| {
         r.has("Waiting for confirmation on this PC")
     });
     rig.handle().firmware().script(vec![ConsentAnswer::Accept]);
-    rig.until("the update to finish", |r| {
+    rig.until_screen("the update to finish", |r| {
         status(r) == "Updated to test-only"
     });
     assert_eq!(updates(&rig), 1);

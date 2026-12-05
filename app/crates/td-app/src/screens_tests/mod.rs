@@ -87,20 +87,39 @@ impl Rig {
         self.companion.as_ref().unwrap().handle()
     }
 
-    /// Refreshes the window until `done` holds, as the UI thread would on each change.
+    /// Refreshes the window until `done` holds, including conditions without a UI wakeup.
     fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
-        let started = Instant::now();
+        self.until_after(what, done, Duration::from_secs(10), |_| {
+            std::thread::sleep(Duration::from_millis(20));
+        });
+    }
+
+    /// Waits for the same changes that wake the window during normal use.
+    fn until_screen(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        self.until_after(what, done, Duration::from_secs(30), |deadline| {
+            self.runtime.block_on(async {
+                let changed = self.screens.headless_wake.notified();
+                let _ = tokio::time::timeout_at(deadline.into(), changed).await;
+            });
+        });
+    }
+
+    fn until_after(
+        &self,
+        what: &str,
+        done: impl Fn(&Self) -> bool,
+        limit: Duration,
+        wait: impl Fn(Instant),
+    ) {
+        let deadline = Instant::now() + limit;
         loop {
             self.screens.refresh();
             settle(&self.app);
             if done(self) {
                 return;
             }
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "timed out waiting for {what}"
-            );
-            std::thread::sleep(Duration::from_millis(20));
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            wait(deadline);
         }
     }
 
@@ -146,10 +165,11 @@ impl Rig {
 
     /// Presses a button once it takes input: right after an operation ends, it can still be disabled.
     fn press_when_enabled(&self, label: &str) {
-        self.until(&format!("{label:?} to be enabled"), |r| {
-            r.one(label, AccessibleRole::Button)
-                .accessible_enabled()
-                .unwrap_or(true)
+        self.until_screen(&format!("{label:?} to be enabled"), |r| {
+            r.labelled(label).iter().any(|e| {
+                e.accessible_role() == Some(AccessibleRole::Button)
+                    && e.accessible_enabled().unwrap_or(true)
+            })
         });
         self.press(label);
     }

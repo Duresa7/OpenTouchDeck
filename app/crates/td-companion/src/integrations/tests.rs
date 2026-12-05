@@ -260,7 +260,9 @@ mod control_tests {
 mod poll_isolation_tests {
     use crate::integrations::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
     #[derive(Clone, Copy)]
     struct Upstream {
         delay: Duration,
@@ -274,6 +276,12 @@ mod poll_isolation_tests {
         delay: Duration::from_secs(5),
         panic_first: false,
     };
+    const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+    struct FirstPoll {
+        started: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
     #[derive(Default)]
     struct Calls {
         started: AtomicUsize,
@@ -287,7 +295,7 @@ mod poll_isolation_tests {
             self.finished.load(Ordering::SeqCst)
         }
     }
-    struct Fetch(Arc<Calls>, Upstream);
+    struct Fetch(Arc<Calls>, Upstream, Option<Arc<FirstPoll>>);
     impl td_host::sources::Fetch for Fetch {
         fn post_json(&self, _: &str, _: &str, _: &Value) -> Result<String, String> {
             Ok("[]".into())
@@ -304,7 +312,14 @@ mod poll_isolation_tests {
                 !(self.1.panic_first && call == 0),
                 "upstream fixture fails its first call"
             );
-            std::thread::sleep(self.1.delay);
+            if let Some(first) = &self.2
+                && call == 0
+            {
+                let _ = first.started.send(());
+                let _ = first.release.lock().unwrap().recv();
+            } else {
+                std::thread::sleep(self.1.delay);
+            }
             self.0.finished.fetch_add(1, Ordering::SeqCst);
             Ok(if request.url.ends_with("/old") {
                 "1"
@@ -314,9 +329,12 @@ mod poll_isolation_tests {
             .into())
         }
     }
-    struct Counter;
+    struct Counter(Option<mpsc::Sender<()>>);
     impl td_host::integrations::this_pc::CounterSource for Counter {
         fn collect(&mut self) -> td_host::integrations::this_pc::CounterSample {
+            if let Some(collected) = &self.0 {
+                let _ = collected.send(());
+            }
             td_host::integrations::this_pc::CounterSample {
                 values: BTreeMap::from([("cpu_pct".into(), 42.0)]),
                 ..Default::default()
@@ -330,6 +348,18 @@ mod poll_isolation_tests {
         start_with(SLOW)
     }
     fn start_with(upstream: Upstream) -> (Service, Arc<Calls>) {
+        let (service, calls) = start_service(upstream, None, Counter(None));
+        assert!(
+            wait_until(Duration::from_secs(5), || calls.started() > 0),
+            "the first poll never started"
+        );
+        (service, calls)
+    }
+    fn start_service(
+        upstream: Upstream,
+        held: Option<Arc<FirstPoll>>,
+        counter: Counter,
+    ) -> (Service, Arc<Calls>) {
         let calls = Arc::new(Calls::default());
         let fetch = calls.clone();
         let mut registry = Registry::new(Environment {
@@ -339,7 +369,7 @@ mod poll_isolation_tests {
             volume: Some(td_host::integrations::volume::fake::FakeVolume::default().factory()),
             secrets: Arc::new(MemorySecrets::default()),
             config_file: None,
-            fetch: Arc::new(move || Box::new(Fetch(fetch.clone(), upstream))),
+            fetch: Arc::new(move || Box::new(Fetch(fetch.clone(), upstream, held.clone()))),
         })
         .unwrap();
         registry
@@ -348,15 +378,77 @@ mod poll_isolation_tests {
             .configure(config(true, "old"))
             .unwrap();
         *registry.get("this_pc").unwrap() = Box::new(td_host::integrations::this_pc::ThisPc::new(
-            Box::new(Counter),
+            Box::new(counter),
         ));
         let service = Service::new(true, Events::default());
         *service.registry.lock().unwrap() = Ok(registry);
-        assert!(
-            wait_until(Duration::from_secs(5), || calls.started() > 0),
-            "the first poll never started"
-        );
         (service, calls)
+    }
+
+    struct HeldPoll {
+        // Drop the sender before the Service joins the poll worker, including on assertion failure.
+        _release: mpsc::Sender<()>,
+        service: Service,
+        calls: Arc<Calls>,
+        collected: mpsc::Receiver<()>,
+    }
+    impl HeldPoll {
+        fn start() -> Self {
+            let (release, held) = mpsc::channel();
+            let (started, first_poll) = mpsc::channel();
+            let (collected, samples) = mpsc::channel();
+            let (service, calls) = start_service(
+                Upstream {
+                    delay: Duration::ZERO,
+                    panic_first: false,
+                },
+                Some(Arc::new(FirstPoll {
+                    started,
+                    release: Mutex::new(held),
+                })),
+                Counter(Some(collected)),
+            );
+            let poll = Self {
+                _release: release,
+                service,
+                calls,
+                collected: samples,
+            };
+            first_poll
+                .recv_timeout(TEST_TIMEOUT)
+                .expect("the first Custom poll never started");
+            poll
+        }
+
+        fn operation(&self, operation: impl FnOnce(&Service) + Send + 'static) {
+            let (done, completed) = mpsc::channel();
+            let service = self.service.clone();
+            let worker = std::thread::spawn(move || {
+                operation(&service);
+                let _ = done.send(());
+            });
+            assert_ne!(
+                completed.recv_timeout(TEST_TIMEOUT),
+                Err(mpsc::RecvTimeoutError::Timeout),
+                "the user operation blocked while the Custom poll was held"
+            );
+            worker.join().unwrap();
+        }
+
+        fn next_sample(&self, after: Option<u64>) -> u64 {
+            let deadline = Instant::now() + TEST_TIMEOUT;
+            loop {
+                if let Some(sample) = this_pc_sample(&self.service)
+                    && after.is_none_or(|after| sample > after)
+                {
+                    return sample;
+                }
+                // Collecting the next sample wakes us after the scheduler had a chance to apply the previous one.
+                self.collected
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("This PC samples stopped advancing while the Custom poll was held");
+            }
+        }
     }
     fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + limit;
@@ -430,24 +522,30 @@ mod poll_isolation_tests {
     }
     #[test]
     fn setup_cancel_and_save_then_enable_do_not_wait_for_another_integrations_poll() {
-        let (service, calls) = start_with(SLOWER);
-        let at = Instant::now();
-        service.setup("cliproxyapi", true).unwrap().cancel();
-        let mut setup = service.setup("cliproxyapi", false).unwrap();
-        let settings = serde_json::json!({"url":"https://hub.example","interval_s":120});
-        let secrets = BTreeMap::from([("management_key".into(), "fixture-private-value".into())]);
-        assert!(!setup.save(settings, secrets).unwrap().summary.enabled);
-        assert!(
-            service
-                .set_enabled("cliproxyapi", true)
-                .unwrap()
-                .summary
-                .enabled
-        );
-        assert!(at.elapsed() < Duration::from_millis(200));
-        assert_eq!(calls.finished(), 0);
-        assert!(this_pc_advances(&service, 2));
-        assert!(service.view("cliproxyapi").unwrap().summary.enabled);
+        let poll = HeldPoll::start();
+        poll.operation(|service| {
+            service.setup("cliproxyapi", true).unwrap().cancel();
+            let mut setup = service.setup("cliproxyapi", false).unwrap();
+            let settings = serde_json::json!({"url":"https://hub.example","interval_s":120});
+            let secrets =
+                BTreeMap::from([("management_key".into(), "fixture-private-value".into())]);
+            assert!(!setup.save(settings, secrets).unwrap().summary.enabled);
+            assert!(
+                service
+                    .set_enabled("cliproxyapi", true)
+                    .unwrap()
+                    .summary
+                    .enabled
+            );
+        });
+        assert_eq!(poll.calls.finished(), 0);
+        let before = poll.next_sample(None);
+        let first = poll.next_sample(Some(before));
+        poll.next_sample(Some(first));
+        assert_eq!(poll.calls.finished(), 0);
+        poll.operation(|service| {
+            assert!(service.view("cliproxyapi").unwrap().summary.enabled);
+        });
     }
 
     #[test]
@@ -537,18 +635,14 @@ mod poll_isolation_tests {
     }
     #[test]
     fn only_one_poll_is_in_flight() {
-        let (service, calls) = start_with(SLOWER);
-        let until = Instant::now() + Duration::from_millis(3500);
-        while Instant::now() < until {
-            let at = Instant::now();
-            refresh_custom(&service);
-            assert!(
-                at.elapsed() < Duration::from_millis(200),
-                "refresh took {:?} while one poll was in flight",
-                at.elapsed()
-            );
-            assert_eq!(calls.started(), 1);
-            std::thread::sleep(Duration::from_millis(100));
+        let poll = HeldPoll::start();
+        for _ in 0..4 {
+            poll.operation(refresh_custom);
+            // Let the scheduler process the refresh with Custom's first poll still held.
+            let before = poll.next_sample(None);
+            poll.next_sample(Some(before));
+            assert_eq!(poll.calls.started(), 1);
+            assert_eq!(poll.calls.finished(), 0);
         }
     }
     #[test]

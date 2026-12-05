@@ -147,6 +147,9 @@ pub(crate) struct Screens {
     attached: RefCell<BTreeSet<String>>,
     watched: RefCell<BTreeSet<String>>,
     workers: RefCell<Vec<tokio::task::JoinHandle<()>>>,
+    /// The headless backend cannot receive Slint event-loop wakeups.
+    #[cfg(test)]
+    pub(crate) headless_wake: Arc<tokio::sync::Notify>,
     /// Whether each Device was connected at the last refresh, to read settings when it returns.
     live: RefCell<BTreeMap<DeviceId, bool>>,
     start: Arc<std::sync::Mutex<StartAtSignIn>>,
@@ -201,6 +204,8 @@ impl Screens {
             attached: RefCell::default(),
             watched: RefCell::default(),
             workers: RefCell::default(),
+            #[cfg(test)]
+            headless_wake: Arc::default(),
             live: RefCell::default(),
             start: Arc::new(std::sync::Mutex::new(StartAtSignIn::Reading)),
             updates: RefCell::new(updates),
@@ -247,6 +252,8 @@ impl Screens {
     /// Wakes the UI on every Device, New board and Job change.
     fn follow(&self) {
         let handle = self.handle.clone();
+        #[cfg(test)]
+        let changed = self.headless_wake.clone();
         let worker = self.runtime.spawn(async move {
             let mut changes = handle.observe();
             wake();
@@ -259,14 +266,16 @@ impl Screens {
                         | Change::NewBoardAdded(_)
                         | Change::NewBoardRemoved(_)
                         | Change::JobUpdated(_),
-                    ) => wake(),
+                    ) => {}
                     Ok(Change::Stopping) | Err(RecvError::Closed) => return,
-                    Ok(_) => {}
+                    Ok(_) => continue,
                     Err(RecvError::Lagged(_)) => {
                         changes = handle.observe();
-                        wake();
                     }
                 }
+                #[cfg(test)]
+                changed.notify_one();
+                wake();
             }
         });
         self.workers.borrow_mut().push(worker);
@@ -281,8 +290,12 @@ impl Screens {
         if !self.watched.borrow_mut().insert(key) {
             return;
         }
+        #[cfg(test)]
+        let changed = self.headless_wake.clone();
         let worker = self.runtime.spawn(async move {
             while changes.changed().await.is_ok() {
+                #[cfg(test)]
+                changed.notify_one();
                 wake();
             }
         });

@@ -30,11 +30,20 @@ fn type_in(rig: &Rig, label: &str, text: &str) {
 /// Flips a switch once it takes input. While a flip is saving, the switch is disabled, and
 /// the Companion can report the new state a moment before the switch frees up.
 fn flip(rig: &Rig, name: &str) {
-    rig.until("the switch to be enabled", |r| {
-        r.one(name, AccessibleRole::Switch).accessible_enabled() == Some(true)
-    });
+    rig.until_screen("the switch to be enabled", |r| switch_enabled(r, name));
     rig.one(name, AccessibleRole::Switch)
         .invoke_accessible_default_action();
+}
+
+fn switch_enabled(rig: &Rig, name: &str) -> bool {
+    rig.one(name, AccessibleRole::Switch).accessible_enabled() == Some(true)
+}
+
+fn wait_for_switch(rig: &Rig, id: &str, name: &str, on: bool) {
+    let state = if on { "on" } else { "off" };
+    rig.until_screen(&format!("{name} to turn {state}"), |r| {
+        enabled(r, id) == on && checked(r, name) == on && switch_enabled(r, name)
+    });
 }
 
 fn checked(rig: &Rig, name: &str) -> bool {
@@ -68,7 +77,7 @@ fn mock_startup_opens_the_requested_integrations_page() {
 
 /// Presses Save once the form has something to save.
 fn save(rig: &Rig) {
-    rig.until("Save to be enabled", |r| {
+    rig.until_screen("Save to be enabled", |r| {
         r.one("Save", AccessibleRole::Button).accessible_enabled() == Some(true)
     });
     rig.press("Save");
@@ -138,25 +147,25 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
 
     // On before setup opens its setup page, with the switch on and waiting.
     flip(&rig, "CLIProxyAPI");
-    rig.until("the setup page", |r| r.has("Hub address"));
+    rig.until_screen("the setup page", |r| r.has("Hub address"));
     assert_eq!(page_id(&rig), "cliproxyapi");
-    rig.until("Finish setup", |r| page(r).header == "Finish setup");
+    rig.until_screen("Finish setup", |r| page(r).header == "Finish setup");
     assert!(checked(&rig, "CLIProxyAPI"));
     assert!(!enabled(&rig, "cliproxyapi"));
     assert!(rig.text_containing("Stored in "));
 
     // An http:// address off this PC warns before the key would travel.
     type_in(&rig, "Hub address", "http://hub.example");
-    rig.until("the warning", |r| {
+    rig.until_screen("the warning", |r| {
         r.text_containing("isn't on your network")
     });
 
     // The address without its key: Save names the key, and it stays off.
     type_in(&rig, "Hub address", "https://hub.example");
     type_in(&rig, "Check every", "120");
-    rig.until("Unsaved changes", |r| r.has("Unsaved changes"));
+    rig.until_screen("Unsaved changes", |r| r.has("Unsaved changes"));
     save(&rig);
-    rig.until("the missing key", |r| r.has("Enter the management key."));
+    rig.until_screen("the missing key", |r| r.has("Enter the management key."));
     assert!(!enabled(&rig, "cliproxyapi"));
 
     // One Save with the key finishes setup and turns it on. The key never reaches the
@@ -166,7 +175,13 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
     assert_eq!(field.accessible_value().unwrap(), "");
     assert!(!rig.text_containing(KEY));
     save(&rig);
-    rig.until("connected", |r| page(r).header == "Running");
+    rig.until_screen("connected with the saved key", |r| {
+        let page = page(r);
+        page.tone == "ok"
+            && page.header.starts_with("0 accounts · checked ")
+            && r.has("Management key: Saved")
+            && switch_enabled(r, "CLIProxyAPI")
+    });
     assert!(rig.has("Management key: Saved"));
     assert!(enabled(&rig, "cliproxyapi"));
     assert!(secret_set(&rig, "cliproxyapi", "management_key"));
@@ -174,47 +189,47 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
 
     // Replace shows the field again; keeping the saved one puts "Saved" back.
     rig.press("Replace the management key");
-    rig.until("the key field", |r| {
+    rig.until_screen("the key field", |r| {
         !r.labelled("Management key").is_empty() && !r.has("Management key: Saved")
     });
     rig.press("Keep the saved one");
-    rig.until("Saved", |r| r.has("Management key: Saved"));
+    rig.until_screen("Saved", |r| r.has("Management key: Saved"));
 
     // Off and on again from the list keep the address and the key.
     back(&rig);
     flip(&rig, "CLIProxyAPI");
-    rig.until("off", |r| {
-        !enabled(r, "cliproxyapi") && !checked(r, "CLIProxyAPI")
+    rig.until_screen("off", |r| {
+        !enabled(r, "cliproxyapi") && !checked(r, "CLIProxyAPI") && switch_enabled(r, "CLIProxyAPI")
     });
     flip(&rig, "CLIProxyAPI");
-    rig.until("on", |r| {
-        enabled(r, "cliproxyapi") && checked(r, "CLIProxyAPI")
+    rig.until_screen("on", |r| {
+        enabled(r, "cliproxyapi") && checked(r, "CLIProxyAPI") && switch_enabled(r, "CLIProxyAPI")
     });
 
     // Removed: the key forgotten, after a question, and the switch off.
     rig.press("CLIProxyAPI settings");
-    rig.until("the page", |r| r.has("Management key: Saved"));
+    rig.until_screen("the page", |r| r.has("Management key: Saved"));
     rig.press("Forget the management key");
-    rig.until("the question", |r| r.has("Forget the management key?"));
+    rig.until_screen("the question", |r| r.has("Forget the management key?"));
     rig.press("Cancel");
-    rig.until("the question to go", |r| {
+    rig.until_screen("the question to go", |r| {
         !r.has("Forget the management key?")
     });
     assert!(secret_set(&rig, "cliproxyapi", "management_key"));
     rig.press("Forget the management key");
-    rig.until("the question", |r| r.has("Forget the management key?"));
+    rig.until_screen("the question", |r| r.has("Forget the management key?"));
     rig.press("Forget");
-    rig.until("the key to go", |r| {
+    rig.until_screen("the key to go", |r| {
         !secret_set(r, "cliproxyapi", "management_key") && !r.has("Management key: Saved")
     });
-    rig.until("Finish setup", |r| page(r).header == "Finish setup");
+    rig.until_screen("Finish setup", |r| page(r).header == "Finish setup");
     flip(&rig, "CLIProxyAPI");
-    rig.until("off", |r| !enabled(r, "cliproxyapi"));
+    wait_for_switch(&rig, "cliproxyapi", "CLIProxyAPI", false);
     back(&rig);
     let view = rig.handle().integrations().view("cliproxyapi").unwrap();
     assert!(!view.summary.enabled);
     assert!(!view.secrets["management_key"].set);
-    rig.until("the row", |r| !checked(r, "CLIProxyAPI"));
+    rig.until_screen("the row", |r| !checked(r, "CLIProxyAPI"));
 }
 
 fn http_source() -> String {
@@ -238,22 +253,24 @@ fn custom_sets_up_switches_and_is_removed() {
     let rig = Rig::start(960.0);
     open_list(&rig);
     flip(&rig, "Custom");
-    rig.until("the setup page", |r| r.has("Custom sources (JSON)"));
+    rig.until_screen("the setup page", |r| r.has("Custom sources (JSON)"));
     let sources = rig.one("Custom sources (JSON)", AccessibleRole::TextInput);
     assert_eq!(sources.accessible_value().unwrap(), "[]");
 
     // JSON that doesn't parse is refused under the field.
     type_in(&rig, "Custom sources (JSON)", "[{");
     save(&rig);
-    rig.until("the error", |r| r.text_containing("Enter valid JSON."));
+    rig.until_screen("the error", |r| r.text_containing("Enter valid JSON."));
     assert!(!enabled(&rig, "custom"));
 
     // The sources save and turn it on; the header they name asks for its secret.
     type_in(&rig, "Custom sources (JSON)", &http_source());
-    rig.until("the header's secret", |r| !r.labelled("Auth").is_empty());
+    rig.until_screen("the header's secret", |r| !r.labelled("Auth").is_empty());
     type_in(&rig, "Auth", KEY);
     save(&rig);
-    rig.until("saved", |r| r.has("Auth: Saved") && enabled(r, "custom"));
+    rig.until_screen("saved", |r| {
+        r.has("Auth: Saved") && enabled(r, "custom") && switch_enabled(r, "Custom")
+    });
     assert!(secret_set(&rig, "custom", "auth"));
     assert!(!rig.text_containing(KEY));
     // The saved sources come back pretty-printed, over several lines of the multi-line field.
@@ -266,18 +283,20 @@ fn custom_sets_up_switches_and_is_removed() {
 
     back(&rig);
     flip(&rig, "Custom");
-    rig.until("off", |r| !enabled(r, "custom") && !checked(r, "Custom"));
+    wait_for_switch(&rig, "custom", "Custom", false);
     flip(&rig, "Custom");
-    rig.until("on", |r| enabled(r, "custom") && checked(r, "Custom"));
+    wait_for_switch(&rig, "custom", "Custom", true);
 
     rig.press("Custom settings");
-    rig.until("the page", |r| r.has("Auth: Saved"));
+    rig.until_screen("the page", |r| r.has("Auth: Saved"));
     rig.press("Forget the auth");
-    rig.until("the question", |r| r.has("Forget the auth?"));
+    rig.until_screen("the question", |r| r.has("Forget the auth?"));
     rig.press("Forget");
-    rig.until("the secret to go", |r| !secret_set(r, "custom", "auth"));
+    rig.until_screen("the secret to go", |r| {
+        !secret_set(r, "custom", "auth") && !r.has("Auth: Saved")
+    });
     flip(&rig, "Custom");
-    rig.until("off", |r| !enabled(r, "custom"));
+    wait_for_switch(&rig, "custom", "Custom", false);
     back(&rig);
     assert!(!checked(&rig, "Custom"));
 }
