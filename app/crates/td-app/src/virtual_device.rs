@@ -49,6 +49,32 @@ pub(crate) fn start(
 #[cfg(any(windows, test))]
 fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
     use crate::DeckTile;
+    use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+    use td_virtual::IdleView;
+
+    let (clock, photo) = match &view.overlay.idle {
+        IdleView::Clock(time) => {
+            let text = time.map_or_else(
+                || "--:--".into(),
+                |time| format!("{:02}:{:02}", time.hour, time.minute),
+            );
+            (text, Image::default())
+        }
+        IdleView::Photo(photo) => (
+            String::new(),
+            Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                &photo.rgb,
+                photo.width,
+                photo.height,
+            )),
+        ),
+        _ => (String::new(), Image::default()),
+    };
+    ui.set_clock_text(clock.into());
+    ui.set_idle_photo(photo);
+    ui.set_dim_opacity(f32::from(view.overlay.dim_percent) / 100.0);
+    ui.set_asleep(matches!(view.overlay.idle, IdleView::Asleep));
+
     let width = f32::from(view.screen.w);
     let height = f32::from(view.screen.h);
     let tiles: Vec<_> = view

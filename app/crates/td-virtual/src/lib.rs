@@ -1,6 +1,8 @@
 //! The Virtual Device's screen, input and frame-level link.
+mod idle;
 mod protocol;
 
+pub use idle::{IdleView, Overlay, Photo};
 use parking_lot::Mutex;
 use std::{
     fs, io,
@@ -83,16 +85,17 @@ pub fn remove_saved_layouts(storage: &Path) -> io::Result<()> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TileView {
     pub rect: PixelRect,
     pub label: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     pub screen: ScreenSize,
     pub tiles: Vec<TileView>,
+    pub overlay: Overlay,
 }
 
 /// A display host's handle to the deck. A new display connection has its own carrier.
@@ -113,6 +116,32 @@ impl Deck {
         name: String,
         screen: ScreenSize,
         storage: Option<PathBuf>,
+    ) -> io::Result<(Self, Box<dyn td_link::Carrier>)> {
+        Self::open_with_idle(id, name, screen, storage, idle::Idle::default())
+    }
+
+    /// Open a configured deck whose wire settings are durable in the app settings.
+    pub fn open_configured(
+        settings: &td_core::settings::VirtualDeviceSettings,
+        dirs: td_core::app_dirs::Dirs,
+        screen: ScreenSize,
+        storage: PathBuf,
+    ) -> io::Result<(Self, Box<dyn td_link::Carrier>)> {
+        Self::open_with_idle(
+            settings.id.clone(),
+            settings.name.clone(),
+            screen,
+            Some(storage),
+            idle::Idle::configured(settings, dirs),
+        )
+    }
+
+    fn open_with_idle(
+        id: String,
+        name: String,
+        screen: ScreenSize,
+        storage: Option<PathBuf>,
+        idle: idle::Idle,
     ) -> io::Result<(Self, Box<dyn td_link::Carrier>)> {
         let orientation = orientation(u32::from(screen.w), u32::from(screen.h));
         let mut slots = [None, None];
@@ -140,7 +169,9 @@ impl Deck {
             view: watch::Sender::new(Arc::new(View {
                 screen,
                 tiles: Vec::new(),
+                overlay: idle.view(),
             })),
+            idle,
             target: None,
             seq: 0,
             started: Instant::now(),
@@ -155,7 +186,7 @@ impl Deck {
         Ok((deck.clone(), Box::new(protocol::Link { deck, input })))
     }
 
-    /// The snapshot shares its allocation until the on-screen Layout changes.
+    /// The snapshot shares its allocation until the screen changes.
     pub fn view(&self) -> Arc<View> {
         self.0.state.lock().view.borrow().clone()
     }
@@ -167,15 +198,21 @@ impl Deck {
 
     pub fn pointer_down(&self, x: i32, y: i32) {
         let mut state = self.0.state.lock();
+        if !state.begin_touch() {
+            return;
+        }
         state.target = state.hit(x, y);
     }
 
     pub fn pointer_cancel(&self) {
-        self.0.state.lock().target = None;
+        let mut state = self.0.state.lock();
+        state.end_touch();
+        state.target = None;
     }
 
     pub fn pointer_up(&self, x: i32, y: i32) {
         let mut state = self.0.state.lock();
+        state.end_touch();
         let Some(target) = state.target.take() else {
             return;
         };
@@ -209,6 +246,7 @@ impl Deck {
         let mut state = self.0.state.lock();
         state.target = None;
         state.output = None;
+        state.sync_idle();
     }
 }
 
@@ -234,6 +272,7 @@ struct State {
     slots: [Option<Stored>; 2],
     builtin: Layout,
     view: watch::Sender<Arc<View>>,
+    idle: idle::Idle,
     target: Option<usize>,
     seq: u32,
     started: Instant,
@@ -294,6 +333,7 @@ impl State {
         let view = View {
             screen: self.screen,
             tiles,
+            overlay: self.idle.view(),
         };
         self.view.send_if_modified(|current| {
             if **current == view {

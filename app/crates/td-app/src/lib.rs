@@ -128,31 +128,7 @@ impl App {
     /// own screenshot service.
     #[cfg(feature = "mock")]
     pub fn snapshots(&self, dir: PathBuf) -> slint::Timer {
-        let timer = slint::Timer::default();
-        let weak = self.ui.as_weak();
-        timer.start(
-            slint::TimerMode::Repeated,
-            std::time::Duration::from_millis(200),
-            move || {
-                let request = dir.join("request");
-                let Ok(name) = std::fs::read_to_string(&request) else {
-                    return;
-                };
-                let _ = std::fs::remove_file(&request);
-                let Some(ui) = weak.upgrade() else { return };
-                match ui.window().take_snapshot() {
-                    Ok(image) => {
-                        let (width, height) = (image.width(), image.height());
-                        let path = dir.join(name.trim());
-                        if let Err(error) = write_png(&path, image.as_bytes(), width, height) {
-                            eprintln!("Open TouchDeck: snapshot failed: {error}");
-                        }
-                    }
-                    Err(error) => eprintln!("Open TouchDeck: snapshot failed: {error}"),
-                }
-            },
-        );
-        timer
+        snapshot_timer(dir, "request", self.ui.as_weak())
     }
 
     /// The handle that opens the window from any thread.
@@ -227,6 +203,39 @@ fn close_editors(screens: &screens::Screens, runtime: &tokio::runtime::Handle, l
 }
 
 /// Writes RGBA pixels as a PNG.
+#[cfg(feature = "mock")]
+fn snapshot_timer<C: ComponentHandle + 'static>(
+    dir: PathBuf,
+    request: &str,
+    ui: slint::Weak<C>,
+) -> slint::Timer {
+    let timer = slint::Timer::default();
+    let request = dir.join(request);
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(200),
+        move || {
+            let Ok(name) = std::fs::read_to_string(&request) else {
+                return;
+            };
+            let _ = std::fs::remove_file(&request);
+            let Some(ui) = ui.upgrade() else { return };
+            match ui.window().take_snapshot() {
+                Ok(image) => {
+                    let path = dir.join(name.trim());
+                    if let Err(error) =
+                        write_png(&path, image.as_bytes(), image.width(), image.height())
+                    {
+                        eprintln!("Open TouchDeck: snapshot failed: {error}");
+                    }
+                }
+                Err(error) => eprintln!("Open TouchDeck: snapshot failed: {error}"),
+            }
+        },
+    );
+    timer
+}
+
 #[cfg(feature = "mock")]
 fn write_png(path: &std::path::Path, rgba: &[u8], width: u32, height: u32) -> std::io::Result<()> {
     let file = std::io::BufWriter::new(std::fs::File::create(path)?);

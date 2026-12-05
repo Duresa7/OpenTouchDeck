@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::layout::Orientation;
+use crate::{deck_idle::DeckIdleSettings, layout::Orientation};
 
 /// Preferences for the app on this PC, separate from a Device's [`Settings`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +26,11 @@ pub struct VirtualDeviceSettings {
     pub id: String,
     pub name: String,
     pub display: VirtualDisplay,
+    #[serde(flatten)]
+    pub idle: DeckIdleSettings,
+    /// Requested Layout orientation. With no override the display determines it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<Orientation>,
 }
 
 impl Default for AppSettings {
@@ -105,6 +110,37 @@ impl AppSettings {
             }
             Ok(())
         })
+    }
+
+    /// Write only the settings owned by the Virtual Device link.
+    pub fn set_virtual_device_idle(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        idle: DeckIdleSettings,
+        orientation: Option<Orientation>,
+    ) -> std::io::Result<()> {
+        Self::edit(dirs, |fields| {
+            let device = fields
+                .get_mut("virtual_device")
+                .and_then(Value::as_object_mut)
+                .filter(|device| device.get("id").and_then(Value::as_str) == Some(id))
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "The Virtual Device is no longer configured.",
+                    )
+                })?;
+            let Value::Object(mut updates) = serde_json::to_value(idle)? else {
+                unreachable!("idle settings are an object");
+            };
+            updates.remove("sleep_after_s");
+            if let Some(orientation) = orientation {
+                updates.insert("orientation".into(), serde_json::to_value(orientation)?);
+            }
+            device.append(&mut updates);
+            Ok(())
+        })?;
+        Ok(())
     }
 
     fn edit(

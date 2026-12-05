@@ -6,6 +6,7 @@
 //! the clock at the timeout the Firmware uses to turn off its backlight.
 
 use crate::settings::{IDLE_TIMEOUT_MAX_S, IDLE_TIMEOUT_MIN_S, Settings};
+use serde::{Deserialize, Serialize};
 
 const WAKE_GUARD_MS: u64 = 250;
 
@@ -37,7 +38,8 @@ pub enum TouchOutcome {
 
 /// Values from Device settings and `v2.idle.set`, plus Virtual Device sleep.
 /// Orientation belongs to the renderer. Validate wire settings at the protocol boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DeckIdleSettings {
     /// Time to the clock when the photo frame is off. An out-of-range value
     /// uses the Device settings default, including zero.
@@ -133,6 +135,11 @@ impl DeckIdle {
     /// Return the display state reached by the last input or timer update.
     pub fn state(&self) -> DeckState {
         self.state
+    }
+
+    /// Return the effective idle settings after applying defaults.
+    pub fn settings(&self) -> DeckIdleSettings {
+        self.settings
     }
 
     /// Begin a contact. Apply its outcome to the whole contact through release.
