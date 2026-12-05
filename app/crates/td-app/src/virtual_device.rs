@@ -1,6 +1,8 @@
 use td_companion::companion::Handle;
 
 #[cfg(any(windows, test))]
+mod floating;
+#[cfg(any(windows, test))]
 mod images;
 #[cfg(any(windows, test))]
 mod label;
@@ -111,26 +113,60 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
 
 #[cfg(test)]
 mod tests {
-    use i_slint_backend_testing::ElementHandle;
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
     use slint::{ComponentHandle, LogicalPosition, platform::WindowEvent};
     use td_core::live::ScreenSize;
 
     #[test]
+    fn a_floating_window_draws_its_grip_and_corner() {
+        let ui = rendered_window();
+        for floating in [true, false] {
+            ui.set_floating(floating);
+            settle(&ui);
+            for id in ["VirtualWindow::grip", "VirtualWindow::corner"] {
+                let elements: Vec<_> = ElementHandle::find_by_element_id(&ui, id).collect();
+                assert_eq!(elements.len(), usize::from(floating), "{id}");
+                for element in elements {
+                    assert_eq!(
+                        element.accessible_role(),
+                        Some(AccessibleRole::None),
+                        "{id}"
+                    );
+                }
+            }
+            for label in ["F1", "F12", "Ctrl"] {
+                assert_eq!(
+                    ElementHandle::find_by_accessible_label(&ui, label).count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_grip_is_not_a_tile() {
+        let ui = rendered_window();
+        let count = |role| {
+            ui.root_element()
+                .query_descendants()
+                .match_accessible_role(role)
+                .find_all()
+                .len()
+        };
+        settle(&ui);
+        let tiles = count(AccessibleRole::Button);
+        let list_items = count(AccessibleRole::ListItem);
+        ui.set_floating(true);
+        settle(&ui);
+        assert!(tiles > 0);
+        assert_eq!(count(AccessibleRole::Button), tiles);
+        assert_eq!(count(AccessibleRole::ListItem), list_items);
+    }
+
+    #[test]
     fn deck_tiles_have_accessible_labels() {
-        crate::ui_tests::init();
-        let ui = crate::VirtualWindow::new().unwrap();
-        let (deck, _carrier) = td_virtual::Deck::open(
-            "020000000001".into(),
-            "Desk".into(),
-            ScreenSize { w: 800, h: 480 },
-            None,
-        )
-        .unwrap();
-        super::render(&ui, &deck.view());
-        ui.show().unwrap();
-        ui.window().dispatch_event(WindowEvent::PointerMoved {
-            position: LogicalPosition::new(-1.0, -1.0),
-        });
+        let ui = rendered_window();
+        settle(&ui);
         let labels: Vec<String> = (1..=12)
             .map(|number| format!("F{number}"))
             .chain(["Shift", "Ctrl", "Alt", "Win"].map(str::to_owned))
@@ -143,5 +179,27 @@ mod tests {
                 "missing {label}"
             );
         }
+    }
+
+    fn rendered_window() -> crate::VirtualWindow {
+        crate::ui_tests::init();
+        let ui = crate::VirtualWindow::new().unwrap();
+        let (deck, _carrier) = td_virtual::Deck::open(
+            "020000000001".into(),
+            "Desk".into(),
+            ScreenSize { w: 800, h: 480 },
+            None,
+        )
+        .unwrap();
+        super::render(&ui, &deck.view());
+        ui.window().set_size(slint::PhysicalSize::new(800, 480));
+        ui.show().unwrap();
+        ui
+    }
+
+    fn settle(ui: &crate::VirtualWindow) {
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(-1.0, -1.0),
+        });
     }
 }
