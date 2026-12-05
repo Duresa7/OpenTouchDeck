@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod approval;
 pub mod catalog;
+pub mod deck_assets;
 pub mod gif_normalize;
 pub mod icon_pack;
 pub mod iconify;

@@ -1,4 +1,5 @@
 pub mod asset;
+pub mod asset_store;
 pub mod ble;
 pub mod bundle;
 pub mod carrier;
