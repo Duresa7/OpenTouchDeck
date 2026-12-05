@@ -81,7 +81,10 @@ impl AssetStore {
             total_bytes: self.total_bytes,
             used_bytes,
             reserved_bytes,
-            free_bytes: self.total_bytes - used_bytes - reserved_bytes,
+            free_bytes: self
+                .total_bytes
+                .saturating_sub(used_bytes)
+                .saturating_sub(reserved_bytes),
         }
     }
 
@@ -118,6 +121,7 @@ impl AssetStore {
             return Err(AssetReason::Args);
         }
         let format_limit = match format {
+            // Matches td_link_files.c td_link_asset_put, which refuses an oversized TDI1 with size at put.
             AssetFormat::Tdi1 => icon_pack::FILE_BYTES,
             AssetFormat::Gif => self.gif.as_ref().ok_or(AssetReason::Format)?.max_bytes,
             AssetFormat::Jpeg => {

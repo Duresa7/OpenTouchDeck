@@ -151,6 +151,21 @@ fn asset_refusals_release_space_and_keep_failed_end_retryable() {
 }
 
 #[test]
+fn td_link_asset_put_refuses_an_oversized_tdi1_with_size() {
+    let bytes = ICON_BYTES + 1;
+    let mut store = AssetStore::new(bytes, FILE_BYTES + 1, None, None);
+    let before = store.stat();
+    let mut data = icon(255);
+    data.push(0);
+    let id = asset_id(&data);
+    assert_eq!(
+        store.put(&id, bytes, AssetFormat::Tdi1),
+        Err(AssetReason::Size)
+    );
+    assert_eq!(store.stat(), before);
+}
+
+#[test]
 fn asset_list_pages_in_hash_order_after_a_deleted_cursor() {
     let mut store = AssetStore::new(ICON_BYTES * 5, FILE_BYTES, None, None);
     let mut ids = Vec::new();
