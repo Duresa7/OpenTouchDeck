@@ -228,6 +228,13 @@ impl BrandfetchSession {
                 }
             });
             let result = work(&inner);
+            #[cfg(any(test, feature = "test-hooks"))]
+            if result.is_ok() && matches!(operation, Operation::SaveKey | Operation::ForgetKey) {
+                let _ = inner
+                    .handle
+                    .checkpoints
+                    .pass(crate::checkpoints::Checkpoint::AfterBrandfetchKeyWrite);
+            }
             // Endpoint key writes take the write lock. Keep this revision current through
             // readback and publication, without holding a lock during the network request.
             let current_revision = brandfetch.0.key_revision.read();
@@ -240,15 +247,14 @@ impl BrandfetchSession {
             if operation == Operation::TestKey && !stale_test {
                 *inner.tested.lock() = Some(revision);
             }
-            let snapshot = brandfetch
-                .status(inner.handle.clock.unix_s())
-                .and_then(|status| {
-                    AppSettings::load(&inner.dirs)
-                        .map(|settings| (status, settings))
-                        .map_err(|_| {
-                            BrandfetchError::Store("Couldn't read app preferences.".into())
-                        })
-                });
+            let status = brandfetch.status(inner.handle.clock.unix_s());
+            // Prefer the current key state even if app preferences cannot be read.
+            let key_set = status.as_ref().ok().map(|status| status.key_set);
+            let snapshot = status.and_then(|status| {
+                AppSettings::load(&inner.dirs)
+                    .map(|settings| (status, settings))
+                    .map_err(|_| BrandfetchError::Store("Couldn't read app preferences.".into()))
+            });
             let work_problem = result.as_ref().err().map(Problem::from);
             let refresh = snapshot.as_ref().err().map(|_| Problem::Storage);
             let done = result.is_ok();
@@ -269,17 +275,15 @@ impl BrandfetchSession {
                     view.loaded = true;
                     view.enabled = settings.brandfetch_enabled;
                     view.client_id = status.client_id;
-                    view.key_set = status.key_set;
                     view.logos = status.logos;
                     view.need_refresh = status.need_refresh;
                     view.expired = status.expired;
                 }
-                // A stored or forgotten key shows even when reading the settings back failed.
-                match operation {
-                    Operation::SaveKey if done => view.key_set = true,
-                    Operation::ForgetKey if done => view.key_set = false,
-                    _ => {}
-                }
+                view.key_set = key_set.unwrap_or(match operation {
+                    Operation::SaveKey if done => true,
+                    Operation::ForgetKey if done => false,
+                    _ => view.key_set,
+                });
                 view.busy = None;
                 view.problem = result.as_ref().err().map(Problem::from);
                 if stale_test {

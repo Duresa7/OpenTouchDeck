@@ -525,6 +525,37 @@ async fn an_http_key_test_reports_conflict_when_the_key_is_forgotten() {
     assert!(!body.to_string().contains(KEY));
 }
 
+#[tokio::test]
+async fn key_write_readback_reflects_a_later_http_delete() {
+    use td_companion::{
+        api::NoQuery, checkpoints::Checkpoint, features::brandfetch::KeyDelete,
+        testing::TestCompanion,
+    };
+    let td = TestCompanion::start().await;
+    let session = BrandfetchSession::new(
+        td.handle(),
+        Dirs {
+            config: td.data_dir().join("config"),
+        },
+    );
+    let points = td.checkpoints();
+    let at = Checkpoint::AfterBrandfetchKeyWrite;
+    points.hold_once(at);
+    let release = ReleaseCheckpoint { points, at };
+    let save = tokio::spawn({
+        let session = session.clone();
+        async move { session.save_key(ApiKey::from(KEY)).await }
+    });
+    td.until(|_| points.waiting(at)).await;
+    assert!(td.brandfetch().status(0).unwrap().key_set);
+    assert!(!td.call::<KeyDelete>((), NoQuery, ()).await.unwrap().key_set);
+    drop(release);
+    save.await.unwrap().unwrap();
+    let (view, outcomes) = session.view_and_take_outcomes();
+    assert_eq!(outcomes.key.unwrap().problem, None);
+    assert!(!view.key_set, "the readback sees the later Delete");
+}
+
 /// Outcomes come from the session in the order its operations ran. A Load held before it
 /// publishes busy finishes first, and the Save queued behind it is the outcome left.
 #[tokio::test]

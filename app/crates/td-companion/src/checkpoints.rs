@@ -22,6 +22,8 @@ pub enum Checkpoint {
     BrandfetchOperation,
     /// Test key captured its key and is about to ask the Brand API.
     BeforeBrandfetchKeyRequest,
+    /// The session changed the stored key and is about to read it back.
+    AfterBrandfetchKeyWrite,
 }
 
 #[derive(Default)]
