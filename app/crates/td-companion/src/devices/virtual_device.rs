@@ -221,9 +221,8 @@ impl VirtualDevices {
                 .filter(|settings| settings.id == id)
                 .ok_or(VirtualDeviceError::NotConfigured)?,
             Err(error) => {
-                tracing::warn!(
-                    error = %error,
-                    "The Virtual Device settings file is unreadable; using the in-memory settings"
+                eprintln!(
+                    "Companion: couldn't read the Virtual Device's settings, so it opens with the ones in memory: {error}"
                 );
                 state.settings.clone()
             }
