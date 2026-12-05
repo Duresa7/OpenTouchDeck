@@ -109,6 +109,8 @@ pub struct TileView {
     /// A finger is down on this Tile and has not left the slop radius.
     pub pressed: bool,
     pub modifier: ModifierLook,
+    /// Launch, Open, Command and Widget Tiles fade while the Companion is offline.
+    pub dim_when_offline: bool,
 }
 
 /// The Page on screen, its title and the pager.
@@ -124,6 +126,7 @@ pub struct PageView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
     pub screen: ScreenSize,
+    pub online: bool,
     pub page: PageView,
     pub tiles: Vec<TileView>,
     /// Modifier Tile states in HID bit order: Ctrl, Shift, Alt, Win.
@@ -227,6 +230,7 @@ impl Deck {
             live,
             view: watch::Sender::new(Arc::new(View {
                 screen,
+                online: false,
                 page: PageView {
                     index: 0,
                     count: 0,
@@ -425,10 +429,8 @@ impl State {
     }
 
     fn expire_live(&mut self) {
-        if self
-            .live
-            .expire(self.output.is_some() && self.protocol.online())
-        {
+        let online = self.output.is_some() && self.protocol.online();
+        if self.live.expire(online) || self.view.borrow().online != online {
             self.publish_view();
         }
     }
@@ -456,6 +458,7 @@ impl State {
     /// Every Page change reaches the Companion as a page event (ADR 0008).
     fn page_changed(&mut self) {
         self.target = None;
+        self.keys.clear_one_shot();
         self.publish_view();
         if self.protocol.reports_pages() {
             self.emit(Event::Page {
@@ -467,6 +470,7 @@ impl State {
     fn publish_view(&self) {
         let layout = self.layout();
         let index = self.pager.index();
+        let assets = self.assets.lock();
         let tiles = match &layout.pages[index] {
             Page::Grid {
                 rows, cols, tiles, ..
@@ -492,21 +496,30 @@ impl State {
                     asset: tile.asset.clone().or_else(|| {
                         tile.icon
                             .as_ref()
-                            .filter(|icon| icon.starts_with("file:"))
+                            .filter(|icon| icon.starts_with("file:") && assets.get(icon).is_some())
                             .cloned()
                     }),
                     gif: tile.render == Some(TileRender::Gif),
                     name: tiles::accessible_name(tile),
                     icon: TileIcon::of(tile),
                     pressed: self.target == Some(position),
-                    modifier: ModifierLook::Off,
+                    modifier: self.modifier_look(&tile.action),
+                    dim_when_offline: matches!(
+                        tile.action,
+                        Action::Launch { .. }
+                            | Action::Open { .. }
+                            | Action::Command { .. }
+                            | Action::Widget { .. }
+                    ),
                 })
                 .collect(),
             Page::Dashboard { .. } => Vec::new(),
         };
+        drop(assets);
         let (Page::Grid { title, .. } | Page::Dashboard { title, .. }) = &layout.pages[index];
         let view = View {
             screen: self.screen,
+            online: self.output.is_some() && self.protocol.online(),
             page: PageView {
                 index,
                 count: layout.pages.len(),

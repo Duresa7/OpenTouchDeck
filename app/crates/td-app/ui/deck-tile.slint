@@ -14,6 +14,7 @@ export struct DeckTile {
     // The accessible name: the label, or what the Tile does when it has none.
     name: string,
     label: string,
+    caption: string,
     gif: bool,
     live: DeckLiveData,
     // The fitted label, one entry per line, in design pixels.
@@ -25,10 +26,11 @@ export struct DeckTile {
     text-block: float,
     // The glyphs of an `lv:` icon, or empty.
     symbol: string,
-    // A `file:` icon decoded from TDI1, shown when has-image is true.
+    // The last image on a departing Page. Active images come from the image model.
     image: image,
-    has-image: bool,
+    departing: bool,
     pressed: bool,
+    dimmed: bool,
     // 0 off, 1 one-shot (accent ring), 2 locked (ink ring and lock glyph).
     modifier: int,
 }
@@ -65,7 +67,7 @@ export component DeckText {
 }
 
 // The Tile's frame: a flat fill that rises while pressed, and the modifier ring and lock glyph.
-// Live tiles draw their content inside it.
+// Live Tiles draw directly on this frame, as ui_live_build does on the board.
 export component DeckTileFrame inherits Rectangle {
     in property <length> unit;
     in property <bool> pressed;
@@ -112,12 +114,13 @@ export component DeckTileView inherits DeckTileFrame {
     in property <image> tile-image;
     pressed: root.tile.pressed;
     modifier: root.tile.modifier;
-    accessible-role: button;
+    accessible-role: root.tile.departing ? none : button;
     accessible-label: root.tile.name;
+    opacity: root.tile.dimmed ? DeckTheme.dim-opacity : 1;
 
     property <bool> action-content: !root.tile.gif && root.tile.live.kind == DeckLiveKind.none;
-    property <image> icon-image: root.tile-image.width > 0 ? root.tile-image : root.tile.image;
-    property <bool> has-image: root.tile-image.width > 0 || root.tile.has-image;
+    property <image> icon-image: root.tile.departing ? root.tile.image : root.tile-image;
+    property <bool> has-image: root.icon-image.width > 0;
     property <bool> has-icon: root.has-image || root.tile.symbol != "";
     // The label font's line height, which a caption under an icon is.
     property <float> caption-h: 30;
@@ -127,7 +130,7 @@ export component DeckTileView inherits DeckTileFrame {
     if root.tile.gif: DeckGif {
         width: root.width;
         height: root.height;
-        frame: root.tile-image;
+        frame: root.icon-image;
         label: root.tile.label;
         border-radius: root.border-radius;
     }
@@ -152,7 +155,7 @@ export component DeckTileView inherits DeckTileFrame {
         family: DeckTheme.symbol-font;
         weight: 900;
     }
-    if root.action-content && root.has-image: Image {
+    if root.action-content && root.has-image: file-icon := Image {
         width: DeckTheme.image-icon-size * root.unit;
         height: self.width;
         x: (root.width - self.width) / 2;
@@ -161,8 +164,26 @@ export component DeckTileView inherits DeckTileFrame {
         image-rendering: smooth;
         accessible-role: none;
     }
-    if root.action-content: DeckText {
-        y: root.has-icon ? (root.icon-h + DeckTheme.media-gap) / 2 * root.unit : 0;
+    if root.action-content && root.has-icon: caption := Rectangle {
+        x: DeckTheme.label-inset * root.unit;
+        width: max(0px, root.width - 2 * self.x);
+        height: root.caption-h * root.unit;
+        y: (root.height - self.height + (root.icon-h + DeckTheme.media-gap) * root.unit) / 2;
+        clip: true;
+
+        DeckText {
+            width: parent.width;
+            height: parent.height;
+            unit: root.unit;
+            lines: [root.tile.caption];
+            size: DeckTheme.label-size;
+            line-height: root.caption-h;
+            base-line: 5;
+            color: DeckTheme.ink-2;
+        }
+    }
+    if root.action-content && !root.has-icon: DeckText {
+        y: 0;
         width: root.width;
         height: root.height;
         unit: root.unit;
@@ -171,6 +192,5 @@ export component DeckTileView inherits DeckTileFrame {
         line-height: root.tile.line-height;
         base-line: root.tile.base-line;
         block: root.tile.text-block;
-        color: root.has-icon ? DeckTheme.ink-2 : DeckTheme.ink;
     }
 }

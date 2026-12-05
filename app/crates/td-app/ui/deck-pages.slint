@@ -2,6 +2,55 @@
 // `td_ui_core/ui_geometry.c`). Sizes are design pixels times `unit`.
 import { DeckTheme } from "deck-theme.slint";
 
+export component DeckPageStrip inherits Rectangle {
+    in property <int> page: -1;
+    in property <bool> touch-pressed;
+
+    private property <int> previous: -1;
+    private property <int> direction;
+    private property <bool> snapping;
+    private property <float> offset;
+    out property <length> departing-x: -root.direction * root.width;
+    out property <bool> showing-departure: root.offset != 0;
+    clip: true;
+
+    changed page => {
+        if root.previous >= 0 && root.page >= 0 {
+            root.direction = root.page > root.previous ? 1 : -1;
+            // Only the departing and arriving Pages have Tile rows in the window.
+            root.snap(root.direction);
+            root.offset = 0;
+        }
+        root.previous = root.page;
+    }
+
+    // A new touch uses the destination Page's hit boxes, so settle before drawing it.
+    changed touch-pressed => {
+        if root.touch-pressed {
+            root.snap(0);
+        }
+    }
+
+    function snap(position: float) {
+        root.snapping = true;
+        root.offset = position;
+        root.snapping = false;
+    }
+
+    animate offset {
+        duration: root.snapping ? 0ms : DeckTheme.anim-settle;
+        easing: ease-out;
+    }
+
+    strip := Rectangle {
+        x: root.offset * root.width;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        @children
+    }
+}
+
 // The Page title: one line in the nameplate font, cut where it would pass the title strip.
 export component DeckTitle {
     in property <string> text;

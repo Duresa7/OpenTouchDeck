@@ -1,25 +1,45 @@
 //! Turns the engine's view into the deck window's Tiles, title and pager.
 use super::label;
 use crate::{DeckTile, VirtualWindow};
-use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 use td_virtual::{ModifierLook, TileIcon, TileView, View};
 
 pub(super) fn render(ui: &VirtualWindow, view: &View) {
     ui.set_screen_w(f32::from(view.screen.w));
     ui.set_screen_h(f32::from(view.screen.h));
     ui.set_page_title(view.page.title.as_str().into());
+    let page_changed = ui.get_page_index() != view.page.index as i32;
     ui.set_page_index(view.page.index as i32);
     ui.set_page_count(view.page.count as i32);
     ui.set_strips(!view.page.full_screen);
-    let rows: Vec<DeckTile> = view
+    let mut rows: Vec<DeckTile> = view
         .tiles
         .iter()
         .map(|tile| deck_tile(view, tile))
         .collect();
-    // Rows change in place while the count stays, so a press animates its fill.
     let model = ui.get_tiles();
+    if page_changed {
+        // Keep the old page's last frame while it leaves, including any decoded images.
+        // The new page comes first so the image loader's row indices still line up.
+        let images = ui.get_tile_images();
+        rows.extend(
+            model
+                .iter()
+                .take_while(|tile| !tile.departing)
+                .enumerate()
+                .map(|(index, mut tile)| {
+                    tile.departing = true;
+                    tile.pressed = false;
+                    tile.image = images.row_data(index).unwrap_or_default();
+                    tile
+                }),
+        );
+    } else {
+        rows.extend(model.iter().filter(|tile| tile.departing));
+    }
+    // Rows change in place while the page and count stay, so a press animates its fill.
     match model.as_any().downcast_ref::<VecModel<DeckTile>>() {
-        Some(model) if model.row_count() == rows.len() => {
+        Some(model) if !page_changed && model.row_count() == rows.len() => {
             for (index, row) in rows.into_iter().enumerate() {
                 model.set_row_data(index, row);
             }
@@ -38,19 +58,8 @@ fn deck_tile(view: &View, tile: &TileView) -> DeckTile {
         TileIcon::Symbol(symbol) => symbol.glyphs(),
         _ => "",
     };
-    let image = match &tile.icon {
-        TileIcon::File {
-            tdi1: Some(bytes), ..
-        } => icon_image(bytes),
-        _ => None,
-    };
-    // A missing or unreadable file icon draws as the Firmware draws it: the label alone.
-    let has_icon = image.is_some() || !symbol.is_empty() || tile.asset.is_some();
-    let fitted = if has_icon {
-        label::caption(&tile.label, tile_w)
-    } else {
-        label::fit_label(&tile.label, tile_w, tile_h)
-    };
+    // Keep the legend ready while the async image loader resolves an icon.
+    let fitted = label::fit_label(&tile.label, tile_w, tile_h);
     let line_height = fitted.size.line_height();
     let text_block = if fitted.cut {
         tile_h
@@ -65,6 +74,7 @@ fn deck_tile(view: &View, tile: &TileView) -> DeckTile {
         height: f32::from(tile.rect.h) / screen_h,
         name: tile.name.as_str().into(),
         label: tile.label.as_str().into(),
+        caption: label::caption(&tile.label).into(),
         gif: tile.gif,
         live: super::live::render(tile, view.screen),
         lines: ModelRc::new(VecModel::from(lines)),
@@ -73,26 +83,16 @@ fn deck_tile(view: &View, tile: &TileView) -> DeckTile {
         base_line: fitted.size.base_line() as f32,
         text_block: text_block as f32,
         symbol: symbol.into(),
-        has_image: image.is_some(),
-        image: image.unwrap_or_default(),
+        image: Default::default(),
+        departing: false,
         pressed: tile.pressed,
+        dimmed: !view.online && tile.dim_when_offline,
         modifier: match tile.modifier {
             ModifierLook::Off => 0,
             ModifierLook::OneShot => 1,
             ModifierLook::Locked => 2,
         },
     }
-}
-
-/// A TDI1 icon at its own 64 by 64 pixels; the window scales it smoothly to the Tile.
-fn icon_image(tdi1: &[u8]) -> Option<Image> {
-    let rgba = td_host::deck_assets::decode_tdi1(tdi1).ok()?;
-    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-        rgba.as_raw(),
-        rgba.width(),
-        rgba.height(),
-    );
-    Some(Image::from_rgba8(buffer))
 }
 
 /// The label size a Tile shows, for tests.
@@ -107,12 +107,13 @@ pub(super) fn text_size(tile: &DeckTile) -> Option<label::TextSize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use i_slint_backend_testing::ElementHandle;
+    use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
     use label::TextSize;
-    use slint::ComponentHandle;
-    use std::sync::Arc;
+    use slint::{ComponentHandle, Image, LogicalSize, Rgba8Pixel, SharedPixelBuffer};
+    use std::time::Duration;
     use td_core::{
         ModState,
+        layout::TileRender,
         live::{PixelRect, ScreenSize},
     };
     use td_virtual::{IdleView, Overlay, PageView, Symbol};
@@ -136,12 +137,14 @@ mod tests {
             icon,
             pressed: false,
             modifier: ModifierLook::Off,
+            dim_when_offline: false,
         }
     }
 
     fn view(tiles: Vec<TileView>) -> View {
         View {
             screen: SCREEN,
+            online: true,
             page: PageView {
                 index: 1,
                 count: 3,
@@ -165,46 +168,48 @@ mod tests {
         (ui, rows)
     }
 
-    /// A TDI1 icon: opaque red over the left half, transparent over the right.
-    fn tdi1() -> Arc<[u8]> {
-        let mut bytes = b"TDI1".to_vec();
-        bytes.extend_from_slice(&[64, 0, 64, 0, 1, 0, 0, 0]);
-        bytes.extend(std::iter::repeat_n([0x00, 0xF8], 64 * 64).flatten());
-        bytes.extend((0..64 * 64).map(|pixel| if pixel % 64 < 32 { 255 } else { 0 }));
-        bytes.into()
-    }
-
-    fn file(tdi1: Option<Arc<[u8]>>) -> TileIcon {
+    fn file() -> TileIcon {
         TileIcon::File {
             id: "0123456789abcdef".into(),
-            tdi1,
         }
     }
 
     #[test]
-    fn a_tdi1_icon_shows_over_its_caption() {
-        let (_ui, rows) = shown(vec![tile("Photos", file(Some(tdi1())))]);
-        let row = &rows[0];
-        assert!(row.has_image);
-        let size = row.image.size();
-        assert_eq!((size.width, size.height), (64, 64));
-        let pixels = row.image.to_rgba8().unwrap();
-        assert_eq!(pixels.as_slice()[0], Rgba8Pixel::new(255, 0, 0, 255));
-        assert_eq!(pixels.as_slice()[40].a, 0);
-        assert_eq!(text_size(row), Some(TextSize::Label));
-        assert_eq!(row.symbol, "");
+    fn a_decoded_file_icon_shows_over_its_caption() {
+        let (ui, rows) = shown(vec![tile("Photos", file())]);
+        let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(64, 64));
+        ui.set_tile_images(ModelRc::new(VecModel::from(vec![image])));
+        ui.show().unwrap();
+        assert_eq!(rows[0].caption, "Photos");
+        assert_eq!(
+            ElementHandle::find_by_element_id(&ui, "DeckTileView::file-icon").count(),
+            1
+        );
+        assert_eq!(
+            ElementHandle::find_by_element_id(&ui, "DeckTileView::caption").count(),
+            1
+        );
     }
 
     #[test]
     fn a_missing_or_unreadable_asset_draws_the_label_alone_as_the_firmware_does() {
-        let broken: Arc<[u8]> = Arc::from(&b"TDI1"[..]);
-        let (_ui, rows) = shown(vec![
-            tile("Photos", file(None)),
-            tile("Photos", file(Some(broken))),
+        let mut unreadable = tile("Photos", file());
+        unreadable.asset = Some("file:0123456789abcdef".into());
+        let (ui, rows) = shown(vec![
+            tile("Photos", file()),
+            unreadable,
             tile("Photos", TileIcon::None),
         ]);
+        ui.show().unwrap();
+        assert_eq!(
+            ElementHandle::find_by_element_id(&ui, "DeckTileView::file-icon").count(),
+            0
+        );
+        assert_eq!(
+            ElementHandle::find_by_element_id(&ui, "DeckTileView::caption").count(),
+            0
+        );
         for row in &rows[..2] {
-            assert!(!row.has_image);
             assert_eq!(row.symbol, "");
             assert_eq!(text_size(row), text_size(&rows[2]));
             assert_eq!(row.lines.row_data(0).unwrap(), "Photos");
@@ -219,7 +224,7 @@ mod tests {
             TileIcon::Symbol(Symbol::PlayPause),
         )]);
         assert_eq!(rows[0].symbol, "\u{F04B}\u{F04C}");
-        assert_eq!(text_size(&rows[0]), Some(TextSize::Label));
+        assert_eq!(rows[0].caption, "Play/Pause");
         assert_eq!(ui.get_page_title(), "Media");
         assert_eq!((ui.get_page_index(), ui.get_page_count()), (1, 3));
         assert!(ui.get_strips());
@@ -244,5 +249,68 @@ mod tests {
         let row = after.row_data(0).unwrap();
         assert!(row.pressed);
         assert_eq!(row.modifier, 2);
+    }
+
+    #[test]
+    fn page_strip_slides_in_both_directions_and_settles_in_260_ms() {
+        let (ui, _) = shown(vec![tile("Old page", TileIcon::None)]);
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(800.0, 450.0));
+        mock_elapsed_time(Duration::ZERO);
+
+        let strip = ElementHandle::find_by_element_id(&ui, "DeckPageStrip::strip")
+            .next()
+            .unwrap();
+        let width = strip.size().width;
+        assert!(width > 0.0);
+        assert_eq!(strip.absolute_position().x, 0.0);
+        for (index, direction) in [(2, 1.0), (1, -1.0)] {
+            let mut next = view(vec![tile("New page", TileIcon::None)]);
+            next.page.index = index;
+            render(&ui, &next);
+            mock_elapsed_time(Duration::ZERO);
+            assert_eq!(ui.get_tiles().row_count(), 2);
+            assert!(ui.get_tiles().row_data(1).unwrap().departing);
+            assert_eq!(strip.absolute_position().x, direction * width);
+
+            mock_elapsed_time(Duration::from_millis(130));
+            let fraction = direction * strip.absolute_position().x / width;
+            assert!(
+                (0.30..0.33).contains(&fraction),
+                "halfway offset {fraction}"
+            );
+
+            mock_elapsed_time(Duration::from_millis(130));
+            assert_eq!(strip.absolute_position().x, 0.0);
+        }
+    }
+
+    #[test]
+    fn only_offline_app_and_widget_rows_are_dimmed() {
+        let mut launch = tile("Launch", TileIcon::None);
+        launch.dim_when_offline = true;
+        let mut view = view(vec![launch, tile("Next Page", TileIcon::None)]);
+        assert!(!deck_tile(&view, &view.tiles[0]).dimmed);
+        view.online = false;
+        assert!(deck_tile(&view, &view.tiles[0]).dimmed);
+        assert!(!deck_tile(&view, &view.tiles[1]).dimmed);
+    }
+
+    #[test]
+    fn a_missing_graph_value_keeps_the_full_label_width() {
+        let mut graph = tile("Long graph label", TileIcon::None);
+        graph.render = Some(TileRender::Graph);
+        let (ui, _) = shown(vec![graph]);
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(800.0, 450.0));
+        mock_elapsed_time(Duration::ZERO);
+
+        let find = |id| ElementHandle::find_by_element_id(&ui, id).next().unwrap();
+        let label = find("GraphTile::graph-label");
+        let marker = find("GraphTile::missing-value");
+        let unit = 800.0 / f32::from(SCREEN.w) * f32::from(SCREEN.h) / 600.0;
+        let expected_width = 430.0 / f32::from(SCREEN.w) * 800.0 - 40.0 * unit;
+        assert!((label.size().width - expected_width).abs() < 1.0);
+        assert_eq!(label.size().width, marker.size().width);
     }
 }

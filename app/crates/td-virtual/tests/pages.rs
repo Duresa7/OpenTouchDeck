@@ -102,6 +102,18 @@ fn page_tiles_switch_pages_and_report_each_change() {
 }
 
 #[test]
+fn the_view_marks_app_tiles_for_dimming_when_the_link_goes_offline() {
+    let (deck, _session, _incoming) = linked();
+    let connected = deck.view();
+    assert!(connected.online);
+    assert!(connected.tiles[0].dim_when_offline);
+    assert!(!connected.tiles[1].dim_when_offline);
+
+    deck.disconnect();
+    assert!(!deck.view().online);
+}
+
+#[test]
 fn a_swipe_changes_the_page_on_the_move_and_presses_nothing() {
     let (deck, _session, incoming) = linked();
     let start = centre(&deck, 0);
