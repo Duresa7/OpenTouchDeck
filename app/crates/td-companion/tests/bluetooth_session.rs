@@ -405,6 +405,32 @@ async fn queued_writes_publish_in_order_and_failures_show_the_device_state() {
 }
 
 #[tokio::test]
+async fn polling_a_starting_stack_stops_after_three_failed_reads() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_radio_device(RADIO).await;
+    let deck = td.deck(RADIO);
+    let session = td.handle().bluetooth_session(&id);
+    deck.ble_hold_start(true);
+    assert!(session.set_enabled(true).await);
+    assert_eq!(session.view().stack, Some(BluetoothStack::Starting));
+
+    time::pause();
+    nap().await;
+    let before = reads(&deck);
+    // An invalid reply fails each read but leaves the stack Starting.
+    deck.set_ble_capability(Some(0));
+    for _ in 0..40 {
+        time::advance(POLL).await;
+        nap().await;
+    }
+    assert_eq!(reads(&deck), before + 3, "polling gave up");
+    let stopped = session.view();
+    assert_eq!(stopped.stack, Some(BluetoothStack::Starting));
+    assert_eq!(stopped.problem, Some(BluetoothProblem::ReadFailed));
+    time::resume();
+}
+
+#[tokio::test]
 async fn a_recovered_stack_clears_its_problem() {
     let td = TestCompanion::start().await;
     let id = td.plug_radio_device(RADIO).await;
