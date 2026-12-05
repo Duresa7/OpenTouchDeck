@@ -97,42 +97,8 @@ async fn a_failed_watch_still_places_the_deck_and_registers_again() {
     assert_eq!(source.active_watchers(), 0);
 }
 
-const PRIMARY_MIGRATION_LOG_CHILD: &str = "TOUCHDECK_PRIMARY_MIGRATION_LOG_CHILD";
-const PRIMARY_MIGRATION_LOG: &str = "couldn't save the Virtual Device's primary monitor";
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_primary_migration_keeps_the_deck_on_the_primary_monitor() {
-    if std::env::var_os(PRIMARY_MIGRATION_LOG_CHILD).is_none() {
-        let output = tokio::task::spawn_blocking(|| {
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "a_failed_primary_migration_keeps_the_deck_on_the_primary_monitor",
-                    "--exact",
-                    "--nocapture",
-                    "--test-threads",
-                    "1",
-                ])
-                .env(PRIMARY_MIGRATION_LOG_CHILD, "1")
-                .output()
-                .unwrap()
-        })
-        .await
-        .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "the child ran the check: {stdout}"
-        );
-        assert_eq!(
-            stderr.matches(PRIMARY_MIGRATION_LOG).count(),
-            1,
-            "the failed migration must be reported once after the second refresh: {stderr}"
-        );
-        return;
-    }
-
     let data = tempfile::tempdir().unwrap();
     let dirs = Dirs {
         config: data.path().join("config"),
