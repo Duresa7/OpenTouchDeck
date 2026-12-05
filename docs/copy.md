@@ -1590,6 +1590,11 @@ Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). In 
 | Refresh logos description | Gets each logo you picked again with your API key. Tiles that use one offer the new version in the Layout editor. |
 | Terms note | Logos come from Brandfetch through your own API key, so your Brandfetch terms apply. |
 | Storage note | Logos you pick are saved on this PC and on your Devices, like files you download yourself. They don't expire. |
+| Refresh logos, running | Refreshing logos… |
+| Refresh logos, done | Refreshed {n} logo; Refreshed {n} logos. Then: {m} changed. |
+| Refresh logos, nothing to do | No logos to refresh. |
+| Refresh logos, key changed (`brandfetch.key_changed`) | The key changed during the refresh. Refresh the logos again. |
+| Refresh logos, couldn't save | Couldn't save the refreshed logos. Retry, or restart Open TouchDeck. |
 | Stored note heading | How the key is stored |
 | Stored note | The API key is stored in {keychain}, never in a file. Open TouchDeck never shows it again and sends it only to Brandfetch's Brand API, when you pick a logo, test the key or refresh logos. |
 | Notes heading | Good to know |

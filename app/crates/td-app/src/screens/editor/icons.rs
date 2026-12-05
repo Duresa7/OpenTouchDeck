@@ -370,7 +370,9 @@ fn status(view: &IconPickerView) -> String {
             Problem::KeyRefused => {
                 "Brandfetch refused the API key. Check it on the Brandfetch logos page."
             }
-            Problem::Quota => "This month's Brandfetch requests are used up.",
+            Problem::Quota => {
+                "Your Brandfetch API requests are used up. Check your plan in the Brandfetch developer portal."
+            }
             Problem::StoreFull => {
                 "This PC's Asset store is full. Remove Tiles you don't use and send the Layout."
             }
