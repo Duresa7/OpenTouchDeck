@@ -282,7 +282,7 @@ mod tests {
         });
         assert!(!placed.get());
         assert!(!ui.window().is_visible());
-        let error = result.err().expect("the link error must reach the host");
+        let error = result.expect_err("the link error must reach the host");
         assert!(matches!(
             error.downcast_ref::<VirtualDeviceError>(),
             Some(VirtualDeviceError::Stopping)
