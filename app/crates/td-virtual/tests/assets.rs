@@ -54,6 +54,13 @@ fn assets_round_trip_over_the_virtual_link() {
         .unwrap();
     assert!(!oversized.ok);
     assert_eq!(oversized.fields["reason"], "size");
+    assert_eq!(oversized.fields["error"], "Asset too large");
+    let unknown = session
+        .call(&json!({"m": "v2.asset.stat", "id": id}), WAIT)
+        .unwrap();
+    assert!(!unknown.ok);
+    assert_eq!(unknown.fields["reason"], "args");
+    assert_eq!(unknown.fields["error"], "Invalid request fields");
     assert_eq!(asset::asset_space(&session).unwrap(), empty);
 
     let report = asset::put_asset(&session, &icon, AssetFormat::Tdi1).unwrap();

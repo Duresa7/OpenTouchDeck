@@ -12,6 +12,14 @@ fn gif() -> Vec<u8> {
     gif_with_delays([10, 25])
 }
 
+fn load_tile(runtime: &tokio::runtime::Runtime, deck: &Deck, state: &mut State) {
+    let mut jobs = DecodeJobs::default();
+    jobs.queue(runtime.handle(), deck, &mut state.pending());
+    if let Some((source, image)) = runtime.block_on(jobs.next()) {
+        state.cache(source, image);
+    }
+}
+
 fn gif_with_delays(delays: [u16; 2]) -> Vec<u8> {
     let mut bytes = Vec::new();
     {
@@ -30,6 +38,28 @@ fn gif_with_delays(delays: [u16; 2]) -> Vec<u8> {
         }
     }
     bytes
+}
+
+#[test]
+fn two_gif_sources_queue_two_decode_jobs() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (deck, _carrier) = Deck::open(
+        "020000000001".into(),
+        "Desk".into(),
+        ScreenSize { w: 800, h: 480 },
+        None,
+    )
+    .unwrap();
+    let mut pending = ["large", "small"]
+        .map(|id| Source {
+            reference: id.into(),
+            gif: true,
+        })
+        .into();
+    let mut jobs = DecodeJobs::default();
+    jobs.queue(runtime.handle(), &deck, &mut pending);
+    assert_eq!(jobs.tasks.len(), 2);
+    assert!(pending.is_empty());
 }
 
 #[test]
@@ -72,11 +102,33 @@ fn sent_gif_supplies_frames_at_their_delays_and_a_damaged_asset_shows_the_placeh
         .unwrap()
     };
     let absent = format!("sha256:{}", "0".repeat(64));
-    let refused = xfer::put_bytes(&session, Orientation::Landscape, &layout(&absent)).unwrap_err();
-    assert!(
-        refused.to_string().contains("absent or incompatible Asset"),
-        "{refused}"
-    );
+    let icon = td_host::icon_pack::pack(&Rgba8Image::new(64, 64));
+    let still = asset::put_asset(&session, &icon, asset::AssetFormat::Tdi1).unwrap();
+    for incompatible in [absent, format!("sha256:{}", still.id)] {
+        let bytes = layout(&incompatible);
+        let transfer = session.transfer().unwrap();
+        let opened = session
+            .call(
+                &json!({
+                    "m": "layout.put", "orientation": "landscape", "bytes": bytes.len(),
+                    "crc32": xfer::crc32(&bytes)
+                }),
+                WAIT,
+            )
+            .unwrap();
+        assert!(opened.ok);
+        let id = u8::try_from(opened.fields["xfer"].as_u64().unwrap()).unwrap();
+        transfer.send_chunk(id, 0, &bytes).unwrap();
+        let reply = session
+            .call(&json!({"m": "xfer.end", "xfer": id}), WAIT)
+            .unwrap();
+        assert!(!reply.ok);
+        assert_eq!(
+            reply.fields["error"],
+            "Layout references an absent or incompatible Asset"
+        );
+        assert!(!reply.fields.contains_key("reason"));
+    }
     xfer::put_bytes(&session, Orientation::Landscape, &layout(&reference)).unwrap();
     assert_eq!(
         asset::delete_asset(&session, &sent.id)
@@ -96,7 +148,7 @@ fn sent_gif_supplies_frames_at_their_delays_and_a_damaged_asset_shows_the_placeh
     state.set_rows(&view);
     let placeholder = || ElementHandle::find_by_element_id(&ui, "DeckGif::gif-placeholder").count();
     assert_eq!(placeholder(), 1);
-    state.cache(runtime.block_on(load(runtime.handle(), deck, state.pending())));
+    load_tile(&runtime, &deck, &mut state);
     let source = state.rows[0].as_ref().unwrap();
     let Cached::Gif {
         frames, started, ..
@@ -129,7 +181,7 @@ fn sent_gif_supplies_frames_at_their_delays_and_a_damaged_asset_shows_the_placeh
     let (deck, _carrier) = open();
     state.cache.clear();
     state.set_rows(&deck.view());
-    state.cache(runtime.block_on(load(runtime.handle(), deck, state.pending())));
+    load_tile(&runtime, &deck, &mut state);
     assert_eq!(state.paint(Instant::now()), None);
     assert_eq!(placeholder(), 1);
 }

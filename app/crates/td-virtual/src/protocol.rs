@@ -92,10 +92,11 @@ impl FrameWriter for Writer {
         if !window.is_open() || deck.output.is_none() {
             return Err(ErrorKind::BrokenPipe.into());
         }
-        if Instant::now() >= window.deadline() {
+        let now = Instant::now();
+        if now >= window.deadline() {
             return Err(ErrorKind::TimedOut.into());
         }
-        DeckState::receive(&mut deck, frame);
+        DeckState::receive(&mut deck, frame, now);
         Ok(())
     }
 }
@@ -145,6 +146,44 @@ impl State {
 enum Transfer {
     Put(Put),
     Get(Get),
+}
+
+#[test]
+fn duplicate_asset_chunk_refreshes_the_upload_deadline() {
+    let (deck, _carrier) = Deck::open(
+        "020000000001".into(),
+        "Desk".into(),
+        td_core::live::ScreenSize { w: 800, h: 480 },
+        None,
+    )
+    .unwrap();
+    let mut deck = deck.0.state.lock();
+    let start = Instant::now();
+    deck.protocol.proto = 2;
+    deck.protocol.last_rx = Some(start);
+    DeckState::asset_request(
+        &mut deck,
+        "v2.asset.put",
+        &json!({
+            "id": "0".repeat(64), "bytes": 2 * CHUNK_DATA_MAX, "format": "tdi1"
+        }),
+    )
+    .unwrap();
+    let chunk = Frame {
+        role: Role::Request(1),
+        body: Body::Chunk {
+            xfer: deck.protocol.last_xfer,
+            idx: 0,
+            data: vec![0; CHUNK_DATA_MAX],
+        },
+    };
+    DeckState::receive(&mut deck, &chunk, start);
+    let duplicate_at = start + TRANSFER_TIMEOUT / 2;
+    DeckState::receive(&mut deck, &chunk, duplicate_at);
+    assert_eq!(
+        deck.protocol.transfer.as_ref().unwrap().expires(),
+        duplicate_at + TRANSFER_TIMEOUT
+    );
 }
 
 impl Transfer {
@@ -206,14 +245,13 @@ pub(crate) fn refuse(reason: &str, message: impl Into<String>) -> Reply {
 }
 
 impl DeckState {
-    fn receive(deck: &mut MutexGuard<'_, Self>, frame: &Frame) {
+    fn receive(deck: &mut MutexGuard<'_, Self>, frame: &Frame, now: Instant) {
         deck.sync_idle();
         if !deck.protocol.online() {
             deck.protocol.proto = 0;
             deck.reset_transfer();
             deck.target = None;
         }
-        let now = Instant::now();
         if deck
             .protocol
             .transfer
@@ -281,13 +319,8 @@ impl DeckState {
                     return;
                 }
                 if matches!(put.target, PutTarget::Asset) {
-                    if let Some(body @ Body::Ack { next, .. }) =
-                        assets.lock().store.chunk(*xfer, *idx, data)
-                    {
-                        if next > put.next {
-                            put.next = next;
-                            put.progress = now;
-                        }
+                    if let Some(body) = assets.lock().store.chunk(*xfer, *idx, data) {
+                        put.progress = now;
                         deck.send(Frame {
                             role: Role::Response(seq),
                             body,

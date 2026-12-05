@@ -118,6 +118,34 @@ fn asset_round_trip_has_firmware_replies_and_updates_space() {
 }
 
 #[test]
+fn stored_jpeg_is_listed_and_counted_in_used_space() {
+    let mut data = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut data)
+        .encode(&[255, 0, 0], 1, 1, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    let id = asset_id(&data);
+    let bytes = data.len() as u64;
+    let mut store = AssetStore::new(bytes, data.len(), None, Some((1, 1)));
+    let xfer = store
+        .put(&id, bytes, AssetFormat::Jpeg)
+        .unwrap()
+        .xfer
+        .unwrap();
+    send(&mut store, xfer, &data);
+    store.end(xfer).unwrap();
+    assert_eq!(store.get(&format!("sha256:{id}")), Some(data.as_slice()));
+    assert_eq!(
+        store.list(None).unwrap().items,
+        [AssetItem {
+            id,
+            bytes,
+            format: AssetFormat::Jpeg
+        }]
+    );
+    assert_eq!(store.stat().used_bytes, bytes);
+}
+
+#[test]
 fn asset_refusals_release_space_and_keep_failed_end_retryable() {
     let mut store = AssetStore::new(ICON_BYTES, FILE_BYTES, None, None);
     let id = asset_id(&icon(0));

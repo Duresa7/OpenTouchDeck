@@ -8,7 +8,11 @@ use std::{
 use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use td_host::deck_assets::{GifPlayer, Rgba8Image, decode_gif, decode_tdi1};
 use td_virtual::{Deck, View};
-use tokio::{runtime::Handle, sync::watch};
+use tokio::{
+    runtime::Handle,
+    sync::watch,
+    task::{Id, JoinSet},
+};
 
 use crate::VirtualWindow;
 
@@ -57,24 +61,49 @@ fn pixels(image: &Rgba8Image) -> Pixels {
     Pixels::clone_from_slice(image.as_raw(), image.width(), image.height())
 }
 
-type Loaded = Vec<(Source, Option<Decoded>)>;
+enum Loaded {
+    Missing,
+    Present(Option<Decoded>),
+}
 
-async fn load(runtime: &Handle, deck: Deck, sources: HashSet<Source>) -> Loaded {
-    // Asset lookup, decoding and conversion to Slint pixel buffers all run on the
-    // blocking pool. Only Slint Image handles and model updates are made on the UI thread.
-    runtime
-        .spawn_blocking(move || {
-            sources
-                .into_iter()
-                .filter_map(|source| {
-                    let bytes = deck.asset(&source.reference)?;
-                    let image = decode(&source, &bytes);
-                    Some((source, image))
-                })
-                .collect()
-        })
-        .await
-        .unwrap_or_default()
+#[derive(Default)]
+struct DecodeJobs {
+    tasks: JoinSet<Loaded>,
+    sources: HashMap<Id, Source>,
+}
+
+impl DecodeJobs {
+    fn queue(&mut self, runtime: &Handle, deck: &Deck, pending: &mut HashSet<Source>) {
+        pending.retain(|source| {
+            if self.sources.values().any(|running| running == source) {
+                // Retry a missing Asset if the view changed during its lookup.
+                return true;
+            }
+            let deck = deck.clone();
+            let lookup = source.clone();
+            let task = self.tasks.spawn_blocking_on(
+                move || match deck.asset(&lookup.reference) {
+                    Some(bytes) => Loaded::Present(decode(&lookup, &bytes)),
+                    None => Loaded::Missing,
+                },
+                runtime,
+            );
+            self.sources.insert(task.id(), source.clone());
+            false
+        });
+    }
+
+    async fn next(&mut self) -> Option<(Source, Option<Decoded>)> {
+        let (id, loaded) = match self.tasks.join_next_with_id().await? {
+            Ok(done) => done,
+            Err(error) => (error.id(), Loaded::Missing),
+        };
+        let source = self.sources.remove(&id)?;
+        match loaded {
+            Loaded::Present(image) => Some((source, image)),
+            Loaded::Missing => None,
+        }
+    }
 }
 
 enum Cached {
@@ -151,11 +180,9 @@ impl State {
             .collect()
     }
 
-    fn cache(&mut self, loaded: Loaded) {
-        for (source, image) in loaded {
-            if self.rows.iter().flatten().any(|row| row == &source) {
-                self.cache.insert(source, image.map(Cached::new));
-            }
+    fn cache(&mut self, source: Source, image: Option<Decoded>) {
+        if self.rows.iter().flatten().any(|row| row == &source) {
+            self.cache.insert(source, image.map(Cached::new));
         }
     }
 
@@ -212,14 +239,23 @@ impl Images {
         let (wake, mut work) = watch::channel(());
         let current = state.clone();
         let task = slint::spawn_local(async move {
-            while work.changed().await.is_ok() {
-                let sources = current.borrow().pending();
-                if sources.is_empty() {
-                    continue;
+            let mut jobs = DecodeJobs::default();
+            let mut pending = HashSet::new();
+            loop {
+                tokio::select! {
+                    changed = work.changed() => {
+                        if changed.is_err() { break; }
+                        pending = current.borrow().pending();
+                    }
+                    loaded = jobs.next(), if !jobs.tasks.is_empty() => {
+                        if let Some((source, image)) = loaded {
+                            pending.remove(&source);
+                            current.borrow_mut().cache(source, image);
+                            paint_and_schedule(&current);
+                        }
+                    }
                 }
-                let loaded = load(&runtime, deck.clone(), sources).await;
-                current.borrow_mut().cache(loaded);
-                paint_and_schedule(&current);
+                jobs.queue(&runtime, &deck, &mut pending);
             }
         })?;
         Ok(Self {
