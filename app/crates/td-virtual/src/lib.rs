@@ -530,6 +530,9 @@ impl State {
     }
 
     fn emit(&self, event: Event) {
+        if !self.protocol.online() {
+            return;
+        }
         if let Some(output) = &self.output {
             let _ = output.send(Frame::message(
                 Role::Event,
