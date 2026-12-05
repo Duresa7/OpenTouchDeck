@@ -1,7 +1,7 @@
 import { DeckOverlays } from "deck-overlays.slint";
 import { DeckTheme } from "deck-theme.slint";
 import { DeckTile, DeckTileView } from "deck-tile.slint";
-import { DeckTitle, DeckPager } from "deck-pages.slint";
+import { DeckTitle, DeckPager, DeckPageStrip } from "deck-pages.slint";
 
 export { DeckTile }
 
@@ -49,14 +49,22 @@ export component VirtualWindow inherits Window {
         unit: root.unit;
     }
 
-    for tile[index] in root.tiles: DeckTileView {
-        x: tile.left * root.width;
-        y: tile.top * root.height;
-        width: tile.width * root.width;
-        height: tile.height * root.height;
-        tile: tile;
-        unit: root.unit;
-        tile-image: index < root.tile-images.length ? root.tile-images[index] : @image-url("");
+    pages := DeckPageStrip {
+        width: root.width;
+        height: root.height;
+        page: root.page-index;
+        touch-pressed: touch.pressed;
+
+        for tile[index] in root.tiles: DeckTileView {
+            x: tile.left * root.width + (tile.departing ? pages.departing-x : pages.current-x);
+            y: tile.top * root.height;
+            width: tile.width * root.width;
+            height: tile.height * root.height;
+            visible: !tile.departing || pages.showing-departure;
+            tile: tile;
+            unit: root.unit;
+            tile-image: index < root.tile-images.length ? root.tile-images[index] : @image-url("");
+        }
     }
 
     // The idle face, dimming and sleep cover all Page content.

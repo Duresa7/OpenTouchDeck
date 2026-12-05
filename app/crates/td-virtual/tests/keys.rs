@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use td_core::{ModState, Orientation};
 use td_link::{Incoming, IncomingReceiver, Session, SessionConfig, xfer};
-use td_virtual::{Deck, screen_size};
+use td_virtual::{Deck, ModifierLook, screen_size};
 
 const WAIT: Duration = Duration::from_secs(2);
 
@@ -107,8 +107,13 @@ fn touch_key_reports_match_firmware_over_the_link() {
     expect_key(&incoming, 5, 0, 5);
 
     // Two quick modifier taps lock Ctrl. Both keys include Ctrl and still release all HID keys.
+    let ctrl = deck.view().tiles[2].rect;
+    deck.pointer_down(ctrl.x + 1, ctrl.y + 1);
+    assert!(deck.view().tiles[2].pressed);
+    deck.pointer_up(ctrl.x + 1, ctrl.y + 1);
+    assert_eq!(deck.view().tiles[2].modifier, ModifierLook::OneShot);
     tap(&deck, 2);
-    tap(&deck, 2);
+    assert_eq!(deck.view().tiles[2].modifier, ModifierLook::Locked);
     assert_eq!(deck.view().modifiers[0], ModState::Locked);
     tap(&deck, 3);
     expect_key(&incoming, 7, 0b0001, 4);
@@ -116,6 +121,7 @@ fn touch_key_reports_match_firmware_over_the_link() {
     expect_key(&incoming, 9, 0b0001, 5);
     assert_eq!(deck.view().modifiers[0], ModState::Locked);
     tap(&deck, 2);
+    assert_eq!(deck.view().tiles[2].modifier, ModifierLook::Off);
     assert_eq!(deck.view().modifiers, [ModState::Off; 4]);
 
     // KEY_EV_CONSUMER_TAP sends the media usage followed by the zero-usage release.

@@ -562,7 +562,7 @@ impl DeckState {
                 {
                     return refuse("storage", error);
                 }
-                deck.view.send_modify(|_| {});
+                deck.publish_view();
                 return Ok(json!({}));
             }
             PutTarget::Photo { .. } | PutTarget::Asset => unreachable!("matched a v1 upload"),
