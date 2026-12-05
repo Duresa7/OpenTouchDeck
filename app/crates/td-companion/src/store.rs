@@ -92,7 +92,8 @@ pub enum PutError {
 /// Asset files: the built-in icons and the ones taken from programs, kept as
 /// `assets/<id>.bin`, the name the Device stores them under. Prepared Assets count against a
 /// byte quota. Past it, the least recently used Asset goes first, unless a stored Layout names
-/// it, an operation pinned it, or it was stored or read within [`ASSET_RECENT`].
+/// it, an operation pinned it, or it was stored or read within [`ASSET_RECENT`]. A Brandfetch
+/// replacement stays while the Asset it replaces is named by a stored Layout or editor draft.
 #[derive(Clone)]
 pub struct AssetStore {
     cache: td_host::icons::IconCache,
@@ -216,7 +217,7 @@ impl AssetStore {
         let size = file.len() as u64;
         let mut stored: u64 = index.files.values().map(|e| e.bytes).sum();
         if stored + size > self.quota {
-            let named = self.named_by_layouts();
+            let named = self.assets_to_keep();
             let recent =
                 |used: Used| matches!(used, Used::At(at) if now.duration_since(at) < ASSET_RECENT);
             let mut sweep: Vec<_> = index
@@ -301,12 +302,71 @@ impl AssetStore {
             let _ = file.set_modified(SystemTime::now());
         }
     }
-    fn named_by_layouts(&self) -> BTreeSet<String> {
-        self.layouts
+    fn data_dir(&self) -> Option<&std::path::Path> {
+        if self.dir.file_name().and_then(|name| name.to_str()) == Some("assets") {
+            self.dir.parent()
+        } else {
+            None
+        }
+    }
+    fn assets_to_keep(&self) -> BTreeSet<String> {
+        let mut referenced: BTreeSet<String> = self
+            .layouts
             .everything()
             .iter()
             .flat_map(td_host::icons::asset_ids)
-            .collect()
+            .collect();
+        let mut kept = referenced.clone();
+        let replacements = self
+            .data_dir()
+            .map(|data| {
+                crate::features::brandfetch::Brandfetch::replacement_ids_in(
+                    &data.join("brandfetch"),
+                )
+            })
+            .unwrap_or_default();
+        let targets: BTreeSet<_> = replacements.values().cloned().collect();
+        if let Some(data) = self.data_dir() {
+            for entry in std::fs::read_dir(data.join("editor-drafts-v1"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let file = entry.file_name();
+                let Some(device) = file.to_str().and_then(|name| name.strip_suffix(".json")) else {
+                    continue;
+                };
+                let Ok(editor) = crate::editor::Editor::open(data.to_path_buf(), device) else {
+                    continue;
+                };
+                for orientation in [Orientation::Landscape, Orientation::Portrait] {
+                    if let Some(draft) = editor.draft(orientation) {
+                        for id in td_host::icons::asset_ids(draft.layout()) {
+                            if replacements.contains_key(&id) {
+                                referenced.insert(id.clone());
+                            }
+                            if targets.contains(&id) {
+                                referenced.insert(id.clone());
+                                kept.insert(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        loop {
+            let before = referenced.len();
+            for (old, new) in &replacements {
+                if referenced.contains(old) {
+                    kept.insert(new.clone());
+                    referenced.insert(new.clone());
+                }
+            }
+            if referenced.len() == before {
+                break;
+            }
+        }
+        kept
     }
 }
 
