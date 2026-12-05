@@ -1,7 +1,7 @@
 //! The Bluetooth keyboard on the Device page. A worker orders commands and polls, and the Device
 //! actor runs the link requests.
 use super::{
-    BluetoothBond, BluetoothError, BluetoothStack, DeviceBluetooth, DeviceError, DeviceId,
+    BluetoothBond, BluetoothError, BluetoothStack, Carrier, DeviceBluetooth, DeviceError, DeviceId,
     FirmwareChannel, Operations,
 };
 use crate::features::firmware::Firmware;
@@ -101,8 +101,16 @@ struct Target {
 
 impl Target {
     fn shown(&self) -> bool {
+        let device = self.operations.devices.get(&self.id);
+        // A Virtual Device has no radio and no Firmware to change.
+        if device
+            .as_ref()
+            .is_some_and(|device| device.carrier == Some(Carrier::Virtual))
+        {
+            return false;
+        }
         self.firmware.carries(FirmwareChannel::Radio)
-            || self.operations.devices.get(&self.id).is_some_and(|device| {
+            || device.is_some_and(|device| {
                 device
                     .firmware
                     .is_some_and(|firmware| firmware.channel.is_radio())
