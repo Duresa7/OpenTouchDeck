@@ -168,6 +168,8 @@ struct Inner {
     links: Links,
     grants: Arc<dyn GrantStore>,
     prompter: Arc<dyn ApprovalPrompter>,
+    #[cfg(windows)]
+    native: Arc<NativePrompter>,
     stopped: AtomicBool,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     starting: Mutex<()>,
@@ -198,13 +200,14 @@ impl Actions {
         let native = {
             let devices = devices.clone();
             native.with_virtual_deck(move || {
-                devices.summaries().iter().any(|device| {
-                    device.carrier == Some(crate::devices::Carrier::Virtual)
-                        && matches!(device.link, crate::devices::LinkState::Connected { .. })
-                })
+                devices
+                    .summaries()
+                    .iter()
+                    .any(|device| device.carrier == Some(crate::devices::Carrier::Virtual))
             })
         };
-        let prompter: Arc<dyn ApprovalPrompter> = Arc::new(native);
+        let native = Arc::new(native);
+        let prompter: Arc<dyn ApprovalPrompter> = native.clone();
         #[cfg(any(test, feature = "test-hooks"))]
         let fake = (mock && std::env::var_os("TOUCHDECK_NATIVE_APPROVALS").is_none())
             .then(|| Arc::new(FakePrompter::default()));
@@ -221,6 +224,8 @@ impl Actions {
             links,
             grants,
             prompter,
+            #[cfg(windows)]
+            native,
             stopped: AtomicBool::new(false),
             worker: Mutex::new(None),
             starting: Mutex::new(()),
@@ -250,6 +255,12 @@ impl Actions {
             }
         }));
         Self(inner)
+    }
+
+    /// The HWND of the current topmost approval, for placing the Virtual Device below it.
+    #[cfg(windows)]
+    pub fn topmost_approval_window(&self) -> Option<isize> {
+        self.0.native.topmost_window()
     }
     pub(crate) fn stop(&self) {
         self.0.stopped.store(true, Ordering::SeqCst);

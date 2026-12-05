@@ -13,6 +13,7 @@ use slint::{
 };
 use std::{cell::Cell, error::Error, sync::Arc};
 use td_companion::{
+    actions::Actions,
     companion::{Change, RecvError},
     devices::VirtualDeviceError,
 };
@@ -77,7 +78,7 @@ pub(super) async fn run(
                 .display_ready(&device, width, height)
         })
         .await?;
-    let mut views = show_linked(&ui, link, || place(hwnd, bounds))?;
+    let mut views = show_linked(&ui, link, || place(hwnd, bounds, companion.actions()))?;
 
     loop {
         let change = tokio::select! {
@@ -172,10 +173,18 @@ fn deck_style(style: u32) -> u32 {
     style & !(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0
 }
 
-fn place(hwnd: HWND, bounds: RECT) -> windows::core::Result<()> {
+fn place(hwnd: HWND, bounds: RECT, actions: &Actions) -> windows::core::Result<()> {
     unsafe {
         // The window is still hidden and owned by this UI thread.
-        SetWindowSubclass(hwnd, Some(deck_proc), 1, 0).ok()?;
+        let actions = Box::new(actions.clone());
+        SetWindowSubclass(
+            hwnd,
+            Some(deck_proc),
+            1,
+            std::ptr::from_ref(&*actions) as usize,
+        )
+        .ok()?;
+        let _ = Box::into_raw(actions);
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongW(hwnd, GWL_EXSTYLE, deck_ex_style(style) as i32);
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
@@ -192,13 +201,21 @@ fn place(hwnd: HWND, bounds: RECT) -> windows::core::Result<()> {
     }
 }
 
+fn keep_approval_above(pos: &mut WINDOWPOS, approval: Option<HWND>) {
+    if !pos.flags.contains(SWP_NOZORDER)
+        && let Some(approval) = approval
+    {
+        pos.hwndInsertAfter = approval;
+    }
+}
+
 unsafe extern "system" fn deck_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
     id: usize,
-    _: usize,
+    data: usize,
 ) -> LRESULT {
     match message {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -207,6 +224,13 @@ unsafe extern "system" fn deck_proc(
             // The message carries a live, writable WINDOWPOS for the duration of this call.
             let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
             pos.flags |= SWP_NOACTIVATE;
+            let actions = unsafe { &*(data as *const Actions) };
+            keep_approval_above(
+                pos,
+                actions
+                    .topmost_approval_window()
+                    .map(|hwnd| HWND(hwnd as *mut _)),
+            );
         }
         WM_STYLECHANGING if wparam.0 as i32 == GWL_EXSTYLE.0 => {
             let style = unsafe { &mut *(lparam.0 as *mut STYLESTRUCT) };
@@ -218,6 +242,7 @@ unsafe extern "system" fn deck_proc(
         }
         WM_NCDESTROY => {
             let _ = unsafe { RemoveWindowSubclass(hwnd, Some(deck_proc), id) };
+            drop(unsafe { Box::from_raw(data as *mut Actions) });
         }
         _ => {}
     }
@@ -227,6 +252,20 @@ unsafe extern "system" fn deck_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raising_the_deck_inserts_it_below_an_open_approval() {
+        let approval = HWND(std::ptr::dangling_mut());
+        let mut pos = WINDOWPOS {
+            hwndInsertAfter: HWND_TOPMOST,
+            ..Default::default()
+        };
+        keep_approval_above(&mut pos, Some(approval));
+        assert_eq!(pos.hwndInsertAfter, approval);
+        pos.hwndInsertAfter = HWND_TOPMOST;
+        keep_approval_above(&mut pos, None);
+        assert_eq!(pos.hwndInsertAfter, HWND_TOPMOST);
+    }
 
     #[test]
     fn a_failed_link_keeps_the_deck_window_hidden() {

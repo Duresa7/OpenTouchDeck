@@ -95,6 +95,8 @@ pub struct NativePrompter {
     #[cfg(windows)]
     active: parking_lot::Mutex<(String, isize)>,
     #[cfg(windows)]
+    window: std::sync::atomic::AtomicIsize,
+    #[cfg(windows)]
     virtual_deck: Box<dyn Fn() -> bool + Send + Sync>,
 }
 impl Default for NativePrompter {
@@ -109,6 +111,8 @@ impl NativePrompter {
             #[cfg(windows)]
             active: Default::default(),
             #[cfg(windows)]
+            window: Default::default(),
+            #[cfg(windows)]
             virtual_deck: Box::new(|| false),
         }
     }
@@ -116,9 +120,9 @@ impl NativePrompter {
     #[cfg(windows)]
     pub(super) fn with_virtual_deck(
         mut self,
-        connected: impl Fn() -> bool + Send + Sync + 'static,
+        configured: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Self {
-        self.virtual_deck = Box::new(connected);
+        self.virtual_deck = Box::new(configured);
         self
     }
 }
@@ -138,6 +142,7 @@ impl ApprovalPrompter for NativePrompter {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use std::sync::atomic::Ordering;
     use windows_sys::Win32::{
         Foundation::HWND,
         UI::{Controls::*, WindowsAndMessaging::*},
@@ -157,6 +162,7 @@ mod windows {
         let context = unsafe { &*(data as *const Callback<'_>) };
         if msg == TDN_CREATED as u32 {
             *context.owner.active.lock() = (context.request.id.clone(), hwnd as isize);
+            context.owner.window.store(hwnd as isize, Ordering::Release);
             context.owner.raise_above_deck(hwnd);
             if unsafe { SetForegroundWindow(hwnd) } == 0 {
                 context.owner.notifier.waiting(context.request);
@@ -168,6 +174,7 @@ mod windows {
             }
         }
         if msg == TDN_DESTROYED as u32 {
+            context.owner.window.store(0, Ordering::Release);
             *context.owner.active.lock() = Default::default();
         }
         0
@@ -176,6 +183,14 @@ mod windows {
         s.encode_utf16().chain(Some(0)).collect()
     }
     impl NativePrompter {
+        pub(in crate::actions) fn topmost_window(&self) -> Option<isize> {
+            let window = self.window.load(Ordering::Acquire);
+            (window != 0
+                && unsafe { GetWindowLongW(window as HWND, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST
+                    != 0)
+                .then_some(window)
+        }
+
         fn raise_above_deck(&self, hwnd: HWND) {
             if (self.virtual_deck)() {
                 // The confirmation must be visible even when centered on the deck's monitor.
