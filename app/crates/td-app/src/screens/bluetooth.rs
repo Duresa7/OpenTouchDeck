@@ -526,8 +526,10 @@ mod tests {
         assert!(Seen::of(&device) != seen);
     }
 
+    // The read this triggers is checked on the open page by
+    // `screens_tests::bluetooth::a_replacement_usb_link_reloads_the_open_page`.
     #[test]
-    fn a_new_connected_session_invalidates_the_last_read() {
+    fn a_new_connected_session_changes_what_was_seen() {
         let connected = |since_ms| LinkState::Connected {
             port: "mock:a".into(),
             since_ms,
