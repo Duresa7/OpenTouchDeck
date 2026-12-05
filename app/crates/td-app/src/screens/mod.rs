@@ -279,7 +279,9 @@ impl Screens {
                         | Change::DeviceRemoved(_)
                         | Change::NewBoardAdded(_)
                         | Change::NewBoardRemoved(_)
-                        | Change::JobUpdated(_),
+                        | Change::JobUpdated(_)
+                        | Change::ApprovalRequested(_)
+                        | Change::ApprovalResolved(_),
                     ) => wake(),
                     Ok(Change::Stopping) | Err(RecvError::Closed) => return,
                     Ok(_) => {}

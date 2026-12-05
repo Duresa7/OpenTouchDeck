@@ -54,6 +54,7 @@ pub enum ScriptAnswer {
 pub struct FakePrompter {
     answers: parking_lot::Mutex<std::collections::VecDeque<ScriptAnswer>>,
     texts: parking_lot::Mutex<Vec<String>>,
+    shown: parking_lot::Mutex<Vec<String>>,
 }
 #[cfg(any(test, feature = "test-hooks"))]
 impl FakePrompter {
@@ -63,6 +64,10 @@ impl FakePrompter {
     /// The text of every dialog it was asked to show, oldest first.
     pub fn texts(&self) -> Vec<String> {
         self.texts.lock().clone()
+    }
+    /// The id of every prompt it was asked to bring back, oldest first.
+    pub fn shown(&self) -> Vec<String> {
+        self.shown.lock().clone()
     }
 }
 #[cfg(any(test, feature = "test-hooks"))]
@@ -88,7 +93,9 @@ impl ApprovalPrompter for FakePrompter {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
-    fn show(&self, _: &str) {}
+    fn show(&self, id: &str) {
+        self.shown.lock().push(id.into());
+    }
 }
 pub struct NativePrompter {
     notifier: std::sync::Arc<dyn TrayNotifier>,

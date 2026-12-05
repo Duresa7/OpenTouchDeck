@@ -1,0 +1,26 @@
+// The Layout editor's approval notice. Approval itself stays in the Companion's native prompt;
+// this notice only says an action is waiting and can bring that prompt back to the front.
+import { ActionButton, InfoBar, Severity } from "controls.slint";
+
+export global EditorApprovals {
+    in property <string> text;
+    callback show-again();
+}
+
+export component ApprovalNotice inherits VerticalLayout {
+    spacing: 8px;
+    if EditorApprovals.text != "": InfoBar {
+        text: EditorApprovals.text;
+        severity: Severity.info;
+    }
+    if EditorApprovals.text != "": HorizontalLayout {
+        alignment: start;
+        ActionButton {
+            text: "Show again";
+            label: "Show the approval again";
+            clicked => {
+                EditorApprovals.show-again();
+            }
+        }
+    }
+}

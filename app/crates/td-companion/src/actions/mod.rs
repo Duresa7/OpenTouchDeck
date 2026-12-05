@@ -379,6 +379,10 @@ impl Actions {
     pub fn prompted(&self) -> Vec<String> {
         self.0.fake.as_ref().map(|f| f.texts()).unwrap_or_default()
     }
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn shown(&self) -> Vec<String> {
+        self.0.fake.as_ref().map(|f| f.shown()).unwrap_or_default()
+    }
 
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn set_test_launcher(
