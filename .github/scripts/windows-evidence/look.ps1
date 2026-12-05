@@ -155,6 +155,112 @@ function Save-Wireless([string]$Capture, $Panel) {
     }
 }
 
+function Get-BoundsTop($Node) {
+    if ($Node.bounds -match '^-?\d+,(-?\d+) ') { [int]$Matches[1] } else { $null }
+}
+
+function Get-BoundsLeft($Node) {
+    if ($Node.bounds -match '^(-?\d+),-?\d+ ') { [int]$Matches[1] } else { $null }
+}
+
+# The same control seen in two views: same depth, type and name, the same left edge, and a top
+# within 3 px once scrolled. Without bounds, only another node without bounds matches.
+function Test-SameNode($Known, $Node) {
+    if ($null -eq $Known.pageY -or $null -eq $Node.pageY) {
+        return ($null -eq $Known.pageY -and $null -eq $Node.pageY)
+    }
+    $knownLeft = Get-BoundsLeft $Known
+    $left = Get-BoundsLeft $Node
+    ([Math]::Abs($Known.pageY - $Node.pageY) -le 3) -and
+        ($null -eq $knownLeft -or $null -eq $left -or [Math]::Abs($knownLeft - $left) -le 3)
+}
+
+# Slint gives UI Automation only the controls in the page's view. At large text sizes a page is
+# taller than the window, so one tree misses the controls below the fold. This scrolls the page
+# down with the mouse wheel, over its left margin where no control is, and merges what each view
+# shows. Each node gets pageY, its top with the page scrolled to the top, so a control seen in
+# two views is kept once. Stops when $Ready is in view, unless -ToBottom, and at the bottom.
+function Get-PageWalk($Panel, [string]$Ready, [switch]$ToBottom) {
+    $merged = New-Object System.Collections.Generic.List[object]
+    $byKey = @{}
+    $scrolled = 0
+    $lastMove = 0
+    $steps = 0
+    $found = $false
+    $pane = $Panel.Current.BoundingRectangle
+    $x = [int]($pane.X + 8)
+    $y = [int]($pane.Y + $pane.Height / 2)
+    $view = Get-UiaTree $Panel
+    while ($true) {
+        if ($steps -gt 0) {
+            # How far the page has moved down: the shift most elements in this view agree on with
+            # what is merged, and of those the one nearest the last wheel step.
+            $shifts = @(foreach ($node in ($view | Select-Object -Skip 1)) {
+                $top = Get-BoundsTop $node
+                if ($null -ne $top) {
+                    foreach ($known in @($byKey["$($node.depth)|$($node.type)|$($node.name)"])) {
+                        if ($known -and $null -ne $known.pageY -and ($known.pageY - $top) -ge $scrolled) { $known.pageY - $top }
+                    }
+                }
+            })
+            $guess = $scrolled + $lastMove
+            $best = $guess
+            $bestVotes = 0
+            foreach ($shift in ($shifts | Sort-Object -Unique)) {
+                $votes = @($shifts | Where-Object { [Math]::Abs($_ - $shift) -le 2 }).Count
+                if ($votes -gt $bestVotes -or ($votes -eq $bestVotes -and [Math]::Abs($shift - $guess) -lt [Math]::Abs($best - $guess))) {
+                    $best = $shift
+                    $bestVotes = $votes
+                }
+            }
+            $lastMove = $best - $scrolled
+            $scrolled = $best
+        }
+        $at = -1
+        foreach ($node in $view) {
+            $top = Get-BoundsTop $node
+            $node.pageY = if ($null -eq $top) { $null } elseif ($node.depth -eq 0) { $top } else { $top + $scrolled }
+            $key = "$($node.depth)|$($node.type)|$($node.name)"
+            $same = @($byKey[$key] | Where-Object { $_ -and (Test-SameNode $_ $node) })
+            if ($same.Count) {
+                $at = $merged.IndexOf($same[0])
+            } else {
+                # After the last element placed, past earlier siblings higher on the page and
+                # their children.
+                $at++
+                while ($at -lt $merged.Count -and $merged[$at].depth -ge $node.depth -and
+                        ($merged[$at].depth -gt $node.depth -or
+                            ($null -ne $node.pageY -and $null -ne $merged[$at].pageY -and $merged[$at].pageY -le $node.pageY))) { $at++ }
+                $merged.Insert($at, $node)
+                $byKey[$key] = @($byKey[$key] | Where-Object { $_ }) + @($node)
+            }
+        }
+        if ($Ready -and ($view | Where-Object { $_.name -eq $Ready })) { $found = $true }
+        if ($steps -ge 40 -or (-not $ToBottom -and ($found -or -not $Ready))) { break }
+        $before = ($view | ForEach-Object { $_.bounds }) -join ';'
+        [void][TouchDeckEvidence.Native]::Wheel($x, $y, -3)
+        $steps++
+        $next = Wait-Until { $tree = Get-UiaTree $Panel; if ((($tree | ForEach-Object { $_.bounds }) -join ';') -ne $before) { , $tree } } 2 300
+        if (-not $next) { break }
+        $view = @($next)
+    }
+    @{ nodes = $merged.ToArray(); ready = (-not $Ready -or $found); steps = $steps }
+}
+
+# The window's tree with the panel's part replaced by the merged walk of the whole page.
+function Join-PageTree($Window, $Walk) {
+    $at = -1
+    for ($i = 0; $i -lt $Window.Count; $i++) {
+        if ($Window[$i].type -eq 'Pane' -and $Window[$i].name -eq $Walk[0].name) { $at = $i; break }
+    }
+    if ($at -lt 0) { return $Window }
+    $depth = $Window[$at].depth
+    $end = $at + 1
+    while ($end -lt $Window.Count -and $Window[$end].depth -gt $depth) { $end++ }
+    $page = foreach ($node in $Walk) { $copy = [ordered]@{}; foreach ($k in $node.Keys) { $copy[$k] = $node[$k] }; $copy.depth += $depth; $copy }
+    @($Window[0..($at - 1)]) + @($page) + @(if ($end -lt $Window.Count) { $Window[$end..($Window.Count - 1)] })
+}
+
 function Save-M4Pages([string]$Label) {
     # Each page starts at the top without driving off-screen navigation at large text sizes.
     # Stop Home first so only one copy owns the window and the tray icon.
@@ -165,22 +271,28 @@ function Save-M4Pages([string]$Label) {
         $script:app = $null
         try {
             Start-Look $page.route
-            $panel = Wait-Until {
-                $candidate = Find-UiaByName (Get-UiaElement $hwnd) $page.title 'Pane'
-                if ($candidate -and (-not $page.ready -or (Find-UiaByName $candidate $page.ready $null))) { $candidate }
-            } 10
-            if (-not $panel) { throw "Did not find the $($page.title) page with its expected content." }
+            $panel = Wait-Until { Find-UiaByName (Get-UiaElement $hwnd) $page.title 'Pane' } 10
+            if (-not $panel) { throw "Did not find the $($page.title) page." }
+            # The expected control shows the page has loaded. At 225% text it is below the fold
+            # and out of the tree, so this wait is short and the walk below finds it.
+            [void](Wait-Until { -not $page.ready -or (Find-UiaByName $panel $page.ready $null) } 5)
             $front = Enter-Window $hwnd
             $rect = Get-Rect $hwnd
             [void][TouchDeckEvidence.Native]::SetCursorPos($rect.x + [int]($rect.width / 2), $rect.y + 14)
             Start-Sleep -Milliseconds 500
             Save-Window (Join-Path $shots "$capture.png") $hwnd
-            $facts.captures[$capture] = [ordered]@{
-                file = "screenshots/$capture.png"; window = $rect; inFront = $front; pageSelected = $true
+            $window = Get-UiaTree (Get-UiaElement $hwnd)
+            $uiaLook = $Label -in 'light', 'text-225'
+            $walk = Get-PageWalk $panel $page.ready -ToBottom:$uiaLook
+            if (-not $walk.ready) {
+                throw "Did not find the $($page.title) page with its expected content after $($walk.steps) scroll steps."
             }
-            if ($Label -in 'light', 'text-225') {
-                Save-Uia $capture (Get-UiaTree (Get-UiaElement $hwnd))
-                Test-M4Uia $name $capture (Get-UiaTree $panel)
+            $facts.captures[$capture] = [ordered]@{
+                file = "screenshots/$capture.png"; window = $rect; inFront = $front; pageSelected = $true; scrollSteps = $walk.steps
+            }
+            if ($uiaLook) {
+                Save-Uia $capture (Join-PageTree $window $walk.nodes)
+                Test-M4Uia $name $capture $walk.nodes
             }
             if ($name -eq 'device') { Save-Wireless "$capture-wireless" $panel }
         } catch {

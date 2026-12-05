@@ -226,6 +226,15 @@ namespace TouchDeckEvidence {
             return SendInput(1, input, Marshal.SizeOf(typeof(INPUT))) == 1;
         }
 
+        // Turns the mouse wheel at a screen point: positive notches scroll up, negative down.
+        public static bool Wheel(int x, int y, int notches) {
+            if (!SetCursorPos(x, y)) return false;
+            System.Threading.Thread.Sleep(100);
+            INPUT[] input = new INPUT[1];
+            input[0].type = 0; input[0].mi.dwFlags = 0x0800; input[0].mi.mouseData = unchecked((uint)(notches * 120));
+            return SendInput(1, input, Marshal.SizeOf(typeof(INPUT))) == 1;
+        }
+
         // DWMWA_SYSTEMBACKDROP_TYPE as DWM reports it for a window: the HRESULT and the value.
         public static int BackdropType(IntPtr hwnd, out int value) {
             return DwmGetWindowAttribute(hwnd, 38, out value, 4);

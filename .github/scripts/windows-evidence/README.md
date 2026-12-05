@@ -43,7 +43,10 @@ Each part also runs alone with the same `-Exe` and `-Out`.
   the desktop pixels composed by DWM.
 - **UI Automation.** `uia/` contains text and JSON trees with control types, names and toggle states.
   The M4 checks cover interactive controls within each page, including disabled controls and controls
-  below the fold. They flag blank, duplicate or bare `Forget` and `Install` names, invalid toggle
+  below the fold. Slint exposes only the controls in the page's view, so in light and at 225% text the
+  script scrolls each M4 page to the bottom with the mouse wheel, over the page's left margin, and
+  merges the views. Each merged node has `pageY`, its top with the page scrolled to the top. In the
+  other looks it scrolls only until the page's expected control is in view. They flag blank, duplicate or bare `Forget` and `Install` names, invalid toggle
   states and exposed password values. The trees record only whether a password value was empty,
   unavailable or exposed. The checks also verify the expected roles and states of known mock controls.
 - **The tray.** A notification icon gets its events as a window message, so the scripts post
