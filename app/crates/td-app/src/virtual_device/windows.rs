@@ -1,6 +1,6 @@
 use super::{
     Handle,
-    floating::{Hit, MIN_HEIGHT, MIN_WIDTH, floating_hit, place_on_screen},
+    floating::{Hit, floating_hit, minimum_size, place_on_screen},
     images::Images,
     render,
 };
@@ -169,8 +169,12 @@ impl MonitorWindow {
             ui
         })?;
         ui.set_floating(floating);
+        let window = ui.window().winit_window().await?;
         let bounds = if floating {
-            let work = work_areas(target)?;
+            let primary_scale = window
+                .primary_monitor()
+                .map_or_else(|| window.scale_factor(), |monitor| monitor.scale_factor());
+            let work = work_areas(target, primary_scale)?;
             let stored = target.saved_floating_bounds(true).map(saved_rect);
             let placed = place_on_screen(stored, &work);
             let sized = window_bounds(placed);
@@ -183,7 +187,6 @@ impl MonitorWindow {
             window_bounds(target.bounds_px())
         };
         ui.window().set_size(PhysicalSize::new(bounds.w, bounds.h));
-        let window = ui.window().winit_window().await?;
         let RawWindowHandle::Win32(raw) = window.window_handle()?.as_raw() else {
             return Err("The Virtual Device needs a Win32 window.".into());
         };
@@ -261,7 +264,7 @@ impl MonitorWindow {
         if self.target.floating_monitors() != target.floating_monitors()
             && self.placement.drag_origin.get().is_none()
         {
-            let work = work_areas(target)?;
+            let work = work_areas(target, f64::from(self.ui.window().scale_factor()))?;
             let bounds = window_rect(self.hwnd)?;
             let saved = if self.target.same_floating_setup(target) {
                 None
@@ -514,7 +517,10 @@ fn work_area(monitor: HMONITOR) -> windows::core::Result<RectPx> {
     Ok(from_rect(info.rcWork))
 }
 
-fn work_areas(target: &VirtualMonitor) -> windows::core::Result<Vec<RectPx>> {
+fn work_areas(
+    target: &VirtualMonitor,
+    fallback_scale: f64,
+) -> windows::core::Result<Vec<(RectPx, f64)>> {
     let mut monitors: Vec<_> = target
         .floating_monitors()
         .into_iter()
@@ -524,11 +530,11 @@ fn work_areas(target: &VirtualMonitor) -> windows::core::Result<Vec<RectPx>> {
     monitors.sort_by_key(|monitor| !monitor.primary);
     let mut work: Vec<_> = monitors
         .into_iter()
-        .map(|monitor| monitor.work_px)
+        .map(|monitor| (monitor.work_px, monitor.scale))
         .collect();
     if work.is_empty() {
         let primary = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
-        work.push(work_area(primary)?);
+        work.push((work_area(primary)?, fallback_scale));
     }
     Ok(work)
 }
@@ -566,6 +572,12 @@ fn hit_test(hwnd: HWND, ui: &slint::Weak<VirtualWindow>, coords: LPARAM) -> Opti
 }
 
 impl Placement {
+    fn scale(&self) -> f64 {
+        self.ui
+            .upgrade()
+            .map_or(1.0, |ui| f64::from(ui.window().scale_factor()))
+    }
+
     fn report_size(&self, hwnd: HWND, force: bool) {
         if self.reported_size.get().is_some()
             && let Ok(size) = client_size(hwnd)
@@ -588,8 +600,8 @@ impl Placement {
         if let Ok(current) = window_rect(hwnd)
             && current != origin
         {
-            let bounds =
-                work_areas(&target).map_or(current, |work| place_on_screen(Some(current), &work));
+            let bounds = work_areas(&target, self.scale())
+                .map_or(current, |work| place_on_screen(Some(current), &work));
             if bounds != current {
                 let _ = pin(hwnd, bounds, SET_WINDOW_POS_FLAGS::default());
             }
@@ -651,9 +663,10 @@ unsafe extern "system" fn deck_proc(
         WM_GETMINMAXINFO if placement.floating => {
             let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
             if let Ok(work) = work_area(monitor) {
+                let (min_w, min_h) = minimum_size(placement.scale());
                 let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                limits.ptMinTrackSize.x = work.w.min(MIN_WIDTH) as i32;
-                limits.ptMinTrackSize.y = work.h.min(MIN_HEIGHT) as i32;
+                limits.ptMinTrackSize.x = work.w.min(min_w) as i32;
+                limits.ptMinTrackSize.y = work.h.min(min_h) as i32;
                 limits.ptMaxTrackSize.x = work.w as i32;
                 limits.ptMaxTrackSize.y = work.h as i32;
                 return LRESULT(0);

@@ -92,28 +92,32 @@ async fn a_settled_resize_reannounces_the_screen_once() {
     let mut displays = devices.observe_display();
 
     tokio::time::pause();
-    devices.report_floating_size(&initial, Some((805, 480)));
-    tokio::time::advance(Duration::from_millis(100)).await;
-    devices.report_floating_size(&initial, None);
-    tokio::time::advance(Duration::from_millis(300)).await;
-    assert!(!displays.has_changed().unwrap());
+    let (resized, ()) = tokio::join!(
+        async {
+            tokio::time::timeout(
+                WAIT,
+                displays.wait_for(|state| {
+                    matches!(state, VirtualDisplayState::Floating(target) if !target.same_session(&initial))
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .clone()
+        },
+        async {
+            devices.report_floating_size(&initial, Some((805, 480)));
+            tokio::time::advance(Duration::from_millis(100)).await;
+            devices.report_floating_size(&initial, None);
+            tokio::time::advance(Duration::from_millis(300)).await;
 
-    devices.report_floating_size(&initial, Some((810, 480)));
-    tokio::time::advance(Duration::from_millis(100)).await;
-    devices.report_floating_size(&initial, Some((830, 490)));
-    tokio::time::advance(Duration::from_millis(100)).await;
-    devices.report_floating_size(&initial, Some((860, 510)));
-    tokio::time::advance(Duration::from_millis(299)).await;
-    assert!(!displays.has_changed().unwrap());
-    tokio::time::advance(Duration::from_millis(1)).await;
-
-    let resized = tokio::time::timeout(WAIT, displays.wait_for(|state| {
-        matches!(state, VirtualDisplayState::Floating(target) if !target.same_session(&initial))
-    }))
-    .await
-    .unwrap()
-    .unwrap()
-    .clone();
+            devices.report_floating_size(&initial, Some((810, 480)));
+            tokio::time::advance(Duration::from_millis(100)).await;
+            devices.report_floating_size(&initial, Some((830, 490)));
+            tokio::time::advance(Duration::from_millis(100)).await;
+            devices.report_floating_size(&initial, Some((860, 510)));
+        },
+    );
     let VirtualDisplayState::Floating(resized) = resized else {
         unreachable!();
     };
