@@ -71,6 +71,7 @@ impl Screens {
         });
         on!(self, keyboard, on_set_on, |s, on: bool| {
             if let Some((session, _)) = s.keyboard() {
+                // Only Turn off clears the status: Turn on keeps the last Add outcome readable.
                 if !on {
                     s.clear_adding_status();
                 }
@@ -522,6 +523,19 @@ mod tests {
         device.link = lost(2, "Still waiting");
         assert!(Seen::of(&device) == seen);
         device.link = LinkState::Offline;
+        assert!(Seen::of(&device) != seen);
+    }
+
+    #[test]
+    fn a_new_connected_session_invalidates_the_last_read() {
+        let connected = |since_ms| LinkState::Connected {
+            port: "mock:a".into(),
+            since_ms,
+            protocol: 2,
+        };
+        let mut device = crate::home::tests::device("mock0001", None, connected(1));
+        let seen = Seen::of(&device);
+        device.link = connected(2);
         assert!(Seen::of(&device) != seen);
     }
 

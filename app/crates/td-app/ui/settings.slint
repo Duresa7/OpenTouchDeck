@@ -62,7 +62,7 @@ export struct BluetoothKeyboardView {
     // "1:42", read as "1:42 left" when navigating to it.
     countdown: string,
     adding-hint: string,
-    // The latest announcement after adding ends, or "".
+    // The latest announcement after the adding window closes, or "".
     adding-status: string,
     forget-enabled: bool,
     forgetting: string,
@@ -286,11 +286,13 @@ component AddKeyboardHost inherits Rectangle {
 
     VerticalLayout {
         padding: root.adding ? 12px : 0px;
-        if root.view.adding-status != "": Text {
+        adding-status := Text {
             accessible-role: text;
             accessible-label: self.text;
             accessible-live-region: polite;
             text: root.view.adding-status;
+            // Keep the live region present when there is nothing to announce.
+            height: self.text == "" ? 0px : self.preferred-height;
             font-size: Theme.body;
             color: Theme.text;
             wrap: word-wrap;
