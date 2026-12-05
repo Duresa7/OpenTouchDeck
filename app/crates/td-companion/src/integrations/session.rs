@@ -1052,6 +1052,7 @@ impl IntegrationsSession {
     /// Follows one Companion change. The session does this itself, so a window only calls it
     /// when it feeds changes by hand. It may be called from any thread. When the caller has no
     /// runtime, the page's reload after a status change runs on the runtime the session was made in.
+    /// With neither, the page is only marked stale and reloads at the next status change.
     pub fn observe(&self, change: &Change) {
         match change {
             Change::IntegrationStatus(event) => {
