@@ -225,7 +225,6 @@ impl Screens {
         ui.set_paired_apps(ModelRc::from(screens.models.paired.clone()));
         ui.set_after_choices(ModelRc::from(screens.models.after.clone()));
         ui.set_appearance(scheme(screens.window.appearance()));
-        on!(&screens, ui, on_page_changed, |s| s.refresh());
         screens.wire_setup(ui);
         screens.wire_settings(ui);
         screens.wire_editor(ui);

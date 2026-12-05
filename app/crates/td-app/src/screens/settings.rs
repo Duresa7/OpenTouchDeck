@@ -1,7 +1,5 @@
 use super::{Screens, connected, needs_firmware_text, shown_name, sync, wake};
-use crate::{
-    AppWindow, DeviceEntry, DevicePage, Page, PairedApp, PcSettings, home, prefs::Appearance,
-};
+use crate::{AppWindow, DeviceEntry, DevicePage, PairedApp, PcSettings, home, prefs::Appearance};
 use slint::SharedString;
 use std::{rc::Rc, sync::Arc};
 use td_companion::{
@@ -318,7 +316,7 @@ impl Screens {
 
         let selected = ui.get_settings_device();
         let device = devices.iter().find(|d| selected == d.id.as_str());
-        self.refresh_bluetooth(ui, device.filter(|_| ui.get_page() == Page::Settings));
+        self.refresh_bluetooth(ui, device);
         if selected.is_empty() {
             return;
         }

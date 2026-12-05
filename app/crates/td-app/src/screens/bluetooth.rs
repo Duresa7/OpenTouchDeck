@@ -2,7 +2,7 @@
 //! a Device page opens and dropped when it closes, which stops its polling. This module only maps
 //! the session's view to the `BluetoothKeyboard` global and sends the block's callbacks back.
 use super::{Screens, connected, needs_firmware_text, shown_name, sync, wake};
-use crate::{AppWindow, BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost};
+use crate::{AppWindow, BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost, Page};
 use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::{
     rc::Rc,
@@ -58,6 +58,12 @@ impl Screens {
     pub(super) fn wire_bluetooth(self: &Rc<Self>, ui: &AppWindow) {
         let keyboard = ui.global::<BluetoothKeyboard>();
         keyboard.set_hosts(ModelRc::from(self.models.hosts.clone()));
+        on!(self, ui, on_page_changed, |s| {
+            if let Some(ui) = s.ui.upgrade() {
+                let device = s.device(&ui.get_settings_device());
+                s.refresh_bluetooth(&ui, device.as_ref());
+            }
+        });
         on!(self, keyboard, on_set_on, |s, on: bool| {
             if let Some((session, _)) = s.keyboard() {
                 s.spawn(async move {
@@ -112,6 +118,7 @@ impl Screens {
 
     /// Follows the open Device page, or drops the session when none is open.
     pub(crate) fn refresh_bluetooth(&self, ui: &AppWindow, device: Option<&DeviceSummary>) {
+        let device = device.filter(|_| ui.get_page() == Page::Settings);
         let global = ui.global::<BluetoothKeyboard>();
         let mut slot = self.keyboard.borrow_mut();
         if slot
