@@ -386,7 +386,13 @@ impl VirtualDevices {
         device.display_watch.set_floating_size(resize.size);
         target.generation = device.display_watch.generation;
         (target.bounds_px.w, target.bounds_px.h) = resize.size;
+        let resume_page = device
+            .deck
+            .as_ref()
+            .map(td_virtual::Deck::page_id)
+            .or_else(|| device.resume_page.take());
         self.unlink(device);
+        device.resume_page = resume_page;
         self.displays.publish(VirtualDisplayState::Floating(target));
     }
 

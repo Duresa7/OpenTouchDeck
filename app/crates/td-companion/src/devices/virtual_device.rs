@@ -87,6 +87,7 @@ struct Configured {
     settings: VirtualDeviceSettings,
     id: DeviceId,
     deck: Option<Deck>,
+    resume_page: Option<String>,
     display_watch: DisplayWatch,
 }
 
@@ -303,11 +304,17 @@ impl VirtualDevices {
             }
         };
         let clock = self.clock.clone();
+        let initial_page = if floating {
+            state.resume_page.as_deref()
+        } else {
+            None
+        };
         let (deck, carrier) = Deck::open_configured(
             &saved,
             self.dirs.clone(),
             screen,
             self.data.join("virtual-device").join(id),
+            initial_page,
             move || clock.now(),
         )?;
         let (session, incoming) = Session::over(
@@ -345,6 +352,7 @@ impl VirtualDevices {
             },
         );
         state.deck = Some(deck.clone());
+        state.resume_page = None;
         drop(reg);
         drop(old);
         if floating {
@@ -451,11 +459,13 @@ impl VirtualDevices {
             settings,
             id,
             deck: None,
+            resume_page: None,
             display_watch: DisplayWatch::default(),
         })
     }
 
     fn unlink(&self, state: &mut Configured) {
+        state.resume_page = None;
         let inner = &self.devices.inner;
         let actor = {
             let mut reg = inner.reg.lock();
