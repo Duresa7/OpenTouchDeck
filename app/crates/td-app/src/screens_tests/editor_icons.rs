@@ -2,8 +2,9 @@ use super::*;
 use crate::{EditorTools, IconPicker, Integrations};
 use slint::Model;
 use td_companion::{
-    editor::{AddTarget, Command, Worker},
+    editor::{AddTarget, Command, CommandKind, Worker},
     features::brandfetch::{ApiKey, BrandfetchSession},
+    jobs::Jobs,
 };
 use td_core::{
     app_dirs::Dirs,
@@ -130,7 +131,7 @@ fn file_icon(rig: &Rig) -> bool {
 }
 
 #[test]
-fn look_offers_choose_icon_only_for_plain_and_gif_tiles() {
+fn look_offers_choose_icon_only_for_plain_tiles() {
     let rig = Rig::start(960.0);
     rig.ports
         .board("mock0001", BoardKind::Device)
@@ -151,7 +152,7 @@ fn look_offers_choose_icon_only_for_plain_and_gif_tiles() {
             && r.app.ui.global::<EditorTools>().get_state().label == "GIF"
     });
     open_look(&rig);
-    assert!(rig.has("Choose icon"));
+    assert!(!rig.has("Choose icon"));
     rig.press("Close");
 
     let preset = rig
@@ -192,10 +193,26 @@ fn picking_a_pack_icon_sets_a_file_icon_and_draws_it() {
 }
 
 #[test]
-fn escape_in_the_picker_returns_to_look() {
-    let rig = Rig::start(960.0);
+fn escape_during_a_pick_returns_to_look_without_applying_the_icon() {
+    struct ReleaseJobs<'a>(&'a Jobs);
+    impl Drop for ReleaseJobs<'_> {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    let rig = with_pack(960.0);
     start_editor(&rig);
     open_icon_picker(&rig);
+    let handle = rig.handle();
+    let jobs = handle.jobs();
+    jobs.hold();
+    let gate = ReleaseJobs(jobs);
+    choose_pack_hit(&rig);
+    rig.until("the icon to start preparing", |r| {
+        r.has("Preparing the icon…")
+    });
+
     let window = rig.app.ui.window();
     window.dispatch_event(WindowEvent::KeyPressed {
         text: Key::Escape.into(),
@@ -205,6 +222,26 @@ fn escape_in_the_picker_returns_to_look() {
     });
     rig.until("Tile look", |r| r.has("Choose icon"));
     assert_eq!(rig.app.ui.global::<EditorTools>().get_popup(), "look");
+    drop(gate);
+    rig.until("the pick to settle", |r| {
+        jobs.list().iter().all(|job| job.state.finished())
+            && !r.app.ui.global::<IconPicker>().get_busy()
+    });
+
+    // Queue a selection after any edit from the pick so the draft includes all prior edits.
+    let worker = worker(&rig);
+    let view = worker.view();
+    let number = view.outcome.as_ref().map_or(0, |outcome| outcome.number);
+    worker.dispatch(Command::Select {
+        page: view.page.expect("the blank Layout's Page"),
+        tile: view.tile,
+    });
+    rig.until("the selection to finish", |_| {
+        worker.view().outcome.is_some_and(|outcome| {
+            outcome.number > number && outcome.command == CommandKind::Select
+        })
+    });
+    assert!(selected_tile(&rig).is_some_and(|tile| tile.icon.is_none()));
 }
 
 #[test]
@@ -233,6 +270,9 @@ fn brandfetch_with_keys_picks_a_fixture_logo() {
     open_icon_picker(&rig);
     rig.press("Brandfetch");
     rig.until("the brand search field", |r| r.has("Search brands"));
+    assert!(rig.has(
+        "Logos come from Brandfetch through your own API key, so your Brandfetch terms apply."
+    ));
     rig.type_and_enter("Search brands", "example");
     rig.until("the fixture brand", |r| r.has(BRAND_HIT));
     rig.press(BRAND_HIT);
