@@ -245,6 +245,7 @@ mod icon_packs;
 mod integrations;
 mod settings;
 mod setup;
+mod virtual_add;
 
 /// Every control, measured with real fonts, ends inside the window.
 fn assert_fits(rig: &Rig, width: f32, page: &str) {

@@ -328,7 +328,8 @@ impl Screens {
             ui.set_confirming_forget_all(false);
             return;
         };
-        let page = self.device_page(ui, device);
+        let mut page = self.device_page(ui, device);
+        self.apply_virtual_add_notice(&mut page);
         ui.set_device_page(page);
     }
 

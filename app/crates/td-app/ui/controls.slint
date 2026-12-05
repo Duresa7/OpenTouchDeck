@@ -958,6 +958,7 @@ export component GroupTitle inherits Text {
 export component ButtonPair inherits Rectangle {
     in property <string> first;
     in property <string> second;
+    in property <bool> enabled: true;
     callback first-clicked();
     callback second-clicked();
     property <bool> wide: root.width >= 240px * Theme.text-scale;
@@ -969,6 +970,7 @@ export component ButtonPair inherits Rectangle {
             spacing: 8px;
             ActionButton {
                 text: root.first;
+                enabled: root.enabled;
                 primary: true;
                 clicked => {
                     root.first-clicked();
@@ -977,6 +979,7 @@ export component ButtonPair inherits Rectangle {
 
             ActionButton {
                 text: root.second;
+                enabled: root.enabled;
                 clicked => {
                     root.second-clicked();
                 }
@@ -986,6 +989,7 @@ export component ButtonPair inherits Rectangle {
             spacing: 8px;
             ActionButton {
                 text: root.first;
+                enabled: root.enabled;
                 primary: true;
                 horizontal-stretch: 1;
                 clicked => {
@@ -995,6 +999,7 @@ export component ButtonPair inherits Rectangle {
 
             ActionButton {
                 text: root.second;
+                enabled: root.enabled;
                 horizontal-stretch: 1;
                 clicked => {
                     root.second-clicked();

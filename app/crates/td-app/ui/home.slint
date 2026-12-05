@@ -2,6 +2,7 @@
 import { Theme } from "theme.slint";
 import { Body, Card, PageTitle, SectionTitle } from "controls.slint";
 import { ScrollingPage } from "page.slint";
+import { VirtualAdd, VirtualDeviceEntry } from "virtual-add.slint";
 
 // Connected, on its way, or not connected.
 export enum Tone { good, caution, critical }
@@ -59,6 +60,8 @@ component DeviceCard inherits Card {
 
 export component HomePage inherits ScrollingPage {
     in property <[DeviceRow]> devices;
+    in property <VirtualAdd> virtual-add;
+    callback add-virtual();
     title: "Home";
 
     PageTitle {
@@ -88,6 +91,18 @@ export component HomePage inherits ScrollingPage {
             spacing: 8px;
             for device in root.devices: DeviceCard {
                 device: device;
+            }
+        }
+    }
+
+    if root.virtual-add.shown: Card {
+        VerticalLayout {
+            VirtualDeviceEntry {
+                first: true;
+                add: root.virtual-add;
+                add-virtual => {
+                    root.add-virtual();
+                }
             }
         }
     }

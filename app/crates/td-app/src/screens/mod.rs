@@ -48,6 +48,7 @@ mod icon_packs;
 mod integrations;
 mod settings;
 mod setup;
+mod virtual_add;
 
 #[cfg(test)]
 pub(crate) use bluetooth::keyboard_view;
@@ -164,6 +165,7 @@ pub(crate) struct Screens {
     replacing: RefCell<BTreeSet<String>>,
     models: Models,
     editor: editor::Editor,
+    virtual_add: RefCell<virtual_add::State>,
     refreshing: Cell<bool>,
 }
 
@@ -221,6 +223,7 @@ impl Screens {
             replacing: RefCell::default(),
             models: Models::default(),
             editor: editor::Editor::default(),
+            virtual_add: RefCell::default(),
             refreshing: Cell::new(false),
         });
         SCREENS.with(|s| *s.borrow_mut() = Rc::downgrade(&screens));
@@ -233,6 +236,7 @@ impl Screens {
         ui.set_appearance(scheme(screens.window.appearance()));
         screens.wire_setup(ui);
         screens.wire_settings(ui);
+        screens.wire_virtual_add(ui);
         screens.wire_editor(ui);
         screens.wire_integrations(ui);
         screens.wire_icon_packs(ui);
@@ -373,6 +377,7 @@ impl Screens {
             self.attach_job(device);
         }
         self.refresh_setup(&ui, &devices, &boards);
+        self.refresh_virtual_add(&ui, &devices);
         self.refresh_settings(&ui, &devices);
         self.refresh_editor(&ui, &devices);
         self.refresh_integrations(&ui);

@@ -2,8 +2,9 @@
 // frame, paired apps, Bluetooth keyboard and Firmware.
 import { ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, Body, Card, Choice, Choices, Details, GroupTitle, Hint, InfoBar, Link, PageTitle, ProgressBar, SectionTitle, SettingBlock, Severity, SwitchRow, TextField, ToggleSwitch } from "controls.slint";
+import { ActionButton, Body, Card, Choice, Choices, Details, Hint, InfoBar, Link, PageTitle, ProgressBar, SectionTitle, SettingBlock, Severity, SwitchRow, TextField, ToggleSwitch } from "controls.slint";
 import { ScrollingPage, Focus } from "page.slint";
+import { AddVirtualDevice, Group, VirtualAdd, VirtualDeviceEntry, VirtualForm } from "virtual-add.slint";
 
 // This PC's settings.
 // The way back, as Windows 11 Settings shows it above a page.
@@ -168,22 +169,6 @@ export struct DevicePage {
     // info, ok or error.
     notice-kind: string,
     notice-detail: string,
-}
-
-// A card of settings rows under its heading.
-component Group inherits VerticalLayout {
-    in property <string> title;
-    spacing: 8px;
-    padding-top: 8px;
-    GroupTitle {
-        text: root.title;
-    }
-
-    Card {
-        VerticalLayout {
-            @children
-        }
-    }
 }
 
 // The question before an action that can't be taken back, inside its card.
@@ -637,6 +622,17 @@ export component SettingsPage inherits ScrollingPage {
     in property <DevicePage> device;
     in property <[PairedApp]> paired;
     in property <[string]> after-choices;
+    in property <VirtualAdd> virtual-add;
+    in-out property <bool> adding-virtual;
+    in property <VirtualForm> virtual-form;
+    in property <[Choice]> add-displays;
+    in property <[Choice]> add-layouts;
+    callback add-virtual();
+    callback add-name-edited(string);
+    callback add-display(string);
+    callback add-layout(string);
+    callback add-confirm();
+    callback add-cancel();
     in-out property <bool> confirming-forget-all;
     // The build switch's question is open.
     in-out property <bool> confirming-build;
@@ -659,9 +655,9 @@ export component SettingsPage inherits ScrollingPage {
     callback cancel-firmware();
     callback switch-build();
     callback restart();
-    title: root.device-id == "" ? "Settings" : root.device.name;
+    title: root.adding-virtual ? "Add Virtual Device" : root.device-id == "" ? "Settings" : root.device.name;
 
-    if root.device-id == "": VerticalLayout {
+    if root.device-id == "" && !root.adding-virtual: VerticalLayout {
         spacing: 12px;
         PageTitle {
             text: "Settings";
@@ -723,10 +719,43 @@ export component SettingsPage inherits ScrollingPage {
                     root.open-device(entry.id);
                 }
             }
+            if root.virtual-add.shown: VirtualDeviceEntry {
+                first: false;
+                add: root.virtual-add;
+                add-virtual => {
+                    root.add-virtual();
+                }
+            }
         }
     }
 
-    if root.device-id != "": VerticalLayout {
+    if root.adding-virtual: AddVirtualDevice {
+        form: root.virtual-form;
+        add-displays: root.add-displays;
+        add-layouts: root.add-layouts;
+        BackToSettings {
+            open => {
+                root.add-cancel();
+            }
+        }
+        add-name-edited(text) => {
+            root.add-name-edited(text);
+        }
+        add-display(value) => {
+            root.add-display(value);
+        }
+        add-layout(value) => {
+            root.add-layout(value);
+        }
+        add-confirm => {
+            root.add-confirm();
+        }
+        add-cancel => {
+            root.add-cancel();
+        }
+    }
+
+    if root.device-id != "" && !root.adding-virtual: VerticalLayout {
         spacing: 12px;
         BackToSettings {
             open => {
