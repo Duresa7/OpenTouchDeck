@@ -541,18 +541,6 @@ export component AboutPage inherits ScrollingPage {
                     radius: Theme.radius;
                 }
             }
-
-            LocalDivider { }
-
-            VerticalLayout {
-                padding-top: Theme.space-3;
-                Text {
-                    text: "© Duresa Kadi";
-                    font-size: Theme.caption;
-                    color: Theme.secondary-text;
-                    wrap: word-wrap;
-                }
-            }
         }
     }
 }
@@ -764,37 +752,40 @@ export component LicencesPage inherits ScrollingPage {
                 accessible-label: "Fonts";
                 accessible-item-count: root.fonts.length;
 
-                if root.two-col: VerticalLayout {
-                    spacing: 0px;
+                // A layout, so the card counts the list in its height.
+                VerticalLayout {
+                    if root.two-col: VerticalLayout {
+                        spacing: 0px;
 
-                    for font[idx] in root.fonts: VerticalLayout {
-                        if mod(idx, 2) == 0: HorizontalLayout {
-                            spacing: Theme.space-6;
-                            LicenceItem {
-                                entry: root.fonts[idx];
-                                stacked: false;
-                            }
+                        for font[idx] in root.fonts: VerticalLayout {
+                            if mod(idx, 2) == 0: HorizontalLayout {
+                                spacing: Theme.space-6;
+                                LicenceItem {
+                                    entry: root.fonts[idx];
+                                    stacked: false;
+                                }
 
-                            if idx + 1 < root.fonts.length: LicenceItem {
-                                entry: root.fonts[idx + 1];
-                                stacked: false;
-                            }
+                                if idx + 1 < root.fonts.length: LicenceItem {
+                                    entry: root.fonts[idx + 1];
+                                    stacked: false;
+                                }
 
-                            if idx + 1 == root.fonts.length: Rectangle {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                preferred-width: 0px;
+                                if idx + 1 == root.fonts.length: Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                }
                             }
                         }
                     }
-                }
 
-                if !root.two-col: VerticalLayout {
-                    spacing: 0px;
+                    if !root.two-col: VerticalLayout {
+                        spacing: 0px;
 
-                    for font in root.fonts: LicenceItem {
-                        entry: font;
-                        stacked: root.stacked-item;
+                        for font in root.fonts: LicenceItem {
+                            entry: font;
+                            stacked: root.stacked-item;
+                        }
                     }
                 }
             }
@@ -846,39 +837,42 @@ export component LicencesPage inherits ScrollingPage {
                 accessible-label: "Third-party software";
                 accessible-item-count: root.components.length;
 
-                // Two-column layout at 1x.
-                if root.two-col: VerticalLayout {
-                    spacing: 0px;
+                // A layout, so the card counts the list in its height.
+                VerticalLayout {
+                    // Two-column layout at 1x.
+                    if root.two-col: VerticalLayout {
+                        spacing: 0px;
 
-                    for entry[idx] in root.components: VerticalLayout {
-                        if mod(idx, 2) == 0: HorizontalLayout {
-                            spacing: Theme.space-6;
-                            LicenceItem {
-                                entry: root.components[idx];
-                                stacked: false;
-                            }
+                        for entry[idx] in root.components: VerticalLayout {
+                            if mod(idx, 2) == 0: HorizontalLayout {
+                                spacing: Theme.space-6;
+                                LicenceItem {
+                                    entry: root.components[idx];
+                                    stacked: false;
+                                }
 
-                            if idx + 1 < root.components.length: LicenceItem {
-                                entry: root.components[idx + 1];
-                                stacked: false;
-                            }
+                                if idx + 1 < root.components.length: LicenceItem {
+                                    entry: root.components[idx + 1];
+                                    stacked: false;
+                                }
 
-                            if idx + 1 == root.components.length: Rectangle {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                preferred-width: 0px;
+                                if idx + 1 == root.components.length: Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                }
                             }
                         }
                     }
-                }
 
-                // Single-column layout when narrow or text-scale >= 1.5.
-                if !root.two-col: VerticalLayout {
-                    spacing: 0px;
+                    // Single-column layout when narrow or text-scale >= 1.5.
+                    if !root.two-col: VerticalLayout {
+                        spacing: 0px;
 
-                    for entry in root.components: LicenceItem {
-                        entry: entry;
-                        stacked: root.stacked-item;
+                        for entry in root.components: LicenceItem {
+                            entry: entry;
+                            stacked: root.stacked-item;
+                        }
                     }
                 }
             }

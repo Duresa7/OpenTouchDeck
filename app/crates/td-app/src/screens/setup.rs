@@ -133,7 +133,13 @@ impl Screens {
             return;
         }
         match view.flow.at {
-            Step::Name => self.spawn(async move { setup.submit_name().await }),
+            // Name and orientation share the dialog's Name step, so one Save keeps both.
+            Step::Name => self.spawn(async move {
+                setup.submit_name().await;
+                if setup.view().flow.at == Step::Orientation {
+                    setup.submit_orientation().await;
+                }
+            }),
             Step::Orientation => self.spawn(async move { setup.submit_orientation().await }),
             Step::Firmware | Step::Done => setup.next(),
         }

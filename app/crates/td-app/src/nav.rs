@@ -273,7 +273,8 @@ pub fn page_trail(page: &str) -> Option<Trail> {
             trail.navigate(Tab::Settings, "about");
             trail.navigate(Tab::Settings, "licences");
         }
-        "icon-packs" => {
+        // Icon packs list on the Plugins tab itself.
+        "icon-packs" | "integration:icon-packs" | "plugin:icon-packs" => {
             trail = root(Tab::Plugins);
         }
         "brandfetch" => {
@@ -506,6 +507,10 @@ mod tests {
             Some((Place::new(Tab::Devices, "device:mock0001"), 1))
         );
         assert_eq!(at("icon-packs"), Some((Place::new(Tab::Plugins, ""), 0)));
+        assert_eq!(
+            at("integration:icon-packs"),
+            Some((Place::new(Tab::Plugins, ""), 0))
+        );
         assert!(at("nowhere").is_none());
     }
 }

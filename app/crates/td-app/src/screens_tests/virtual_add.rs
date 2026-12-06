@@ -14,8 +14,10 @@ use td_host::{
 };
 
 const ADD: &str = "Add Virtual Device";
-const CAN_ADD: &str = "Use a touchscreen monitor on this PC as a Device.";
-const ONE_EXISTS: &str = "This PC already has a Virtual Device. You can have one per PC.";
+/// The dialog's own Add button.
+const CONFIRM: &str = "Add";
+const CAN_ADD: &str = "A Device this PC draws on a touchscreen monitor. One per PC.";
+const ONE_EXISTS: &str = "This PC already has one. One per PC.";
 const READY: &str = "Virtual Device is ready. Change its Tiles in Layout.";
 
 fn monitor(id: &str, name: &str, primary: bool) -> Monitor {
@@ -52,14 +54,46 @@ fn start() -> Rig {
 fn open_form(rig: &Rig) {
     rig.until("the Add Virtual Device entry", |r| r.has(ADD));
     rig.press(ADD);
-    rig.until("the Add Virtual Device form", |r| {
-        r.has("Shows on") && r.has("Starter") && r.has("Floating window")
-    });
+    rig.until("the Add Virtual Device dialog", form_open);
+    rig.one(ADD, AccessibleRole::Groupbox);
 }
 
-fn choose(rig: &Rig, label: &str) {
-    rig.one(label, AccessibleRole::RadioButton)
+fn form_open(rig: &Rig) -> bool {
+    rig.app.ui.get_adding_virtual()
+        && rig
+            .labelled("Monitor")
+            .iter()
+            .any(|e| e.accessible_role() == Some(AccessibleRole::Combobox))
+}
+
+/// Opens a dropdown of the dialog (Monitor or Layout), waiting for its choices.
+fn open_choices(rig: &Rig, field: &str, what: &str) -> ElementHandle {
+    let list = format!("{field} options");
+    if !rig.has(&list) {
+        rig.one(field, AccessibleRole::Combobox)
+            .invoke_accessible_default_action();
+    }
+    rig.until(what, |r| r.has(&list));
+    rig.one(&list, AccessibleRole::List)
+}
+
+/// Picks `label` in a dropdown of the dialog, as a person would: open it, then choose.
+/// Settings' Add Virtual Device entry says why it is greyed.
+fn one_per_pc_shown(rig: &Rig) -> bool {
+    rig.labelled(ADD).iter().any(|e| {
+        e.accessible_role() == Some(AccessibleRole::Button)
+            && e.accessible_description().is_some_and(|d| d == ONE_EXISTS)
+    })
+}
+
+fn choose(rig: &Rig, field: &str, label: &str) {
+    open_choices(rig, field, &format!("the {field} choices"));
+    rig.until(&format!("the choice {label:?}"), |r| r.has(label));
+    rig.one(label, AccessibleRole::ListItem)
         .invoke_accessible_default_action();
+    rig.until("the dropdown to close", |r| {
+        !r.has(&format!("{field} options"))
+    });
 }
 
 fn connect_display(rig: &Rig) -> td_virtual::Deck {
@@ -118,7 +152,7 @@ fn starting_layout(rig: &Rig, orientation: Orientation, bluetooth: bool) -> Layo
 }
 
 #[test]
-fn home_and_settings_offer_add_virtual_device() {
+fn devices_and_settings_offer_add_virtual_device() {
     let rig = start();
     for page in [Page::Devices, Page::Settings] {
         rig.go(page, "");
@@ -153,7 +187,7 @@ fn the_add_entry_is_hidden_without_platform_support() {
     rig.until("monitor discovery", |_| read.load(Ordering::Acquire));
     assert!(!rig.has(ADD));
     rig.go(Page::Settings, "");
-    rig.until("the Settings list", |r| r.has("Appearance"));
+    rig.until("the Settings list", |r| r.has("Theme"));
     assert!(!rig.has(ADD));
 }
 
@@ -172,22 +206,23 @@ fn the_form_lists_monitors_by_name_and_defaults_off_the_main_display() {
         main,
     ]));
     open_form(&rig);
-    let group = rig.one("Shows on", AccessibleRole::RadioGroup);
-    let radios = group
+    let list = open_choices(&rig, "Monitor", "the monitors");
+    let items = list
         .query_descendants()
-        .match_accessible_role(AccessibleRole::RadioButton)
+        .match_accessible_role(AccessibleRole::ListItem)
         .find_all();
-    let labels: Vec<_> = radios
+    let labels: Vec<_> = items
         .iter()
-        .map(|radio| radio.accessible_label().unwrap())
+        .map(|item| item.accessible_label().unwrap())
         .collect();
     assert_eq!(
         labels,
         ["Desk touch", "Main", "Floating window"].map(SharedString::from)
     );
-    assert_eq!(radios[0].accessible_checked(), Some(true));
+    assert_eq!(items[0].accessible_item_selected(), Some(true));
+    assert_eq!(items[1].accessible_item_selected(), Some(false));
     assert!(
-        radios[1]
+        items[1]
             .accessible_description()
             .unwrap()
             .contains("covers all of it")
@@ -198,7 +233,7 @@ fn the_form_lists_monitors_by_name_and_defaults_off_the_main_display() {
 fn adding_with_the_starter_layout_sends_it() {
     let rig = start();
     open_form(&rig);
-    rig.press(ADD);
+    rig.press(CONFIRM);
     let deck = connect_display(&rig);
     rig.until("the Virtual Device page and notice", |r| {
         r.text_containing(READY)
@@ -219,8 +254,8 @@ fn adding_with_the_starter_layout_sends_it() {
 fn adding_blank_sends_one_empty_page() {
     let rig = start();
     open_form(&rig);
-    choose(&rig, "Blank");
-    rig.press(ADD);
+    choose(&rig, "Layout", "Blank");
+    rig.press(CONFIRM);
     let deck = connect_display(&rig);
     rig.until("the Virtual Device page and notice", |r| {
         r.text_containing(READY)
@@ -236,7 +271,8 @@ fn adding_a_copy_keeps_the_boards_pages_and_tiles() {
     let rig = start();
     let board = rig.plug("mock0001", BoardKind::Device);
     rig.open_device_settings("Mock Device mock0001");
-    choose(&rig, "Portrait");
+    rig.one("Portrait", AccessibleRole::RadioButton)
+        .invoke_accessible_default_action();
     rig.until("the orientation confirmation", |r| r.has("Restart"));
     rig.press("Restart");
     let handle = rig.handle();
@@ -253,11 +289,8 @@ fn adding_a_copy_keeps_the_boards_pages_and_tiles() {
     let source = starting_layout(&rig, Orientation::Portrait, false);
     rig.go(Page::Devices, "");
     open_form(&rig);
-    rig.until("the board's Layout choice", |r| {
-        r.has("Copy of Mock Device mock0001")
-    });
-    choose(&rig, "Copy of Mock Device mock0001");
-    rig.press(ADD);
+    choose(&rig, "Layout", "Copy of Mock Device mock0001");
+    rig.press(CONFIRM);
     let _deck = connect_display(&rig);
     rig.until("the Virtual Device page and notice", |r| {
         r.text_containing(READY)
@@ -278,11 +311,8 @@ fn a_copy_with_bluetooth_tiles_is_kept_but_not_sent() {
     rig.plug("mock0001", BoardKind::DeviceRadio);
     let source = starting_layout(&rig, Orientation::Landscape, true);
     open_form(&rig);
-    rig.until("the board's Layout choice", |r| {
-        r.has("Copy of Mock Device mock0001")
-    });
-    choose(&rig, "Copy of Mock Device mock0001");
-    rig.press(ADD);
+    choose(&rig, "Layout", "Copy of Mock Device mock0001");
+    rig.press(CONFIRM);
     let deck = connect_display(&rig);
     rig.until("the Bluetooth destination notice", |r| {
         r.text_containing("wasn't sent")
@@ -299,8 +329,8 @@ fn a_copy_with_bluetooth_tiles_is_kept_but_not_sent() {
 fn adding_a_floating_window() {
     let rig = start();
     open_form(&rig);
-    choose(&rig, "Floating window");
-    rig.press(ADD);
+    choose(&rig, "Monitor", "Floating window");
+    rig.press(CONFIRM);
     let handle = rig.handle();
     rig.until("the Virtual Device to be added", |_| {
         handle.virtual_devices().get().is_some()
@@ -317,7 +347,7 @@ fn a_bad_name_stops_add() {
     open_form(&rig);
     rig.one("Name", AccessibleRole::TextInput)
         .set_accessible_value("");
-    rig.press(ADD);
+    rig.press(CONFIRM);
     assert!(!rig.app.ui.get_virtual_form().busy);
     rig.until("the name problem", |r| r.text_containing("Enter a name."));
     assert!(rig.handle().virtual_devices().get().is_none());
@@ -327,19 +357,22 @@ fn a_bad_name_stops_add() {
 fn one_per_pc_disables_the_entry_and_says_why() {
     let rig = start();
     open_form(&rig);
-    rig.press(ADD);
+    rig.press(CONFIRM);
     let _deck = connect_display(&rig);
     rig.until("the Virtual Device page and notice", |r| {
         r.text_containing(READY)
     });
-    rig.press("Settings");
-    for page in [Page::Settings, Page::Devices] {
-        rig.go(page, "");
-        rig.until("the one-per-PC note", |r| r.text_containing(ONE_EXISTS));
-        let button = rig.one(ADD, AccessibleRole::Button);
-        assert_eq!(button.accessible_enabled(), Some(false));
-        assert_eq!(button.accessible_description().unwrap(), ONE_EXISTS);
-    }
+    // Settings keeps the entry, greyed, and says why; Devices leaves its card out.
+    rig.go(Page::Settings, "");
+    rig.until("the one-per-PC note", one_per_pc_shown);
+    let button = rig.one(ADD, AccessibleRole::Button);
+    assert_eq!(button.accessible_enabled(), Some(false));
+    assert_eq!(button.accessible_description().unwrap(), ONE_EXISTS);
+    rig.go(Page::Devices, "");
+    rig.until("the one-per-PC state", |r| {
+        !r.app.ui.get_virtual_add().enabled
+    });
+    assert!(!rig.has(ADD));
 }
 
 #[test]
@@ -347,11 +380,19 @@ fn cancel_returns_to_where_add_was_opened() {
     let rig = start();
     for page in [Page::Devices, Page::Settings] {
         rig.go(page, "");
-        for exit in ["Cancel", "Settings"] {
+        for escape in [false, true] {
             open_form(&rig);
-            rig.press(exit);
+            if escape {
+                // The Name field has focus and nothing typed, so Esc closes the dialog.
+                let text: SharedString = Key::Escape.into();
+                let window = rig.app.ui.window();
+                window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                window.dispatch_event(WindowEvent::KeyReleased { text });
+            } else {
+                rig.press("Cancel");
+            }
             rig.until("the Add Virtual Device entry again", |r| {
-                r.has(ADD) && !r.has("Shows on")
+                r.has(ADD) && !form_open(r)
             });
             assert_eq!(rig.app.ui.get_page(), page);
             assert!(rig.app.ui.get_settings_device().is_empty());
@@ -366,13 +407,14 @@ fn the_form_opens_fresh_after_leaving_through_navigation() {
     rig.one("Name", AccessibleRole::TextInput)
         .set_accessible_value("Discarded");
 
-    rig.one("Home", AccessibleRole::Tab)
+    rig.one("Settings", AccessibleRole::Tab)
         .invoke_accessible_default_action();
     slint::platform::update_timers_and_animations();
     settle(&rig.app);
-    assert_eq!(rig.app.ui.get_page(), Page::Devices);
+    assert_eq!(rig.app.ui.get_page(), Page::Settings);
     assert!(!rig.app.ui.get_adding_virtual());
 
+    rig.go(Page::Devices, "");
     open_form(&rig);
     assert_eq!(rig.app.ui.get_virtual_form().name, "Virtual Device");
 }
@@ -396,6 +438,7 @@ fn at_the_largest_text_size_the_add_form_fits() {
         rig.until("the Add Virtual Device entry", |r| r.has(ADD));
         assert_fits(&rig, 500.0, "Add Virtual Device entry");
     }
+    rig.go(Page::Devices, "");
     open_form(&rig);
     let mut form = rig.app.ui.get_virtual_form();
     form.error = "That monitor isn't connected anymore. Choose another.".into();
@@ -403,6 +446,7 @@ fn at_the_largest_text_size_the_add_form_fits() {
         "Couldn't read this PC's monitors. You can still use a floating window.".into();
     rig.app.ui.set_virtual_form(form);
     settle(&rig.app);
+    open_choices(&rig, "Monitor", "the monitors");
     assert!(rig.has("Portable Touch Display 15.6 inch"));
     assert!(rig.text_containing("Choose another."));
     assert!(rig.text_containing("You can still use a floating window."));
@@ -412,9 +456,7 @@ fn at_the_largest_text_size_the_add_form_fits() {
         .virtual_devices()
         .add("Existing", VirtualDisplay::Primary)
         .unwrap();
-    for page in [Page::Settings, Page::Devices] {
-        rig.go(page, "");
-        rig.until("the one-per-PC note", |r| r.text_containing(ONE_EXISTS));
-        assert_fits(&rig, 500.0, "Disabled Add Virtual Device entry");
-    }
+    rig.go(Page::Settings, "");
+    rig.until("the one-per-PC note", one_per_pc_shown);
+    assert_fits(&rig, 500.0, "Disabled Add Virtual Device entry");
 }

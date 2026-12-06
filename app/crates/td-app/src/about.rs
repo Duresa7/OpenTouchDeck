@@ -45,6 +45,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("slint", SLINT_LICENSE),
     ("srp", "MIT OR Apache-2.0"),
     ("subtle", "BSD-3-Clause"),
+    ("sys-locale", "MIT OR Apache-2.0"),
     ("tempfile", "MIT OR Apache-2.0"),
     ("thiserror", "MIT OR Apache-2.0"),
     ("time", "MIT OR Apache-2.0"),

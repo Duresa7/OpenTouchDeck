@@ -1,80 +1,97 @@
 use super::*;
 
+const SET_UP: &str = "Set up New board";
+
+/// Presses a key once, as a person would.
+fn key(rig: &Rig, key: Key) {
+    let text: SharedString = key.into();
+    let window = rig.app.ui.window();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn checked(rig: &Rig, label: &str) -> bool {
+    rig.one(label, AccessibleRole::RadioButton)
+        .accessible_checked()
+        == Some(true)
+}
+
+/// Plugs in a board without Firmware and installs it from the New board banner's Set up.
+fn install_from_banner(rig: &Rig) {
+    rig.ports.plug("mock0009", BoardKind::Silent);
+    rig.go(Page::Devices, "");
+    rig.until("the New board banner", |r| r.has("New board found"));
+    rig.press(SET_UP);
+    rig.until("the Install step", |r| r.has("Install Firmware"));
+    rig.one(SET_UP, AccessibleRole::Groupbox);
+    rig.press("Install Firmware");
+}
+
 #[test]
 fn a_new_board_installs_and_setup_names_and_turns_it() {
     let rig = Rig::start(960.0);
     rig.ports.plug("mock0009", BoardKind::Silent);
     rig.go(Page::Devices, "");
-    rig.until("the New board card", |r| r.has("New board found"));
-    assert!(rig.text_containing("doesn't run Open TouchDeck Firmware yet"));
+    rig.until("the New board banner", |r| r.has("New board found"));
     assert_eq!(rig.app.ui.get_setup_count(), 1);
 
+    rig.press(SET_UP);
+    rig.until("the Install step", |r| r.has("Install Firmware"));
+    rig.one(SET_UP, AccessibleRole::Groupbox);
     rig.press("Install Firmware");
-    // Setup opens by itself once the board is a Device.
+    // Setup moves on to the Name step by itself once the board is a Device.
     rig.until("setup to open", |r| r.app.ui.get_wizard_open());
+    rig.until("the Name step", |r| r.has("Device name"));
     assert_eq!(rig.app.ui.get_page(), Page::Devices);
-    rig.one("Set up Open TouchDeck", AccessibleRole::Groupbox);
-    assert!(rig.has("Step 1 of 3"));
+    rig.one(SET_UP, AccessibleRole::Groupbox);
+    assert!(!rig.has("Install Firmware"));
 
     // A blank name is refused here, with the reason.
-    rig.type_and_enter("Name", "   ");
+    rig.type_and_enter("Device name", "   ");
     rig.until("the name problem", |r| r.app.ui.get_wizard().name_invalid);
     assert_eq!(rig.app.ui.get_wizard().name_hint, "Enter a name.");
+    assert!(rig.text_containing("Enter a name."));
 
-    rig.type_and_enter("Name", "Desk");
-    rig.until("the orientation step", |r| r.has("Step 2 of 3"));
+    // Orientation shares the step. Tab reaches the chosen orientation, and the arrow keys move
+    // the choice; focus follows it, so Down wraps round to Landscape and Up comes back.
+    assert!(checked(&rig, "Landscape"));
+    rig.one("Device name", AccessibleRole::TextInput)
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    key(&rig, Key::Tab);
+    for (pressed, expected) in [
+        (Key::DownArrow, "Portrait"),
+        (Key::DownArrow, "Landscape"),
+        (Key::UpArrow, "Portrait"),
+    ] {
+        key(&rig, pressed);
+        rig.until(expected, |r| checked(r, expected));
+    }
+
+    // One Save keeps the name and the orientation.
+    rig.type_and_enter("Device name", "Desk");
+    rig.until("the last step", |r| r.has("Desk is ready"));
     let id = DeviceId::parse("mock0009").unwrap();
     let device = rig.handle().devices().get(&id).unwrap();
     assert_eq!(device.name.as_deref(), Some("Desk"));
     assert_eq!(device.setup, SetupState::Ready);
-
-    // The chosen orientation has focus, and the arrow keys move the choice.
-    for (event, key) in [(true, Key::DownArrow), (false, Key::DownArrow)] {
-        let text: SharedString = key.into();
-        rig.app.ui.window().dispatch_event(if event {
-            WindowEvent::KeyPressed { text }
-        } else {
-            WindowEvent::KeyReleased { text }
-        });
-    }
-    rig.until("Portrait chosen", |r| {
-        r.one("Portrait", AccessibleRole::RadioButton)
-            .accessible_checked()
-            == Some(true)
-    });
-    // Focus followed the choice: Down wraps round to Landscape, Up comes back to Portrait.
-    for (key, expected) in [(Key::DownArrow, "Landscape"), (Key::UpArrow, "Portrait")] {
-        let text: SharedString = key.into();
-        let window = rig.app.ui.window();
-        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        window.dispatch_event(WindowEvent::KeyReleased { text });
-        rig.until(expected, |r| {
-            r.one(expected, AccessibleRole::RadioButton)
-                .accessible_checked()
-                == Some(true)
-        });
-    }
-    rig.press("Next");
-    rig.until("the last step", |r| r.has("Desk is ready"));
     assert_eq!(
         rig.deck("mock0009").settings().orientation,
         td_core::Orientation::Portrait
     );
-    rig.press("Done");
+    rig.press("Close");
     rig.until("setup to close", |r| !r.app.ui.get_wizard_open());
-    assert!(rig.has("Nothing to set up"));
+    assert!(!rig.has("New board found"));
+    assert_eq!(rig.app.ui.get_setup_count(), 0);
 }
 
 #[test]
 fn closing_setup_skips_it_until_it_is_opened_again() {
     let rig = Rig::start(960.0);
-    rig.ports.plug("mock0009", BoardKind::Silent);
-    rig.go(Page::Devices, "");
-    rig.until("the New board card", |r| r.has("Install Firmware"));
-    rig.press("Install Firmware");
+    install_from_banner(&rig);
     rig.until("setup to open", |r| r.app.ui.get_wizard_open());
+    rig.until("the Name step", |r| r.has("Device name"));
 
-    rig.press("Close setup");
+    rig.press("Cancel");
     rig.until("setup to close", |r| !r.app.ui.get_wizard_open());
     // It doesn't open by itself again, also after a restart of the app.
     for _ in 0..5 {
@@ -84,9 +101,13 @@ fn closing_setup_skips_it_until_it_is_opened_again() {
     let skipped = std::fs::read_to_string(rig.dir.path().join("data/setup-skipped.json")).unwrap();
     assert!(skipped.contains("mock0009"));
 
-    rig.press("Set up Open TouchDeck");
+    // Devices offers to finish it.
+    rig.until("the Finish setting up banner", |r| {
+        r.text_containing("Finish setting up")
+    });
+    rig.press(SET_UP);
     rig.until("setup to open again", |r| r.app.ui.get_wizard_open());
-    assert!(rig.has("Step 1 of 3"));
+    rig.until("the Name step", |r| r.has("Device name"));
 }
 
 /// Waits for the Companion without refreshing the window, so changes pile up as they do when
@@ -108,10 +129,7 @@ fn a_reinstall_asks_for_setup_again_even_when_its_changes_arrive_together() {
     let id = DeviceId::parse("mock0009").unwrap();
     // Setup was closed for this board before.
     rig.handle().setup_skips().skip(&id);
-    rig.ports.plug("mock0009", BoardKind::Silent);
-    rig.go(Page::Devices, "");
-    rig.until("the New board card", |r| r.has("Install Firmware"));
-    rig.press("Install Firmware");
+    install_from_banner(&rig);
     // The window sees nothing until the board is a Device: the install's "done" and the new
     // Device arrive in one refresh, and the board's card is already gone.
     let handle = rig.handle();
@@ -134,12 +152,13 @@ fn an_ignored_board_waits_in_its_own_list() {
     let rig = Rig::start(960.0);
     rig.ports.plug("mock0009", BoardKind::Silent);
     rig.go(Page::Devices, "");
-    rig.until("the New board card", |r| r.has("Ignore"));
-    rig.press("Ignore");
+    rig.until("the New board banner", |r| r.has("New board found"));
+    rig.press("Ignore New board");
     rig.until("the ignored list", |r| r.has("New board on mock0009"));
-    assert!(!rig.has("Install Firmware"));
+    assert!(!rig.has("New board found"));
     rig.press("New board on mock0009");
-    rig.until("the card again", |r| r.has("Install Firmware"));
+    rig.until("the banner again", |r| r.has("New board found"));
+    assert!(!rig.has("New board on mock0009"));
 }
 
 #[test]

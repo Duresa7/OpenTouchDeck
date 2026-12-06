@@ -450,6 +450,7 @@ export component AppWindow inherits Window {
                             virtual-add: root.virtual-add;
                             boards: root.boards;
                             setup-later: root.setup-later;
+                            ignored-boards: root.ignored-boards;
                             add-virtual => {
                                 root.add-virtual();
                             }
@@ -467,6 +468,9 @@ export component AppWindow inherits Window {
                             }
                             start-setup(id) => {
                                 root.start-setup(id);
+                            }
+                            restore-board(id) => {
+                                root.restore-board(id);
                             }
                         }
                         if root.page == Page.layout: VerticalLayout {
@@ -743,7 +747,12 @@ export component AppWindow inherits Window {
             board: root.boards[0];
             wizard: root.wizard;
             install(id) => {
-                root.install-board(id);
+                // A Device's own Firmware step updates that Device; otherwise it is the New board.
+                if root.wizard-open && root.wizard.step == "firmware" {
+                    root.wizard-update();
+                } else {
+                    root.install-board(id);
+                }
             }
             name-edited(text) => {
                 root.wizard-name-edited(text);

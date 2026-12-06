@@ -305,17 +305,13 @@ fn at_the_largest_text_size_setup_and_settings_fit_the_narrowest_window() {
     rig.plug("mock0001", BoardKind::DeviceRadio);
     rig.ports.plug("mock0009", BoardKind::Silent);
     rig.go(Page::Devices, "");
-    rig.until("the New board card", |r| r.has("Install Firmware"));
-    assert_fits(&rig, 500.0, "Setup");
+    rig.until("the New board banner", |r| r.has("New board found"));
+    assert_fits(&rig, 500.0, "Devices with the New board banner");
+    rig.press("Set up New board");
+    rig.until("the Set up New board dialog", |r| r.has("Install Firmware"));
+    assert_fits(&rig, 500.0, "Set up New board");
+    rig.press("Cancel");
+    rig.until("the dialog to close", |r| !r.has("Install Firmware"));
 
-    rig.open_device_settings("Mock Device mock0001");
-    rig.until("the paired apps", |r| r.has("Forget Laptop"));
-    // With the photo frame on, its Start after and Folder rows show too.
-    rig.one("Photo frame", AccessibleRole::Switch)
-        .invoke_accessible_default_action();
-    rig.until("the photo frame rows", |r| r.has("Choose folder"));
-    assert_fits(&rig, 500.0, "Device settings");
-    rig.app.ui.set_settings_device(SharedString::new());
-    settle(&rig.app);
-    assert_fits(&rig, 500.0, "Settings");
+    settings::device_settings_fit(&rig, 500.0);
 }

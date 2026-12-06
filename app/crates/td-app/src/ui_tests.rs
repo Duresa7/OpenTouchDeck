@@ -88,7 +88,12 @@ fn home_with_no_devices_asks_for_one() {
     assert_eq!(app.ui.get_page(), Page::Devices);
     one(&app.ui, "Plug in your Device");
     assert!(text_containing(&app.ui, "with a USB data cable"));
-    assert!(labelled(&app.ui, "Devices").is_empty(), "no empty list");
+    assert!(
+        labelled(&app.ui, "Devices")
+            .iter()
+            .all(|e| e.accessible_role() != Some(AccessibleRole::List)),
+        "no empty list"
+    );
 }
 
 #[test]
@@ -259,7 +264,7 @@ fn one_click_opens_a_page_or_a_link() {
 
     app.open_page("about");
     settle(&app.ui);
-    with_role(&app.ui, "Get the source code", AccessibleRole::Button)
+    with_role(&app.ui, "Open TouchDeck on GitHub", AccessibleRole::Button)
         .mock_single_click(PointerEventButton::Left);
     assert_eq!(
         *opened.borrow(),
@@ -295,7 +300,7 @@ fn about_shows_the_version_and_licences_lists_crates_fonts_and_trademarks() {
     assert!(text_containing(&app.ui, "Trademarks"));
     with_role(
         &app.ui,
-        "Read the GNU General Public License",
+        "GNU General Public License",
         AccessibleRole::Button,
     )
     .invoke_accessible_default_action();
@@ -310,8 +315,15 @@ fn about_shows_the_version_and_licences_lists_crates_fonts_and_trademarks() {
     assert_eq!(slint.accessible_description().unwrap(), "GPL-3.0-only");
     let tokio = with_role(&app.ui, "tokio", AccessibleRole::ListItem);
     assert_eq!(tokio.accessible_description().unwrap(), "MIT");
-    let font = with_role(&app.ui, "Bebas Neue (font)", AccessibleRole::ListItem);
-    assert_eq!(font.accessible_description().unwrap(), "OFL-1.1");
+    // The bundled clock fonts have their own list, each with its foundry and licence.
+    let fonts = with_role(&app.ui, "Fonts", AccessibleRole::List);
+    assert_eq!(fonts.accessible_item_count(), Some(5));
+    let font = with_role(&app.ui, "Bebas Neue", AccessibleRole::ListItem);
+    assert!(font.accessible_description().unwrap().ends_with("OFL-1.1"));
+    assert!(
+        labelled(&app.ui, "Bebas Neue (font)").is_empty(),
+        "listed once"
+    );
 }
 
 #[test]

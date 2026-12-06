@@ -102,6 +102,18 @@ impl App {
             .clone()
     }
 
+    /// A mock build's window size for screenshots, from `TOUCHDECK_WINDOW_SIZE` (`WIDTHxHEIGHT`).
+    #[cfg(feature = "mock")]
+    pub fn mock_window_size(&self) {
+        let size = std::env::var("TOUCHDECK_WINDOW_SIZE").ok().and_then(|size| {
+            let (w, h) = size.split_once('x')?;
+            Some(slint::LogicalSize::new(w.parse().ok()?, h.parse().ok()?))
+        });
+        if let Some(size) = size {
+            self.ui.window().set_size(size);
+        }
+    }
+
     /// Selects the startup page for mock screenshots: a tab (`devices`, `layout`, `plugins`,
     /// `settings`), a sub-page (`device:<id>`, `plugin:<id>`, `pack:<id>`, `about`,
     /// `licences`), or a 1.x-era name (`home`, `setup`, `integrations`, `integration:<id>`,
