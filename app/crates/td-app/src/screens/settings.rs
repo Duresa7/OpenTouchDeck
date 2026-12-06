@@ -29,6 +29,9 @@ pub(super) enum UpdateChecks {
     Unreadable(String),
 }
 
+/// Under the name of a board whose Firmware can't store one.
+pub(super) const PC_NAME_HINT: &str = "Kept on this PC.";
+
 const START_READ_PROBLEM: &str =
     "Couldn't read Start at sign-in. Restart Open TouchDeck, then retry.";
 
@@ -46,6 +49,10 @@ impl Screens {
         });
         on!(self, ui, on_rename_device, |s, text: SharedString| {
             if let Some(device) = s.selected() {
+                if device.carrier == Some(Carrier::Virtual) {
+                    s.rename_virtual(&device, &text);
+                    return;
+                }
                 let session = s.settings(&device.id);
                 let text = text.to_string();
                 s.spawn(async move {
@@ -379,15 +386,17 @@ impl Screens {
         let editable = live && view.editable();
         let shown = view.shown.clone();
 
-        let name_value = shown
-            .as_ref()
-            .and_then(|s| s.name.clone())
+        // A board whose Firmware can't store a name keeps it on this PC instead.
+        let pc_name = self.handle.devices().pc_name(&device.id);
+        let name_value = pc_name
+            .clone()
+            .or_else(|| shown.as_ref().and_then(|s| s.name.clone()))
             .or_else(|| device.name.clone())
             .unwrap_or_default();
         let name_hint = view
             .name_problem
             .clone()
-            .or_else(|| view.needs.name.then(|| needs_firmware_text(&name)))
+            .or_else(|| (view.needs.name || pc_name.is_some()).then(|| PC_NAME_HINT.into()))
             .unwrap_or_default();
         let confirm = view.confirm.map(orientation_name).unwrap_or_default();
         let label = |o: Orientation| match o {
@@ -495,7 +504,8 @@ impl Screens {
             name_value: name_value.into(),
             name_hint: name_hint.into(),
             name_invalid: view.name_problem.is_some(),
-            name_disabled: !live || view.needs.name,
+            name_disabled: !live,
+            name_saved: view.name_saved as i32,
             orientation: shown
                 .as_ref()
                 .map(|s| s.orientation.clone())

@@ -77,6 +77,8 @@ export struct DevicePage {
     name-hint: string,
     name-invalid: bool,
     name-disabled: bool,
+    // Counts the names saved, so a quiet "Saved" can show after each one.
+    name-saved: int,
     orientation: string,
     // The orientation waiting for "Restart", or "".
     confirm: string,
@@ -2074,7 +2076,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
                 horizontal-stretch: 1;
                 label: "Name";
                 value: root.device.name-value != "" ? root.device.name-value : root.device.name;
-                enabled: root.device.editable && !root.device.name-disabled;
+                // The name lives on this PC, so it changes without the Virtual Device's link.
+                enabled: !root.device.name-disabled;
                 invalid: root.device.name-invalid;
                 description: root.device.name-hint;
                 accepted(text) => {

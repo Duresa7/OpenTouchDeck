@@ -155,6 +155,7 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
     ui.set_asleep(matches!(view.overlay.idle, IdleView::Asleep));
     // The system's animations setting, as the main window follows it.
     ui.set_reduce_motion(crate::look::reduce_motion());
+    ui.set_device_name(view.name.as_str().into());
 
     tiles::render(ui, view);
 }
@@ -301,6 +302,7 @@ mod tests {
         super::render(
             &ui,
             &View {
+                name: "Desk".into(),
                 screen: ScreenSize { w: 1920, h: 1080 },
                 online: true,
                 page: PageView {
@@ -370,6 +372,24 @@ mod tests {
                 "the deck's overlays follow it"
             );
         }
+    }
+
+    #[test]
+    fn the_window_title_follows_a_rename() {
+        crate::ui_tests::init();
+        let (deck, _carrier) = td_virtual::Deck::open(
+            "020000000002".into(),
+            "Desk".into(),
+            ScreenSize { w: 800, h: 480 },
+            None,
+        )
+        .unwrap();
+        let ui = crate::VirtualWindow::new().unwrap();
+        super::render(&ui, &deck.view());
+        assert_eq!(ui.get_device_name(), "Desk");
+        deck.set_name("Kitchen");
+        super::render(&ui, &deck.view());
+        assert_eq!(ui.get_device_name(), "Kitchen");
     }
 
     fn rendered_window() -> crate::VirtualWindow {

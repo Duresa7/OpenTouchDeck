@@ -133,11 +133,11 @@ fn a_virtual_device_page_has_no_board_controls() {
     }
     rig.device_tab("General");
     assert!(rig.text_containing("Key Tiles can't type into apps running as administrator."));
-    // It keeps the name it was added with.
+    // Its name lives on this PC, so it can change.
     assert_eq!(
         rig.one("Name", AccessibleRole::TextInput)
             .accessible_enabled(),
-        Some(false)
+        Some(true)
     );
     for (label, role) in [
         ("Monitor", AccessibleRole::Combobox),
@@ -307,6 +307,77 @@ fn start_after_sets_both_idle_timeouts() {
                 .photo_frame
                 .is_some_and(|frame| frame.timeout_s == 300)
     });
+}
+
+#[test]
+fn renaming_the_virtual_device_saves_it_and_every_list_follows() {
+    use slint::Model;
+    let (rig, _, id, deck) = virtual_rig(960.0);
+    let handle = rig.handle();
+    rig.open_device_settings(NAME);
+    assert_eq!(rig.app.ui.get_device_page().name_saved, 0);
+
+    // The Device rule holds: nothing is saved and the field says why.
+    rig.type_and_enter("Name", "   ");
+    rig.until("the name problem", |r| {
+        r.app.ui.get_device_page().name_invalid
+    });
+    assert!(rig.text_containing("Give the Device a name."));
+    assert_eq!(handle.virtual_devices().get().unwrap().name, NAME);
+
+    rig.type_and_enter("Name", "Kitchen deck");
+    rig.until("the new name to be saved", |r| {
+        r.app.ui.get_device_page().name_saved == 1
+    });
+    let page = rig.app.ui.get_device_page();
+    assert!(!page.name_invalid);
+    assert_eq!(page.name, "Kitchen deck");
+    assert_eq!(page.name_value, "Kitchen deck");
+    assert_eq!(handle.virtual_devices().get().unwrap().name, "Kitchen deck");
+    assert_eq!(
+        handle.devices().get(&id).unwrap().name.as_deref(),
+        Some("Kitchen deck")
+    );
+    // The window title reads the deck's view.
+    assert_eq!(deck.view().name, "Kitchen deck");
+    let dirs = Dirs {
+        config: rig.dir.path().join("data").join("config"),
+    };
+    let saved = AppSettings::load(&dirs).unwrap().virtual_device.unwrap();
+    assert_eq!(saved.name, "Kitchen deck");
+    // Settings > Devices and the editor's Device picker.
+    rig.go(Page::Settings, "");
+    rig.until("the renamed Device in Settings", |r| r.has("Kitchen deck"));
+    assert!(!rig.has(NAME));
+    let editor: Vec<String> = rig
+        .app
+        .ui
+        .get_editor_devices()
+        .iter()
+        .map(|d| d.name.to_string())
+        .collect();
+    assert!(editor.contains(&"Kitchen deck".to_string()), "{editor:?}");
+
+    // Escape puts back the saved name and saves nothing.
+    rig.open_device_settings("Kitchen deck");
+    let field = rig.one("Name", AccessibleRole::TextInput);
+    field.set_accessible_value("Not this");
+    field.mock_single_click(PointerEventButton::Left);
+    let window = rig.app.ui.window();
+    window.dispatch_event(slint::platform::WindowEvent::KeyPressed {
+        text: slint::platform::Key::Escape.into(),
+    });
+    window.dispatch_event(slint::platform::WindowEvent::KeyReleased {
+        text: slint::platform::Key::Escape.into(),
+    });
+    settle(&rig.app);
+    assert_eq!(
+        rig.one("Name", AccessibleRole::TextInput)
+            .accessible_value()
+            .unwrap(),
+        "Kitchen deck"
+    );
+    assert_eq!(handle.virtual_devices().get().unwrap().name, "Kitchen deck");
 }
 
 #[test]

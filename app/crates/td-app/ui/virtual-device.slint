@@ -7,7 +7,9 @@ import { DeckTitle, DeckPager, DeckPageStrip } from "deck-pages.slint";
 export { DeckTile }
 
 export component VirtualWindow inherits Window {
-    title: "Open TouchDeck Virtual Device";
+    // The Device's name, so the taskbar and Alt+Tab follow a rename.
+    in property <string> device-name;
+    title: root.device-name != "" ? root.device-name : "Open TouchDeck Virtual Device";
     no-frame: true;
     always-on-top: true;
     background: DeckTheme.bg;

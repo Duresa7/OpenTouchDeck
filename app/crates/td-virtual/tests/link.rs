@@ -124,3 +124,25 @@ fn malformed_unicode_in_a_request_gets_the_firmwares_field_error() {
     assert_eq!(reply.fields["reason"], "args");
     assert_eq!(reply.fields["error"], "Invalid request fields");
 }
+
+#[test]
+fn a_renamed_deck_reports_the_new_name_and_shows_it_in_its_view() {
+    let screen = screen_size(1920, 1080).unwrap();
+    let (deck, carrier) = Deck::open("020000000002".into(), "Desk".into(), screen, None).unwrap();
+    let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+    assert_eq!(
+        session.identity(WAIT).unwrap().name.as_deref(),
+        Some("Desk")
+    );
+    assert_eq!(deck.view().name, "Desk");
+
+    let mut views = deck.subscribe_view();
+    deck.set_name("Kitchen");
+    assert!(views.has_changed().unwrap());
+    assert_eq!(views.borrow_and_update().name, "Kitchen");
+    assert_eq!(deck.name(), "Kitchen");
+    assert_eq!(
+        session.identity(WAIT).unwrap().name.as_deref(),
+        Some("Kitchen")
+    );
+}

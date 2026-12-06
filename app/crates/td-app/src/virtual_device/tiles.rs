@@ -204,6 +204,7 @@ mod tests {
 
     fn view(tiles: Vec<TileView>) -> View {
         View {
+            name: "Desk".into(),
             screen: SCREEN,
             online: true,
             page: PageView {

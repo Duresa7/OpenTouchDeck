@@ -312,6 +312,26 @@ impl VirtualDevices {
         Ok(())
     }
 
+    /// Renames the Virtual Device. The name lives in its settings on this PC, so it needs no
+    /// link. The open deck, the window title and every Device list take it at once.
+    pub fn set_name(&self, id: &str, name: &str) -> Result<(), VirtualDeviceError> {
+        if super::name::name_problem(name).is_some() {
+            return Err(VirtualDeviceError::InvalidName);
+        }
+        let mut configured = self.configured.lock();
+        let state = matching(&mut configured, id)?;
+        state.settings = AppSettings::set_virtual_device_name(&self.dirs, id, name)?;
+        if let Some(deck) = &state.deck {
+            deck.set_name(name);
+        }
+        let inner = &self.devices.inner;
+        let mut reg = inner.reg.lock();
+        inner.update(&mut reg, &state.id, |device| {
+            device.name = Some(name.into())
+        });
+        Ok(())
+    }
+
     /// Configures the Virtual Device on `display`.
     ///
     /// Run it off the UI thread. It enumerates the monitors while holding the configuration

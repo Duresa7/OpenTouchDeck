@@ -44,6 +44,7 @@ fn page(assets: &[&str]) -> View {
     use td_core::{ModState, live::PixelRect};
     use td_virtual::{IdleView, ModifierLook, Overlay, PageView, TileIcon, TileView};
     View {
+        name: "Desk".into(),
         screen: ScreenSize { w: 800, h: 480 },
         online: true,
         page: PageView {

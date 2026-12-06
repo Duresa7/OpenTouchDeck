@@ -400,8 +400,9 @@ impl Inner {
             Some(entry) => {
                 let old = entry.actor.replace(handle);
                 let saved_name = entry.summary.name.clone();
+                let pc_name = reg.pc_names.get(id).cloned();
                 self.update(reg, id, |d| {
-                    d.name = identity.name.clone().or(saved_name);
+                    d.name = pc_name.or_else(|| identity.name.clone()).or(saved_name);
                     d.link = link;
                     d.carrier = Some(carrier);
                     d.firmware = (carrier != Carrier::Virtual).then_some(firmware);

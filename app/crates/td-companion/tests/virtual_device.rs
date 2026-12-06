@@ -1358,3 +1358,82 @@ async fn legacy_primary_is_saved_once_and_restored_by_id_after_renumbering() {
     );
     companion.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renamed_virtual_device_keeps_its_name_everywhere_and_across_restarts() {
+    let data = tempfile::tempdir().unwrap();
+    let dirs = Dirs {
+        config: data.path().join("config"),
+    };
+    std::fs::create_dir(&dirs.config).unwrap();
+    let initial = json!({
+        "virtual_device": {
+            "id":"020000000001", "name":"Desk", "display":"primary", "later_field":true
+        }
+    });
+    std::fs::write(dirs.app_settings(), initial.to_string()).unwrap();
+    let companion = Companion::start(monitored_config(data.path(), &primary(1920, 1080)))
+        .await
+        .unwrap();
+    let handle = companion.handle();
+    let service = handle.virtual_devices();
+    let id = DeviceId::parse("020000000001").unwrap();
+
+    // Without a link: the settings and the Devices list take the name.
+    service.set_name(id.as_str(), "Kitchen").unwrap();
+    assert_eq!(service.get().unwrap().name, "Kitchen");
+    assert_eq!(
+        handle.devices().get(&id).unwrap().name.as_deref(),
+        Some("Kitchen")
+    );
+
+    // Linked: the deck reports it, and a later link keeps it.
+    let display = target(service).await;
+    let deck = service.display_ready(&display).unwrap();
+    assert_eq!(deck.view().name, "Kitchen");
+    service.set_name(id.as_str(), "Studio").unwrap();
+    assert_eq!(deck.view().name, "Studio");
+    assert_eq!(
+        handle.devices().get(&id).unwrap().name.as_deref(),
+        Some("Studio")
+    );
+    service.display_lost(&display).unwrap();
+    let deck = service.display_ready(&display).unwrap();
+    assert_eq!(deck.view().name, "Studio");
+    assert_eq!(
+        handle.devices().get(&id).unwrap().name.as_deref(),
+        Some("Studio")
+    );
+
+    // A name the Device rule refuses changes nothing.
+    for bad in ["", "   ", "tab\there", &"x".repeat(49)] {
+        assert!(matches!(
+            service.set_name(id.as_str(), bad),
+            Err(VirtualDeviceError::InvalidName)
+        ));
+    }
+    assert!(matches!(
+        service.set_name("020000000002", "Other"),
+        Err(VirtualDeviceError::NotConfigured)
+    ));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dirs.app_settings()).unwrap()).unwrap();
+    assert_eq!(saved["virtual_device"]["name"], "Studio");
+    assert_eq!(saved["virtual_device"]["later_field"], true);
+    companion.shutdown().await;
+
+    let companion = Companion::start(monitored_config(data.path(), &primary(1920, 1080)))
+        .await
+        .unwrap();
+    assert_eq!(
+        companion
+            .handle()
+            .devices()
+            .get(&id)
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Studio")
+    );
+    companion.shutdown().await;
+}

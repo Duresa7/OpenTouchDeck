@@ -181,6 +181,44 @@ fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
 }
 
 #[test]
+fn a_board_whose_firmware_cannot_keep_a_name_keeps_it_on_this_pc() {
+    let rig = Rig::start(960.0);
+    let id = rig.plug("mock0001", BoardKind::DeviceV1);
+    let before = rig.handle().devices().get(&id).unwrap();
+    let shown = crate::home::row(&before).name.to_string();
+    rig.open_device_settings(&shown);
+    rig.until("the Firmware's answer", |r| {
+        r.app.ui.get_device_page().name_hint == "Kept on this PC."
+    });
+    let name = rig.one("Name", AccessibleRole::TextInput);
+    assert_eq!(name.accessible_enabled(), Some(true));
+
+    rig.type_and_enter("Name", "");
+    rig.until("the name problem", |r| {
+        r.app.ui.get_device_page().name_invalid
+    });
+    assert!(rig.text_containing("Give the Device a name."));
+    assert_eq!(rig.handle().devices().pc_name(&id), None);
+
+    rig.type_and_enter("Name", "Desk left");
+    rig.until("the name to be kept", |r| {
+        r.app.ui.get_device_page().name_saved == 1
+    });
+    let page = rig.app.ui.get_device_page();
+    assert!(!page.name_invalid);
+    assert_eq!(page.name, "Desk left");
+    assert_eq!(page.name_value, "Desk left");
+    assert_eq!(page.name_hint, "Kept on this PC.");
+    assert_eq!(page.notice, "Saved");
+    assert_eq!(
+        rig.handle().devices().pc_name(&id).as_deref(),
+        Some("Desk left")
+    );
+    rig.go(Page::Settings, "");
+    rig.until("the kept name in Settings", |r| r.has("Desk left"));
+}
+
+#[test]
 fn an_orientation_asks_first_then_restarts_the_device() {
     let rig = Rig::start(960.0);
     rig.plug("mock0001", BoardKind::Device);

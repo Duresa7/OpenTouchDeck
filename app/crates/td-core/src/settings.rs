@@ -204,6 +204,19 @@ impl AppSettings {
         })
     }
 
+    /// Saves a new name without replacing the Virtual Device's other settings. The caller checks
+    /// the name first.
+    pub fn set_virtual_device_name(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        name: &str,
+    ) -> std::io::Result<VirtualDeviceSettings> {
+        Self::edit_virtual_device(dirs, id, |device| {
+            device.insert("name".into(), Value::String(name.into()));
+            Ok(())
+        })
+    }
+
     /// Saves visibility without replacing the Virtual Device's other settings.
     pub fn set_virtual_device_hidden(
         dirs: &crate::app_dirs::Dirs,
@@ -593,6 +606,28 @@ mod tests {
         assert_eq!(device.idle.idle_timeout_s, 120);
         let written = serde_json::to_value(&device).unwrap();
         assert!(written.get("clock").is_none());
+    }
+
+    #[test]
+    fn a_new_name_replaces_only_the_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let dirs = dirs(folder.path());
+        std::fs::create_dir_all(dirs.app_settings().parent().unwrap()).unwrap();
+        std::fs::write(
+            dirs.app_settings(),
+            br#"{"virtual_device": {"id": "a1", "name": "Desk", "display": "floating",
+                "sleep_after_s": 300, "later_field": true}}"#,
+        )
+        .unwrap();
+        let device = AppSettings::set_virtual_device_name(&dirs, "a1", "Kitchen").unwrap();
+        assert_eq!(device.name, "Kitchen");
+        assert_eq!(device.idle.sleep_after_s, 300);
+        let loaded = AppSettings::load(&dirs).unwrap().virtual_device.unwrap();
+        assert_eq!(loaded.name, "Kitchen");
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(dirs.app_settings()).unwrap()).unwrap();
+        assert_eq!(written["virtual_device"]["later_field"], json!(true));
+        assert!(AppSettings::set_virtual_device_name(&dirs, "other", "Desk").is_err());
     }
 
     #[test]

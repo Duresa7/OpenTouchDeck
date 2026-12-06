@@ -134,6 +134,8 @@ pub struct PageView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
+    /// The Device name, for the window title.
+    pub name: String,
     pub screen: ScreenSize,
     pub online: bool,
     pub page: PageView,
@@ -245,7 +247,7 @@ impl Deck {
         )?));
         let mut state = State {
             id,
-            name,
+            name: name.clone(),
             screen,
             orientation,
             storage,
@@ -253,6 +255,7 @@ impl Deck {
             builtin,
             live,
             view: watch::Sender::new(Arc::new(View {
+                name,
                 screen,
                 online: false,
                 page: PageView {
@@ -316,6 +319,18 @@ impl Deck {
     /// Subscribers to the View are woken so the renderer reads [`Deck::clock_settings`] again.
     pub fn set_clock_settings(&self, clock: ClockSettings) {
         self.0.state.lock().set_clock_settings(clock);
+    }
+
+    /// Takes a new Device name. The next hello reports it and the View carries it.
+    pub fn set_name(&self, name: &str) {
+        let mut state = self.0.state.lock();
+        state.name = name.into();
+        state.publish_view();
+    }
+
+    /// The Device name it reports.
+    pub fn name(&self) -> String {
+        self.0.state.lock().name.clone()
     }
 
     /// The screensaver clock's face, font and colour, to draw with [`IdleView::Clock`].
@@ -720,6 +735,7 @@ impl State {
         drop(assets);
         let (Page::Grid { title, .. } | Page::Dashboard { title, .. }) = &layout.pages[index];
         let view = View {
+            name: self.name.clone(),
             screen: self.screen,
             online: self.online(),
             page: PageView {

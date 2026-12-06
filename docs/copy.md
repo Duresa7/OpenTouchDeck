@@ -443,6 +443,7 @@ A Device's page in Settings, under **Devices**. The pencil beside the Device's n
 | Name error, empty | Give the Device a name. |
 | Name error, too long | That name is too long for the Device. |
 | Name error, control characters | Remove tabs, line breaks and other special characters. |
+| Name hint, Firmware can't store a name | Kept on this PC. |
 | Field on older Firmware | Needs Firmware {x.y}. |
 | Field no released Firmware supports | {device}'s Firmware can't change this yet. |
 | Saved, takes effect after a restart | Saved. Restart {device} to apply it. |

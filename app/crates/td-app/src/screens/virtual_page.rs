@@ -11,7 +11,8 @@ use td_companion::{
     companion::Handle,
     devices::{
         Carrier, DeviceId, DeviceSummary, Notice, NoticeKind, VirtualDeviceError,
-        VirtualDisplayState, VirtualDisplayUnavailable, duration_label, start_after_choices,
+        VirtualDisplayState, VirtualDisplayUnavailable, duration_label, name_problem,
+        start_after_choices,
     },
 };
 use td_core::settings::{Shortcut, ShortcutError, VirtualDeviceSettings, VirtualDisplay};
@@ -86,6 +87,10 @@ struct Data {
     saved: Option<VirtualDeviceSettings>,
     removing: Option<DeviceId>,
     notice: Option<(DeviceId, Notice)>,
+    /// Why the typed name can't be the Virtual Device's.
+    name_problem: Option<(DeviceId, String)>,
+    /// Counts the names saved, so a screen can confirm each one.
+    name_saved: u64,
 }
 
 enum Request {
@@ -99,6 +104,7 @@ enum Request {
 }
 
 enum Change {
+    Name(String),
     Display(VirtualDisplay),
     Sleep(u32),
     Clock(td_core::settings::ClockSettings),
@@ -331,6 +337,30 @@ impl Screens {
         });
     }
 
+    /// Checks a new name for the Virtual Device and saves it in its settings on this PC.
+    pub(super) fn rename_virtual(&self, device: &DeviceSummary, text: &str) {
+        let problem = name_problem(text).map(|p| p.settings_text().to_owned());
+        let current = self
+            .virtual_page
+            .data
+            .lock()
+            .saved
+            .as_ref()
+            .filter(|saved| saved.id == device.id.as_str())
+            .map_or_else(|| shown_name(device), |saved| saved.name.clone());
+        {
+            let mut data = self.virtual_page.data.lock();
+            data.name_problem = problem.clone().map(|text| (device.id.clone(), text));
+            if problem.is_none() && text != current {
+                data.notice = None;
+            }
+        }
+        if problem.is_none() && text != current {
+            self.change_virtual(device, Change::Name(text.to_owned()));
+        }
+        self.refresh();
+    }
+
     pub(super) fn clear_virtual_notice(&self, device: &DeviceSummary) {
         if device.carrier == Some(Carrier::Virtual) {
             self.virtual_page.data.lock().notice = None;
@@ -412,6 +442,16 @@ impl Screens {
             }
         };
 
+        let (name_problem, name_saved) = {
+            let data = state.data.lock();
+            (
+                data.name_problem
+                    .as_ref()
+                    .filter(|(id, _)| id == &device.id)
+                    .map(|(_, text)| text.clone()),
+                data.name_saved,
+            )
+        };
         let (monitors, saved, removing, notice) = {
             let data = state.data.lock();
             (
@@ -501,9 +541,12 @@ impl Screens {
             virtual_device: true,
             id: device.id.as_str().into(),
             name: name.as_str().into(),
-            // The Virtual Device keeps the name it was added with: it has no rename yet.
+            // A rename reaches the Devices list at once, so the shown name is the saved one.
             name_value: name.as_str().into(),
-            name_disabled: true,
+            name_hint: name_problem.clone().unwrap_or_default().into(),
+            name_invalid: name_problem.is_some(),
+            name_disabled: removing,
+            name_saved: name_saved as i32,
             status: home::status(&device.link, device.carrier).0.into(),
             offline: match display {
                 VirtualDisplayState::Unavailable(VirtualDisplayUnavailable::MonitorDisconnected) =>
@@ -554,7 +597,9 @@ fn perform(handle: &Handle, data: &Mutex<Data>, request: Request) {
         return;
     };
     let removing = matches!(change, Change::Remove);
+    let renaming = matches!(change, Change::Name(_));
     let (result, refresh) = match change {
+        Change::Name(next) => (devices.set_name(id.as_str(), &next), false),
         Change::Display(display) => {
             let result = devices.set_display(id.as_str(), display).map(|_| ());
             let refresh = result.is_err();
@@ -582,6 +627,9 @@ fn perform(handle: &Handle, data: &Mutex<Data>, request: Request) {
     data.saved = saved;
     if removing {
         data.removing = None;
+    }
+    if renaming && result.is_ok() {
+        data.name_saved += 1;
     }
     data.notice = match result {
         Ok(()) if removing => None,

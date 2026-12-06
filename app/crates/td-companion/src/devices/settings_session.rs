@@ -86,6 +86,8 @@ pub struct SettingsView {
     pub saved: Option<DeviceSettings>,
     pub needs: Needs,
     pub name_problem: Option<String>,
+    /// Counts the names saved, on the Device or on this PC, so a screen can confirm each one.
+    pub name_saved: u64,
     pub folder_problem: Option<String>,
     /// An orientation chosen and waiting for "Restart".
     pub confirm: Option<Orientation>,
@@ -401,35 +403,63 @@ impl SettingsSession {
         Some(outcome)
     }
 
-    /// Checks a new name and sends it. `false` when it was refused, here or by the Device.
+    /// Checks a new name and saves it. The Device keeps it when its Firmware can; otherwise this
+    /// PC does ([`DeviceManager::pc_name`](super::DeviceManager::pc_name)). `false` when it was
+    /// refused or couldn't be saved.
     pub async fn rename(&self, next: &str) -> bool {
-        let view = self.view();
-        let Some(shown) = view.shown else {
-            return false;
-        };
-        if view.needs.name {
-            return false;
-        }
         let problem = super::name::name_problem(next);
         self.set(|view| view.name_problem = problem.map(|p| p.settings_text().into()));
         if problem.is_some() {
             return false;
         }
-        if shown.name.as_deref() == Some(next) {
+        let devices = &self.inner.operations.devices;
+        let pc_name = devices.pc_name(&self.inner.id);
+        let view = self.view();
+        if view.needs.name {
+            if pc_name.as_deref() == Some(next) {
+                return true;
+            }
+            return self.keep_on_pc(next);
+        }
+        let Some(shown) = view.shown else {
+            return false;
+        };
+        if pc_name.is_none() && shown.name.as_deref() == Some(next) {
             return true;
         }
         let name = next.to_owned();
-        self.patch(
-            Field::Name,
-            |shown| shown.name = Some(name.clone()),
-            DeviceSettingsPatch {
-                name: Some(name.clone()),
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .is_some()
+        let saved = self
+            .patch(
+                Field::Name,
+                |shown| shown.name = Some(name.clone()),
+                DeviceSettingsPatch {
+                    name: Some(name.clone()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .is_some();
+        if saved {
+            self.set(|view| view.name_saved += 1);
+            return true;
+        }
+        // The Firmware can't store a name: this PC keeps it instead.
+        self.view().needs.name && self.keep_on_pc(next)
+    }
+
+    fn keep_on_pc(&self, name: &str) -> bool {
+        if !self
+            .inner
+            .operations
+            .devices
+            .keep_name_on_pc(&self.inner.id, name)
+        {
+            return false;
+        }
+        self.set(|view| view.name_saved += 1);
+        self.say(Some(saved()));
+        true
     }
 
     /// Chooses an orientation. A different one waits for `confirm_orientation`.
