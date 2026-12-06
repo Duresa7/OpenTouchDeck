@@ -6,11 +6,7 @@
 //! converts between those types and the Slint structs from `ui/clock.slint`.
 
 use super::{Change, Screens};
-use slint::SharedString;
-use td_core::deck_idle::{
-    ClockTime,
-    clock::{ClockChoice, ClockLocale, ClockSettings},
-};
+use td_core::deck_idle::clock::{ClockChoice, ClockLocale, ClockSettings};
 
 /// The Screen tab's view of the saved clock, with the locale's hour default filled in.
 pub(crate) fn to_ui(settings: &ClockSettings, locale: ClockLocale) -> crate::ClockSettings {
@@ -37,12 +33,17 @@ pub(crate) fn from_ui(value: &crate::ClockSettings) -> ClockChoice {
 }
 
 /// The idle overlay's `clock-text`, `clock-settings` and `clock-moment` for `time`.
-/// `clock-text` reads `--:--` until the first clock sync.
+/// `clock-text` reads `--:--` until the first clock sync. Only the Windows deck draws it.
+#[cfg(any(windows, test))]
 pub(crate) fn overlay(
     settings: &ClockSettings,
-    time: Option<ClockTime>,
+    time: Option<td_core::deck_idle::ClockTime>,
     locale: ClockLocale,
-) -> (SharedString, crate::ClockSettings, crate::ClockMoment) {
+) -> (
+    slint::SharedString,
+    crate::ClockSettings,
+    crate::ClockMoment,
+) {
     let text = settings.text(time, locale);
     let moment = crate::ClockMoment {
         time: text.time.as_str().into(),
@@ -88,7 +89,10 @@ impl Screens {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use td_core::deck_idle::clock::{ClockFaceKind, ClockFont};
+    use td_core::deck_idle::{
+        ClockTime,
+        clock::{ClockFaceKind, ClockFont},
+    };
 
     const US: ClockLocale = ClockLocale {
         hour24: false,
