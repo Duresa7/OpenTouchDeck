@@ -90,6 +90,8 @@ def launch(args):
         env.update(TOUCHDECK_APP_DATA_DIR=data, TOUCHDECK_CONFIG_DIR=str(Path(data) / "config"),
                    TOUCHDECK_SNAPSHOT_DIR=str(snapshots), TOUCHDECK_MOCK_PAGE=args.page,
                    TOUCHDECK_TEXT_SCALE=str(getattr(args, "text_scale", 1)), SLINT_BACKEND="winit-software")
+        if getattr(args, "size", None):
+            env["TOUCHDECK_WINDOW_SIZE"] = args.size
         if getattr(args, "scheme", None):
             env["TOUCHDECK_SCHEME"] = args.scheme
         if getattr(args, "contrast", False):
@@ -176,6 +178,7 @@ def main():
             action.add_argument("--mock", default="device,device")
             action.add_argument("--timeout", type=float, default=30)
             action.add_argument("--settle-seconds", type=float, default=3)
+            action.add_argument("--size", help="window size WIDTHxHEIGHT, e.g. 1280x800")
             action.add_argument("--text-scale", type=float, default=1, help="text size, 1 to 2.25")
             action.add_argument("--scheme", choices=["light", "dark"], help="light or dark, else the desktop's")
             action.add_argument("--contrast", action="store_true", help="the contrast theme (dark fallback colours)")

@@ -164,7 +164,10 @@ pub(crate) fn shown(ui: &AppWindow) {
     {
         win::app_icon(ui.window());
         let theme = ui.global::<Theme>();
-        theme.set_backdrop(win::backdrop(ui.window(), theme.get_dark()));
+        // A mock build that saves snapshots draws a solid background: a snapshot can't see Mica.
+        let snapshots =
+            cfg!(feature = "mock") && std::env::var_os("TOUCHDECK_SNAPSHOT_DIR").is_some();
+        theme.set_backdrop(!snapshots && win::backdrop(ui.window(), theme.get_dark()));
     }
     #[cfg(not(windows))]
     let _ = ui;

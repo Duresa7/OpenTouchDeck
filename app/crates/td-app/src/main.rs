@@ -323,6 +323,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 app.open_page(&page);
             }
             #[cfg(feature = "mock")]
+            app.mock_window_size();
+            #[cfg(feature = "mock")]
             let _snapshots =
                 std::env::var_os("TOUCHDECK_SNAPSHOT_DIR").map(|dir| app.snapshots(dir.into()));
             #[cfg(windows)]
