@@ -559,6 +559,9 @@ fn at_the_largest_text_size_integrations_fit_the_narrowest_window() {
         .unwrap();
     integrations.set_enabled("cliproxyapi", true).unwrap();
     open_list(&rig);
+    rig.until("the curated Icon packs", |r| {
+        r.app.ui.global::<IconPacks>().get_curated().row_count() > 0
+    });
     fits(&rig, "Plugins");
 
     // A page with every kind of row: settings, a saved key with its question, checks and an
@@ -584,8 +587,12 @@ fn at_the_largest_text_size_integrations_fit_the_narrowest_window() {
     back(&rig);
 
     rig.press("Brandfetch");
-    rig.until("the page", |r| {
-        page_id(r) == "brandfetch" && r.has("Brandfetch on")
+    rig.until("the Keys and logos cards", |r| {
+        page_id(r) == "brandfetch"
+            && r.app.ui.global::<crate::Brandfetch>().get_loaded()
+            && r.has("Brandfetch on")
+            && r.has("Keys")
+            && r.has("No Brandfetch logos yet")
     });
     fits(&rig, "Brandfetch");
     back(&rig);

@@ -145,11 +145,8 @@ fn a_pack_downloads_with_its_steps_and_is_removed_through_the_page() {
     }
     impl Fetcher for Held {
         fn fetch(&self, _: &str) -> Result<Vec<u8>, Error> {
-            self.release
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap();
+            // The sender drops on unwind, releasing the fetch before Rig shuts down.
+            let _ = self.release.lock().unwrap().recv();
             Ok(self.archive.clone())
         }
     }
@@ -163,6 +160,7 @@ fn a_pack_downloads_with_its_steps_and_is_removed_through_the_page() {
             release: Mutex::new(held),
         }),
     );
+    let release_on_unwind = release;
     open_list(&rig);
     assert!(line(&rig).starts_with("None installed."));
     // Brandfetch, then the one pack, whose row gives its facts.
@@ -189,7 +187,7 @@ fn a_pack_downloads_with_its_steps_and_is_removed_through_the_page() {
     );
     assert!(disabled(&rig, IMPORT), "one operation at a time");
 
-    release.send(()).unwrap();
+    release_on_unwind.send(()).unwrap();
     rig.until("Installed", |r| r.has("Mono: Installed"));
     assert_eq!(installed(&rig), ["mono"]);
     assert_eq!(line(&rig), "1 installed: Mono");
@@ -201,7 +199,7 @@ fn a_pack_downloads_with_its_steps_and_is_removed_through_the_page() {
     assert!(rig.has("Author: Someone"));
     assert!(rig.has("Licence: MIT"));
     let remove = rig.one("Remove Mono", AccessibleRole::Button);
-    rig.press_when_enabled("Remove Mono");
+    rig.press("Remove Mono");
     rig.until("Install again", |r| r.has("Install Mono"));
     assert!(!remove.is_valid(), "the removed pack's button is gone");
     assert!(installed(&rig).is_empty());
@@ -270,7 +268,7 @@ fn a_failed_download_shows_the_problem_and_retry_installs_it() {
     assert!(installed(&rig).is_empty());
 
     // Wait for the second failure to render before letting the registry succeed.
-    rig.press_when_enabled("Retry");
+    rig.press("Retry");
     let second_failure_rendered = |r: &Rig| {
         r.text_containing("offline on attempt 2") && r.has("Retry") && !disabled(r, "Retry")
     };
@@ -351,15 +349,17 @@ fn import_reads_the_file_the_person_chooses() {
     assert_eq!(icon_rows(&rig), Some(2));
 
     // Cancelled: nothing changes and nothing is wrong.
-    let asked = Arc::new(AtomicBool::new(false));
-    let seen = asked.clone();
+    let (cancel, waiting) = mpsc::channel::<()>();
+    let waiting = Mutex::new(waiting);
     rig.screens.set_pack_picker(Arc::new(move || {
-        seen.store(true, Ordering::SeqCst);
+        let _ = waiting.lock().unwrap().recv();
         Ok(None)
     }));
     rig.press(IMPORT);
-    rig.until("the dialog", |r| {
-        asked.load(Ordering::SeqCst) && !disabled(r, IMPORT)
+    rig.until("Import to wait for the dialog", |r| disabled(r, IMPORT));
+    drop(cancel);
+    rig.until("Import to be enabled after cancellation", |r| {
+        !disabled(r, IMPORT)
     });
     assert!(!rig.has("Retry"));
     assert_eq!(icon_rows(&rig), Some(2));
@@ -382,7 +382,7 @@ fn import_reads_the_file_the_person_chooses() {
     let mine = named("mine", "My Icons");
     rig.screens
         .set_pack_picker(Arc::new(move || Ok(Some(mine.clone()))));
-    rig.press_when_enabled(IMPORT);
+    rig.press(IMPORT);
     // An imported pack keeps its whole name.
     rig.until("the imported pack", |r| r.has("My Icons: Installed"));
     assert_eq!(icon_rows(&rig), Some(3));
@@ -393,7 +393,7 @@ fn import_reads_the_file_the_person_chooses() {
     let yours = named("yours", "My Icons");
     rig.screens
         .set_pack_picker(Arc::new(move || Ok(Some(yours.clone()))));
-    rig.press_when_enabled(IMPORT);
+    rig.press(IMPORT);
     rig.until("both packs", |r| {
         r.has("My Icons (mine): Installed") && r.has("My Icons (yours): Installed")
     });
@@ -401,7 +401,7 @@ fn import_reads_the_file_the_person_chooses() {
     let third = named("third", "My Icons (mine)");
     rig.screens
         .set_pack_picker(Arc::new(move || Ok(Some(third.clone()))));
-    rig.press_when_enabled(IMPORT);
+    rig.press(IMPORT);
     rig.until("all three imports", |r| icon_rows(r) == Some(5));
     rig.one("My Icons (mine)", AccessibleRole::Button);
     rig.one("My Icons (yours)", AccessibleRole::Button);
@@ -409,7 +409,7 @@ fn import_reads_the_file_the_person_chooses() {
 
     // Its page removes the one it names.
     open_pack(&rig, "My Icons (mine)", "mine");
-    rig.press_when_enabled("Remove My Icons (mine)");
+    rig.press("Remove My Icons (mine)");
     rig.until("the pack to go", |r| installed(r) == ["third", "yours"]);
     // The removed import has no page left: the trail leaves it for the list.
     rig.until("the list", |r| r.has(IMPORT));

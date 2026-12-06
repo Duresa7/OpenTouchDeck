@@ -188,7 +188,10 @@ fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
     assert!(rig.text_containing("Remove tabs, line breaks and other special characters."));
 
     rig.type_and_enter("Name", "Desk left");
-    rig.until("Saved", |r| r.app.ui.get_device_page().notice == "Saved");
+    rig.until("Saved and the new Device name", |r| {
+        let page = r.app.ui.get_device_page();
+        page.notice == "Saved" && page.name == "Desk left" && page.name_value == "Desk left"
+    });
     assert_eq!(rig.app.ui.get_device_page().name, "Desk left");
 
     // This write gets no answer. Keep heartbeats working so the rollback is for the
@@ -223,8 +226,18 @@ fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
 #[test]
 fn an_orientation_asks_first_then_restarts_the_device() {
     let rig = Rig::start(960.0);
-    rig.plug("mock0001", BoardKind::Device);
+    let id = rig.plug("mock0001", BoardKind::Device);
     rig.open_device_settings("Mock Device mock0001");
+    let handle = rig.handle();
+    let LinkState::Connected {
+        since_ms: initial_link,
+        ..
+    } = handle.devices().get(&id).unwrap().link
+    else {
+        panic!("the Device was connected by plug");
+    };
+    let deck = rig.deck("mock0001");
+    let initial_reboots = deck.reboots();
     let question = "Restart Mock Device mock0001 to switch to Portrait?";
 
     rig.one("Portrait", AccessibleRole::RadioButton)
@@ -245,9 +258,13 @@ fn an_orientation_asks_first_then_restarts_the_device() {
     rig.press("Restart");
     rig.until("the restart and the new orientation", |r| {
         let page = r.app.ui.get_device_page();
-        page.orientation == "portrait"
+        deck.reboots() == initial_reboots + 1
+            && handle.devices().get(&id).is_some_and(|device| {
+                matches!(device.link, LinkState::Connected { since_ms, .. } if since_ms != initial_link)
+            })
+            && page.orientation == "portrait"
             && page.editable
-            && r.deck("mock0001").settings().orientation == td_core::Orientation::Portrait
+            && deck.settings().orientation == td_core::Orientation::Portrait
     });
 }
 

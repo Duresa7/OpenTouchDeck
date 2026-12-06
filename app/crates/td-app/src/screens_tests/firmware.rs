@@ -112,7 +112,7 @@ fn an_update_from_a_file_waits_for_confirmation_on_this_pc() {
     assert!(!rig.has(UPDATE), "the mock runs no version to compare");
 
     // Cancelled while the dialog waits: nothing changes.
-    rig.press_when_enabled(FROM_FILE);
+    rig.press(FROM_FILE);
     rig.until("the consent to wait", |r| {
         r.has("Waiting for confirmation on this PC")
     });
@@ -131,7 +131,7 @@ fn an_update_from_a_file_waits_for_confirmation_on_this_pc() {
     assert_eq!(updates(&rig), 0);
 
     // Confirmed on this PC.
-    rig.press_when_enabled(FROM_FILE);
+    rig.press(FROM_FILE);
     rig.until("the consent to wait", |r| {
         r.has("Waiting for confirmation on this PC")
     });

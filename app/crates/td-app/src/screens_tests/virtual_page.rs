@@ -1,7 +1,7 @@
 use super::*;
 use slint::{Model, platform::PointerEventButton};
 use std::sync::Arc;
-use td_companion::devices::{VirtualDisplayState, VirtualMonitor};
+use td_companion::devices::VirtualMonitor;
 use td_core::{AppSettings, Layout, Orientation, app_dirs::Dirs, settings::VirtualDisplay};
 use td_host::{
     monitors::{Monitor, MonitorId, MonitorSnapshot, Orientation as MonitorOrientation, RectPx},
@@ -55,16 +55,10 @@ fn virtual_rig(width: f32) -> (Rig, FakeMonitorSource, DeviceId, td_virtual::Dec
 
 fn on_monitor(rig: &Rig, bounds: RectPx) -> VirtualMonitor {
     let handle = rig.handle();
-    let mut display = handle.virtual_devices().observe_display();
-    rig.runtime.block_on(async {
-        let state = tokio::time::timeout(Duration::from_secs(5), display.wait_for(|state| {
-            matches!(state, VirtualDisplayState::OnMonitor(target) if target.bounds_px() == bounds)
-        })).await.unwrap().unwrap();
-        match &*state {
-            VirtualDisplayState::OnMonitor(target) => target.clone(),
-            _ => unreachable!(),
-        }
-    })
+    let displays = handle.virtual_devices().observe_display();
+    rig.runtime.block_on(wait_for_monitor(displays, |target| {
+        target.bounds_px() == bounds
+    }))
 }
 
 /// Opens the Monitor list and returns the choice labelled `label`.
@@ -100,6 +94,8 @@ fn select(rig: &Rig, label: &str, value: &str) {
             _ => panic!("unknown Virtual Device setting {label:?}"),
         };
         choices.iter().any(|choice| choice == value)
+            && r.has(label)
+            && r.one(label, AccessibleRole::Combobox).accessible_enabled() == Some(true)
     });
     rig.one(label, AccessibleRole::Combobox)
         .invoke_accessible_expand_action();
@@ -250,7 +246,8 @@ fn changing_to_a_floating_window_and_back() {
 
 #[test]
 fn changing_brightness_reaches_the_device() {
-    let (rig, _, _, deck) = virtual_rig(960.0);
+    let (rig, _, id, deck) = virtual_rig(960.0);
+    let handle = rig.handle();
     rig.open_device_settings(NAME);
     rig.device_tab("Screen");
     let brightness = |r: &Rig| {
@@ -261,13 +258,35 @@ fn changing_brightness_reaches_the_device() {
     };
     // The arrow keys step the slider down, one choice at a time.
     for _ in 0..10 {
+        rig.until("Brightness to be enabled", |r| {
+            r.has("Brightness")
+                && r.one("Brightness", AccessibleRole::Slider)
+                    .accessible_enabled()
+                    == Some(true)
+        });
         let before = brightness(&rig);
         if before == "50%" {
             break;
         }
+        let choices = rig.app.ui.get_brightness_choices();
+        let index = choices
+            .iter()
+            .position(|choice| choice == before.as_str())
+            .unwrap();
+        let next = choices.row_data(index + 1).unwrap();
+        let percent: u8 = next.trim_end_matches('%').parse().unwrap();
         rig.one("Brightness", AccessibleRole::Slider)
             .invoke_accessible_decrement_action();
-        rig.until("the next brightness", |r| brightness(r) != before);
+        rig.until(&format!("Brightness {next} saved by the Device"), |r| {
+            brightness(r) == next.as_str()
+                && deck.view().overlay.dim_percent == 100 - percent
+                && handle
+                    .device_operations()
+                    .settings_session(&id)
+                    .view()
+                    .saved
+                    .is_some_and(|settings| settings.brightness == Some(percent))
+        });
     }
     rig.until("brightness to reach the Device", |_| {
         deck.view().overlay.dim_percent == 50

@@ -174,22 +174,27 @@ impl Rig {
         found.into_iter().next().unwrap()
     }
 
-    /// Presses a button once it takes input: right after an operation ends, it can still be disabled.
+    /// Presses a button once it is present and takes input.
     fn press(&self, label: &str) {
-        let mut button = self.one(label, AccessibleRole::Button);
-        if button.accessible_enabled() == Some(false) {
-            self.until(&format!("{label:?} to be enabled"), |r| {
-                r.one(label, AccessibleRole::Button)
-                    .accessible_enabled()
-                    .unwrap_or(true)
+        let enabled = || {
+            let mut buttons = self
+                .labelled(label)
+                .into_iter()
+                .filter(|e| e.accessible_role() == Some(AccessibleRole::Button));
+            let button = buttons.next();
+            assert!(
+                buttons.next().is_none(),
+                "multiple Buttons labelled {label:?}"
+            );
+            button.filter(|e| e.accessible_enabled() != Some(false))
+        };
+        let button = enabled().unwrap_or_else(|| {
+            self.until(&format!("{label:?} to be present and enabled"), |_| {
+                enabled().is_some()
             });
-            button = self.one(label, AccessibleRole::Button);
-        }
+            enabled().unwrap()
+        });
         button.invoke_accessible_default_action();
-    }
-
-    fn press_when_enabled(&self, label: &str) {
-        self.press(label);
     }
 
     fn text_containing(&self, needle: &str) -> bool {
@@ -254,11 +259,6 @@ fn settle(app: &App) {
     });
 }
 
-mod bluetooth;
-mod brandfetch;
-mod editor;
-mod editor_approvals;
-mod editor_icons;
 async fn wait_for_monitor(
     mut displays: tokio::sync::watch::Receiver<td_companion::devices::VirtualDisplayState>,
     matches_target: impl Fn(&td_companion::devices::VirtualMonitor) -> bool,
@@ -283,6 +283,11 @@ async fn wait_for_monitor(
     })
 }
 
+mod bluetooth;
+mod brandfetch;
+mod editor;
+mod editor_approvals;
+mod editor_icons;
 mod firmware;
 mod icon_packs;
 mod integrations;
