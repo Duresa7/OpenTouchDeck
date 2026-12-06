@@ -1,3 +1,4 @@
+import { DeckControls } from "deck-controls.slint";
 import { DeckOverlays } from "deck-overlays.slint";
 import { DeckTheme } from "deck-theme.slint";
 import { DeckTile, DeckTileView } from "deck-tile.slint";
@@ -12,6 +13,17 @@ export component VirtualWindow inherits Window {
     background: DeckTheme.bg;
 
     in property <bool> floating;
+    in property <bool> controls-open;
+    in property <bool> can-full-screen;
+    in property <bool> hint-visible;
+    in property <bool> show-handle;
+    callback controls-requested();
+    callback controls-dismissed();
+    callback controls-held(bool);
+    callback float-chosen();
+    callback full-screen-chosen();
+    callback hide-chosen();
+    callback open-app-chosen();
     in property <[DeckTile]> tiles;
     in property <[image]> tile-images;
     in property <string> clock-text;
@@ -125,6 +137,7 @@ export component VirtualWindow inherits Window {
     touch := TouchArea {
         width: parent.width;
         height: parent.height;
+        private property <bool> left-down;
         moved => {
             if self.pressed {
                 root.touch-move(self.mouse-x / self.width, self.mouse-y / self.height);
@@ -132,14 +145,53 @@ export component VirtualWindow inherits Window {
         }
         pointer-event(event) => {
             if event.kind == PointerEventKind.cancel {
+                self.left-down = false;
                 root.touch-cancel();
             } else if event.button == PointerEventButton.left {
                 if event.kind == PointerEventKind.down {
+                    self.left-down = true;
                     root.touch-down(self.mouse-x / self.width, self.mouse-y / self.height);
                 } else if event.kind == PointerEventKind.up {
+                    self.left-down = false;
                     root.touch-up(self.mouse-x / self.width, self.mouse-y / self.height);
                 }
+            } else if event.button == PointerEventButton.right {
+                if event.kind == PointerEventKind.down && !self.left-down && !root.controls-open {
+                    root.controls-requested();
+                }
             }
+        }
+    }
+
+    controls := DeckControls {
+        width: parent.width;
+        height: parent.height;
+        open: root.controls-open;
+        floating: root.floating;
+        can-full-screen: root.can-full-screen;
+        hint-visible: root.hint-visible;
+        show-handle: root.show-handle;
+        unit: root.unit;
+        controls-requested => {
+            root.controls-requested();
+        }
+        controls-dismissed => {
+            root.controls-dismissed();
+        }
+        controls-held(held) => {
+            root.controls-held(held);
+        }
+        float-chosen => {
+            root.float-chosen();
+        }
+        full-screen-chosen => {
+            root.full-screen-chosen();
+        }
+        hide-chosen => {
+            root.hide-chosen();
+        }
+        open-app-chosen => {
+            root.open-app-chosen();
         }
     }
 }

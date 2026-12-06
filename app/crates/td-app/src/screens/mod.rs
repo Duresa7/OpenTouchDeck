@@ -49,7 +49,7 @@ mod integrations;
 mod settings;
 mod setup;
 mod virtual_add;
-mod virtual_page;
+pub(crate) mod virtual_page;
 
 #[cfg(test)]
 pub(crate) use bluetooth::keyboard_view;

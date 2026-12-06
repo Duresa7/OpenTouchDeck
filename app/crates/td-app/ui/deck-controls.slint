@@ -1,0 +1,409 @@
+// The Virtual Device's top control strip, first-open hint and fallback touch handle.
+// Rust owns `open`: the strip renders that state and only raises callbacks.
+import { DeckTheme } from "deck-theme.slint";
+
+component StripButton inherits Rectangle {
+    in property <string> text;
+    in property <string> label: self.text;
+    in property <bool> enabled: true;
+    in property <bool> interactive: true;
+    in property <bool> close-button;
+    in property <length> unit: 1px;
+    in property <length> font-size;
+    callback clicked();
+    callback held-changed(bool);
+
+    private property <bool> active: root.enabled && root.interactive;
+
+    accessible-role: button;
+    accessible-label: root.interactive ? root.label : "";
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.active {
+            root.clicked();
+        }
+    }
+    forward-focus: keys;
+    border-radius: max(6px, 14 * root.unit);
+    border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus
+        ? DeckTheme.accent
+        : root.close-button ? #ffffff24 : DeckTheme.track;
+    background: !root.enabled
+        ? DeckTheme.tile
+        : touch.pressed
+            ? DeckTheme.tile-raised.brighter(0.15)
+            : touch.has-hover
+                ? DeckTheme.tile-raised
+                : root.close-button ? #18203099 : DeckTheme.tile;
+    opacity: root.enabled ? 1 : DeckTheme.dim-opacity;
+    animate background {
+        duration: DeckTheme.anim-press;
+        easing: ease-out;
+    }
+
+    HorizontalLayout {
+        padding-left: root.close-button ? 0px : max(8px, 16 * root.unit);
+        padding-right: root.close-button ? 0px : max(8px, 16 * root.unit);
+        Text {
+            accessible-role: none;
+            text: root.text;
+            font-family: DeckTheme.text-font;
+            font-size: root.font-size;
+            color: root.enabled ? DeckTheme.ink : DeckTheme.ink-2;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            wrap: no-wrap;
+        }
+    }
+
+    keys := FocusScope {
+        enabled: root.interactive;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && root.active && !event.repeat {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.active;
+        private property <bool> pressed-here;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && !self.pressed-here {
+                self.pressed-here = true;
+                root.held-changed(true);
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && self.pressed-here {
+                self.pressed-here = false;
+                root.held-changed(false);
+            } else if event.kind == PointerEventKind.cancel && self.pressed-here {
+                self.pressed-here = false;
+                root.held-changed(false);
+            }
+        }
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component DeckControls inherits Rectangle {
+    in property <bool> open;
+    in property <bool> floating;
+    in property <bool> can-full-screen;
+    in property <bool> hint-visible;
+    in property <bool> show-handle;
+    in property <length> unit: 1px;
+
+    callback controls-requested();
+    callback controls-dismissed();
+    callback controls-held(bool);
+    callback float-chosen();
+    callback full-screen-chosen();
+    callback hide-chosen();
+    callback open-app-chosen();
+
+    accessible-role: none;
+    clip: true;
+
+    private property <bool> held;
+    private property <float> progress: root.open ? 1 : 0;
+    private property <float> hint-opacity: root.hint-visible && !root.open ? 1 : 0;
+
+    // Targets are at least 64 design px tall on the deck's `unit` scale, and stay comfortable to
+    // click on a small floating window too.
+    private property <length> button-h: max(28px, 64 * root.unit);
+    private property <length> pad-v: max(4px, 12 * root.unit);
+    private property <length> pad-h: max(6px, 16 * root.unit);
+    private property <length> gap: max(5px, 12 * root.unit);
+    private property <length> strip-h: root.button-h + 2 * root.pad-v;
+    private property <length> label-size: max(11px, 24 * root.unit);
+    private property <length> close-size: max(14px, 32 * root.unit);
+    private property <bool> compact: root.width < 420px || root.width / max(0.01px, root.unit) < 850;
+
+    animate progress {
+        duration: root.open ? 200ms : 140ms;
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    animate hint-opacity {
+        duration: 200ms;
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
+    function set-held(next: bool) {
+        if root.held != next {
+            root.held = next;
+            root.controls-held(next);
+        }
+    }
+
+    changed open => {
+        if !root.open {
+            root.set-held(false);
+        }
+    }
+
+    // First-open hint: non-interactive, sits over Tiles and fades in and out.
+    if root.hint-visible || root.hint-opacity > 0: hint := Rectangle {
+        x: (root.width - self.width) / 2;
+        y: max(6px, 12 * root.unit);
+        width: min(root.width - 2 * max(8px, 16 * root.unit), hint-content.preferred-width);
+        height: hint-content.preferred-height;
+        border-radius: max(8px, 16 * root.unit);
+        border-width: 1px;
+        border-color: DeckTheme.track;
+        background: #081018e6;
+        opacity: root.hint-opacity;
+        accessible-role: none;
+
+        hint-content := HorizontalLayout {
+            padding-left: max(10px, 20 * root.unit);
+            padding-right: max(10px, 20 * root.unit);
+            padding-top: max(4px, 8 * root.unit);
+            padding-bottom: max(4px, 8 * root.unit);
+            Text {
+                accessible-role: text;
+                accessible-label: root.hint-visible && !root.open ? self.text : "";
+                text: "Swipe down from the top or right-click for options";
+                font-family: DeckTheme.text-font;
+                font-size: max(11px, 20 * root.unit);
+                color: DeckTheme.ink;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // Fallback touch handle: translucent 96×40 design px tab centred on the top edge.
+    if root.show-handle && !root.open: handle := Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 0px;
+        width: 96 * root.unit;
+        height: 40 * root.unit;
+        border-bottom-left-radius: 12 * root.unit;
+        border-bottom-right-radius: 12 * root.unit;
+        border-width: 1px;
+        border-color: #ffffff24;
+        background: handle-touch.pressed ? #202c40cc : #18203099;
+        accessible-role: button;
+        accessible-label: "Show controls";
+        accessible-action-default => {
+            root.controls-requested();
+        }
+        animate background {
+            duration: DeckTheme.anim-press;
+            easing: ease-out;
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 44 * root.unit;
+            height: 5 * root.unit;
+            border-radius: 2.5 * root.unit;
+            background: #ffffff80;
+            accessible-role: none;
+        }
+
+        handle-touch := TouchArea {
+            clicked => {
+                root.controls-requested();
+            }
+        }
+    }
+
+    // Dim scrim behind the strip.
+    if root.open || root.progress > 0: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #00000099;
+        opacity: root.progress;
+        accessible-role: none;
+    }
+
+    // Backdrop: sits above the deck TouchArea while open, absorbs every press from down to up,
+    // and dismisses on pointer-up. Nothing reaches Tiles.
+    if root.open: backdrop := TouchArea {
+        width: root.width;
+        height: root.height;
+        private property <bool> pressed-here;
+        private property <PointerEventButton> pressed-button;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && !self.pressed-here
+                && (event.button == PointerEventButton.left || event.button == PointerEventButton.right)
+            {
+                self.pressed-here = true;
+                self.pressed-button = event.button;
+                root.set-held(true);
+            } else if event.kind == PointerEventKind.up && self.pressed-here
+                && event.button == self.pressed-button
+            {
+                self.pressed-here = false;
+                root.set-held(false);
+                root.controls-dismissed();
+            } else if event.kind == PointerEventKind.cancel && self.pressed-here {
+                self.pressed-here = false;
+                root.set-held(false);
+            }
+        }
+    }
+
+    // Control strip sliding down from the top edge.
+    if root.open || root.progress > 0: keys := FocusScope {
+        property <bool> active: root.open;
+        enabled: root.open;
+        width: root.width;
+        height: root.strip-h;
+        x: 0px;
+        y: -root.strip-h * (1 - root.progress);
+
+        init => {
+            if self.active {
+                self.focus();
+            }
+        }
+        changed active => {
+            if self.active {
+                self.focus();
+            }
+        }
+        key-pressed(event) => {
+            if event.text == Key.Escape && root.open {
+                root.controls-dismissed();
+                return accept;
+            }
+            return reject;
+        }
+
+        strip := Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: #0e1622f5;
+            drop-shadow-blur: 16 * root.unit;
+            drop-shadow-offset-y: 4 * root.unit;
+            drop-shadow-color: #00000080;
+            accessible-role: groupbox;
+            accessible-label: root.open ? "Virtual Device controls" : "";
+
+            // Bottom hairline divider.
+            Rectangle {
+                x: 0px;
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: DeckTheme.track;
+                accessible-role: none;
+            }
+
+            // Absorbs taps in the strip's padding or on a disabled button so they don't reach
+            // the backdrop (dismissing the strip) or Tiles, and reports held state.
+            strip-bg := TouchArea {
+                enabled: root.open;
+                private property <bool> pressed-here;
+                private property <PointerEventButton> pressed-button;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && !self.pressed-here
+                        && (event.button == PointerEventButton.left || event.button == PointerEventButton.right)
+                    {
+                        self.pressed-here = true;
+                        self.pressed-button = event.button;
+                        root.set-held(true);
+                    } else if event.kind == PointerEventKind.up && self.pressed-here
+                        && event.button == self.pressed-button
+                    {
+                        self.pressed-here = false;
+                        root.set-held(false);
+                    } else if event.kind == PointerEventKind.cancel && self.pressed-here {
+                        self.pressed-here = false;
+                        root.set-held(false);
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: root.pad-h;
+                padding-right: root.pad-h;
+                padding-top: root.pad-v;
+                padding-bottom: root.pad-v;
+                spacing: root.gap;
+
+                StripButton {
+                    height: root.button-h;
+                    horizontal-stretch: 1;
+                    text: root.floating
+                        ? (root.compact ? "Full" : "Full screen")
+                        : (root.compact ? "Float" : "Floating window");
+                    label: root.floating ? "Full screen" : "Floating window";
+                    enabled: !root.floating || root.can-full-screen;
+                    interactive: root.open;
+                    unit: root.unit;
+                    font-size: root.label-size;
+                    held-changed(h) => {
+                        root.set-held(h);
+                    }
+                    clicked => {
+                        if root.floating {
+                            root.full-screen-chosen();
+                        } else {
+                            root.float-chosen();
+                        }
+                    }
+                }
+
+                StripButton {
+                    height: root.button-h;
+                    horizontal-stretch: 1;
+                    text: "Hide";
+                    label: "Hide";
+                    interactive: root.open;
+                    unit: root.unit;
+                    font-size: root.label-size;
+                    held-changed(h) => {
+                        root.set-held(h);
+                    }
+                    clicked => {
+                        root.hide-chosen();
+                    }
+                }
+
+                StripButton {
+                    height: root.button-h;
+                    horizontal-stretch: 1;
+                    text: root.compact ? "App" : "Open app";
+                    label: "Open app";
+                    interactive: root.open;
+                    unit: root.unit;
+                    font-size: root.label-size;
+                    held-changed(h) => {
+                        root.set-held(h);
+                    }
+                    clicked => {
+                        root.open-app-chosen();
+                    }
+                }
+
+                StripButton {
+                    width: root.button-h;
+                    height: root.button-h;
+                    horizontal-stretch: 0;
+                    close-button: true;
+                    text: "×";
+                    label: "Close";
+                    interactive: root.open;
+                    unit: root.unit;
+                    font-size: root.close-size;
+                    held-changed(h) => {
+                        root.set-held(h);
+                    }
+                    clicked => {
+                        root.controls-dismissed();
+                    }
+                }
+            }
+        }
+    }
+}

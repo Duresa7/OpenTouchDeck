@@ -1,5 +1,9 @@
 use td_companion::companion::Handle;
 
+#[cfg(all(test, feature = "mock", windows))]
+mod controls_snapshots;
+#[cfg(test)]
+mod controls_tests;
 #[cfg(any(windows, test))]
 mod floating;
 #[cfg(any(windows, test))]
