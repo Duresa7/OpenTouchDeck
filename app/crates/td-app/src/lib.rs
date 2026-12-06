@@ -30,6 +30,8 @@ use td_companion::companion::Handle;
 slint::include_modules!();
 
 mod about;
+#[cfg(feature = "trace-frames")]
+mod frame_trace;
 mod home;
 mod look;
 mod nav;
@@ -175,6 +177,8 @@ impl App {
         });
 
         window::restore(&self.ui, &self.state);
+        #[cfg(feature = "trace-frames")]
+        frame_trace::attach(self.ui.window(), "main");
         self.ui.show()?;
         let _deck = virtual_device::start(companion.clone(), runtime.clone(), self.opener())?;
         #[cfg(windows)]

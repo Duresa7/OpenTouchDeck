@@ -18,8 +18,9 @@ const SOURCE_SIDE: usize = 4096;
 const SOURCE_FRAMES: usize = 2000;
 /// Frames a normalized (stored) GIF may hold; store admission, not the source.
 const STORED_FRAMES: usize = 300;
-/// Bound on decoded RGBA kept while normalizing: the working canvas and the canvas saved
-/// for disposal 3. Fitted output frames are bounded by the Device budget and by
+/// Bound on the decoded canvases kept while normalizing: the working canvas and the canvas
+/// saved for disposal 3. The scratch buffer for one decoded source frame comes on top (at
+/// most one more canvas), and fitted output frames are bounded by the Device budget and by
 /// `SOURCE_RGBA / 4` pixels in total.
 const SOURCE_RGBA: usize = 64 << 20;
 const MAX_DELAY_CS: u32 = u16::MAX as u32;
@@ -447,8 +448,10 @@ fn split_long_delays(groups: &[(usize, u32)], min_cs: u32) -> Result<Vec<(usize,
     let mut timeline = Vec::new();
     for &(index, duration) in groups {
         let parts = duration.div_ceil(MAX_DELAY_CS);
+        // Even parts without `duration * part`, which overflows for a long group.
+        let (base, extra) = (duration / parts, duration % parts);
         for part in 0..parts {
-            let delay = duration * (part + 1) / parts - duration * part / parts;
+            let delay = base + u32::from(part < extra);
             if delay < min_cs {
                 return Err(GifError::InvalidLimits);
             }
@@ -545,6 +548,8 @@ fn encode(
             break;
         };
         let b = &mut boxes[index];
+        // The pick above only takes boxes with more than one colour, so `b` is never empty
+        // and the min, max and max_by_key over the three channels always have a value.
         let axis = (0..3)
             .max_by_key(|&a| {
                 b.iter().map(|(c, _)| c[a]).max().unwrap()
@@ -604,7 +609,7 @@ fn encode(
                 .write_frame(&Frame {
                     width: w,
                     height: h,
-                    delay: delay as u16,
+                    delay: u16::try_from(delay).map_err(|_| GifError::Corrupt)?,
                     dispose: DisposalMethod::Keep,
                     transparent: transparent.then_some(0),
                     buffer: Cow::Owned(buffer),

@@ -57,18 +57,53 @@ pub(super) fn render(ui: &VirtualWindow, view: &View) {
     } else {
         rows.extend(model.iter().filter(|tile| tile.departing));
     }
-    // Rows change in place while the page and count stay, so a press animates its fill.
     match model.as_any().downcast_ref::<VecModel<DeckTile>>() {
-        Some(model) if !layout_changed && !page_changed && model.row_count() == rows.len() => {
-            for (index, row) in rows.into_iter().enumerate() {
-                model.set_row_data(index, row);
-            }
-        }
-        _ => ui.set_tiles(ModelRc::new(VecModel::from(rows))),
+        Some(model) => update_rows(model, rows, page_changed || layout_changed),
+        None => ui.set_tiles(ModelRc::new(VecModel::from(rows))),
     }
     ui.set_page_index(page);
     ui.set_page_count(view.page.count as i32);
     ui.set_page_bounce(view.page.bounce);
+}
+
+/// Writes `rows` over the model in place. The repeater then keeps each Tile's element and
+/// changes only its properties, so a press animates its fill and a Page change builds no new
+/// elements for the rows it already has. Rows that don't change aren't touched at all.
+///
+/// When `new_tiles` (the Page or Layout changed), an element still drawn pressed is built
+/// again instead: written in place, a different Tile would slide in fading out of the press.
+fn update_rows(model: &VecModel<DeckTile>, rows: Vec<DeckTile>, new_tiles: bool) {
+    let count = rows.len();
+    let mut added = Vec::new();
+    for (index, mut row) in rows.into_iter().enumerate() {
+        let Some(old) = model.row_data(index) else {
+            added.push(row);
+            continue;
+        };
+        // Equal lines keep their model, so the label's Text elements stay too.
+        if old.lines.iter().eq(row.lines.iter()) {
+            row.lines = old.lines.clone();
+        }
+        if rebuilds(&old, &row, new_tiles) {
+            model.remove(index);
+            model.insert(index, row);
+        } else if old != row {
+            model.set_row_data(index, row);
+        }
+    }
+    model.extend(added);
+    while let Some(last) = model
+        .row_count()
+        .checked_sub(1)
+        .filter(|last| *last >= count)
+    {
+        model.remove(last);
+    }
+}
+
+/// Whether `row` replaces `old` with a new element rather than writing over it.
+fn rebuilds(old: &DeckTile, row: &DeckTile, new_tiles: bool) -> bool {
+    new_tiles && old.pressed && !row.pressed
 }
 
 fn deck_tile(view: &View, tile: &TileView) -> DeckTile {
@@ -279,6 +314,62 @@ mod tests {
         let row = after.row_data(0).unwrap();
         assert!(row.pressed);
         assert_eq!(row.modifier, 2);
+    }
+
+    #[test]
+    fn a_tap_that_changes_page_rebuilds_the_pressed_row_instead_of_fading_it() {
+        let (_, rows) = shown(vec![tile("Next", TileIcon::None)]);
+        let mut held = rows[0].clone();
+        held.pressed = true;
+        let released = rows[0].clone();
+        // The release and the Page jump usually arrive as one view, because the deck reads the
+        // latest view from a watch channel: a new Tile, not pressed.
+        assert!(rebuilds(&held, &released, true));
+        // A release on the same Page keeps the element, so its fill animates back.
+        assert!(!rebuilds(&held, &released, false));
+        assert!(!rebuilds(&released, &released, true));
+        assert!(!rebuilds(&released, &held, true));
+    }
+
+    #[test]
+    fn a_page_change_updates_the_tile_rows_in_place() {
+        let (ui, _) = shown(vec![tile("F1", TileIcon::None), tile("F2", TileIcon::None)]);
+        let before = ui.get_tiles();
+        let mut next = view(vec![tile("Prev", TileIcon::None)]);
+        next.page.index = 2;
+        render(&ui, &next);
+        let after = ui.get_tiles();
+        assert_eq!(before, after, "the same model keeps the Tile elements");
+        let rows: Vec<_> = after.iter().map(|row| (row.label, row.departing)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("Prev".into(), false),
+                ("F1".into(), true),
+                ("F2".into(), true)
+            ]
+        );
+
+        // A new Layout drops the departing rows, still in the same model.
+        next.page.index = 0;
+        next.page.layout_generation += 1;
+        render(&ui, &next);
+        assert_eq!(ui.get_tiles(), before);
+        assert_eq!(before.row_count(), 1);
+        assert!(!before.row_data(0).unwrap().departing);
+    }
+
+    #[test]
+    fn an_unchanged_tile_keeps_its_label_lines() {
+        let (ui, rows) = shown(vec![tile("F1", TileIcon::None), tile("F2", TileIcon::None)]);
+        let mut pressed = view(vec![tile("F1", TileIcon::None), tile("F3", TileIcon::None)]);
+        pressed.tiles[0].pressed = true;
+        render(&ui, &pressed);
+        let after = ui.get_tiles();
+        // Equal lines keep their model, so the label's Text elements stay.
+        assert_eq!(after.row_data(0).unwrap().lines, rows[0].lines);
+        assert_ne!(after.row_data(1).unwrap().lines, rows[1].lines);
+        assert_eq!(after.row_data(1).unwrap().lines.row_data(0).unwrap(), "F3");
     }
 
     #[test]

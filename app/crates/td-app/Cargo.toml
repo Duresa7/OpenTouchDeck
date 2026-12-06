@@ -14,6 +14,8 @@ description = "Open TouchDeck 2.0: the Companion and its native Slint window in 
 [features]
 # `--mock-devices N`: run on mock Devices for development and screenshots. Never in a release.
 mock = ["td-companion/test-hooks", "dep:png"]
+# Enables the opt-in renderer timing probe for local mock benchmarks.
+trace-frames = ["mock"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg"] }

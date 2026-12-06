@@ -21,6 +21,10 @@ mod tests;
 
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
+/// Decoded bytes the cache may hold in all, current and previous Page together. Only the
+/// previous Page's entries are evicted to stay under it; the current Page is always kept.
+const CACHE_BYTES: usize = 32 * 1024 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Source {
     reference: String,
@@ -155,6 +159,24 @@ impl Cached {
         }
     }
 
+    /// The decoded RGBA bytes this entry holds.
+    fn bytes(&self) -> usize {
+        let image_bytes = |image: &Image| {
+            let size = image.size();
+            [size.width, size.height, 4]
+                .into_iter()
+                .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+                .fold(1, usize::saturating_mul)
+        };
+        match self {
+            Self::Still(image) => image_bytes(image),
+            Self::Gif { frames, .. } => frames
+                .iter()
+                .map(image_bytes)
+                .fold(0, usize::saturating_add),
+        }
+    }
+
     fn frame(&self, now: Instant) -> (&Image, Option<Duration>) {
         match self {
             Self::Still(image) => (image, None),
@@ -173,6 +195,9 @@ impl Cached {
 #[derive(Default)]
 struct State {
     rows: Vec<Option<Source>>,
+    /// The Assets of the last Page shown with a different set of Assets, so swiping back shows
+    /// them at once. A Page without Assets doesn't replace them.
+    previous: HashSet<Source>,
     cache: HashMap<Source, Option<Cached>>,
     model: Rc<VecModel<Image>>,
     timer: Timer,
@@ -180,7 +205,7 @@ struct State {
 
 impl State {
     fn set_rows(&mut self, view: &View) {
-        self.rows = view
+        let rows: Vec<Option<Source>> = view
             .tiles
             .iter()
             .map(|tile| {
@@ -190,13 +215,54 @@ impl State {
                 })
             })
             .collect();
-        // Keep one entry per visible Asset, including failed decodes. Drop frames when
-        // the Page no longer uses them so walking through Pages can't grow the cache.
-        self.cache
-            .retain(|source, _| self.rows.iter().flatten().any(|row| row == source));
+        let current: HashSet<Source> = rows.iter().flatten().cloned().collect();
+        let shown: HashSet<Source> = self.rows.iter().flatten().cloned().collect();
+        // A press re-renders the same Page, so only a new set of Assets moves the previous one.
+        if current != shown {
+            self.previous = shown;
+        }
+        self.rows = rows;
+        self.evict();
         if self.model.row_count() != self.rows.len() {
             self.model.set_vec(vec![Image::default(); self.rows.len()]);
         }
+    }
+
+    /// Keeps one entry per Asset of the current Page, including failed decodes, and the
+    /// previous Page's while they fit the byte cap, so walking through Pages can't grow the cache.
+    fn evict(&mut self) {
+        let current: HashSet<&Source> = self.rows.iter().flatten().collect();
+        let previous = &self.previous;
+        self.cache
+            .retain(|source, _| current.contains(&source) || previous.contains(source));
+        let mut bytes = self.cached_bytes();
+        if bytes <= CACHE_BYTES {
+            return;
+        }
+        // Largest first, so one big GIF goes before many small icons.
+        let mut older: Vec<(usize, Source)> = self
+            .cache
+            .iter()
+            .filter(|(source, _)| !current.contains(source))
+            .map(|(source, image)| (image.as_ref().map_or(0, Cached::bytes), source.clone()))
+            .collect();
+        older.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        for (_, source) in older {
+            if bytes <= CACHE_BYTES {
+                break;
+            }
+            if let Some(Some(image)) = self.cache.remove(&source) {
+                bytes = bytes.saturating_sub(image.bytes());
+            }
+        }
+    }
+
+    fn cached_bytes(&self) -> usize {
+        self.cache
+            .values()
+            .flatten()
+            .map(Cached::bytes)
+            .fold(0, usize::saturating_add)
     }
 
     fn pending(&self) -> HashSet<Source> {
@@ -211,6 +277,7 @@ impl State {
     fn cache(&mut self, source: Source, image: Option<Decoded>) {
         if self.rows.iter().flatten().any(|row| row == &source) {
             self.cache.insert(source, image.map(Cached::new));
+            self.evict();
         }
     }
 

@@ -1003,3 +1003,18 @@ fn short_lzw_streams_with_a_valid_end_code_are_refused() {
         GifError::Corrupt
     );
 }
+
+#[test]
+fn a_gif_of_maximum_delays_is_refused_without_overflowing() {
+    // 300 frames of 655.35 s each can't fit 60 frames of at most 655.35 s. Splitting the one
+    // remaining group used `duration * part`, which overflowed u32 at this length.
+    let frames: Vec<_> = (0..300)
+        .map(|i| frame(1, 1, (i % 3) as u8, u16::MAX))
+        .collect();
+    let input = source(1, 1, &frames);
+    let error = normalize_gif(&input, target(), &limits()).unwrap_err();
+    assert!(
+        matches!(error, GifError::TooLong { max_frames: 60, .. }),
+        "{error:?}"
+    );
+}
