@@ -1,9 +1,10 @@
 //! Open TouchDeck 2.0: the Companion and its native window in one program.
 //!
 //! Usage: `td-app`, or in a build with the `mock` feature `td-app --mock-devices N` or
-//! `td-app --mock KIND,KIND…`, where a KIND is `device`, `radio` (the radio build, with two
-//! paired apps), `v1` (Firmware too old to keep a name), `board` (a New board) or `fresh` (a New
-//! board whose Firmware install starts at once, so setup opens). Mock builds accept every
+//! `td-app --mock KIND,KIND…`, where a KIND is `device`, `gif` (a Device advertising GIF
+//! capabilities), `radio` (the radio build, with two paired apps), `v1` (Firmware too old to keep
+//! a name), `board` (a New board) or `fresh` (a New board whose Firmware install starts at once,
+//! so setup opens). Mock builds accept every
 //! Firmware install on their own. `TOUCHDECK_MOCK_PAGE` selects the startup page (see
 //! `App::open_page`) and `TOUCHDECK_TEXT_SCALE` sets the text size.
 //! `TOUCHDECK_SNAPSHOT_DIR` saves the window to `<dir>/<name>` when `<dir>/request` names a file.
@@ -19,6 +20,27 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::process::ExitCode;
 use td_companion::companion::{Companion, Config};
+
+#[cfg(any(test, feature = "mock"))]
+fn plug_mock_board(ports: &td_companion::devices::MockPorts, serial: &str, kind: &str) {
+    use td_companion::devices::BoardKind;
+
+    let board = match kind {
+        "radio" => BoardKind::DeviceRadio,
+        "v1" => BoardKind::DeviceV1,
+        "board" | "fresh" => BoardKind::Silent,
+        _ => BoardKind::Device,
+    };
+    if kind == "gif" {
+        // Advertise GIF support in the Companion's first handshake.
+        ports.board(serial, board).set_gif_capabilities(true);
+    } else if board == BoardKind::DeviceRadio {
+        let deck = ports.board(serial, board);
+        deck.add_net_pairing([0x21; 16], "Laptop");
+        deck.add_net_pairing([0x42; 16], "Studio PC");
+    }
+    ports.plug(serial, board);
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -95,7 +117,7 @@ fn parse(args: &[String]) -> Result<Args, Box<dyn std::error::Error>> {
             let kinds: Vec<String> = kinds.split(',').map(str::to_owned).collect();
             if let Some(unknown) = kinds
                 .iter()
-                .find(|k| !["device", "radio", "v1", "board", "fresh"].contains(&k.as_str()))
+                .find(|k| !["device", "gif", "radio", "v1", "board", "fresh"].contains(&k.as_str()))
             {
                 return Err(format!("unknown mock kind {unknown:?}").into());
             }
@@ -156,22 +178,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(feature = "mock")]
     if let (Some(kinds), Some((ports, _))) = (&args.mock, handle.devices().mock()) {
-        use td_companion::{devices::BoardKind, features::firmware::ConsentAnswer};
+        use td_companion::features::firmware::ConsentAnswer;
         handle.firmware().script(vec![ConsentAnswer::Accept; 1024]);
         for (n, kind) in kinds.iter().enumerate() {
             let serial = format!("mock{:04}", n + 1);
-            let board = match kind.as_str() {
-                "radio" => BoardKind::DeviceRadio,
-                "v1" => BoardKind::DeviceV1,
-                "board" | "fresh" => BoardKind::Silent,
-                _ => BoardKind::Device,
-            };
-            if kind == "radio" {
-                let deck = ports.board(&serial, board);
-                deck.add_net_pairing([0x21; 16], "Laptop");
-                deck.add_net_pairing([0x42; 16], "Studio PC");
-            }
-            ports.plug(&serial, board);
+            plug_mock_board(ports, &serial, kind);
             if kind == "fresh" {
                 let install = td_companion::features::firmware::FirmwareTask::new(
                     handle.clone(),
@@ -204,7 +215,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .as_deref()
             .and_then(|page| page.strip_prefix("device:")),
     ) && kinds.iter().enumerate().any(|(n, kind)| {
-        matches!(kind.as_str(), "device" | "radio" | "v1") && serial == format!("mock{:04}", n + 1)
+        matches!(kind.as_str(), "device" | "gif" | "radio" | "v1")
+            && serial == format!("mock{:04}", n + 1)
     }) {
         use td_companion::{companion::RecvError, devices::DeviceId};
         // Settings would otherwise return to its list before the mock ports finish discovery.
@@ -264,6 +276,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 tokio::select! {
                     _ = work.stopping() => break,
+                    _ = work.updates().check_requested() => {}
                     _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
                 }
             }
@@ -310,6 +323,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 app.open_page(&page);
             }
             #[cfg(feature = "mock")]
+            app.mock_window_size();
+            #[cfg(feature = "mock")]
             let _snapshots =
                 std::env::var_os("TOUCHDECK_SNAPSHOT_DIR").map(|dir| app.snapshots(dir.into()));
             #[cfg(windows)]
@@ -318,6 +333,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 tray = Some(td_companion::tray::start(
                     &handle,
                     std::sync::Arc::new(move || opener.open()),
+                    runtime.handle(),
                 ));
             }
             app.run(&handle, runtime.handle())
@@ -368,6 +384,38 @@ mod tests {
         );
         assert!(parse(&args(&["--packaged", "extra"])).is_err());
         assert!(parse(&args(&["--open-in-browser"])).is_err());
+    }
+
+    fn negotiate_mock_gif_support(kind: &str) -> bool {
+        use std::time::Duration;
+        use td_companion::devices::{MockPorts, PortSource};
+        use td_link::{Session, SessionConfig};
+
+        let ports = MockPorts::default();
+        plug_mock_board(&ports, "mock0001", kind);
+        let [port]: [_; 1] = ports.list().try_into().unwrap();
+        let (session, _events) =
+            Session::open(ports.open(&port.port).unwrap(), SessionConfig::default()).unwrap();
+        let identity = session.identity(Duration::from_secs(2)).unwrap();
+
+        identity.capabilities.unwrap().gif_enabled()
+    }
+
+    #[test]
+    fn the_default_mock_device_does_not_negotiate_gif_support() {
+        assert!(!negotiate_mock_gif_support("device"));
+    }
+
+    #[test]
+    fn the_gif_mock_device_negotiates_gif_tile_support() {
+        assert!(negotiate_mock_gif_support("gif"));
+    }
+
+    #[cfg(feature = "mock")]
+    #[test]
+    fn the_mock_flag_accepts_the_gif_kind() {
+        let parsed = parse(&args(&["--mock", "device,gif"])).unwrap();
+        assert_eq!(parsed.mock, Some(vec!["device".into(), "gif".into()]));
     }
 
     #[cfg(feature = "mock")]

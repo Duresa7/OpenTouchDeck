@@ -44,12 +44,51 @@ pub(crate) fn row(device: &DeviceSummary) -> DeviceRow {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .unwrap_or("Unnamed Device");
+    let virtual_device = device.carrier == Some(Carrier::Virtual);
+    let (detail, caution) = match &device.firmware {
+        _ if virtual_device => (String::new(), false),
+        Some(firmware) if firmware.update_available.is_some() => ("Update available".into(), true),
+        Some(firmware) if !firmware.version.is_empty() => {
+            (format!("Firmware {}", firmware.version), false)
+        }
+        _ => (String::new(), false),
+    };
     DeviceRow {
         id: device.id.as_str().into(),
         name: name.into(),
         status: status.into(),
         tone,
+        state_word: state_word(&device.link, virtual_device).into(),
+        carrier: match device.carrier {
+            Some(Carrier::Usb) => "USB",
+            Some(Carrier::Wifi) => "Wi-Fi",
+            Some(Carrier::Virtual) => "Virtual",
+            None => "",
+        }
+        .into(),
+        detail: detail.into(),
+        detail_caution: caution,
+        is_virtual: virtual_device,
     }
+}
+
+/// The card's first word: the link's state. The carrier and Firmware follow it on the line.
+fn state_word(link: &LinkState, virtual_device: bool) -> &'static str {
+    match link {
+        LinkState::Connected { .. } if virtual_device => "Showing",
+        LinkState::Connected { .. } => "Connected",
+        LinkState::Connecting { .. } => "Connecting…",
+        LinkState::Updating { .. } => "Updating…",
+        LinkState::Busy { .. } => "In use by another program",
+        _ if virtual_device => "No display",
+        _ => "Not connected",
+    }
+}
+
+/// How many rows are connected, for the "● N connected" chip.
+fn connected(model: &impl Model<Data = DeviceRow>) -> i32 {
+    let count = model.iter().filter(|row| row.tone == Tone::Good).count();
+    i32::try_from(count).unwrap_or(i32::MAX)
 }
 
 /// The rows of `devices`, in the Companion's order (by id).
@@ -89,17 +128,23 @@ fn upsert(model: &VecModel<DeviceRow>, row: DeviceRow) {
 
 /// Shows these Devices, replacing the list.
 pub(crate) fn show(ui: &AppWindow, devices: &[DeviceSummary]) {
-    ui.set_devices(ModelRc::from(Rc::new(VecModel::from(rows(devices)))));
+    let model = VecModel::from(rows(devices));
+    ui.set_connected_count(connected(&model));
+    ui.set_devices(ModelRc::from(Rc::new(model)));
 }
 
 pub(crate) fn update(ui: &AppWindow, change: &Change) {
     let devices = ui.get_devices();
     match devices.as_any().downcast_ref::<VecModel<DeviceRow>>() {
-        Some(model) => apply(model, change),
+        Some(model) => {
+            apply(model, change);
+            ui.set_connected_count(connected(model));
+        }
         // Only `show` sets the list, so this is unreachable; rebuilding stays correct anyway.
         None => {
             let model = VecModel::from(devices.iter().collect::<Vec<_>>());
             apply(&model, change);
+            ui.set_connected_count(connected(&model));
             ui.set_devices(ModelRc::from(Rc::new(model)));
         }
     }

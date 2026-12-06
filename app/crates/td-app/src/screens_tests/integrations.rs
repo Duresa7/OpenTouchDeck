@@ -52,44 +52,117 @@ fn checked(rig: &Rig, name: &str) -> bool {
         .unwrap()
 }
 
+/// The Plugins list, with its rows read.
 fn open_list(rig: &Rig) {
-    rig.app.ui.set_page(Page::Integrations);
-    rig.until("the Integrations list", |r| {
-        r.has("CLIProxyAPI settings") && r.has("Custom settings")
+    rig.go(Page::Plugins, "");
+    rig.until("the Plugins list", |r| {
+        r.has("CLIProxyAPI") && r.has("Custom")
     });
+}
+
+/// A plugin's page, opened from its row in the list.
+fn open_plugin(rig: &Rig, name: &str, id: &str) {
+    rig.press(name);
+    rig.until(&format!("{name}'s page"), |r| {
+        page_id(r) == id && r.has(&format!("{name} on"))
+    });
+}
+
+/// The row's status word, as a screen reader hears it: "CLIProxyAPI: Off".
+fn row_says(rig: &Rig, name: &str, word: &str) -> bool {
+    rig.labelled(&format!("{name}: {word}"))
+        .iter()
+        .any(|e| e.accessible_role() == Some(AccessibleRole::Text))
+}
+
+/// A row's ⓘ: what it says, as a screen reader reads its description.
+fn info(rig: &Rig, about: &str) -> String {
+    let label = format!("About {about}");
+    if !rig.has(&label) {
+        let tips: Vec<String> = rig
+            .app
+            .ui
+            .root_element()
+            .query_descendants()
+            .match_predicate(|e| {
+                e.accessible_label()
+                    .is_some_and(|l| l.starts_with("About "))
+            })
+            .find_all()
+            .into_iter()
+            .filter_map(|e| e.accessible_label().map(String::from))
+            .collect();
+        panic!("no {label:?}; the page has {tips:?}");
+    }
+    rig.one(&label, AccessibleRole::Button)
+        .accessible_description()
+        .unwrap_or_default()
+        .into()
+}
+
+fn key(rig: &Rig, key: Key, control: bool) {
+    let window = rig.app.ui.window();
+    if control {
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+    }
+    window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    if control {
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+    }
+}
+
+/// Types into a many-line field and commits it with Ctrl+Enter, as its description says.
+fn type_and_commit(rig: &Rig, label: &str, text: &str) {
+    let field = rig.one(label, AccessibleRole::TextInput);
+    field.set_accessible_value(text);
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    key(rig, Key::Return, true);
 }
 
 #[test]
 fn mock_startup_opens_the_requested_integrations_page() {
     for (requested, id, label) in [
-        ("integrations", "", "CLIProxyAPI settings"),
+        ("integrations", "", "CLIProxyAPI"),
+        ("plugins", "", "CLIProxyAPI"),
         ("integration:cliproxyapi", "cliproxyapi", "Management key"),
-        ("icon-packs", "icon-packs", "Icon packs"),
-        ("brandfetch", "brandfetch", "Brandfetch logos"),
-        ("integration:icon-packs", "icon-packs", "Icon packs"),
-        ("integration:brandfetch", "brandfetch", "Brandfetch logos"),
+        ("plugin:cliproxy", "cliproxyapi", "Management key"),
+        ("plugin:pc", "this_pc", "PC on"),
+        ("icon-packs", "", "Import an Icon pack file"),
+        ("brandfetch", "brandfetch", "Brandfetch on"),
+        ("integration:brandfetch", "brandfetch", "Brandfetch on"),
     ] {
         let rig = Rig::start_at(960.0, Some(requested), |_| {});
-        assert_eq!(rig.app.ui.get_page(), Page::Integrations, "{requested}");
+        assert_eq!(rig.app.ui.get_page(), Page::Plugins, "{requested}");
         rig.until(requested, |r| page_id(r) == id && r.has(label));
     }
 }
 
-/// Presses Save once the form has something to save.
-fn save(rig: &Rig) {
-    rig.until("Save to be enabled", |r| {
-        r.one("Save", AccessibleRole::Button).accessible_enabled() == Some(true)
+/// Presses a secret's own Save once it has something to save.
+fn save(rig: &Rig, label: &str) {
+    rig.until(&format!("{label:?} to be enabled"), |r| {
+        r.one(label, AccessibleRole::Button).accessible_enabled() == Some(true)
     });
-    rig.press("Save");
+    rig.press(label);
 }
 
 fn back(rig: &Rig) {
-    rig.press("Integrations");
-    rig.until("the list", |r| page_id(r).is_empty());
+    rig.press("Back to Plugins");
+    rig.until("the list", |r| {
+        page_id(r).is_empty() && r.has("CLIProxyAPI")
+    });
+}
+
+fn list_count(rig: &Rig, title: &str) -> Option<usize> {
+    rig.one(title, AccessibleRole::List).accessible_item_count()
 }
 
 #[test]
-fn the_rail_opens_integrations_between_settings_and_about() {
+fn the_plugins_tab_lists_every_plugin_by_category_and_opens_their_pages() {
     let rig = Rig::start(960.0);
     let tabs: Vec<String> = rig
         .app
@@ -101,58 +174,77 @@ fn the_rail_opens_integrations_between_settings_and_about() {
         .into_iter()
         .map(|tab| tab.accessible_label().unwrap().into())
         .collect();
-    assert_eq!(
-        tabs,
-        [
-            "Home",
-            "Layout",
-            "Setup",
-            "Settings",
-            "Integrations",
-            "About"
-        ]
-    );
-    rig.one("Integrations", AccessibleRole::Tab)
+    assert_eq!(tabs, ["Devices", "Layout", "Plugins", "Settings"]);
+    rig.one("Plugins", AccessibleRole::Tab)
         .invoke_accessible_default_action();
-    assert_eq!(rig.app.ui.get_page(), Page::Integrations);
+    assert_eq!(rig.app.ui.get_page(), Page::Plugins);
     rig.until("the list", |r| r.has("CLIProxyAPI"));
 
-    // The five Integrations, then the icon sources.
-    let list = rig.one("Integrations", AccessibleRole::List);
-    assert_eq!(list.accessible_item_count(), Some(5));
-    for name in ["CLIProxyAPI", "This PC", "Media", "Volume", "Custom"] {
-        rig.one(name, AccessibleRole::Switch);
+    // The five plugins by category, then the icon sources. Each row opens its page.
+    assert_eq!(list_count(&rig, "Audio"), Some(2));
+    assert_eq!(list_count(&rig, "System"), Some(1));
+    assert_eq!(list_count(&rig, "Developer"), Some(2));
+    for name in [
+        "Media",
+        "Volume",
+        "PC",
+        "CLIProxyAPI",
+        "Custom",
+        "Brandfetch",
+    ] {
+        rig.one(name, AccessibleRole::Button);
     }
-    assert_eq!(
-        rig.one("Icons", AccessibleRole::List)
-            .accessible_item_count(),
-        Some(2)
-    );
+    assert!(row_says(&rig, "CLIProxyAPI", "Off"));
+    let icons = list_count(&rig, "Icons").unwrap();
+    assert!(icons >= 1, "Brandfetch leads the Icons");
 
-    // Their pages are slots of their own, and the way back leads to the list.
-    rig.press("Open Icon packs");
-    rig.until("the Icon packs page", |r| page_id(r) == "icon-packs");
-    rig.until("its packs", |r| r.has("Import a pack file"));
+    // A category shows its own card alone, and its tab counts its rows.
+    rig.one("Developer, 2", AccessibleRole::Tab)
+        .invoke_accessible_default_action();
+    rig.until("only Developer", |r| !r.has("Media") && r.has("Custom"));
+    assert!(rig.labelled("Audio").is_empty());
+    rig.one(&format!("All, {}", 5 + icons), AccessibleRole::Tab)
+        .invoke_accessible_default_action();
+    rig.until("every category", |r| r.has("Media"));
+
+    // The search hides the rows it doesn't name.
+    rig.one("Search plugins", AccessibleRole::TextInput)
+        .set_accessible_value("VOL");
+    rig.until("the search", |r| r.has("Volume") && !r.has("Media"));
+    assert!(!rig.has("CLIProxyAPI"));
+    rig.one("Search plugins", AccessibleRole::TextInput)
+        .set_accessible_value("");
+    rig.until("every row", |r| r.has("Media") && r.has("CLIProxyAPI"));
+
+    // Their pages are places of their own, and the way back leads to the list.
+    open_plugin(&rig, "CLIProxyAPI", "cliproxyapi");
+    assert_eq!(rig.app.ui.get_sub(), "plugin:cliproxy");
+    // The Tiles it adds to the picker.
+    assert_eq!(list_count(&rig, "Tiles"), Some(4));
     back(&rig);
-    rig.press("Open Brandfetch logos");
+    rig.press("Brandfetch");
     rig.until("the Brandfetch page", |r| page_id(r) == "brandfetch");
+    assert_eq!(rig.app.ui.get_sub(), "plugin:brandfetch");
     back(&rig);
+    assert_eq!(rig.app.ui.get_sub(), "");
 }
 
 #[test]
 fn cliproxyapi_sets_up_switches_and_is_removed() {
     let rig = Rig::start(960.0);
     open_list(&rig);
-    assert!(!checked(&rig, "CLIProxyAPI"));
+    open_plugin(&rig, "CLIProxyAPI", "cliproxyapi");
+    assert!(!checked(&rig, "CLIProxyAPI on"));
 
-    // On before setup opens its setup page, with the switch on and waiting.
-    flip(&rig, "CLIProxyAPI");
-    rig.until("the setup page", |r| r.has("Hub address"));
-    assert_eq!(page_id(&rig), "cliproxyapi");
+    // On before setup waits for it, with the switch on.
+    flip(&rig, "CLIProxyAPI on");
     rig.until("Finish setup", |r| page(r).header == "Finish setup");
-    assert!(checked(&rig, "CLIProxyAPI"));
+    assert!(checked(&rig, "CLIProxyAPI on"));
     assert!(!enabled(&rig, "cliproxyapi"));
-    assert!(rig.text_containing("Stored in "));
+    rig.until("the settings", |r| {
+        r.has("Hub address") && r.has("About Management key")
+    });
+    assert!(info(&rig, "Management key").starts_with("Stored in "));
 
     // An http:// address off this PC warns before the key would travel.
     type_in(&rig, "Hub address", "http://hub.example");
@@ -160,11 +252,10 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
         r.text_containing("isn't on your network")
     });
 
-    // The address without its key: Save names the key, and it stays off.
-    type_in(&rig, "Hub address", "https://hub.example");
+    // The address without its key: it applies on Enter, the save names the key, and it stays
+    // off.
     type_in(&rig, "Check every", "120");
-    rig.until("Unsaved changes", |r| r.has("Unsaved changes"));
-    save(&rig);
+    rig.type_and_enter("Hub address", "https://hub.example");
     rig.until("the missing key", |r| r.has("Enter the management key."));
     assert!(!enabled(&rig, "cliproxyapi"));
 
@@ -174,18 +265,19 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
     let field = rig.one("Management key", AccessibleRole::TextInput);
     assert_eq!(field.accessible_value().unwrap(), "");
     assert!(!rig.text_containing(KEY));
-    save(&rig);
+    save(&rig, "Save the management key");
     rig.until("connected with the saved key", |r| {
         let page = page(r);
         page.tone == "ok"
             && page.header.starts_with("0 accounts · checked ")
             && r.has("Management key: Saved")
-            && switch_enabled(r, "CLIProxyAPI")
+            && switch_enabled(r, "CLIProxyAPI on")
     });
-    assert!(rig.has("Management key: Saved"));
     assert!(enabled(&rig, "cliproxyapi"));
     assert!(secret_set(&rig, "cliproxyapi", "management_key"));
     assert!(!rig.text_containing(KEY));
+    let view = rig.handle().integrations().view("cliproxyapi").unwrap();
+    assert_eq!(view.config["url"], json!("https://hub.example"));
 
     // Replace shows the field again; keeping the saved one puts "Saved" back.
     rig.press("Replace the management key");
@@ -195,15 +287,19 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
     rig.press("Keep the saved one");
     rig.until("Saved", |r| r.has("Management key: Saved"));
 
-    // Off and on again from the list keep the address and the key.
+    // The list says it is connected. Off and on again keep the address and the key.
     back(&rig);
-    flip(&rig, "CLIProxyAPI");
-    wait_for_switch(&rig, "cliproxyapi", "CLIProxyAPI", false);
-    flip(&rig, "CLIProxyAPI");
-    wait_for_switch(&rig, "cliproxyapi", "CLIProxyAPI", true);
+    rig.until("Connected", |r| row_says(r, "CLIProxyAPI", "Connected"));
+    open_plugin(&rig, "CLIProxyAPI", "cliproxyapi");
+    flip(&rig, "CLIProxyAPI on");
+    wait_for_switch(&rig, "cliproxyapi", "CLIProxyAPI on", false);
+    back(&rig);
+    rig.until("Off", |r| row_says(r, "CLIProxyAPI", "Off"));
+    open_plugin(&rig, "CLIProxyAPI", "cliproxyapi");
+    flip(&rig, "CLIProxyAPI on");
+    wait_for_switch(&rig, "cliproxyapi", "CLIProxyAPI on", true);
 
     // Removed: the key forgotten, after a question, and the switch off.
-    rig.press("CLIProxyAPI settings");
     rig.until("the page", |r| r.has("Management key: Saved"));
     rig.press("Forget the management key");
     rig.until("the question", |r| r.has("Forget the management key?"));
@@ -219,13 +315,13 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
         !secret_set(r, "cliproxyapi", "management_key") && !r.has("Management key: Saved")
     });
     rig.until("Finish setup", |r| page(r).header == "Finish setup");
-    flip(&rig, "CLIProxyAPI");
-    wait_for_switch(&rig, "cliproxyapi", "CLIProxyAPI", false);
+    flip(&rig, "CLIProxyAPI on");
+    wait_for_switch(&rig, "cliproxyapi", "CLIProxyAPI on", false);
     back(&rig);
     let view = rig.handle().integrations().view("cliproxyapi").unwrap();
     assert!(!view.summary.enabled);
     assert!(!view.secrets["management_key"].set);
-    rig.until("the row", |r| !checked(r, "CLIProxyAPI"));
+    rig.until("the row", |r| row_says(r, "CLIProxyAPI", "Off"));
 }
 
 fn http_source() -> String {
@@ -248,24 +344,29 @@ fn http_source() -> String {
 fn custom_sets_up_switches_and_is_removed() {
     let rig = Rig::start(960.0);
     open_list(&rig);
-    flip(&rig, "Custom");
+    open_plugin(&rig, "Custom", "custom");
+    flip(&rig, "Custom on");
     rig.until("the setup page", |r| r.has("Custom sources (JSON)"));
     let sources = rig.one("Custom sources (JSON)", AccessibleRole::TextInput);
     assert_eq!(sources.accessible_value().unwrap(), "[]");
+    // The rule about commands sits beside the one field the schema has.
+    assert_eq!(
+        info(&rig, "commands"),
+        "A command runs only after you approve it on this PC."
+    );
 
-    // JSON that doesn't parse is refused under the field.
-    type_in(&rig, "Custom sources (JSON)", "[{");
-    save(&rig);
+    // JSON that doesn't parse is refused under the field when Ctrl+Enter commits it.
+    type_and_commit(&rig, "Custom sources (JSON)", "[{");
     rig.until("the error", |r| r.text_containing("Enter valid JSON."));
     assert!(!enabled(&rig, "custom"));
 
-    // The sources save and turn it on; the header they name asks for its secret.
+    // The sources and the header's secret save together and turn it on.
     type_in(&rig, "Custom sources (JSON)", &http_source());
     rig.until("the header's secret", |r| !r.labelled("Auth").is_empty());
     type_in(&rig, "Auth", KEY);
-    save(&rig);
+    save(&rig, "Save the auth");
     rig.until("saved", |r| {
-        r.has("Auth: Saved") && enabled(r, "custom") && switch_enabled(r, "Custom")
+        r.has("Auth: Saved") && enabled(r, "custom") && switch_enabled(r, "Custom on")
     });
     assert!(secret_set(&rig, "custom", "auth"));
     assert!(!rig.text_containing(KEY));
@@ -278,12 +379,13 @@ fn custom_sets_up_switches_and_is_removed() {
     );
 
     back(&rig);
-    flip(&rig, "Custom");
-    wait_for_switch(&rig, "custom", "Custom", false);
-    flip(&rig, "Custom");
-    wait_for_switch(&rig, "custom", "Custom", true);
+    rig.until("On", |r| row_says(r, "Custom", "On"));
+    open_plugin(&rig, "Custom", "custom");
+    flip(&rig, "Custom on");
+    wait_for_switch(&rig, "custom", "Custom on", false);
+    flip(&rig, "Custom on");
+    wait_for_switch(&rig, "custom", "Custom on", true);
 
-    rig.press("Custom settings");
     rig.until("the page", |r| r.has("Auth: Saved"));
     rig.press("Forget the auth");
     rig.until("the question", |r| r.has("Forget the auth?"));
@@ -291,10 +393,10 @@ fn custom_sets_up_switches_and_is_removed() {
     rig.until("the secret to go", |r| {
         !secret_set(r, "custom", "auth") && !r.has("Auth: Saved")
     });
-    flip(&rig, "Custom");
-    wait_for_switch(&rig, "custom", "Custom", false);
+    flip(&rig, "Custom on");
+    wait_for_switch(&rig, "custom", "Custom on", false);
     back(&rig);
-    assert!(!checked(&rig, "Custom"));
+    rig.until("Off", |r| row_says(r, "Custom", "Off"));
 }
 
 /// The session follows the Companion inside the runtime. Started outside it, a change made
@@ -313,7 +415,7 @@ fn the_open_page_follows_a_change_made_elsewhere() {
         .secret_put("cliproxyapi", "management_key", KEY)
         .unwrap();
     open_list(&rig);
-    rig.press("CLIProxyAPI settings");
+    open_plugin(&rig, "CLIProxyAPI", "cliproxyapi");
     rig.until("the address", |r| {
         r.has("Hub address")
             && r.one("Hub address", AccessibleRole::TextInput)
@@ -412,7 +514,7 @@ fn a_hub_lists_its_accounts_as_stacked_rows() {
         .unwrap();
     integrations.set_enabled("cliproxyapi", true).unwrap();
     open_list(&rig);
-    rig.press("CLIProxyAPI settings");
+    open_plugin(&rig, "CLIProxyAPI", "cliproxyapi");
     rig.until("the accounts", |r| {
         r.has("Accounts") && r.has("Work account with a long name")
     });
@@ -448,11 +550,11 @@ fn at_the_largest_text_size_integrations_fit_the_narrowest_window() {
         .unwrap();
     integrations.set_enabled("cliproxyapi", true).unwrap();
     open_list(&rig);
-    fits(&rig, "Integrations");
+    fits(&rig, "Plugins");
 
     // A page with every kind of row: settings, a saved key with its question, checks and an
     // account.
-    rig.press("CLIProxyAPI settings");
+    open_plugin(&rig, "CLIProxyAPI", "cliproxyapi");
     rig.until("the accounts", |r| r.has("Work account with a long name"));
     type_in(&rig, "Hub address", "http://hub.example");
     rig.press("Forget the management key");
@@ -465,19 +567,19 @@ fn at_the_largest_text_size_integrations_fit_the_narrowest_window() {
     back(&rig);
 
     // Custom's multi-line sources.
-    rig.press("Custom settings");
+    open_plugin(&rig, "Custom", "custom");
     rig.until("the sources", |r| r.has("Custom sources (JSON)"));
     type_in(&rig, "Custom sources (JSON)", &http_source());
     rig.until("the header's secret", |r| !r.labelled("Auth").is_empty());
     fits(&rig, "Custom");
     back(&rig);
 
-    for page in ["Open Icon packs", "Open Brandfetch logos"] {
-        rig.press(page);
-        rig.until("the page", |r| !page_id(r).is_empty());
-        fits(&rig, page);
-        back(&rig);
-    }
+    rig.press("Brandfetch");
+    rig.until("the page", |r| {
+        page_id(r) == "brandfetch" && r.has("Brandfetch on")
+    });
+    fits(&rig, "Brandfetch");
+    back(&rig);
 }
 
 /// Every control, list row and text line ends inside the 500 px window.

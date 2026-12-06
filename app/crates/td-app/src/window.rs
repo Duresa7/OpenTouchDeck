@@ -32,6 +32,9 @@ pub(crate) fn close_action(close_to_tray: bool, notice_shown: bool) -> Close {
     }
 }
 
+#[cfg(windows)]
+type RevealHook = Box<dyn Fn(&AppWindow)>;
+
 pub(crate) struct State {
     prefs: RefCell<Prefs>,
     close_to_tray: bool,
@@ -40,8 +43,71 @@ pub(crate) struct State {
     /// Saves a moment after the window stops moving, so a killed process loses little.
     save_soon: Timer,
     quit_requested: Cell<bool>,
+    unavailable: RefCell<Option<Box<dyn Fn()>>>,
+    available: RefCell<Option<Box<dyn Fn()>>>,
+    focus_lost: RefCell<Option<Box<dyn Fn()>>>,
+    #[cfg(windows)]
+    reveal: RefCell<Option<RevealHook>>,
+    /// The tab, sub-page and trail back (`crate::nav`).
+    pub(crate) trail: RefCell<crate::nav::Trail>,
+    /// Runs after the window comes back from minimised or settles after a move.
+    #[cfg(windows)]
+    placed: RefCell<Option<RevealHook>>,
+    /// Waits for a drag to settle before `placed` runs.
+    #[cfg(windows)]
+    placed_soon: Timer,
 }
 impl State {
+    pub(crate) fn on_unavailable(&self, callback: impl Fn() + 'static) {
+        self.unavailable.replace(Some(Box::new(callback)));
+    }
+
+    fn unavailable(&self) {
+        if let Some(callback) = self.unavailable.borrow().as_ref() {
+            callback();
+        }
+    }
+
+    /// Called when the window is shown again, or comes back from minimised.
+    pub(crate) fn on_available(&self, callback: impl Fn() + 'static) {
+        self.available.replace(Some(Box::new(callback)));
+    }
+
+    fn available(&self) {
+        if let Some(callback) = self.available.borrow().as_ref() {
+            callback();
+        }
+    }
+
+    /// Called when another window takes the keyboard focus from the main window.
+    pub(crate) fn on_focus_lost(&self, callback: impl Fn() + 'static) {
+        self.focus_lost.replace(Some(Box::new(callback)));
+    }
+
+    pub(crate) fn focus_lost(&self) {
+        if let Some(callback) = self.focus_lost.borrow().as_ref() {
+            callback();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn on_reveal(&self, reveal: impl Fn(&AppWindow) + 'static) {
+        self.reveal.replace(Some(Box::new(reveal)));
+    }
+
+    /// Called with the window after it's restored from minimised or moved somewhere else.
+    #[cfg(windows)]
+    pub(crate) fn on_placed(&self, placed: impl Fn(&AppWindow) + 'static) {
+        self.placed.replace(Some(Box::new(placed)));
+    }
+
+    #[cfg(windows)]
+    fn placed(&self, ui: &AppWindow) {
+        if let Some(callback) = self.placed.borrow().as_ref() {
+            callback(ui);
+        }
+    }
+
     /// Records where the window is. While it's maximised the last normal place stays, so
     /// restoring it later returns there; a minimised or hidden window records nothing.
     pub(crate) fn remember(&self, window: &slint::Window) {
@@ -190,6 +256,16 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         writer: Default::default(),
         save_soon: Timer::default(),
         quit_requested: Cell::new(false),
+        unavailable: Default::default(),
+        available: Default::default(),
+        focus_lost: Default::default(),
+        #[cfg(windows)]
+        reveal: Default::default(),
+        trail: Default::default(),
+        #[cfg(windows)]
+        placed: Default::default(),
+        #[cfg(windows)]
+        placed_soon: Timer::default(),
     });
     STATE.with(|current| *current.borrow_mut() = Rc::downgrade(&state));
 
@@ -213,6 +289,7 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
             }
             Close::Hide => {
                 on_close.save();
+                on_close.unavailable();
                 CloseRequestResponse::HideWindow
             }
         }
@@ -225,6 +302,7 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         if let Some(ui) = weak.upgrade() {
             ui.set_close_notice_open(false);
             let _ = ui.hide();
+            keep.unavailable();
         }
     });
 
@@ -268,12 +346,65 @@ pub(crate) fn shown(ui: &AppWindow, state: &Rc<State>) {
     keep_on_screen(window);
 
     let weak = Rc::downgrade(state);
+    #[cfg(windows)]
+    let minimized = Cell::new(false);
+    let back = ui.as_weak();
+    #[cfg(windows)]
+    let app = ui.as_weak();
     window.on_winit_window_event(move |window, event| {
+        // The mouse's back button goes back wherever it lands, even over a control that
+        // would otherwise take the press.
+        if let winit::event::WindowEvent::MouseInput {
+            state: pressed,
+            button: winit::event::MouseButton::Back,
+            ..
+        } = event
+        {
+            if *pressed == winit::event::ElementState::Released
+                && let Some(ui) = back.upgrade()
+            {
+                ui.invoke_mouse_back();
+            }
+            return EventResult::PreventDefault;
+        }
+        if let (Some(state), winit::event::WindowEvent::Focused(false)) = (weak.upgrade(), event) {
+            state.focus_lost();
+        }
         if let (
             Some(state),
             winit::event::WindowEvent::Moved(_) | winit::event::WindowEvent::Resized(_),
         ) = (weak.upgrade(), event)
         {
+            #[cfg(windows)]
+            {
+                let now = window
+                    .with_winit_window(|window| window.is_minimized().unwrap_or(false))
+                    .unwrap_or(false);
+                let was = minimized.replace(now);
+                if now && !was {
+                    state.placed_soon.stop();
+                    state.unavailable();
+                } else if was && !now {
+                    // Back from minimised: re-check right away, before the deck shows on top.
+                    state.placed_soon.stop();
+                    state.available();
+                    if let Some(ui) = app.upgrade() {
+                        state.placed(&ui);
+                    }
+                } else if !now {
+                    // A move or a resize: re-check once the window settles.
+                    let (state_weak, app) = (Rc::downgrade(&state), app.clone());
+                    state.placed_soon.start(
+                        TimerMode::SingleShot,
+                        Duration::from_millis(200),
+                        move || {
+                            if let (Some(state), Some(ui)) = (state_weak.upgrade(), app.upgrade()) {
+                                state.placed(&ui);
+                            }
+                        },
+                    );
+                }
+            }
             state.remember(window);
             let saver = Rc::downgrade(&state);
             state.save_soon.start(
@@ -373,16 +504,39 @@ impl Opener {
     /// Shows the window, restores it if minimised, and brings it to the front. It does nothing
     /// once the program is ending.
     pub fn open(&self) {
-        let _ = self.0.upgrade_in_event_loop(|ui| reveal(&ui));
+        let _ = self.0.upgrade_in_event_loop(|ui| {
+            #[cfg(windows)]
+            if let Some(state) = STATE.with(|state| state.borrow().upgrade())
+                && let Some(reveal) = state.reveal.borrow().as_ref()
+            {
+                reveal(&ui);
+                return;
+            }
+            reveal(&ui);
+        });
     }
 }
 
 pub(crate) fn reveal(ui: &AppWindow) {
     let was_hidden = !ui.window().is_visible();
+    if show(ui) {
+        restore_reveal(ui, was_hidden);
+        focus(ui);
+    }
+}
+
+pub(crate) fn show(ui: &AppWindow) -> bool {
     if let Err(error) = ui.show() {
         eprintln!("Open TouchDeck: could not show the window: {error}");
-        return;
+        return false;
     }
+    if let Some(state) = STATE.with(|state| state.borrow().upgrade()) {
+        state.available();
+    }
+    true
+}
+
+pub(crate) fn restore_reveal(ui: &AppWindow, was_hidden: bool) {
     let window = ui.window();
     // Some window managers place a window afresh each time it's shown (KWin with X11 does);
     // a window coming back from the tray returns to where it was.
@@ -397,6 +551,10 @@ pub(crate) fn reveal(ui: &AppWindow) {
         // Its monitor may have gone while the window was hidden.
         keep_on_screen(window);
     }
+}
+
+pub(crate) fn focus(ui: &AppWindow) {
+    let window = ui.window();
     if window.is_minimized() {
         window.set_minimized(false);
     }

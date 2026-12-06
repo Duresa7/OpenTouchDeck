@@ -797,9 +797,7 @@ pub(crate) fn stored(error: crate::store::PutError) -> AssetError {
 
 fn too_large_message(details: &serde_json::Value) -> &'static str {
     match details["field"].as_str() {
-        Some("decoded_rgba") => {
-            "This GIF needs more than 64 MiB to decode all its frames. Choose a smaller or shorter GIF."
-        }
+        Some("decoded_rgba") => "This GIF needs more than 64 MiB to decode. Choose a smaller GIF.",
         Some("gif_frames" | "source_frames") => "This GIF is too long. Choose a shorter GIF.",
         _ => "This GIF is too large. Choose a smaller GIF.",
     }
@@ -942,7 +940,7 @@ mod gif_errors {
         use td_host::gif_normalize::{GifError as E, SourceLimit as S};
         let long = "This GIF is too long. Choose a shorter GIF.";
         let large = "This GIF is too large. Choose a smaller GIF.";
-        let decoded = "This GIF needs more than 64 MiB to decode all its frames. Choose a smaller or shorter GIF.";
+        let decoded = "This GIF needs more than 64 MiB to decode. Choose a smaller GIF.";
         let source = |kind| E::SourceTooLarge {
             kind,
             limit: 1,

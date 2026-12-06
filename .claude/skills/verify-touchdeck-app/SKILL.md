@@ -42,7 +42,7 @@ python .agents/skills/verify-touchdeck-app/scripts/tdapp.py screenshot --page se
 ```
 
 `run` executes `cargo run -p td-app --features mock -- --mock-devices 2` from
-`app/`, with build output attached to the terminal. Inspect Home for two mock
+`app/`, with build output attached to the terminal. Inspect Devices for two mock
 Devices, then use Ctrl+C to stop. On Linux, closing the window also exits; on
 Windows, closing hides it in the tray, so use Quit or Ctrl+C.
 
@@ -59,11 +59,15 @@ and stops the app. Exit 0 means a complete PNG was captured; exit 2 means the
 command failed. Inspect `snapshots/screen.png`, `app.log` and the dimensions in
 `result.json`; a PNG alone does not establish the expected state.
 
-Choose `--page home`, `setup`, `settings`, `integrations`, `about`, `device:mock0001` or
-`integration:<id>` (`cliproxyapi`, `custom`, `icon-packs`, ...).
-`--mock` accepts comma-separated `device`, `radio`, `v1`, `board`, `fresh` kinds;
-its default is `device,device`. Use `radio` for paired apps and `fresh` for Setup
-following Firmware install. `--settle-seconds` delays the request, default 3;
+Choose `--page` from the four tabs `devices` (default), `layout`, `plugins` and `settings`,
+or a sub-page: `about`, `licences`, `device:<id>` (such as `device:mock0001`), `plugin:<id>`
+(`pc`, `media`, `volume`, `cliproxy`, `custom`, `brandfetch`) or `pack:<prefix>` (such as
+`pack:tabler`). The trail leads there, so the back arrow shows where it came from: a Device page
+says "← Devices", About "← Settings", Licences "← About". The app still accepts the 1.x-era
+names `home`, `setup`, `integrations` and `integration:<id>`.
+`--mock` accepts comma-separated `device`, `gif`, `radio`, `v1`, `board`, `fresh` kinds;
+its default is `device,device`. Use `gif` for a GIF-capable Device, `radio` for paired apps and
+`fresh` for Setup following Firmware install. `--settle-seconds` delays the request, default 3;
 increase it for asynchronous install/discovery. `--timeout` bounds the whole
 capture wait, default 30 seconds. Inspect the state actually captured and use a
 new output directory for each page or mock combination.
@@ -125,7 +129,7 @@ neither USB operation nor real OS key injection.
 
 For native Windows look, accessibility tree, tray and memory, reuse
 `.github/workflows/windows-evidence.yml` and
-`.github/scripts/windows-evidence/README.md`. The suite captures Home and About
+`.github/scripts/windows-evidence/README.md`. The suite captures Devices and About
 through desktop screen copying; the helper above uses the app's existing content
 snapshot hook for other screens. There is no second desktop capture system.
 

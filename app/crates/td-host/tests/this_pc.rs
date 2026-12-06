@@ -72,7 +72,7 @@ fn missing_gpu_does_not_suppress_other_streams() {
     pc.sample_at(Instant::now());
     assert_eq!(
         pc.summary().status.message.as_deref(),
-        Some("Unavailable: GPU usage.")
+        Some("Unavailable: GPU use.")
     );
     assert!(pc.readings().iter().any(|r| r.field == "cpu_pct"));
     assert!(!pc.readings().iter().any(|r| r.field == "gpu_pct"));
@@ -108,16 +108,16 @@ fn presets_follow_copy_order_and_layout_action_contract() {
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>(),
         [
-            "CPU usage",
-            "RAM usage",
-            "RAM used",
-            "RAM total",
-            "GPU usage",
+            "CPU use",
+            "Memory use",
+            "Memory used",
+            "Memory total",
+            "GPU use",
             "Disk activity",
             "Disk read",
             "Disk write",
-            "Network receive",
-            "Network send"
+            "Download speed",
+            "Upload speed"
         ]
     );
     for preset in summary.presets {

@@ -1,8 +1,9 @@
-// Home: the Devices this Companion knows and how each one is connected.
+// Devices: compact cards for each known Device, New board banner, and Add Virtual Device entry.
 import { Theme } from "theme.slint";
-import { Body, Card, PageTitle, SectionTitle } from "controls.slint";
+import { ActionButton, Body, Card, Glyph, InfoTip, PageTitle, SectionTitle, StatusDot } from "controls.slint";
 import { ScrollingPage } from "page.slint";
-import { VirtualAdd, VirtualDeviceEntry } from "virtual-add.slint";
+import { VirtualAdd } from "virtual-add.slint";
+import { BoardCard, SetupLater } from "setup.slint";
 
 // Connected, on its way, or not connected.
 export enum Tone { good, caution, critical }
@@ -10,49 +11,896 @@ export enum Tone { good, caution, critical }
 export struct DeviceRow {
     id: string,
     name: string,
+    // Combined status text; also used as fallback when `state-word` is empty.
     status: string,
     tone: Tone,
+    // V2 compact status parts: state ("Connected"/"Showing"), carrier ("USB"/"Wi-Fi"/"Virtual"),
+    // and firmware/display detail ("Firmware 2.0.0"/"Update available"/"Display 2").
+    state-word: string,
+    carrier: string,
+    detail: string,
+    detail-caution: bool,
+    is-virtual: bool,
 }
 
-component DeviceCard inherits Card {
-    in property <DeviceRow> device;
+// Stylized miniature Device: black bezel with a lit screen that keeps its hardware colours in HC.
+component LocalDeviceArt inherits Rectangle {
+    in property <bool> is-virtual;
 
-    accessible-role: list-item;
-    accessible-label: self.device.name;
-    accessible-description: self.device.status;
+    width: 128px;
+    height: 75px;
+    border-radius: 6px;
+    background: #15171a;
+    border-width: 1px;
+    border-color: Theme.high-contrast ? #ffffff : #2a2e33;
+    drop-shadow-blur: Theme.high-contrast ? 0 : 12px;
+    drop-shadow-offset-y: Theme.high-contrast ? 0 : 4px;
+    drop-shadow-color: Theme.dark ? #00000059 : #141e2d33;
 
-    HorizontalLayout {
-        padding: 16px;
-        spacing: 12px;
-        // The dot sits on the name's first line, however many lines it wraps to.
-        VerticalLayout {
-            alignment: start;
-            padding-top: max(0, (name.font-metrics.ascent - name.font-metrics.descent - 10px) / 2);
-            Rectangle {
-                width: 10px;
-                height: 10px;
-                border-radius: 5px;
-                background: root.device.tone == Tone.good ? Theme.good : root.device.tone == Tone.caution ? Theme.caution : Theme.critical;
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        border-radius: 3px;
+        background: #081018;
+        clip: true;
+
+        if !root.is-virtual: VerticalLayout {
+            padding: 3px;
+            spacing: 3px;
+
+            // Row 1: 3 key tiles + 2-col Now playing
+            HorizontalLayout {
+                spacing: 3px;
+                vertical-stretch: 1;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 2.5px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #cfe1f5;
+                        opacity: 0.7;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 6px;
+                        height: 4px;
+                        border-radius: 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #cfe1f5;
+                        opacity: 0.7;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 2.5px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #ff7a90;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 2;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 11px;
+                        height: 11px;
+                        border-radius: 2px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: @linear-gradient(135deg, #ff7a90 0%, #58a8ff 100%);
+                    }
+                }
+            }
+
+            // Row 2: 3 media keys + 2-col volume bar
+            HorizontalLayout {
+                spacing: 3px;
+                vertical-stretch: 1;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #cfe1f5;
+                        opacity: 0.55;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #cfe1f5;
+                        opacity: 0.75;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #cfe1f5;
+                        opacity: 0.55;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 2;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: parent.width * 72%;
+                        height: 3px;
+                        border-radius: 1.5px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #1d2b3b;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * 64%;
+                            height: 100%;
+                            border-radius: 1.5px;
+                            background: #58a8ff;
+                        }
+                    }
+                }
+            }
+
+            // Row 3: 2 apps + CPU graph + 5-hour limit + page jump
+            HorizontalLayout {
+                spacing: 3px;
+                vertical-stretch: 1;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 6px;
+                        height: 3px;
+                        border-radius: 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #cfe1f5;
+                        opacity: 0.55;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-width: 1px;
+                        border-color: #cfe1f5;
+                        opacity: 0.6;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Path {
+                        width: 14px;
+                        height: 8px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 14;
+                        viewbox-height: 8;
+                        stroke: #58a8ff;
+                        stroke-width: 1.4px;
+                        commands: "M 0 7 L 4 5 L 7 6 L 11 2 L 14 3";
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 9px;
+                        height: 4px;
+                        border-radius: 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #58a8ff;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 6px;
+                        height: 5px;
+                        border-radius: 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #8fa3b8;
+                        opacity: 0.7;
+                    }
+                }
             }
         }
 
-        VerticalLayout {
-            spacing: 2px;
-            name := Text {
-                accessible-role: none;
-                text: root.device.name;
-                font-size: Theme.body;
-                font-weight: Theme.semibold;
-                color: Theme.text;
-                wrap: word-wrap;
+        if root.is-virtual: VerticalLayout {
+            padding: 3px;
+            spacing: 3px;
+
+            HorizontalLayout {
+                spacing: 3px;
+                vertical-stretch: 2;
+                Rectangle {
+                    horizontal-stretch: 3;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 3px;
+                        x: 6px;
+                        y: (parent.height - self.height) / 2;
+                        background: @linear-gradient(135deg, #ff7a90 0%, #58a8ff 100%);
+                    }
+                    Rectangle {
+                        x: 33px;
+                        y: 12px;
+                        width: 24px;
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: #e8f1fb;
+                        opacity: 0.75;
+                    }
+                    Rectangle {
+                        x: 33px;
+                        y: 19px;
+                        width: 16px;
+                        height: 2px;
+                        border-radius: 1px;
+                        background: #8fa3b8;
+                        opacity: 0.7;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 2;
+                    spacing: 3px;
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 2px;
+                        background: #121c28;
+                        Rectangle {
+                            width: parent.width * 72%;
+                            height: 3px;
+                            border-radius: 1.5px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            background: #1d2b3b;
+                            Rectangle {
+                                x: 0;
+                                width: parent.width * 64%;
+                                height: 100%;
+                                border-radius: 1.5px;
+                                background: #58a8ff;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+                        spacing: 3px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 2px;
+                            background: #121c28;
+                            Rectangle {
+                                width: 5px;
+                                height: 5px;
+                                border-radius: 2.5px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                background: #cfe1f5;
+                                opacity: 0.65;
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 2px;
+                            background: #121c28;
+                            Rectangle {
+                                width: 5px;
+                                height: 5px;
+                                border-radius: 2.5px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                background: #cfe1f5;
+                                opacity: 0.65;
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 3px;
+                vertical-stretch: 1;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #cfe1f5;
+                        opacity: 0.6;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #cfe1f5;
+                        opacity: 0.8;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        border-radius: 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #cfe1f5;
+                        opacity: 0.6;
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 2px;
+                    background: #121c28;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 1.5px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: #8fa3b8;
+                        opacity: 0.7;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Scaled vertical hairline between status segments (fixes fixed 12px speck at 2.25x).
+component LocalSep inherits VerticalLayout {
+    alignment: center;
+    Rectangle {
+        width: 1px;
+        height: 12px * Theme.icon-scale;
+        background: Theme.stroke-strong;
+    }
+}
+
+component NewBoardBanner inherits Rectangle {
+    in property <string> label: "New board found";
+    in property <bool> show-ignore: true;
+    in property <bool> stacked: false;
+    callback setup();
+    callback ignore();
+
+    accessible-role: groupbox;
+    accessible-label: self.label;
+    min-height: max(Theme.row-height, layout.preferred-height);
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    background: Theme.banner;
+
+    layout := VerticalLayout {
+        padding-left: Theme.space-4;
+        padding-right: Theme.space-3;
+        padding-top: Theme.space-2;
+        padding-bottom: Theme.space-2;
+        spacing: Theme.space-2;
+
+        if !root.stacked: HorizontalLayout {
+            spacing: Theme.space-3;
+
+            VerticalLayout {
+                alignment: center;
+                Glyph {
+                    name: "plug";
+                    size: 18px * Theme.icon-scale;
+                    ink: Theme.high-contrast ? Theme.contrast.window-text : Theme.caution;
+                }
             }
 
             Text {
                 accessible-role: none;
-                text: root.device.status;
+                text: root.label;
                 font-size: Theme.body;
-                color: Theme.secondary-text;
+                font-weight: Theme.semibold;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
                 wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-2;
+                horizontal-stretch: 0;
+                ActionButton {
+                    text: "Set up";
+                    label: "Set up New board";
+                    primary: true;
+                    clicked => {
+                        root.setup();
+                    }
+                }
+
+                if root.show-ignore: ActionButton {
+                    text: "Ignore";
+                    label: "Ignore New board";
+                    clicked => {
+                        root.ignore();
+                    }
+                }
+            }
+        }
+
+        if root.stacked: VerticalLayout {
+            spacing: Theme.space-2;
+            HorizontalLayout {
+                spacing: Theme.space-3;
+                VerticalLayout {
+                    alignment: center;
+                    Glyph {
+                        name: "plug";
+                        size: 18px * Theme.icon-scale;
+                        ink: Theme.high-contrast ? Theme.contrast.window-text : Theme.caution;
+                    }
+                }
+
+                Text {
+                    accessible-role: none;
+                    text: root.label;
+                    font-size: Theme.body;
+                    font-weight: Theme.semibold;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-2;
+                ActionButton {
+                    text: "Set up";
+                    label: "Set up New board";
+                    primary: true;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.setup();
+                    }
+                }
+
+                if root.show-ignore: ActionButton {
+                    text: "Ignore";
+                    label: "Ignore New board";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.ignore();
+                    }
+                }
+            }
+        }
+    }
+}
+
+component DeviceCard inherits Card {
+    in property <DeviceRow> device;
+    in property <bool> stacked-actions: false;
+    in property <bool> vertical-buttons: false;
+    callback edit-layout();
+    callback open-settings();
+
+    property <string> state-label: root.device.state-word != "" ? root.device.state-word : root.device.status;
+    property <string> dot-tone: root.device.tone == Tone.good ? "good" : root.device.tone == Tone.caution ? "warn" : "bad";
+    property <string> full-status: root.device.state-word != ""
+        ? (root.device.state-word
+            + (root.device.carrier != "" ? " · " + root.device.carrier : "")
+            + (root.device.detail != "" ? " · " + root.device.detail : ""))
+        : root.device.status;
+
+    accessible-role: list-item;
+    accessible-label: self.device.name;
+    accessible-description: self.full-status;
+    min-height: 108px;
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+
+    VerticalLayout {
+        padding: Theme.space-4;
+        spacing: Theme.space-3;
+
+        if !root.stacked-actions: HorizontalLayout {
+            spacing: Theme.space-4;
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                LocalDeviceArt {
+                    is-virtual: root.device.is-virtual;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: Theme.space-1;
+
+                Text {
+                    accessible-role: none;
+                    text: root.device.name;
+                    font-size: Theme.body-large;
+                    font-weight: Theme.semibold;
+                    font-family: Theme.display-font;
+                    color: Theme.text;
+                    min-width: 0;
+                    overflow: elide;
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    alignment: start;
+
+                    StatusDot {
+                        tone: root.dot-tone;
+                        word: root.state-label;
+                    }
+
+                    if root.device.carrier != "": LocalSep { }
+                    if root.device.carrier != "": Text {
+                        accessible-role: none;
+                        text: root.device.carrier;
+                        font-size: Theme.caption;
+                        color: Theme.secondary-text;
+                        vertical-alignment: center;
+                    }
+
+                    if root.device.detail != "": LocalSep { }
+                    if root.device.detail != "": Text {
+                        accessible-role: none;
+                        text: root.device.detail;
+                        font-size: Theme.caption;
+                        color: root.device.detail-caution && !Theme.high-contrast ? Theme.caution : Theme.secondary-text;
+                        vertical-alignment: center;
+                        min-width: 0;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                spacing: Theme.space-2;
+                min-width: max(104px, 104px * Theme.text-scale);
+
+                ActionButton {
+                    text: "Edit Layout";
+                    label: "Edit Layout for " + root.device.name;
+                    primary: true;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.edit-layout();
+                    }
+                }
+
+                ActionButton {
+                    text: "Settings";
+                    label: root.device.name + " settings";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.open-settings();
+                    }
+                }
+            }
+        }
+
+        if root.stacked-actions: VerticalLayout {
+            spacing: Theme.space-3;
+
+            HorizontalLayout {
+                spacing: Theme.space-4;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    LocalDeviceArt {
+                        is-virtual: root.device.is-virtual;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: Theme.space-1;
+
+                    Text {
+                        accessible-role: none;
+                        text: root.device.name;
+                        font-size: Theme.body-large;
+                        font-weight: Theme.semibold;
+                        font-family: Theme.display-font;
+                        color: Theme.text;
+                        min-width: 0;
+                        overflow: elide;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        alignment: start;
+
+                        StatusDot {
+                            tone: root.dot-tone;
+                            word: root.state-label;
+                        }
+
+                        if root.device.carrier != "": LocalSep { }
+                        if root.device.carrier != "": Text {
+                            accessible-role: none;
+                            text: root.device.carrier;
+                            font-size: Theme.caption;
+                            color: Theme.secondary-text;
+                            vertical-alignment: center;
+                        }
+
+                        if root.device.detail != "": LocalSep { }
+                        if root.device.detail != "": Text {
+                            accessible-role: none;
+                            text: root.device.detail;
+                            font-size: Theme.caption;
+                            color: root.device.detail-caution && !Theme.high-contrast ? Theme.caution : Theme.secondary-text;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            if !root.vertical-buttons: HorizontalLayout {
+                spacing: Theme.space-2;
+                ActionButton {
+                    text: "Edit Layout";
+                    label: "Edit Layout for " + root.device.name;
+                    primary: true;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.edit-layout();
+                    }
+                }
+
+                ActionButton {
+                    text: "Settings";
+                    label: root.device.name + " settings";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.open-settings();
+                    }
+                }
+            }
+            if root.vertical-buttons: VerticalLayout {
+                spacing: Theme.space-2;
+                ActionButton {
+                    text: "Edit Layout";
+                    label: "Edit Layout for " + root.device.name;
+                    primary: true;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.edit-layout();
+                    }
+                }
+
+                ActionButton {
+                    text: "Settings";
+                    label: root.device.name + " settings";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.open-settings();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A dashed outline, as CSS `border: 1px dashed` draws it: Slint has no dashed borders, so short
+// strokes run along each edge and a thin arc rounds each corner.
+component DashedFrame inherits Rectangle {
+    in property <brush> ink;
+    in property <length> radius: 8px;
+    property <length> dash: 4px;
+    property <length> gap: 3px;
+    property <int> across: max(0, floor((self.width - 2 * self.radius + self.gap) / (self.dash + self.gap)));
+    property <int> down: max(0, floor((self.height - 2 * self.radius + self.gap) / (self.dash + self.gap)));
+    property <length> run-x: self.across * (self.dash + self.gap) - self.gap;
+    property <length> run-y: self.down * (self.dash + self.gap) - self.gap;
+    property <length> ox: (self.width - root.run-x) / 2;
+    property <length> oy: (self.height - root.run-y) / 2;
+
+    for i in root.across: Rectangle {
+        x: root.ox + i * (root.dash + root.gap);
+        y: 0px;
+        width: root.dash;
+        height: 1px;
+        background: root.ink;
+    }
+    for i in root.across: Rectangle {
+        x: root.ox + i * (root.dash + root.gap);
+        y: root.height - 1px;
+        width: root.dash;
+        height: 1px;
+        background: root.ink;
+    }
+    for i in root.down: Rectangle {
+        x: 0px;
+        y: root.oy + i * (root.dash + root.gap);
+        width: 1px;
+        height: root.dash;
+        background: root.ink;
+    }
+    for i in root.down: Rectangle {
+        x: root.width - 1px;
+        y: root.oy + i * (root.dash + root.gap);
+        width: 1px;
+        height: root.dash;
+        background: root.ink;
+    }
+
+    Path {
+        x: 0px;
+        y: 0px;
+        width: root.radius;
+        height: root.radius;
+        viewbox-width: 8;
+        viewbox-height: 8;
+        stroke: root.ink;
+        stroke-width: 1px;
+        commands: "M 0.5 8 A 7.5 7.5 0 0 1 8 0.5";
+    }
+
+    Path {
+        x: root.width - root.radius;
+        y: 0px;
+        width: root.radius;
+        height: root.radius;
+        viewbox-width: 8;
+        viewbox-height: 8;
+        stroke: root.ink;
+        stroke-width: 1px;
+        commands: "M 0 0.5 A 7.5 7.5 0 0 1 7.5 8";
+    }
+
+    Path {
+        x: root.width - root.radius;
+        y: root.height - root.radius;
+        width: root.radius;
+        height: root.radius;
+        viewbox-width: 8;
+        viewbox-height: 8;
+        stroke: root.ink;
+        stroke-width: 1px;
+        commands: "M 7.5 0 A 7.5 7.5 0 0 1 0 7.5";
+    }
+
+    Path {
+        x: 0px;
+        y: root.height - root.radius;
+        width: root.radius;
+        height: root.radius;
+        viewbox-width: 8;
+        viewbox-height: 8;
+        stroke: root.ink;
+        stroke-width: 1px;
+        commands: "M 8 7.5 A 7.5 7.5 0 0 1 0.5 0";
+    }
+}
+
+component AddVirtualCard inherits Rectangle {
+    in property <bool> enabled: true;
+    callback add-virtual();
+
+    property <string> tip-text: "A Device this PC draws on a touchscreen monitor. One per PC.";
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    // A Device card's height, so it sits in the grid beside one.
+    min-height: 108px;
+    background: transparent;
+
+    DashedFrame {
+        ink: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+        radius: Theme.radius-card;
+    }
+
+    HorizontalLayout {
+        padding: Theme.space-4;
+        spacing: Theme.space-2;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            ActionButton {
+                text: "+ Add Virtual Device";
+                label: "Add Virtual Device";
+                description: root.tip-text;
+                enabled: root.enabled;
+                clicked => {
+                    root.add-virtual();
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            InfoTip {
+                label: "Virtual Device";
+                text: root.tip-text;
             }
         }
     }
@@ -61,49 +909,181 @@ component DeviceCard inherits Card {
 export component HomePage inherits ScrollingPage {
     in property <[DeviceRow]> devices;
     in property <VirtualAdd> virtual-add;
+    // New boards waiting for Firmware; Setup folds into Devices via this banner.
+    in property <[BoardCard]> boards;
+    in property <[SetupLater]> setup-later;
+    // Set true once setup reaches Done so the banner clears immediately (P17).
+    in property <bool> hide-board-banner;
+    // New boards the user ignored; each comes back with one click.
+    in property <[string]> ignored-boards;
     callback add-virtual();
-    title: "Home";
+    callback edit-layout(string);
+    callback open-device(string);
+    callback setup-board(string);
+    callback ignore-board(string);
+    callback start-setup(string);
+    callback restore-board(string);
+    title: "Devices";
+
+    property <bool> show-add-card: root.virtual-add.shown && root.virtual-add.enabled;
+    property <bool> two-col: root.width >= 820px && !Theme.stack-rows;
+    property <bool> stacked-card: Theme.stack-rows || root.width < 520px;
+    property <bool> vertical-buttons: root.width < 340px * Theme.text-scale;
+    property <bool> banner-stacked: root.width < 560px * Theme.text-scale;
+    property <bool> show-banner: root.boards.length > 0 && !root.hide-board-banner;
 
     PageTitle {
-        text: "Home";
+        text: "Devices";
+    }
+
+    if root.show-banner: NewBoardBanner {
+        label: "New board found";
+        show-ignore: true;
+        stacked: root.banner-stacked;
+        setup => {
+            root.setup-board(root.boards[0].id);
+        }
+        ignore => {
+            root.ignore-board(root.boards[0].id);
+        }
+    }
+
+    if !root.show-banner && root.setup-later.length > 0: NewBoardBanner {
+        label: "Finish setting up " + root.setup-later[0].name;
+        show-ignore: false;
+        stacked: root.banner-stacked;
+        setup => {
+            root.start-setup(root.setup-later[0].id);
+        }
+    }
+
+    for id in root.ignored-boards: HorizontalLayout {
+        alignment: start;
+        ActionButton {
+            text: "New board on " + id;
+            description: "Ignored. Show it again.";
+            clicked => {
+                root.restore-board(id);
+            }
+        }
     }
 
     if root.devices.length == 0: empty := Card {
         VerticalLayout {
-            padding: 24px;
-            spacing: 8px;
+            padding: Theme.space-5;
+            spacing: Theme.space-2;
             SectionTitle {
                 text: "Plug in your Device";
             }
 
             Body {
-                text: "Connect an Open TouchDeck to this computer with a USB data cable.";
+                text: "Connect an Open TouchDeck with a USB data cable.";
                 color: Theme.secondary-text;
             }
         }
     }
 
-    if root.devices.length > 0: Rectangle {
+    // Two-column Fluent card grid (drops to one column when narrow or text-scale >= 1.5).
+    if root.devices.length > 0 && root.two-col: Rectangle {
         accessible-role: list;
         accessible-label: "Devices";
         accessible-item-count: root.devices.length;
         VerticalLayout {
-            spacing: 8px;
-            for device in root.devices: DeviceCard {
-                device: device;
+            spacing: Theme.space-3;
+            for device[idx] in root.devices: VerticalLayout {
+                if mod(idx, 2) == 0: HorizontalLayout {
+                    spacing: Theme.space-3;
+                    DeviceCard {
+                        device: root.devices[idx];
+                        stacked-actions: false;
+                        vertical-buttons: false;
+                        edit-layout => {
+                            root.edit-layout(root.devices[idx].id);
+                        }
+                        open-settings => {
+                            root.open-device(root.devices[idx].id);
+                        }
+                    }
+
+                    if idx + 1 < root.devices.length: DeviceCard {
+                        device: root.devices[idx + 1];
+                        stacked-actions: false;
+                        vertical-buttons: false;
+                        edit-layout => {
+                            root.edit-layout(root.devices[idx + 1].id);
+                        }
+                        open-settings => {
+                            root.open-device(root.devices[idx + 1].id);
+                        }
+                    }
+
+                    if idx + 1 == root.devices.length && root.show-add-card: AddVirtualCard {
+                        enabled: root.virtual-add.enabled;
+                        add-virtual => {
+                            root.add-virtual();
+                        }
+                    }
+
+                    if idx + 1 == root.devices.length && !root.show-add-card: Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                    }
+                }
+            }
+
+            // Even number of devices: Add Virtual Device card sits in the left column of a new row.
+            if mod(root.devices.length, 2) == 0 && root.show-add-card: HorizontalLayout {
+                spacing: Theme.space-3;
+                AddVirtualCard {
+                    enabled: root.virtual-add.enabled;
+                    add-virtual => {
+                        root.add-virtual();
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                }
             }
         }
     }
 
-    if root.virtual-add.shown: Card {
+    // Single-column stack when narrow or text-scale >= 1.5.
+    if root.devices.length > 0 && !root.two-col: Rectangle {
+        accessible-role: list;
+        accessible-label: "Devices";
+        accessible-item-count: root.devices.length;
         VerticalLayout {
-            VirtualDeviceEntry {
-                first: true;
-                add: root.virtual-add;
+            spacing: Theme.space-3;
+            for device in root.devices: DeviceCard {
+                device: device;
+                stacked-actions: root.stacked-card;
+                vertical-buttons: root.vertical-buttons;
+                edit-layout => {
+                    root.edit-layout(device.id);
+                }
+                open-settings => {
+                    root.open-device(device.id);
+                }
+            }
+
+            if root.show-add-card: AddVirtualCard {
+                enabled: root.virtual-add.enabled;
                 add-virtual => {
                     root.add-virtual();
                 }
             }
+        }
+    }
+
+    // When there are no Devices yet, still offer Add Virtual Device if supported.
+    if root.devices.length == 0 && root.show-add-card: AddVirtualCard {
+        enabled: root.virtual-add.enabled;
+        add-virtual => {
+            root.add-virtual();
         }
     }
 }

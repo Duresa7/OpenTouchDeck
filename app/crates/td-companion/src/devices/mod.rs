@@ -41,10 +41,12 @@ mod scan;
 mod store;
 mod virtual_device;
 mod wifi;
+#[cfg(windows)]
+pub(crate) use virtual_device::ShortcutRequest;
 pub(crate) use virtual_device::orientation as virtual_orientation;
 pub use virtual_device::{
-    VirtualDeviceError, VirtualDevices, VirtualDisplayState, VirtualDisplayUnavailable,
-    VirtualMonitor,
+    ShortcutStatus, VirtualDeviceError, VirtualDevices, VirtualDisplayState,
+    VirtualDisplayUnavailable, VirtualMonitor,
 };
 
 #[cfg(any(test, feature = "test-hooks"))]

@@ -98,7 +98,9 @@ pub fn decode_gif(bytes: &[u8], limits: GifLimits) -> Result<GifFrames, AssetErr
     let mut options = DecodeOptions::new();
     options.set_color_output(ColorOutput::RGBA);
     options.check_frame_consistency(true);
-    options.check_lzw_end_code(true);
+    // No `check_lzw_end_code`: gif 0.14 reports a missing end code whenever a frame's pixels
+    // fill the output buffer before the decoder has read the end code, which refused most
+    // GIFs the editor prepares. The Asset store validates each GIF when it is stored.
     let mut decoder = options.read_info(bytes).map_err(invalid)?;
     let (width, height) = (decoder.width(), decoder.height());
     if width == 0 || height == 0 {

@@ -8,6 +8,8 @@
 use crate::settings::{IDLE_TIMEOUT_MAX_S, IDLE_TIMEOUT_MIN_S, Settings};
 use serde::{Deserialize, Serialize};
 
+pub mod clock;
+
 const WAKE_GUARD_MS: u64 = 250;
 
 /// What the Virtual Device displays.
@@ -95,11 +97,20 @@ pub struct ClockEpoch {
     pub offset_min: i32,
 }
 
-/// Local hour and minute for the 24-hour idle clock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Local wall-clock time and date for the idle clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ClockTime {
+    /// 0 to 23.
     pub hour: u8,
     pub minute: u8,
+    pub second: u8,
+    /// 0 is Sunday.
+    pub weekday: u8,
+    /// Day of the month from 1.
+    pub day: u8,
+    /// Month from 1 (January) to 12.
+    pub month: u8,
+    pub year: i32,
 }
 
 /// Tracks the display state. The caller owns photo pixels and Tile input.
@@ -257,16 +268,13 @@ impl DeckIdle {
         self.clock = Some((epoch, now_ms));
     }
 
-    /// Local time in 24-hour form. Render `--:--` until the clock is set.
+    /// Local time and date. Render `--:--` until the clock is set.
     pub fn clock_time(&self, now_ms: u64) -> Option<ClockTime> {
         let (epoch, at_ms) = self.clock?;
         let elapsed_s = now_ms.saturating_sub(at_ms) / 1_000;
-        let unix_min = (epoch.unix_s.saturating_add(elapsed_s) / 60) as i64;
-        let minute_of_day = (unix_min + i64::from(epoch.offset_min)).rem_euclid(24 * 60);
-        Some(ClockTime {
-            hour: (minute_of_day / 60) as u8,
-            minute: (minute_of_day % 60) as u8,
-        })
+        let unix_s = i64::try_from(epoch.unix_s.saturating_add(elapsed_s)).unwrap_or(i64::MAX);
+        let local_s = unix_s.saturating_add(i64::from(epoch.offset_min) * 60);
+        Some(clock::local_time(local_s))
     }
 
     /// Opacity of the brightness overlay from 0.0 to 1.0. Render `Asleep` as black.

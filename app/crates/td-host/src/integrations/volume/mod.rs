@@ -251,7 +251,7 @@ impl Integration for Volume {
             actions: vec!["mute".into()],
             presets: vec![PresetTile {
                 id: "volume_bar".into(),
-                name: "Volume bar".into(),
+                name: "Volume slider".into(),
                 action: json!({"type":"widget","source":"volume","account":"","field":"level"}),
                 render: Some(TileRender::Bar),
                 input: true,

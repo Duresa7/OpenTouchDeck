@@ -15,13 +15,15 @@ const DEVICE: &str = "Mock Device mock0001";
 // Documentation-only addresses from RFC 7042.
 const PHONE: &str = "00:00:5e:00:53:01";
 const LAPTOP: &str = "00:00:5e:00:53:02";
+/// The Add button's accessible name: it shows "Add" beside "Paired over Bluetooth".
+const ADD: &str = "Add a computer or phone over Bluetooth";
 
 fn keyboard(rig: &Rig) -> BluetoothKeyboardView {
     rig.app.ui.global::<BluetoothKeyboard>().get_view()
 }
 
 fn hosts(rig: &Rig) -> Option<usize> {
-    rig.labelled("Keyboard hosts")
+    rig.labelled("Paired over Bluetooth")
         .into_iter()
         .find(|e| e.accessible_role() == Some(AccessibleRole::List))
         .and_then(|list| list.accessible_item_count())
@@ -91,10 +93,11 @@ fn reads(deck: &td_link::MockDeck) -> usize {
         .count()
 }
 
-/// The radio Device's page, open with its keyboard read.
+/// The radio Device's Wireless tab, open with its keyboard read.
 fn radio_page(rig: &Rig) {
     rig.plug("mock0001", BoardKind::DeviceRadio);
     rig.open_device_settings(DEVICE);
+    rig.device_tab("Wireless");
     rig.until("the keyboard read", |r| {
         r.has("Bluetooth keyboard") && switch(r).accessible_enabled() == Some(true)
     });
@@ -120,7 +123,11 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
         switch(&rig).accessible_description().unwrap(),
         "Off. Turn it on to type on a computer or phone with Mock Device mock0001."
     );
-    assert!(!rig.has("Add a computer or phone"), "only while it's on");
+    assert_eq!(
+        rig.one(ADD, AccessibleRole::Button).accessible_enabled(),
+        Some(false),
+        "only while it's on"
+    );
 
     turn_on(&rig);
     assert!(deck.ble_enabled());
@@ -135,7 +142,7 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
 
     // Adding: the window counts down, and the code shows only on the Device.
     let status = announcement(&rig, "");
-    rig.press_when_enabled("Add a computer or phone");
+    rig.press_when_enabled(ADD);
     rig.until("the window", |r| keyboard(r).adding);
     adding_group(&rig);
     let open = keyboard(&rig);
@@ -150,7 +157,7 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
         countdown.accessible_live_region(),
         Some(AccessibleLiveness::Assertive)
     );
-    assert!(!rig.has("Add a computer or phone"));
+    assert!(!rig.has(ADD));
     assert!(rig.text_containing("Mock Device mock0001 shows a 6-digit code"));
     deck.ble_show_passkey(true);
     rig.until("the code on the Device", |r| {
@@ -231,9 +238,10 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
     assert!(rig.text_containing("bluetoothctl remove"));
 
     // Closing the page drops its session; opening it again reads afresh.
-    rig.app.ui.set_settings_device(SharedString::new());
+    rig.go(Page::Settings, "");
     rig.until("the page closed", |r| !keyboard(r).shown);
     rig.open_device_settings(DEVICE);
+    rig.device_tab("Wireless");
     rig.until("the keyboard read again", |r| keyboard(r).count == "0 of 4");
     assert_eq!(keyboard(&rig).forgot, "", "the note was for the last visit");
     assert_eq!(switch(&rig).accessible_checked(), Some(true));
@@ -310,7 +318,7 @@ fn stopping_add_announces_and_keeps_focus_on_add() {
     radio_page(&rig);
     turn_on(&rig);
     let status = announcement(&rig, "");
-    rig.press_when_enabled("Add a computer or phone");
+    rig.press_when_enabled(ADD);
     rig.until("the window", |r| {
         keyboard(r).adding && keyboard(r).switch_enabled
     });
@@ -323,7 +331,7 @@ fn stopping_add_announces_and_keeps_focus_on_add() {
         Some("Stopped adding.")
     );
     assert!(!rig.has("Stop adding"));
-    assert!(rig.has("Add a computer or phone"));
+    assert!(rig.has(ADD));
 
     enter(&rig);
     rig.until("Add to reopen the window from the keyboard", |r| {
@@ -341,7 +349,7 @@ fn forget_all_and_turn_off_clear_the_last_adding_announcement() {
     turn_on(&rig);
 
     let stop_adding = || {
-        rig.press_when_enabled("Add a computer or phone");
+        rig.press_when_enabled(ADD);
         rig.until("the window", |r| keyboard(r).adding);
         rig.press_when_enabled("Stop adding");
         rig.until("the window closed", |r| !keyboard(r).adding);
@@ -367,7 +375,6 @@ fn forget_all_and_turn_off_clear_the_last_adding_announcement() {
 
 #[test]
 fn only_the_open_adding_window_has_an_accessible_group() {
-    const ADD: &str = "Add a computer or phone";
     let rig = Rig::start(960.0);
     radio_page(&rig);
     turn_on(&rig);
@@ -409,13 +416,15 @@ fn an_empty_adding_status_leaves_no_space_above_add() {
         settle(&rig.app);
         assert_eq!(keyboard(&rig).adding_status, "");
         assert_eq!(announcement(&rig, "").size().height, 0.0, "{text_scale}x");
+        // Add sits in the Paired over Bluetooth row above the block, and the empty block takes
+        // no room under it.
         let block = ElementHandle::find_by_element_type_name(&rig.app.ui, "AddKeyboardHost")
             .next()
             .expect("the Add block");
-        let add = rig.one("Add a computer or phone", AccessibleRole::Button);
-        assert_eq!(
-            add.absolute_position().y,
-            block.absolute_position().y,
+        assert_eq!(block.size().height, 0.0, "{text_scale}x");
+        let add = rig.one(ADD, AccessibleRole::Button);
+        assert!(
+            add.absolute_position().y < block.absolute_position().y,
             "{text_scale}x"
         );
     }
@@ -428,7 +437,7 @@ fn leaving_settings_stops_polling_and_returning_reads_fresh() {
     deck.add_ble_bond(LAPTOP, false, false);
     radio_page(&rig);
     turn_on(&rig);
-    rig.press_when_enabled("Add a computer or phone");
+    rig.press_when_enabled(ADD);
     let before = reads(&deck);
     rig.until("pairing-window polling", |r| {
         keyboard(r).adding && reads(&deck) > before
@@ -440,12 +449,12 @@ fn leaving_settings_stops_polling_and_returning_reads_fresh() {
         .screens
         .subscribe_bluetooth()
         .expect("an open Bluetooth session");
-    rig.one("Home", AccessibleRole::Tab)
+    rig.one("Devices", AccessibleRole::Tab)
         .invoke_accessible_default_action();
     slint::platform::update_timers_and_animations();
     settle(&rig.app);
-    assert_eq!(rig.app.ui.get_page(), Page::Home);
-    assert_eq!(rig.app.ui.get_settings_device(), "mock0001");
+    assert_eq!(rig.app.ui.get_page(), Page::Devices);
+    assert_eq!(rig.app.ui.get_sub(), "");
     assert!(
         !keyboard(&rig).shown,
         "navigation refresh closes the page session"
@@ -460,10 +469,14 @@ fn leaving_settings_stops_polling_and_returning_reads_fresh() {
     });
     let before = reads(&deck);
     assert!(deck.ble_host_pairs(PHONE, false));
-    assert_eq!(reads(&deck), before, "no polling on Home");
+    assert_eq!(reads(&deck), before, "no polling on Devices");
 
     rig.one("Settings", AccessibleRole::Tab)
         .invoke_accessible_default_action();
+    settle(&rig.app);
+    assert_eq!(reads(&deck), before, "no polling on the Settings tab");
+    rig.open_device_settings(DEVICE);
+    rig.device_tab("Wireless");
     rig.until("a fresh read on return", |r| keyboard(r).count == "2 of 4");
     assert!(reads(&deck) > before);
     assert!(!rig.has("Forget every computer and phone?"));
@@ -523,7 +536,7 @@ fn a_full_list_disables_add_until_one_is_forgotten() {
     turn_on(&rig);
     assert_eq!(keyboard(&rig).count, "4 of 4");
     let full = "Mock Device mock0001 keeps 4 computers and phones. Forget one to add another.";
-    let add = rig.one("Add a computer or phone", AccessibleRole::Button);
+    let add = rig.one(ADD, AccessibleRole::Button);
     assert_eq!(add.accessible_enabled(), Some(false));
     assert_eq!(add.accessible_description().unwrap(), full);
     assert!(rig.text_containing(full));
@@ -532,9 +545,7 @@ fn a_full_list_disables_add_until_one_is_forgotten() {
     rig.until("the question", |r| r.has(&format!("Forget {PHONE}?")));
     rig.press("Forget");
     rig.until("room for one more", |r| {
-        r.one("Add a computer or phone", AccessibleRole::Button)
-            .accessible_enabled()
-            == Some(true)
+        r.one(ADD, AccessibleRole::Button).accessible_enabled() == Some(true)
     });
     assert_eq!(keyboard(&rig).full, "");
 }
@@ -563,9 +574,9 @@ fn with_the_radio_build_bundled_a_normal_device_points_to_firmware() {
     rig.plug("mock0001", BoardKind::Device);
     rig.open_device_settings(DEVICE);
     rig.until("the older Firmware", |r| !keyboard(r).needs.is_empty());
-    assert!(rig.has("Wireless"));
+    rig.device_tab("Wireless");
     assert!(rig.text_containing(
-        "Mock Device mock0001's Firmware can't change this yet. See Firmware, below."
+        "Mock Device mock0001's Firmware can't change this yet. See the Firmware tab."
     ));
     assert!(
         !rig.labelled("Bluetooth keyboard")
@@ -626,9 +637,8 @@ fn usb_only_and_every_keyboard_state_fit_at_the_largest_text_size() {
             ..Default::default()
         },
     );
-    rig.app.ui.set_page(Page::Settings);
+    rig.show_device_page("mock0001");
     slint::platform::update_timers_and_animations();
-    rig.app.ui.set_settings_device("mock0001".into());
     rig.app.ui.set_device_page(DevicePage {
         id: "mock0001".into(),
         name: "Desk".into(),
@@ -644,13 +654,17 @@ fn usb_only_and_every_keyboard_state_fit_at_the_largest_text_size() {
         ..BluetoothView::default()
     };
     draw(&rig, &usb_only, true, false, "");
+    rig.device_tab("Wireless");
     let locked = switch(&rig);
     assert_eq!(locked.accessible_enabled(), Some(false));
     assert_eq!(
         locked.accessible_description().unwrap(),
         "Plug in Desk with a USB cable to change its Bluetooth keyboard."
     );
-    assert!(!rig.has("Add a computer or phone"));
+    assert_ne!(
+        rig.one(ADD, AccessibleRole::Button).accessible_enabled(),
+        Some(true)
+    );
     assert_fits(&rig, 500.0, "Bluetooth keyboard, USB only");
 
     let mut adding = on(3);

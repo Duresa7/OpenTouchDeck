@@ -1,6 +1,6 @@
 //! Toolbar fields map directly to typed edits. File picking and reads run off the UI thread.
 use super::*;
-use crate::{EditorField, EditorTools, PresetChoice, ToolbarState};
+use crate::{EditorField, EditorTools, GifSupport, PresetChoice, ToolbarState};
 use slint::ComponentHandle;
 use td_companion::{
     devices::{ControlLayout, ControlLayoutUnavailable},
@@ -119,7 +119,25 @@ impl Screens {
             state.destination = destination(target).into();
             tools.set_state(state);
             tools.set_error("".into());
-            tools.set_popup("add".into());
+            tools.set_popup("".into());
+            tools.set_picker_source("all".into());
+            tools.set_picker_query("".into());
+            tools.set_picker_detail(false);
+            let (row, col) = match target {
+                Some(AddTarget::Cell { row, col }) => (i32::from(row), i32::from(col)),
+                _ => (-1, -1),
+            };
+            tools.set_picker_row(row);
+            tools.set_picker_col(col);
+            tools.set_picker("add".into());
+            // Adding is not editing: the selection clears, so the toolbar shows the Page.
+            if let Some(page) = self
+                .with_shown(|view, _| view.tile.is_some().then(|| view.page.clone()).flatten())
+                .flatten()
+            {
+                self.dispatch(Command::Select { page, tile: None });
+            }
+            self.show_picker();
         }
     }
 
@@ -128,22 +146,30 @@ impl Screens {
         if let Some((mut state, fields)) =
             self.with_shown(|view, _| map_toolbar(view, &self.editor.icons))
         {
-            if tools.get_popup() == "add" {
+            if tools.get_picker() == "add" {
                 state.destination = destination(self.editor.add_target.get()).into();
             }
-            if tools.get_state().tile != state.tile || tools.get_state().context != state.context {
-                tools.set_popup(
-                    if state.problem.is_empty() {
-                        ""
-                    } else {
-                        "action"
-                    }
-                    .into(),
-                );
+            let changed =
+                tools.get_state().tile != state.tile || tools.get_state().context != state.context;
+            if changed {
+                tools.set_popup("".into());
                 tools.set_error("".into());
             }
+            let selected = state.selected;
+            let problem = !state.problem.is_empty();
             tools.set_state(state);
             sync(&self.editor.models.fields, fields);
+            if changed {
+                if selected && (self.editor.follow.replace(false) || problem) {
+                    // A Tile just added, or one with a refused field, opens on its action.
+                    self.open_action();
+                } else if (!selected && tools.get_picker() == "action")
+                    || (selected && tools.get_picker() == "add")
+                {
+                    tools.invoke_close_picker();
+                }
+            }
+            self.show_picker();
         }
         let presets = self
             .handle
@@ -162,7 +188,10 @@ impl Screens {
         sync(&self.editor.models.presets, presets);
     }
 
-    fn pick_gif(&self, add: bool) {
+    pub(super) fn pick_gif(&self, add: bool) {
+        if !self.with_shown(|view, _| view.offers_gif).unwrap_or(false) {
+            return;
+        }
         let Some(worker) = self.editor.worker.borrow().clone() else {
             return;
         };
@@ -248,7 +277,7 @@ fn pick_gif_file() -> Result<Option<(String, Vec<u8>)>, ()> {
     Ok(Some((file, bytes)))
 }
 
-fn add_kind(kind: &str) -> Option<AddKind> {
+pub(super) fn add_kind(kind: &str) -> Option<AddKind> {
     Some(match kind {
         "key" => AddKind::Key,
         "consumer" => AddKind::Consumer,
@@ -268,6 +297,35 @@ fn destination(target: Option<AddTarget>) -> String {
         _ => String::new(),
     }
 }
+const GIF_UNSUPPORTED_REASON: &str = "This Device's Firmware doesn't support GIFs yet.";
+const GIF_OFFLINE_REASON: &str = "Connect this Device to add GIFs.";
+
+/// Whether GIF actions are on and, when they're off, why. An offline Device can't say what its
+/// Firmware supports, so it asks for the Device rather than blaming the Firmware.
+pub(crate) fn gif_support(view: &EditorView) -> GifSupport {
+    if view.offers_gif {
+        return GifSupport {
+            enabled: true,
+            reason: SharedString::new(),
+        };
+    }
+    let offline = matches!(
+        view.control_layout,
+        ControlLayout::Unavailable {
+            reason: ControlLayoutUnavailable::Offline
+        }
+    );
+    GifSupport {
+        enabled: false,
+        reason: if offline {
+            GIF_OFFLINE_REASON
+        } else {
+            GIF_UNSUPPORTED_REASON
+        }
+        .into(),
+    }
+}
+
 pub(super) fn gif_status(work: Option<&GifWork>, has_asset: bool) -> String {
     match work {
         Some(GifWork::Queued { file }) => format!("Queued: {file}"),
@@ -313,6 +371,7 @@ fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<Ed
         return (
             ToolbarState {
                 portrait: view.orientation == Orientation::Portrait,
+                gif_support: gif_support(view),
                 ..Default::default()
             },
             vec![],
@@ -331,7 +390,7 @@ fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<Ed
         usage: page.usage,
         full_screen: layout.full_screen,
         portrait: view.orientation == Orientation::Portrait,
-        offers_gif: view.offers_gif,
+        gif_support: gif_support(view),
         can_add: view.add_target.is_some()
             && !(view.add_target == Some(AddTarget::NewPage) && layout.pages.len() >= MAX_PAGES),
         destination: destination(view.add_target).into(),
@@ -386,8 +445,19 @@ fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<Ed
     );
     state.input_applicable = t.render == Some(TileRender::Bar);
     state.input = t.input;
-    let (action, fields) = action_fields(&t.action);
+    let (action, mut fields) = action_fields(&t.action);
     state.action = action.into();
+    match td_core::tile_catalog::classify(t) {
+        Some(selection) if selection.entry == "gif" => state.action = "Show a GIF".into(),
+        Some(selection) if selection.target().is_some() => {
+            // Shows and Draw as replace the raw source fields of a known plugin value.
+            fields.clear();
+            if let Some(entry) = td_core::tile_catalog::entry(&selection.entry) {
+                state.action = entry.name.into();
+            }
+        }
+        _ => {}
+    }
     (state, fields)
 }
 fn field(key: &str, label: &str, value: impl Into<String>, hint: &str) -> EditorField {
@@ -402,7 +472,7 @@ fn action_fields(action: &Action) -> (&'static str, Vec<EditorField>) {
     let json = |v: &Vec<String>| serde_json::to_string(v).expect("strings serialize");
     match action {
         Action::Key { usage, mods, .. } => (
-            "Key",
+            "Press a key",
             vec![
                 field(
                     "usage",
@@ -428,7 +498,7 @@ fn action_fields(action: &Action) -> (&'static str, Vec<EditorField>) {
             ],
         ),
         Action::Consumer { usage, .. } => (
-            "Media key",
+            "Press a media key",
             vec![field(
                 "usage",
                 "Media usage",
@@ -436,17 +506,10 @@ fn action_fields(action: &Action) -> (&'static str, Vec<EditorField>) {
                 "HID media usage, 0–65535",
             )],
         ),
-        Action::Mod { modifier } => (
-            "Modifier",
-            vec![field(
-                "mod",
-                "Modifier",
-                serde_json::to_value(modifier).unwrap().as_str().unwrap(),
-                "ctrl, shift, alt or win",
-            )],
-        ),
+        // The picker's Key choice (Ctrl, Shift, Alt, Win) sets it; no text field.
+        Action::Mod { .. } => ("Sticky modifier", vec![]),
         Action::Page { page } => (
-            "Go to Page",
+            "Go to a Page",
             vec![field(
                 "target-page",
                 "Target Page ID",
@@ -455,7 +518,7 @@ fn action_fields(action: &Action) -> (&'static str, Vec<EditorField>) {
             )],
         ),
         Action::Launch { path, args, cwd } => (
-            "Launch program",
+            "Open an app",
             vec![
                 field("path", "Program path", path.clone(), ""),
                 field(
@@ -473,7 +536,7 @@ fn action_fields(action: &Action) -> (&'static str, Vec<EditorField>) {
             cwd,
             shell,
         } => (
-            "Run command",
+            "Run a command",
             vec![
                 field("program", "Program", program.clone(), ""),
                 field(
@@ -487,7 +550,7 @@ fn action_fields(action: &Action) -> (&'static str, Vec<EditorField>) {
             ],
         ),
         Action::Open { target } => (
-            "Open URL or file",
+            "Open a website or file",
             vec![field("target", "URL or file", target.clone(), "")],
         ),
         Action::Widget {
@@ -495,14 +558,14 @@ fn action_fields(action: &Action) -> (&'static str, Vec<EditorField>) {
             field: name,
             account,
         } => (
-            "Integration action",
+            "Plugin value",
             vec![
                 field("source", "Integration", source.clone(), ""),
                 field("field", "Action or field", name.clone(), ""),
                 field("account", "Account", account.clone(), "Optional"),
             ],
         ),
-        Action::None => ("No action", vec![]),
+        Action::None => ("Label or icon only", vec![]),
     }
 }
 fn number(value: &str) -> Result<u8, &'static str> {
@@ -513,7 +576,7 @@ fn number(value: &str) -> Result<u8, &'static str> {
 fn flag(value: &str) -> Result<bool, &'static str> {
     value.parse().map_err(|_| "Enter true or false.")
 }
-fn command(view: &EditorView, key: &str, value: &str) -> Result<Command, &'static str> {
+pub(super) fn command(view: &EditorView, key: &str, value: &str) -> Result<Command, &'static str> {
     if key == "discard" {
         return Ok(Command::DiscardRejected);
     }

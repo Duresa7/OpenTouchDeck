@@ -1,0 +1,238 @@
+// The small "i" beside a setting that needs a sentence of explaining, and the tooltip it opens.
+// The tooltip is one overlay at the window root (`InfoTipOverlay` in app.slint), not a
+// PopupWindow: it opens on hover and on keyboard focus, a click pins it, and it never takes focus.
+import { Theme } from "theme.slint";
+import { Focus } from "focus.slint";
+
+// The one tooltip the window shows, and the control it belongs to.
+export global InfoTips {
+    out property <bool> open;
+    // Pinned by a click: it stays until Esc or a click somewhere else.
+    out property <bool> pinned;
+    out property <string> text;
+    // The trigger's place in the window.
+    out property <length> anchor-x;
+    out property <length> anchor-y;
+    out property <length> anchor-width;
+    out property <length> anchor-height;
+    // Free space to the right of the trigger, where the tooltip may open beside it.
+    out property <length> room;
+    // Which trigger opened it. Each one takes a new number when it opens the tooltip.
+    out property <int> owner;
+
+    public function show(text: string, x: length, y: length, width: length, height: length, room: length, pin: bool) -> int {
+        self.text = text;
+        self.room = room;
+        self.anchor-x = x;
+        self.anchor-y = y;
+        self.anchor-width = width;
+        self.anchor-height = height;
+        self.pinned = pin;
+        self.owner += 1;
+        self.open = true;
+        return self.owner;
+    }
+    // Closes the tooltip if `owner` still holds it.
+    public function hide(owner: int) {
+        if self.owner == owner {
+            self.close();
+        }
+    }
+    public function close() {
+        if self.open {
+            self.open = false;
+            self.pinned = false;
+        }
+    }
+}
+
+// The info button. `label` is what it explains ("Orientation"); screen readers hear "About
+// Orientation" and then the text.
+export component InfoTip inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    // Free space to the right of the button, up to the next thing in its row. The tooltip opens
+    // there when it fits and below the button when it doesn't. Unset, the window's edge decides.
+    in property <length> room: 100000px;
+    out property <bool> has-focus: keys.has-focus;
+    // The number `InfoTips` gave this button when it last opened the tooltip.
+    property <int> ticket: -1;
+    property <bool> showing: InfoTips.open && InfoTips.owner == self.ticket;
+    // The round mark grows with the text, up to twice its size. The target is never under 32 px.
+    property <length> mark: 24px * Theme.icon-scale;
+
+    function show(pin: bool) {
+        self.ticket = InfoTips.show(self.text, self.absolute-position.x + (self.width - self.mark) / 2, self.absolute-position.y + (self.height - self.mark) / 2, self.mark, self.mark, self.room - (self.width - self.mark) / 2, pin);
+    }
+
+    accessible-role: button;
+    accessible-label: self.label != "" ? "About " + self.label : "More information";
+    accessible-description: self.text;
+    accessible-expandable: true;
+    accessible-expanded: self.showing;
+    accessible-action-default => {
+        self.show(true);
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    width: max(32px, self.mark);
+    height: max(32px, self.mark);
+
+    plate := Rectangle {
+        width: root.mark;
+        height: root.mark;
+        border-radius: self.width / 2;
+        background: touch.has-hover || root.showing ? Theme.hover : transparent;
+        border-width: Theme.high-contrast && (touch.has-hover || root.showing) ? 1px : 0;
+        border-color: Theme.contrast.window-text;
+        animate background { duration: 120ms; }
+
+        Path {
+            width: 16px * Theme.icon-scale;
+            height: self.width;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20z M12 16v-4 M12 8v.01";
+            fill: transparent;
+            stroke: touch.has-hover || root.showing || keys.has-focus ? Theme.text : Theme.tertiary-text;
+            stroke-width: self.width * 0.094;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                if root.showing && InfoTips.pinned {
+                    InfoTips.close();
+                } else {
+                    root.show(true);
+                }
+                return accept;
+            }
+            if event.text == Key.Escape && root.showing {
+                InfoTips.close();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+                // Tab reaches it: show the text. A click that gave it focus pins it instead.
+                if Theme.via-keyboard {
+                    root.show(false);
+                }
+            } else {
+                InfoTips.hide(root.ticket);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            Theme.pointer();
+            if root.showing && InfoTips.pinned {
+                InfoTips.close();
+            } else {
+                root.show(true);
+            }
+        }
+        changed has-hover => {
+            if self.has-hover {
+                if !InfoTips.pinned {
+                    root.show(false);
+                }
+            } else if !InfoTips.pinned {
+                InfoTips.hide(root.ticket);
+            }
+        }
+    }
+
+    if keys.has-focus: Rectangle {
+        x: plate.x - 4px;
+        y: plate.y - 4px;
+        width: plate.width + 8px;
+        height: plate.height + 8px;
+        border-radius: self.width / 2;
+        border-width: 2px;
+        border-color: Theme.focus-ring;
+    }
+}
+
+// Draws the tooltip. Put one at the window root, above the pages, filling the window.
+export component InfoTipOverlay inherits Rectangle {
+    // Space kept between the tooltip and the window's edges.
+    property <length> margin: 12px;
+    property <length> limit: max(120px, min(260px * Theme.text-scale, self.width - 2 * self.margin));
+    property <length> tip-width: min(self.limit, probe.preferred-width + 26px);
+    property <length> tip-height: words.preferred-height + 18px;
+    // Beside the trigger when there is room to its right, so it doesn't cover the next row.
+    // Otherwise below it, or above it near the bottom of the window.
+    property <length> beside-x: InfoTips.anchor-x + InfoTips.anchor-width + 8px;
+    property <bool> beside: self.tip-width + 8px <= InfoTips.room && self.beside-x + self.tip-width <= self.width - self.margin;
+    property <length> below: InfoTips.anchor-y + InfoTips.anchor-height + 4px;
+    property <bool> flip: !self.beside && self.below + self.tip-height > self.height - self.margin && InfoTips.anchor-y - 4px - self.tip-height >= self.margin;
+    property <length> tip-x: self.beside ? self.beside-x : max(self.margin, min(InfoTips.anchor-x - 8px, self.width - self.tip-width - self.margin));
+    property <length> tip-y: self.beside ? max(self.margin, min(InfoTips.anchor-y + (InfoTips.anchor-height - self.tip-height) / 2, self.height - self.tip-height - self.margin))
+        : self.flip ? InfoTips.anchor-y - 4px - self.tip-height : max(self.margin, min(self.below, self.height - self.tip-height - self.margin));
+    // It moves 4 px into place from its trigger; with reduced motion it only fades.
+    property <length> rest: InfoTips.open ? 0px : (self.flip ? 4px : -4px);
+    animate rest {
+        duration: Theme.move(125ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
+    // A pinned tooltip closes on a click anywhere.
+    if InfoTips.pinned: TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                InfoTips.close();
+            }
+        }
+    }
+
+    // The words on one line, to find the width the tooltip wants.
+    probe := Text {
+        visible: false;
+        accessible-role: none;
+        text: InfoTips.text;
+        font-size: Theme.caption;
+    }
+
+    Rectangle {
+        x: root.tip-x + (root.beside ? root.rest : 0px);
+        y: root.tip-y + (root.beside ? 0px : root.rest);
+        width: root.tip-width;
+        height: root.tip-height;
+        opacity: InfoTips.open ? 1 : 0;
+        animate opacity {
+            duration: Theme.fade(125ms);
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        background: Theme.dialog;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        drop-shadow-blur: Theme.high-contrast ? 0 : 16px;
+        drop-shadow-offset-y: Theme.high-contrast ? 0 : 8px;
+        drop-shadow-color: #00000042;
+
+        // The trigger already reads this text to screen readers.
+        words := Text {
+            x: 13px;
+            y: 9px;
+            width: parent.width - 26px;
+            accessible-role: none;
+            text: InfoTips.text;
+            font-size: Theme.caption;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+    }
+}

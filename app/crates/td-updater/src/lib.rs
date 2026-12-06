@@ -243,7 +243,16 @@ impl<H: HttpClient, C: Clock> Updater<H, C> {
         {
             return None;
         }
-        self.last_check = Some(now);
+        self.check_now(cancelled)
+    }
+
+    /// Checks at once, whatever the automatic-check setting and the last check's time. About's
+    /// Check now asks for this; the next automatic check counts from it.
+    pub fn check_now(&mut self, cancelled: &dyn Fn() -> bool) -> Option<UpdateResult> {
+        if cancelled() {
+            return None;
+        }
+        self.last_check = Some(self.clock.now());
         let result = self.check(cancelled);
         if cancelled() {
             return None;

@@ -30,8 +30,11 @@ use td_companion::companion::Handle;
 slint::include_modules!();
 
 mod about;
+#[cfg(feature = "trace-frames")]
+mod frame_trace;
 mod home;
 mod look;
+mod nav;
 pub mod prefs;
 mod screens;
 mod virtual_device;
@@ -64,6 +67,7 @@ impl App {
         let ui = AppWindow::new()?;
         about::fill(&ui);
         look::fonts(&ui);
+        ui.global::<Theme>().set_os(os().into());
         ui.on_open_url(|url| open_url(&url));
         let state = window::attach(
             &ui,
@@ -71,6 +75,7 @@ impl App {
             options.close_to_tray,
         );
         ui.set_appearance(screens::scheme(state.appearance()));
+        wire_bare_nav(&ui, &state);
         Ok(Self {
             ui,
             state,
@@ -99,31 +104,37 @@ impl App {
             .clone()
     }
 
-    /// Selects the startup page for mock screenshots. Use `layout`, `setup`, `settings`,
-    /// `integrations`, `integration:<id>`, `icon-packs`, `brandfetch`, `device:<id>` or `about`.
+    /// A mock build's window size for screenshots, from `TOUCHDECK_WINDOW_SIZE` (`WIDTHxHEIGHT`).
+    #[cfg(feature = "mock")]
+    pub fn mock_window_size(&self) {
+        let size = std::env::var("TOUCHDECK_WINDOW_SIZE")
+            .ok()
+            .and_then(|size| {
+                let (w, h) = size.split_once('x')?;
+                Some(slint::LogicalSize::new(w.parse().ok()?, h.parse().ok()?))
+            });
+        if let Some(size) = size {
+            self.ui.window().set_size(size);
+        }
+    }
+
+    /// Selects the startup page for mock screenshots: a tab (`devices`, `layout`, `plugins`,
+    /// `settings`), a sub-page (`device:<id>`, `plugin:<id>`, `pack:<id>`, `about`,
+    /// `licences`), or a 1.x-era name (`home`, `setup`, `integrations`, `integration:<id>`,
+    /// `icon-packs`, `brandfetch`). The trail leads there, so the back arrow is right; the
+    /// sub-page's screens load once the window is wired to the Companion.
     #[cfg(any(test, feature = "mock"))]
     pub fn open_page(&self, page: &str) {
-        match page {
-            "layout" => self.ui.set_page(Page::Layout),
-            "setup" => self.ui.set_page(Page::Setup),
-            "settings" => self.ui.set_page(Page::Settings),
-            "integrations" => self.ui.set_page(Page::Integrations),
-            "icon-packs" | "brandfetch" => {
-                self.ui.set_page(Page::Integrations);
-                self.ui.global::<Integrations>().set_page_id(page.into());
-            }
-            "about" => self.ui.set_page(Page::About),
-            _ => {
-                if let Some(id) = page.strip_prefix("integration:") {
-                    // Opened once the window is wired to the Companion.
-                    self.ui.set_page(Page::Integrations);
-                    self.ui.global::<Integrations>().set_page_id(id.into());
-                } else if let Some(id) = page.strip_prefix("device:") {
-                    self.ui.set_page(Page::Settings);
-                    self.ui.set_settings_device(id.into());
-                    self.ui.invoke_open_device(id.into());
-                }
-            }
+        let Some(trail) = nav::page_trail(page) else {
+            eprintln!("Open TouchDeck: unknown page {page}");
+            return;
+        };
+        *self.state.trail.borrow_mut() = trail;
+        let screens = self.screens.borrow().clone();
+        match screens {
+            // Already wired: load what the place shows.
+            Some(screens) => screens.reload_place(),
+            None => screens::show_place(&self.ui, &self.state.trail.borrow(), |_| None),
         }
     }
 
@@ -166,8 +177,12 @@ impl App {
         });
 
         window::restore(&self.ui, &self.state);
+        #[cfg(feature = "trace-frames")]
+        frame_trace::attach(self.ui.window(), "main");
         self.ui.show()?;
-        let _deck = virtual_device::start(companion.clone(), runtime.clone())?;
+        let _deck = virtual_device::start(companion.clone(), runtime.clone(), self.opener())?;
+        #[cfg(windows)]
+        _deck.link_opener(&self.state);
         // Slint creates the platform window once the event loop runs, so what needs its handle
         // (the saved monitor check, the app icon, Mica) waits for it here.
         let (weak, state) = (self.ui.as_weak(), self.state.clone());
@@ -188,6 +203,32 @@ impl App {
         close_editors(&screens, runtime, screens::CLOSE_LIMIT);
         result
     }
+}
+
+/// Moves along the trail before the window is wired to the Companion; `Screens` replaces
+/// these handlers with ones that also load and leave the screens.
+fn wire_bare_nav(ui: &AppWindow, state: &Rc<window::State>) {
+    let (weak, trail) = (ui.as_weak(), state.clone());
+    ui.on_navigate(move |page, sub| {
+        if let Some(ui) = weak.upgrade() {
+            let moved = trail
+                .trail
+                .borrow_mut()
+                .navigate(screens::tab_of(page), &sub);
+            if moved.is_some() {
+                screens::show_place(&ui, &trail.trail.borrow(), |_| None);
+            }
+        }
+    });
+    let (weak, trail) = (ui.as_weak(), state.clone());
+    ui.on_go_back(move || {
+        if let Some(ui) = weak.upgrade() {
+            let moved = trail.trail.borrow_mut().go_back();
+            if moved.is_some() {
+                screens::show_place(&ui, &trail.trail.borrow(), |_| None);
+            }
+        }
+    });
 }
 
 /// Waits until every editor has saved its queued edits, at most `limit` each, so the caller
@@ -249,6 +290,17 @@ fn write_png(path: &std::path::Path, rgba: &[u8], width: u32, height: u32) -> st
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
     writer.write_image_data(rgba).map_err(std::io::Error::other)
+}
+
+/// The running system, for `Theme.os`: the PC plugin shows its mark.
+fn os() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
 }
 
 /// Opens a web page in the default browser. Only https links leave the app.

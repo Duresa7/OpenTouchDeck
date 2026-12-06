@@ -108,15 +108,22 @@ impl Screens {
         page.set_secrets(ModelRc::from(self.models.secrets.clone()));
         page.set_deliveries(ModelRc::from(self.models.deliveries.clone()));
         page.set_accounts(ModelRc::from(self.models.accounts.clone()));
+        // The list's search: a row hides when its words don't hold what was typed.
+        page.on_search_misses(|words, query| !words.contains(query.trim()));
         on!(self, page, on_flip, |s, id: SharedString, on: bool| {
             let session = s.integrations.clone();
             s.spawn(async move {
                 session.flip(&id, on).await;
             });
         });
-        on!(self, page, on_open, |s, id: SharedString| s
-            .open_integration(&id));
-        on!(self, page, on_close, |s| s.close_integration());
+        // The list's rows open their page through the trail, so back returns to the list.
+        on!(self, page, on_open, |s, id: SharedString| s.navigate(
+            crate::nav::Tab::Plugins,
+            &format!("plugin:{}", crate::nav::plugin_id(&id))
+        ));
+        on!(self, page, on_close, |s| {
+            s.go_back();
+        });
         on!(
             self,
             page,
@@ -188,7 +195,7 @@ impl Screens {
         IntegrationsSession::new(handle.clone())
     }
 
-    fn open_integration(&self, id: &str) {
+    pub(super) fn open_integration(&self, id: &str) {
         self.replacing.borrow_mut().clear();
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<Integrations>()
@@ -215,7 +222,7 @@ impl Screens {
         });
     }
 
-    fn close_integration(&self) {
+    pub(super) fn close_integration(&self) {
         self.integrations.close();
         self.replacing.borrow_mut().clear();
         if let Some(ui) = self.ui.upgrade() {
@@ -288,6 +295,13 @@ impl Screens {
             None => {
                 if shown != ICON_PACKS && shown != BRANDFETCH && !shown.is_empty() {
                     page.set_page_id(SharedString::new());
+                    // The session closed the page itself: leave it on the trail too.
+                    let moved = self.window.trail.borrow_mut().leave(|p| {
+                        p.sub() == crate::nav::Sub::Plugin(crate::nav::plugin_id(&shown))
+                    });
+                    if moved.is_some() {
+                        self.show_place(ui);
+                    }
                 }
                 sync(&self.models.fields, Vec::new());
                 sync(&self.models.secrets, Vec::new());

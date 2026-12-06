@@ -1,7 +1,8 @@
 // The pieces every Integrations page shares: one row with its switch, the status words with their
 // coloured box, and the way back to the list.
 import { Theme } from "theme.slint";
-import { ActionButton, Link, ToggleSwitch } from "controls.slint";
+import { ActionButton, BackButton, FocusOutline, InfoTip, Link, PluginGlyph, ToggleSwitch } from "controls.slint";
+import { Focus } from "page.slint";
 
 // The status words with a box in front: green works, red doesn't, amber is on its way or waits
 // for you. A contrast theme keeps the text colour, so the words carry the state.
@@ -211,5 +212,343 @@ export component BackToIntegrations inherits HorizontalLayout {
         color: Theme.secondary-text;
         font-size: Theme.body;
         vertical-alignment: center;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 2.0 Plugins: the pieces the store, a plugin's page and an Icon pack's page share, on top of
+// the shared controls (BackButton, InfoTip, Glyph, PluginGlyph).
+// ---------------------------------------------------------------------------------------------
+
+// The square a plugin's mark sits in: 32 px in a list row, 56 px on its page. `id` is media,
+// volume, pc, cliproxy, custom, brandfetch or pack. The shared PluginGlyph draws the mark; a pack
+// shows up to four of its own icons once it has them.
+export component PluginArt inherits Rectangle {
+    in property <string> id;
+    in property <length> box: Theme.control-height;
+    in property <[image]> samples;
+    property <length> mark: self.box * 0.62;
+    property <length> cell: (self.mark - 3px * Theme.icon-scale) / 2;
+    accessible-role: none;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    width: self.box;
+    height: self.box;
+
+    if root.id != "pack" || root.samples.length == 0: PluginGlyph {
+        id: root.id;
+        size: root.box;
+        border-radius: root.box >= 48px ? Theme.radius-card : Theme.radius;
+    }
+
+    // The pack's own icons take the stand-in's place.
+    if root.id == "pack" && root.samples.length > 0: Rectangle {
+        border-radius: root.box >= 48px ? Theme.radius-card : Theme.radius;
+        background: Theme.art;
+        border-width: Theme.high-contrast ? 1px : 0;
+        border-color: Theme.stroke;
+        Rectangle {
+            width: root.mark;
+            height: root.mark;
+            for sample[index] in root.samples: Image {
+                visible: index < 4;
+                x: mod(index, 2) * (root.cell + 3px * Theme.icon-scale);
+                y: floor(index / 2) * (root.cell + 3px * Theme.icon-scale);
+                width: root.cell;
+                height: root.cell;
+                source: sample;
+                image-fit: contain;
+            }
+        }
+    }
+}
+
+// A dot and one word: On, Off, Connected. A filled dot works, a hollow one is off; in a contrast
+// theme the word carries the state. `tone` is good, bad, wait or idle.
+export component PluginStatus inherits HorizontalLayout {
+    in property <string> tone;
+    in property <string> word;
+    // What screen readers call it, when the word alone isn't enough ("PC: On").
+    in property <string> label: self.word;
+    property <length> dot: 8px * Theme.icon-scale;
+    property <bool> hollow: self.tone == "idle" || (Theme.high-contrast && self.tone != "good");
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 0;
+        Rectangle {
+            width: root.dot;
+            height: root.dot;
+            border-radius: root.dot / 2;
+            background: root.hollow ? transparent : root.tone == "good" ? Theme.good : root.tone == "bad" ? Theme.critical : Theme.caution;
+            border-width: root.hollow ? 1.5px : 0;
+            border-color: Theme.high-contrast ? Theme.text : Theme.tertiary-text;
+        }
+    }
+
+    Text {
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.label;
+        text: root.word;
+        font-size: Theme.caption;
+        color: root.tone == "bad" ? Theme.critical : Theme.secondary-text;
+        vertical-alignment: center;
+    }
+}
+
+// Something to press that isn't a bordered button: a row, a tab, the back arrow. Enter and Space
+// press it; the pointer presses it without taking focus.
+export component Press inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> enabled: true;
+    in property <length> ring-radius: Theme.radius;
+    out property <bool> has-hover: touch.has-hover;
+    out property <bool> pressed: touch.pressed;
+    out property <bool> has-focus: keys.has-focus;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: self.label;
+    accessible-description: self.description;
+    accessible-enabled: self.enabled;
+    accessible-action-default => {
+        if self.enabled {
+            self.clicked();
+        }
+    }
+    forward-focus: keys;
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && root.enabled && !event.repeat {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            Theme.pointer();
+            root.clicked();
+        }
+    }
+
+    @children
+
+    if keys.has-focus: FocusOutline {
+        radius: root.ring-radius;
+    }
+}
+
+// "← Plugins": the shared back arrow, kept to its own width at the page's edge.
+export component PluginBack inherits HorizontalLayout {
+    in property <string> label: "Plugins";
+    callback clicked();
+    alignment: start;
+    BackButton {
+        label: root.label != "" ? root.label : "Plugins";
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The ⓘ beside a name, with the words the shared tooltip shows.
+export component PluginInfoTip inherits InfoTip {
+    // What it is about: "Management key".
+    in property <string> about;
+    label: self.about;
+}
+
+// A card of the design: 8 px corners, 12 by 16 px inside.
+export component PluginCard inherits Rectangle {
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    background: Theme.surface;
+    min-height: inside.min-height;
+    preferred-height: inside.preferred-height;
+    inside := VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        @children
+    }
+}
+
+// A card's own title: "Connection", "Accounts 4".
+export component CardTitle inherits HorizontalLayout {
+    in property <string> text;
+    // A count beside it, or "".
+    in property <string> count;
+    spacing: 8px;
+    alignment: start;
+    min-height: 28px;
+    Text {
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.text + (root.count != "" ? ", " + root.count : "");
+        text: root.text;
+        font-size: Theme.body;
+        font-weight: Theme.semibold;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+
+    if root.count != "": Text {
+        accessible-role: none;
+        text: root.count;
+        font-size: Theme.caption;
+        color: Theme.tertiary-text;
+        vertical-alignment: center;
+    }
+}
+
+// The hairline above every row of a card but its first.
+export component RowLine inherits Rectangle {
+    y: 0;
+    height: 1px;
+    background: Theme.line;
+}
+
+// A row of a page: its name on the left, its control on the right, or under the name when the
+// text is large. `info` adds an ⓘ beside the name.
+export component PluginRowBlock inherits Rectangle {
+    in property <string> label;
+    in property <string> info;
+    in property <string> info-about: self.label;
+    in property <bool> first;
+    // The name's column, so every control on a card starts at the same place. 0 puts the control
+    // at the right edge.
+    in property <length> label-width: 0;
+    // The control always goes under the name: a many-line field needs the whole width.
+    in property <bool> stack;
+    out property <bool> stacked: self.stack || Theme.stack-rows || self.width < 360px;
+    property <length> name-width: self.label-width > 0 ? self.label-width : min(head.preferred-width, self.width * 0.6);
+    min-height: self.stacked ? head.height + slot.height + 24px : max(Theme.row-height, slot.height + 16px, head.height + 16px);
+
+    head := HorizontalLayout {
+        x: 0;
+        y: root.stacked ? 8px : (root.height - self.height) / 2;
+        width: root.stacked ? root.width : root.name-width;
+        height: self.preferred-height;
+        spacing: 4px;
+        alignment: start;
+        Text {
+            accessible-role: none;
+            text: root.label;
+            font-size: Theme.body;
+            color: root.label-width > 0 ? Theme.secondary-text : Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.info != "": VerticalLayout {
+            alignment: center;
+            PluginInfoTip {
+                about: root.info-about;
+                text: root.info;
+            }
+        }
+    }
+
+    slot := HorizontalLayout {
+        x: root.stacked ? 0 : root.name-width + 16px;
+        y: root.stacked ? head.height + 16px : (root.height - self.height) / 2;
+        width: root.width - self.x;
+        height: self.preferred-height;
+        alignment: root.label-width > 0 || root.stacked ? stretch : end;
+        @children
+    }
+
+    if !root.first: RowLine { }
+}
+
+// The switch beside a plugin's name: the track alone, as the name already says what it turns on
+// ("PC on"). The shared ToggleSwitch always adds the word On or Off; this is it without the word.
+export component LocalBareSwitch inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    accessible-role: switch;
+    accessible-label: self.label;
+    accessible-description: self.description;
+    accessible-checkable: true;
+    accessible-checked: self.checked;
+    accessible-enabled: self.enabled;
+    accessible-action-default => {
+        if self.enabled {
+            self.toggled(!self.checked);
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    // It grows with the text, like the shared switch (at most twice).
+    property <float> scale: Theme.icon-scale;
+    width: 40px * self.scale;
+    height: 32px * self.scale;
+
+    track := Rectangle {
+        y: (parent.height - self.height) / 2;
+        width: 40px * root.scale;
+        height: 20px * root.scale;
+        border-radius: 10px * root.scale;
+        border-width: root.checked && !Theme.high-contrast ? 0 : 1px;
+        border-color: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text) : Theme.secondary-text;
+        background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill) : Theme.high-contrast ? Theme.contrast.window : transparent;
+        Rectangle {
+            width: (touch.pressed ? 17px : 12px) * root.scale;
+            height: 12px * root.scale;
+            border-radius: 6px * root.scale;
+            y: 4px * root.scale;
+            x: root.checked ? parent.width - self.width - 4px * root.scale : 4px * root.scale;
+            background: root.checked ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text) : !root.enabled ? Theme.disabled-text : Theme.secondary-text;
+            animate x, width {
+                duration: Theme.move(150ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && root.enabled && !event.repeat {
+                root.toggled(!root.checked);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            Theme.pointer();
+            root.toggled(!root.checked);
+        }
+    }
+
+    if keys.has-focus: FocusOutline {
+        y: track.y;
+        height: track.height;
+        radius: 10px;
     }
 }

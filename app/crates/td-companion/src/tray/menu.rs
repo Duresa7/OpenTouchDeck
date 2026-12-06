@@ -2,13 +2,22 @@
 //! tested on every platform. `windows.rs` draws [`Menu::items`] and passes the user's choice to
 //! [`Actions::run`].
 use super::{OpenHook, routing};
-use crate::{companion::Handle, startup::Startup};
+use crate::{
+    companion::Handle,
+    devices::{ShortcutStatus, VirtualDeviceError},
+    startup::Startup,
+};
+use td_core::settings::Shortcut;
 
 /// One thing the user can do from the tray.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Choice {
     /// Show, restore and bring the window to the front.
     Open,
+    /// Toggle the configured Virtual Device's visibility.
+    ToggleHidden,
+    /// Set whether the Virtual Device is in a floating window.
+    SetFloating { id: String, floating: bool },
     /// Turn Start at sign-in on (`true`) or off.
     StartAtSignIn(bool),
     /// End the program through the Companion's bounded shutdown.
@@ -18,8 +27,8 @@ pub(crate) enum Choice {
 /// One menu entry. `id` is the Win32 command ID; 0 means "nothing chosen", so IDs start at 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Item {
-    pub id: usize,
-    pub label: &'static str,
+    pub id: u16,
+    pub label: String,
     /// `Some` for a check item, with its state.
     pub checked: Option<bool>,
     pub enabled: bool,
@@ -27,37 +36,160 @@ pub(crate) struct Item {
     pub default: bool,
 }
 
-const OPEN: usize = 1;
-const START_AT_SIGN_IN: usize = 2;
-const QUIT: usize = 3;
+const OPEN: u16 = 1;
+const START_AT_SIGN_IN: u16 = 2;
+const QUIT: u16 = 3;
+const TOGGLE_HIDDEN: u16 = 4;
+const FLOATING_WINDOW: u16 = 5;
+
+pub(super) const HOTKEY_ID: u16 = 1;
+#[derive(Default)]
+pub(super) struct Registration {
+    active: Option<Shortcut>,
+}
+
+impl Registration {
+    #[cfg(windows)]
+    pub(super) fn active(&self) -> Option<Shortcut> {
+        self.active
+    }
+
+    pub(super) fn update(
+        &mut self,
+        desired: Option<Shortcut>,
+        unregister: impl FnOnce(),
+        register: impl FnOnce(Shortcut) -> bool,
+    ) -> ShortcutStatus {
+        if let Some(desired) = desired
+            && self.active == Some(desired)
+        {
+            return ShortcutStatus::Registered;
+        }
+        if self.active.take().is_some() {
+            unregister();
+        }
+        let Some(desired) = desired else {
+            return ShortcutStatus::Suspended;
+        };
+        if register(desired) {
+            self.active = Some(desired);
+            ShortcutStatus::Registered
+        } else {
+            ShortcutStatus::InUse
+        }
+    }
+}
+
+pub(super) fn hotkey_choice(
+    shortcut: Option<Shortcut>,
+    id: usize,
+    packed: isize,
+) -> Option<Choice> {
+    // WM_HOTKEY packs the key in the high word and Ctrl/Alt/Shift/Win in the low word.
+    let (key, modifiers) = shortcut?.win32_parts();
+    let expected = (key << 16) | (modifiers & 0x000f);
+    (id == usize::from(HOTKEY_ID) && u32::try_from(packed).ok() == Some(expected))
+        .then_some(Choice::ToggleHidden)
+}
+
+/// Tracks dismissal by a hotkey while Win32 runs the menu's nested loop.
+#[derive(Default)]
+pub(super) struct Popup {
+    interrupted: bool,
+}
+
+impl Popup {
+    pub(super) fn interrupt(&mut self) -> bool {
+        !std::mem::replace(&mut self.interrupted, true)
+    }
+
+    pub(super) fn finish<T>(self, choice: Option<T>) -> Option<T> {
+        choice.filter(|_| !self.interrupted)
+    }
+}
+
+pub(super) fn hide_balloon(shortcut: Option<Shortcut>) -> String {
+    if let Some(shortcut) = shortcut {
+        format!(
+            "Virtual Device hidden. Press {shortcut}, use the tray icon, or press Show on its page in Open TouchDeck."
+        )
+    } else {
+        "Virtual Device hidden. Use the tray icon, or press Show on its page in Open TouchDeck."
+            .into()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct VirtualDeviceMenu {
+    pub id: String,
+    pub hidden: bool,
+    pub floating: bool,
+    pub can_full_screen: bool,
+}
+
+impl VirtualDeviceMenu {
+    fn can_change_display(&self) -> bool {
+        !self.floating || self.can_full_screen
+    }
+}
 
 /// The menu as it is when the user opens it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Menu {
     /// The effective Start at sign-in state (Run entry and StartupApproved), or `None` when it
     /// could not be read. Read each time the menu opens, so a change in Windows' Startup apps
     /// list shows.
     pub start_at_sign_in: Option<bool>,
+    pub(super) virtual_device: Option<VirtualDeviceMenu>,
+    pub(super) registered_shortcut: Option<Shortcut>,
 }
 impl Menu {
     pub fn read(startup: &dyn Startup) -> Self {
         Self {
             start_at_sign_in: startup.get().ok(),
+            ..Self::default()
         }
     }
 
-    pub fn items(&self) -> [Item; 3] {
-        [
-            Item {
-                id: OPEN,
-                label: "Open",
-                checked: None,
-                enabled: true,
-                default: true,
-            },
+    pub fn items(&self) -> Vec<Item> {
+        let mut items = vec![Item {
+            id: OPEN,
+            label: "Open".into(),
+            checked: None,
+            enabled: true,
+            default: true,
+        }];
+        if let Some(device) = &self.virtual_device {
+            let mut label = if device.hidden {
+                String::from("Show Virtual Device")
+            } else {
+                String::from("Hide Virtual Device")
+            };
+            if let Some(shortcut) = self.registered_shortcut {
+                label.push('\t');
+                label.push_str(&shortcut.to_string());
+            }
+            items.extend([
+                Item {
+                    id: TOGGLE_HIDDEN,
+                    label,
+                    checked: None,
+                    enabled: true,
+                    default: false,
+                },
+                Item {
+                    id: FLOATING_WINDOW,
+                    label: "Floating window".into(),
+                    checked: Some(device.floating),
+                    enabled: device.can_change_display(),
+                    default: false,
+                },
+            ]);
+        }
+        items.extend([
             Item {
                 id: START_AT_SIGN_IN,
-                label: "Start at sign-in",
+                label: "Start at sign-in".into(),
                 checked: Some(self.start_at_sign_in == Some(true)),
                 // An unreadable state can't be toggled safely: it might reverse the user's choice.
                 enabled: self.start_at_sign_in.is_some(),
@@ -65,20 +197,30 @@ impl Menu {
             },
             Item {
                 id: QUIT,
-                label: "Quit",
+                label: "Quit".into(),
                 checked: None,
                 enabled: true,
                 default: false,
             },
-        ]
+        ]);
+        items
     }
 
     /// The choice behind a command ID that `TrackPopupMenu` returned. 0 (dismissed) and unknown
     /// IDs choose nothing.
-    pub fn choose(&self, id: usize) -> Option<Choice> {
+    pub fn choose(&self, id: u16) -> Option<Choice> {
         match id {
             OPEN => Some(Choice::Open),
             START_AT_SIGN_IN => self.start_at_sign_in.map(|on| Choice::StartAtSignIn(!on)),
+            TOGGLE_HIDDEN => self.virtual_device.as_ref().map(|_| Choice::ToggleHidden),
+            FLOATING_WINDOW => self
+                .virtual_device
+                .as_ref()
+                .filter(|device| device.can_change_display())
+                .map(|device| Choice::SetFloating {
+                    id: device.id.clone(),
+                    floating: !device.floating,
+                }),
             QUIT => Some(Choice::Quit),
             _ => None,
         }
@@ -102,6 +244,7 @@ pub(crate) fn activation(wparam: usize, lparam: isize) -> Option<Activation> {
 }
 
 /// Carries out tray choices against the Companion and the window.
+#[derive(Clone)]
 pub(crate) struct Actions {
     pub handle: Handle,
     pub open: OpenHook,
@@ -110,6 +253,25 @@ impl Actions {
     pub fn run(&self, choice: Choice) {
         match choice {
             Choice::Open => (self.open)(),
+            Choice::ToggleHidden => {
+                let result = self.handle.virtual_devices().toggle_hidden();
+                if let Err(error) = result
+                    && !matches!(error, VirtualDeviceError::NotConfigured)
+                {
+                    self.handle.desktop.notify(&error.to_string());
+                }
+            }
+            Choice::SetFloating { id, floating } => {
+                let devices = self.handle.virtual_devices();
+                let result = if floating {
+                    devices.float(&id)
+                } else {
+                    devices.full_screen(&id)
+                };
+                if let Err(error) = result {
+                    self.handle.desktop.notify(&error.to_string());
+                }
+            }
             Choice::StartAtSignIn(on) => {
                 if self.handle.desktop.startup.set(on).is_err() {
                     self.handle
@@ -147,16 +309,17 @@ mod tests {
         }
     }
 
-    fn labels(menu: Menu) -> Vec<&'static str> {
-        menu.items().iter().map(|item| item.label).collect()
+    fn labels(menu: &Menu) -> Vec<String> {
+        menu.items().into_iter().map(|item| item.label).collect()
     }
 
     #[test]
     fn the_menu_is_open_start_at_sign_in_and_quit_with_no_browser_items() {
         let menu = Menu {
             start_at_sign_in: Some(false),
+            ..Menu::default()
         };
-        assert_eq!(labels(menu), ["Open", "Start at sign-in", "Quit"]);
+        assert_eq!(labels(&menu), ["Open", "Start at sign-in", "Quit"]);
         let items = menu.items();
         assert!(items.iter().all(|item| item.enabled));
         assert_eq!(
@@ -203,6 +366,7 @@ mod tests {
     fn command_ids_map_to_choices_and_dismissal_chooses_nothing() {
         let menu = Menu {
             start_at_sign_in: Some(true),
+            ..Menu::default()
         };
         let chosen: Vec<_> = menu
             .items()
@@ -217,9 +381,137 @@ mod tests {
                 Some(Choice::Quit)
             ]
         );
-        for id in [0, 4, usize::MAX] {
+        for id in [0, TOGGLE_HIDDEN, FLOATING_WINDOW, u16::MAX] {
             assert_eq!(menu.choose(id), None);
         }
+    }
+
+    #[test]
+    fn the_virtual_device_items_follow_visibility_placement_and_shortcut_state() {
+        let mut menu = Menu {
+            start_at_sign_in: Some(false),
+            virtual_device: Some(VirtualDeviceMenu {
+                id: "fixture-device".into(),
+                hidden: false,
+                floating: false,
+                can_full_screen: false,
+            }),
+            registered_shortcut: Some(Shortcut::default()),
+        };
+        let items = menu.items();
+        assert_eq!(
+            items.iter().map(|item| &*item.label).collect::<Vec<_>>(),
+            [
+                "Open",
+                "Hide Virtual Device\tCtrl+Alt+Shift+D",
+                "Floating window",
+                "Start at sign-in",
+                "Quit",
+            ]
+        );
+        assert_eq!((items[2].checked, items[2].enabled), (Some(false), true));
+        assert_eq!(
+            menu.choose(items[2].id),
+            Some(Choice::SetFloating {
+                id: "fixture-device".into(),
+                floating: true,
+            })
+        );
+
+        menu.registered_shortcut = None;
+        let device = menu.virtual_device.as_mut().unwrap();
+        device.hidden = true;
+        device.floating = true;
+        let items = menu.items();
+        assert_eq!(items[1].label, "Show Virtual Device");
+        assert_eq!((items[2].checked, items[2].enabled), (Some(true), false));
+        assert_eq!(menu.choose(items[2].id), None);
+
+        menu.virtual_device.as_mut().unwrap().can_full_screen = true;
+        menu.registered_shortcut =
+            Some(Shortcut::from_key_event("q", true, false, false, false).unwrap());
+        let items = menu.items();
+        assert_eq!(items[1].label, "Show Virtual Device\tCtrl+Q");
+        assert_eq!((items[2].checked, items[2].enabled), (Some(true), true));
+        assert_eq!(
+            menu.choose(items[2].id),
+            Some(Choice::SetFloating {
+                id: "fixture-device".into(),
+                floating: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_registered_hotkey_toggles_only_a_configured_device_and_discards_the_popup_choice() {
+        let id = usize::from(HOTKEY_ID);
+        let shortcut = Some(Shortcut::default());
+        let pressed = 0x0044_0007;
+        assert_eq!(hotkey_choice(None, id, pressed), None);
+        assert_eq!(hotkey_choice(shortcut, id, 0x0051_0002), None);
+        assert_eq!(hotkey_choice(shortcut, id + 1, pressed), None);
+        assert_eq!(
+            hotkey_choice(shortcut, id, pressed),
+            Some(Choice::ToggleHidden)
+        );
+
+        let mut popup = Popup::default();
+        assert!(popup.interrupt());
+        assert!(!popup.interrupt());
+        assert_eq!(popup.finish(Some(Choice::ToggleHidden)), None);
+        assert_eq!(
+            Popup::default().finish(Some(Choice::ToggleHidden)),
+            Some(Choice::ToggleHidden)
+        );
+    }
+
+    #[test]
+    fn the_first_hide_message_only_names_an_available_shortcut() {
+        assert_eq!(
+            hide_balloon(Some(Shortcut::default())),
+            "Virtual Device hidden. Press Ctrl+Alt+Shift+D, use the tray icon, or press Show on its page in Open TouchDeck."
+        );
+        assert_eq!(
+            hide_balloon(None),
+            "Virtual Device hidden. Use the tray icon, or press Show on its page in Open TouchDeck."
+        );
+        let custom = Shortcut::from_key_event("q", true, false, false, false).unwrap();
+        assert!(hide_balloon(Some(custom)).contains("Press Ctrl+Q,"));
+    }
+
+    #[test]
+    fn a_changed_shortcut_is_replaced_and_recording_suspends_it() {
+        use std::cell::RefCell;
+        let default = Shortcut::default();
+        let replacement = Shortcut::from_key_event("q", true, false, false, false).unwrap();
+        let calls = RefCell::new(Vec::new());
+        let mut registration = Registration::default();
+        let mut apply = |shortcut, succeeds| {
+            registration.update(
+                shortcut,
+                || calls.borrow_mut().push(None),
+                |shortcut| {
+                    calls.borrow_mut().push(Some(shortcut));
+                    succeeds
+                },
+            )
+        };
+        assert_eq!(apply(Some(default), true), ShortcutStatus::Registered);
+        assert_eq!(apply(None, true), ShortcutStatus::Suspended);
+        assert_eq!(apply(Some(replacement), false), ShortcutStatus::InUse);
+        assert_eq!(apply(Some(replacement), true), ShortcutStatus::Registered);
+        assert_eq!(apply(Some(default), true), ShortcutStatus::Registered);
+        assert_eq!(
+            calls.take(),
+            [
+                Some(default),
+                None,
+                Some(replacement),
+                Some(replacement),
+                None,
+                Some(default)
+            ]
+        );
     }
 
     #[test]

@@ -5,10 +5,13 @@ use std::{
     time::Duration,
 };
 use td_companion::{
+    companion::Change,
     devices::{BoardKind, FirmwareChannel, LinkState},
     features::firmware::{
-        Confirmation, ConsentAnswer, FirmwareTask, JobView, Prompter, Source, Target, TaskView,
+        Confirmation, ConsentAnswer, FirmwareRequest, FirmwareTask, JobView, Operation, Prompter,
+        Source, Target, TaskView,
     },
+    jobs::JobState,
     testing::InProcessCompanion,
 };
 
@@ -147,6 +150,75 @@ async fn the_file_dialog_holds_the_task_and_closing_it_changes_nothing() {
 }
 
 #[tokio::test]
+async fn closing_the_picker_follows_an_update_started_elsewhere() {
+    picker_exit_follows_an_outside_update(None).await;
+}
+
+#[tokio::test]
+async fn a_picker_error_follows_an_update_started_elsewhere() {
+    picker_exit_follows_an_outside_update(Some(b"not a bundle")).await;
+}
+
+async fn picker_exit_follows_an_outside_update(file: Option<&'static [u8]>) {
+    let mut td = InProcessCompanion::start().await;
+    let id = td.plug_device("mock0001").await;
+    let task = FirmwareTask::new(td.handle.clone(), Target::Device(id.clone()));
+    let picker = Arc::new(Picker::default());
+    let selection = picker.hold();
+    let firmware = td.handle.firmware();
+    firmware.set_prompter(picker);
+    let mut local = tokio::spawn({
+        let task = task.clone();
+        async move { task.start_from(Source::File, None).await }
+    });
+    until(&task, |v| matches!(v.view, JobView::Choosing { .. })).await;
+
+    let mut changes = td.handle.observe();
+    let outside = firmware
+        .start(
+            Operation::Update,
+            id,
+            FirmwareRequest {
+                bundle: "bundled".into(),
+                channel: Some(FirmwareChannel::Radio),
+            },
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Ok(change) = changes.recv().await {
+            if matches!(change, Change::JobUpdated(update)
+                if update.0.id == outside.id && update.0.state == JobState::WaitingForConfirmation)
+            {
+                return;
+            }
+        }
+        panic!("the Companion stopped before the outside update asked for consent");
+    })
+    .await
+    .expect("the outside update asks for consent");
+
+    // The screen sees the outside Job while the picker still owns the view.
+    task.attach(outside.clone()).await;
+    assert!(matches!(task.view().view, JobView::Choosing { .. }));
+    selection.send(file).unwrap();
+    tokio::select! {
+        result = &mut local => {
+            td.handle.jobs().cancel(&outside.id).unwrap();
+            result.unwrap();
+            panic!("picker exited without following the outside update: {:?}", task.view());
+        }
+        _ = until(&task, |v| matches!(v.view, JobView::Waiting { .. })) => {}
+    }
+    task.cancel();
+    tokio::time::timeout(Duration::from_secs(10), local)
+        .await
+        .expect("cancelling stops the outside update")
+        .unwrap();
+    assert!(matches!(task.view().view, JobView::Cancelled { .. }));
+    td.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_file_that_is_not_firmware_is_refused_in_words() {
     let mut td = InProcessCompanion::start().await;
     let id = td.plug_device("mock0001").await;
@@ -245,7 +317,7 @@ async fn without_bundled_firmware_only_a_file_can_update() {
     );
     assert_eq!(
         view.view.text(),
-        "This copy of Open TouchDeck doesn't include Firmware. Update from a file instead."
+        "This copy of Open TouchDeck doesn't include Firmware. Install from a file instead."
     );
     task.start_from(Source::Bundled, Some(FirmwareChannel::Radio))
         .await;

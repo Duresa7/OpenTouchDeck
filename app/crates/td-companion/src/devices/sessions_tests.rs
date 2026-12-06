@@ -312,7 +312,7 @@ async fn pairings_wait_for_usb_and_reload_when_it_returns() {
     assert!(!session.forget_all().await);
     assert_eq!(
         session.view().status("Desk", false, false).as_deref(),
-        Some("Plug in Desk to see its paired apps.")
+        Some("Plug in Desk to see its paired computers.")
     );
     td.handle.devices().connect(&id).unwrap();
     td.until(|td| {

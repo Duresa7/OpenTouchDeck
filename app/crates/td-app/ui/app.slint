@@ -1,19 +1,22 @@
-// The Open TouchDeck window: a navigation pane, the current page, and the one-time close notice.
+// The Open TouchDeck window: the tab bar, the current page, the dialogs over it, and the one
+// tooltip.
 import { Palette } from "std-widgets.slint";
 import { Theme, ContrastColors } from "theme.slint";
-import { NavItem } from "controls.slint";
+import { TopTabs, BackButton, StatusDot, FocusOutline, InfoTips, InfoTipOverlay } from "controls.slint";
 import { HomePage, DeviceRow, Tone } from "home.slint";
-import { AboutPage, Component } from "about.slint";
-import { SetupPage, BoardCard, SetupLater, Wizard } from "setup.slint";
-import { SettingsPage, PcSettings, DeviceEntry, DevicePage, PairedApp } from "settings.slint";
+import { AboutPage, LicencesPage, Component } from "about.slint";
+import { SetupDialog, BoardCard, SetupLater, Wizard } from "setup.slint";
+import { SettingsPage, DeviceSettingsPage, PcSettings, DeviceEntry, DevicePage, PairedApp } from "settings.slint";
+import { ClockSettings, ClockMoment } from "clock.slint";
+export { ClockSettings, ClockMoment }
 import { CloseNotice } from "close-notice.slint";
 import { EditorScreen, EditorState, EditorFocus, FilmPage, ThumbTile, CanvasTile, CanvasCell, DropTarget, EditorDevice } from "editor.slint";
 import { IntegrationsPage, Integrations, IntegrationRow, IntegrationField, IntegrationSecret, IntegrationPage, DeliveryProblem, UsageAccount } from "integrations.slint";
 import { Choice, TableCell } from "controls.slint";
-import { VirtualAdd, VirtualForm } from "virtual-add.slint";
+import { VirtualAdd, VirtualForm, AddVirtualDialog } from "virtual-add.slint";
 import { IconPacks } from "icon-packs.slint";
-import { EditorTools, ToolbarState, EditorField, PresetChoice } from "editor-toolbar.slint";
-export { EditorTools, ToolbarState, EditorField, PresetChoice }
+import { EditorTools, ToolbarState, GifSupport, EditorField, PresetChoice } from "editor-toolbar.slint";
+export { EditorTools, ToolbarState, GifSupport, EditorField, PresetChoice }
 export { IconPicker, IconHit } from "editor-icon-picker.slint";
 export { EditorApprovals } from "editor-approvals.slint";
 import { Brandfetch } from "brandfetch.slint";
@@ -25,7 +28,95 @@ export { Integrations, IntegrationRow, IntegrationField, IntegrationSecret, Inte
 export { BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost } from "settings.slint";
 export { Choice, VirtualAdd, VirtualForm }
 
-export enum Page { home, layout, setup, settings, integrations, about }
+// The four tabs of the window.
+export enum Page { devices, layout, plugins, settings }
+
+// "● 2 connected" at the end of the tab bar. It opens Devices.
+component ConnectedChip inherits Rectangle {
+    in property <int> count;
+    callback clicked();
+    property <string> words: self.count > 0 ? self.count + " connected" : "Not connected";
+
+    accessible-role: button;
+    accessible-label: self.words;
+    accessible-description: "Open Devices";
+    accessible-action-default => {
+        self.clicked();
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    height: max(28px, dot.min-height + 8px);
+    width: dot.preferred-width + 26px;
+    border-radius: self.height / 2;
+    border-width: Theme.high-contrast && touch.has-hover ? 2px : 1px;
+    border-color: Theme.stroke-strong;
+    background: touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
+    animate background { duration: 120ms; }
+
+    dot := StatusDot {
+        x: 13px;
+        tone: root.count > 0 ? "good" : "idle";
+        word: root.words;
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            Theme.pointer();
+            root.clicked();
+        }
+    }
+
+    if keys.has-focus: FocusOutline {
+        radius: root.height / 2;
+    }
+}
+
+// The page area. A sub-page that opens slides in 12 px from the right while it fades in; going
+// back, the page slides in from the left. Only a click starts it: `play` is never called after a
+// key press. With reduced motion the page only fades, in 120 ms.
+component PageSlide inherits Rectangle {
+    property <duration> began;
+    property <bool> running;
+    property <int> direction;
+    property <duration> span: Theme.reduce-motion ? 120ms : 200ms;
+    // Runs from 0 to 1. The curve is close to cubic-bezier(0.23, 1, 0.32, 1).
+    property <float> progress: self.running ? clamp((animation-tick() - self.began) / self.span, 0, 1) : 1;
+    property <float> eased: 1 - pow(1 - self.progress, 5);
+
+    // 1 comes in from the right (forward), -1 from the left (back).
+    public function play(direction: int) {
+        self.direction = direction;
+        self.began = animation-tick();
+        self.running = true;
+    }
+
+    Timer {
+        interval: root.span + 50ms;
+        running: root.running;
+        triggered => {
+            root.running = false;
+        }
+    }
+
+    Rectangle {
+        x: root.running && !Theme.reduce-motion ? (1 - root.eased) * 12px * root.direction : 0px;
+        width: root.width;
+        opacity: root.running ? root.eased : 1;
+        @children
+    }
+}
 
 export component AppWindow inherits Window {
     title: "Open TouchDeck";
@@ -37,15 +128,48 @@ export component AppWindow inherits Window {
     background: Theme.window-background;
     default-font-size: Theme.body;
     default-font-family: Theme.text-font;
+    forward-focus: shell;
 
-    in-out property <Page> page: Page.home;
+    // Navigation. Rust keeps the trail: it sets `page`, `sub` and `back-label`, and the window
+    // asks with `navigate` and `go-back`.
+    in-out property <Page> page: Page.devices;
+    // "" is the tab's own page. Otherwise "device:<id>", "plugin:<id>", "pack:<id>", "about" or
+    // "licences".
+    in-out property <string> sub;
+    // Where the back arrow leads ("Devices", "Settings", a Device's name). "" shows no arrow.
+    in property <string> back-label;
+    // A tab click asks for (tab, ""), which clears the trail. A sub-page asks for (tab, sub).
+    // Edit Layout asks for (layout, "edit:<device id>"), which keeps the trail.
+    callback navigate(Page, string);
+    // The back arrow, Alt+Left, Esc and the mouse's back button.
+    callback go-back();
+    // How many Devices are connected, for the chip in the tab bar. Below zero hides the chip.
+    in property <int> connected-count: -1;
+    // The Device page's tab: "general", "screen", "wireless" or "firmware".
+    in-out property <string> device-tab: "general";
+    // The Virtual Device's screensaver clock, and the screensaver choice.
+    in-out property <ClockSettings> virtual-clock;
+    callback set-virtual-clock(ClockSettings);
+    callback set-screensaver(string);
+    // About: "Check now" was pressed, and a check is running.
+    callback check-updates();
+    in property <bool> update-checking;
     callback page-changed();
     changed page => {
+        InfoTips.close();
+        if self.page == Page.layout {
+            root.editor-shown();
+        }
         root.page-changed();
+    }
+    changed sub => {
+        InfoTips.close();
     }
     in property <[DeviceRow]> devices;
     in property <string> version;
     in property <[Component]> components;
+    // Licences' Trademarks line, from `about::TRADEMARKS`.
+    in property <string> trademarks;
     in property <string> update-status;
     in property <bool> update-ready;
     in property <bool> update-installing;
@@ -85,6 +209,10 @@ export component AppWindow inherits Window {
     in property <[Choice]> device-displays;
     in property <[string]> brightness-choices;
     in property <[string]> sleep-choices;
+    in property <bool> virtual-hidden;
+    in property <string> shortcut-text;
+    in property <string> shortcut-error;
+    in property <bool> shortcut-recording;
     in-out property <bool> confirming-remove;
     in-out property <bool> confirming-forget-all;
     in-out property <bool> confirming-build;
@@ -103,6 +231,11 @@ export component AppWindow inherits Window {
     callback set-brightness(int);
     callback set-sleep(int);
     callback remove-virtual();
+    callback show-virtual-device();
+    callback shortcut-change();
+    callback shortcut-recorded(string, bool, bool, bool, bool);
+    callback shortcut-cancel();
+    callback shortcut-reset();
     callback forget-app(string);
     callback forget-all();
     callback update-firmware();
@@ -170,334 +303,517 @@ export component AppWindow inherits Window {
     changed dark => {
         root.dark-changed(self.dark);
     }
+    // A dialog is open, so the window's own shortcuts wait.
+    property <bool> modal: root.close-notice-open || root.setup-shown || root.adding-virtual;
+    // The setup dialog: opened from the "New board found" banner, and while the wizard runs.
+    property <bool> setup-asked;
+    property <bool> setup-shown: root.wizard-open || (root.setup-asked && root.boards.length > 0);
+    // Which page the Device page belongs to, from `sub` and the Device that was opened.
+    property <bool> on-device: root.settings-device != "" && root.sub == "device:" + root.settings-device;
+    property <bool> on-about: root.page == Page.settings && root.sub == "about";
+    property <bool> on-licences: root.page == Page.settings && root.sub == "licences";
+    property <int> tab: root.page == Page.devices ? 0 : root.page == Page.layout ? 1 : root.page == Page.plugins ? 2 : 3;
 
-    HorizontalLayout {
-        Rectangle {
-            accessible-role: tab-list;
-            // Not "Pages": a Page is one screen of a Layout.
-            accessible-label: "Sections";
-            horizontal-stretch: 0;
-            // At large text the names would widen the list until a narrow window has no room left
-            // for the page. A fixed cap, since one taken from the window's width loops through
-            // the window's own layout.
-            max-width: 200px;
-            VerticalLayout {
-                alignment: start;
-                padding: 8px;
-                padding-top: 16px;
-                spacing: 4px;
-                min-width: 148px;
-                NavItem {
-                    text: "Home";
-                    selected: root.page == Page.home;
-                    activated => {
-                        root.page = Page.home;
-                    }
-                }
-
-                NavItem {
-                    text: "Layout";
-                    selected: root.page == Page.layout;
-                    activated => {
-                        root.page = Page.layout;
-                        root.editor-shown();
-                    }
-                }
-
-                NavItem {
-                    text: root.setup-count > 0 ? "Setup (" + root.setup-count + ")" : "Setup";
-                    label: "Setup";
-                    selected: root.page == Page.setup;
-                    activated => {
-                        root.page = Page.setup;
-                    }
-                }
-
-                NavItem {
-                    text: "Settings";
-                    selected: root.page == Page.settings;
-                    activated => {
-                        root.page = Page.settings;
-                    }
-                }
-
-                NavItem {
-                    text: "Integrations";
-                    selected: root.page == Page.integrations;
-                    activated => {
-                        root.page = Page.integrations;
-                    }
-                }
-
-                NavItem {
-                    text: "About";
-                    selected: root.page == Page.about;
-                    activated => {
-                        root.page = Page.about;
-                    }
-                }
-            }
+    function open-tab(index: int) {
+        InfoTips.close();
+        root.navigate(index == 0 ? Page.devices : index == 1 ? Page.layout : index == 2 ? Page.plugins : Page.settings, "");
+    }
+    // Opens a sub-page. It slides in only when a click asked for it.
+    function open-sub(page: Page, sub: string) {
+        InfoTips.close();
+        if !Theme.via-keyboard {
+            slide.play(1);
         }
+        root.navigate(page, sub);
+    }
+    function back(pointer: bool) {
+        InfoTips.close();
+        if root.back-label == "" {
+            return;
+        }
+        if pointer && !Theme.via-keyboard {
+            slide.play(-1);
+        }
+        root.go-back();
+    }
+    // Rust's `navigate` sets `settings-device` and loads the Device.
+    function open-device-page(id: string) {
+        root.open-sub(root.page, "device:" + id);
+    }
 
-        // The content layer, as Windows 11 draws it over Mica.
-        Rectangle {
-            horizontal-stretch: 1;
-            background: Theme.high-contrast ? transparent : Theme.dark ? #3a3a3a4d : #ffffff80;
-            border-top-left-radius: 8px;
-            border-width: 1px;
-            border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
+    // The mouse's back button, wherever it lands. Rust takes it from the window events, because
+    // a control's own TouchArea would otherwise take the press.
+    public function mouse-back() {
+        Theme.pointer();
+        if !root.modal {
+            root.back(true);
+        }
+    }
 
-            if root.page == Page.home: HomePage {
-                devices: root.devices;
-                virtual-add: root.virtual-add;
-                add-virtual => {
-                    root.add-virtual();
-                }
-            }
-            if root.page == Page.layout: EditorScreen {
-                editor: root.editor;
-                pages: root.editor-pages;
-                thumbs: root.editor-thumbs;
-                tiles: root.editor-tiles;
-                cells: root.editor-cells;
-                devices: root.editor-devices;
-                window-width: root.width;
-                folded-choice: root.filmstrip-folded;
-                set-folded(folded) => {
-                    root.editor-set-folded(folded);
-                }
-                choose-device(id) => {
-                    root.editor-choose-device(id);
-                }
-                read-layout => {
-                    root.editor-read();
-                }
-                start-layout(starter) => {
-                    root.editor-start(starter);
-                }
-                select-page(id) => {
-                    root.editor-select-page(id);
-                }
-                add-page => {
-                    root.editor-add-page();
-                }
-                remove-page(id) => {
-                    root.editor-remove-page(id);
-                }
-                select-tile(id) => {
-                    root.editor-select-tile(id);
-                }
-                clear-selection => {
-                    root.editor-clear-selection();
-                }
-                activate-cell(row, col) => {
-                    root.editor-activate-cell(row, col);
-                }
-                add-tile(row, col) => {
-                    root.editor-add-tile(row, col);
-                }
-                move-tile(id, row, col) => {
-                    root.editor-move-tile(id, row, col);
-                }
-                resize-tile(id, rows, cols) => {
-                    root.editor-resize-tile(id, rows, cols);
-                }
-                nudge(dx, dy) => {
-                    root.editor-nudge(dx, dy);
-                }
-                grow(dx, dy) => {
-                    root.editor-grow(dx, dy);
-                }
-                remove-tile => {
-                    root.editor-remove-tile();
-                }
-                drop-target(id, px, py, x, y, resize) => {
-                    return root.editor-drop-target(id, px, py, x, y, resize);
-                }
-                send => {
-                    root.editor-send();
-                }
-                keep-mine => {
-                    root.editor-keep-mine();
-                }
-                replace => {
-                    root.editor-replace();
-                }
-            }
-            if root.page == Page.setup: SetupPage {
-                boards: root.boards;
-                ignored: root.ignored-boards;
-                wizard-open: root.wizard-open;
-                wizard: root.wizard;
-                later: root.setup-later;
-                install(id) => {
-                    root.install-board(id);
-                }
-                ignore(id) => {
-                    root.ignore-board(id);
-                }
-                restore(id) => {
-                    root.restore-board(id);
-                }
-                cancel-board(id) => {
-                    root.cancel-board(id);
-                }
-                name-edited(text) => {
-                    root.wizard-name-edited(text);
-                }
-                next => {
-                    root.wizard-next();
-                }
-                back => {
-                    root.wizard-back();
-                }
-                close => {
-                    root.wizard-close();
-                }
-                choose-orientation(value) => {
-                    root.wizard-orientation(value);
-                }
-                update => {
-                    root.wizard-update();
-                }
-                skip => {
-                    root.wizard-skip();
-                }
-                start-setup(id) => {
-                    root.start-setup(id);
-                }
-            }
-            if root.page == Page.settings: SettingsPage {
-                pc: root.pc;
-                devices: root.settings-devices;
-                device-id: root.settings-device;
-                device: root.device-page;
-                paired: root.paired-apps;
-                after-choices: root.after-choices;
-                virtual-add: root.virtual-add;
-                adding-virtual <=> root.adding-virtual;
-                virtual-form: root.virtual-form;
-                add-displays: root.add-displays;
-                add-layouts: root.add-layouts;
-                add-virtual => {
-                    root.add-virtual();
-                }
-                add-name-edited(text) => {
-                    root.add-name-edited(text);
-                }
-                add-display(value) => {
-                    root.add-display(value);
-                }
-                add-layout(value) => {
-                    root.add-layout(value);
-                }
-                add-confirm => {
-                    root.add-confirm();
-                }
-                add-cancel => {
-                    root.add-cancel();
-                }
-                device-displays: root.device-displays;
-                brightness-choices: root.brightness-choices;
-                sleep-choices: root.sleep-choices;
-                confirming-remove <=> root.confirming-remove;
-                confirming-forget-all <=> root.confirming-forget-all;
-                confirming-build <=> root.confirming-build;
-                set-start(on) => {
-                    root.set-start(on);
-                }
-                set-updates(on) => {
-                    root.set-updates(on);
-                }
-                set-appearance(value) => {
-                    root.set-appearance(value);
-                }
-                open-device(id) => {
-                    root.confirming-forget-all = false;
-                    root.confirming-build = false;
-                    root.settings-device = id;
-                    root.open-device(id);
-                }
-                close-device => {
-                    root.settings-device = "";
-                    root.open-device("");
-                }
-                rename(text) => {
-                    root.rename-device(text);
-                }
-                choose-orientation(value) => {
-                    root.choose-orientation(value);
-                }
-                cancel-orientation => {
-                    root.cancel-orientation();
-                }
-                confirm-orientation => {
-                    root.confirm-orientation();
-                }
-                set-photo(on) => {
-                    root.set-photo(on);
-                }
-                set-after(index) => {
-                    root.set-after(index);
-                }
-                choose-folder => {
-                    root.choose-folder();
-                }
-                set-display(value) => {
-                    root.set-display(value);
-                }
-                set-brightness(index) => {
-                    root.set-brightness(index);
-                }
-                set-sleep(index) => {
-                    root.set-sleep(index);
-                }
-                remove-virtual => {
-                    root.remove-virtual();
-                }
-                forget(app) => {
-                    root.forget-app(app);
-                }
-                forget-all => {
-                    root.forget-all();
-                }
-                update-firmware => {
-                    root.update-firmware();
-                }
-                update-firmware-file => {
-                    root.update-firmware-file();
-                }
-                cancel-firmware => {
-                    root.cancel-firmware();
-                }
-                switch-build => {
-                    root.switch-build();
-                }
-                restart => {
-                    root.restart-device();
-                }
-            }
-            if root.page == Page.integrations: IntegrationsPage { }
-            if root.page == Page.about: AboutPage {
-                version: root.version;
-                components: root.components;
-                update-status: root.update-status;
-                update-ready: root.update-ready;
-                update-installing: root.update-installing;
-                install-update => { root.install-update(); }
-                open-url(url) => {
-                    root.open-url(url);
-                }
+    // Clicks that land on nothing give the keys back to the window.
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                Theme.pointer();
             }
         }
     }
 
-    if root.close-notice-open: CloseNotice {
-        keep-running => {
-            root.keep-running();
+    shell := FocusScope {
+        // It holds the keys when nothing else does, but Tab never stops on it.
+        focus-on-tab-navigation: false;
+        // Every key press passes here first: after one, nothing animates until the pointer is
+        // used again. Modifier keys alone don't count.
+        capture-key-pressed(event) => {
+            if event.text != Key.Control && event.text != Key.ControlR && event.text != Key.Shift && event.text != Key.ShiftR && event.text != Key.Alt && event.text != Key.AltGr && event.text != Key.Meta && event.text != Key.MetaR {
+                Theme.keyboard();
+            }
+            if root.modal {
+                return reject;
+            }
+            if event.text == Key.LeftArrow && event.modifiers.alt && !event.modifiers.control {
+                if !event.repeat {
+                    root.back(false);
+                }
+                return accept;
+            }
+            if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && (event.text == "1" || event.text == "2" || event.text == "3" || event.text == "4") {
+                if !event.repeat {
+                    root.open-tab(event.text == "1" ? 0 : event.text == "2" ? 1 : event.text == "3" ? 2 : 3);
+                }
+                return accept;
+            }
+            return reject;
         }
-        quit => {
-            root.quit();
+        // Esc arrives here only when the focused control didn't use it: a field with an edit
+        // puts its words back first.
+        key-pressed(event) => {
+            if event.text == Key.Escape && !root.modal {
+                if InfoTips.open {
+                    InfoTips.close();
+                    return accept;
+                }
+                if root.back-label != "" {
+                    root.back(false);
+                    return accept;
+                }
+            }
+            return reject;
         }
+
+        VerticalLayout {
+            // The tab bar.
+            HorizontalLayout {
+                vertical-stretch: 0;
+                padding-left: 12px;
+                padding-right: 16px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 16px;
+                min-height: 48px;
+                TopTabs {
+                    labels: ["Devices", "Layout", "Plugins", "Settings"];
+                    glyphs: ["devices", "layout", "plugins", "settings"];
+                    current: root.tab;
+                    horizontal-stretch: 1;
+                    selected(index) => {
+                        root.open-tab(index);
+                    }
+                }
+
+                // At large text the tabs need the room.
+                if root.connected-count >= 0 && Theme.text-scale < 1.5: VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    ConnectedChip {
+                        count: root.connected-count;
+                        clicked => {
+                            root.open-tab(0);
+                        }
+                    }
+                }
+            }
+
+            // The content layer, as Windows 11 draws it over Mica.
+            HorizontalLayout {
+                padding-left: 8px;
+                Rectangle {
+                    background: Theme.high-contrast ? transparent : Theme.dark ? #3a3a3a4d : #ffffff80;
+                    border-top-left-radius: Theme.radius-card;
+                    border-width: 1px;
+                    border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
+                    clip: true;
+
+                    slide := PageSlide {
+                        if root.page == Page.devices && !root.on-device: HomePage {
+                            devices: root.devices;
+                            virtual-add: root.virtual-add;
+                            boards: root.boards;
+                            setup-later: root.setup-later;
+                            ignored-boards: root.ignored-boards;
+                            add-virtual => {
+                                root.add-virtual();
+                            }
+                            edit-layout(id) => {
+                                root.open-sub(Page.layout, "edit:" + id);
+                            }
+                            open-device(id) => {
+                                root.open-device-page(id);
+                            }
+                            setup-board(id) => {
+                                root.setup-asked = true;
+                            }
+                            ignore-board(id) => {
+                                root.ignore-board(id);
+                            }
+                            start-setup(id) => {
+                                root.start-setup(id);
+                            }
+                            restore-board(id) => {
+                                root.restore-board(id);
+                            }
+                        }
+                        if root.page == Page.layout: VerticalLayout {
+                            // Layout opened from a Device: "← Devices" or "← Desk" leads back.
+                            if root.back-label != "": HorizontalLayout {
+                                vertical-stretch: 0;
+                                alignment: start;
+                                padding-left: Theme.page-margin;
+                                padding-top: 12px;
+                                padding-bottom: 4px;
+                                BackButton {
+                                    label: root.back-label;
+                                    clicked => {
+                                        root.back(true);
+                                    }
+                                }
+                            }
+                            EditorScreen {
+                                editor: root.editor;
+                                pages: root.editor-pages;
+                                thumbs: root.editor-thumbs;
+                                tiles: root.editor-tiles;
+                                cells: root.editor-cells;
+                                devices: root.editor-devices;
+                                window-width: root.width;
+                                folded-choice: root.filmstrip-folded;
+                                set-folded(folded) => {
+                                    root.editor-set-folded(folded);
+                                }
+                                choose-device(id) => {
+                                    root.editor-choose-device(id);
+                                }
+                                read-layout => {
+                                    root.editor-read();
+                                }
+                                start-layout(starter) => {
+                                    root.editor-start(starter);
+                                }
+                                select-page(id) => {
+                                    root.editor-select-page(id);
+                                }
+                                add-page => {
+                                    root.editor-add-page();
+                                }
+                                remove-page(id) => {
+                                    root.editor-remove-page(id);
+                                }
+                                select-tile(id) => {
+                                    root.editor-select-tile(id);
+                                }
+                                clear-selection => {
+                                    root.editor-clear-selection();
+                                }
+                                activate-cell(row, col) => {
+                                    root.editor-activate-cell(row, col);
+                                }
+                                add-tile(row, col) => {
+                                    root.editor-add-tile(row, col);
+                                }
+                                move-tile(id, row, col) => {
+                                    root.editor-move-tile(id, row, col);
+                                }
+                                resize-tile(id, rows, cols) => {
+                                    root.editor-resize-tile(id, rows, cols);
+                                }
+                                nudge(dx, dy) => {
+                                    root.editor-nudge(dx, dy);
+                                }
+                                grow(dx, dy) => {
+                                    root.editor-grow(dx, dy);
+                                }
+                                remove-tile => {
+                                    root.editor-remove-tile();
+                                }
+                                drop-target(id, px, py, x, y, resize) => {
+                                    return root.editor-drop-target(id, px, py, x, y, resize);
+                                }
+                                send => {
+                                    root.editor-send();
+                                }
+                                keep-mine => {
+                                    root.editor-keep-mine();
+                                }
+                                replace => {
+                                    root.editor-replace();
+                                }
+                            }
+                        }
+                        if root.page == Page.settings && !root.on-device && !root.on-about && !root.on-licences: SettingsPage {
+                            pc: root.pc;
+                            devices: root.settings-devices;
+                            version: root.version;
+                            has-new-board: root.boards.length > 0;
+                            virtual-add: root.virtual-add;
+                            add-virtual => {
+                                root.add-virtual();
+                            }
+                            set-start(on) => {
+                                root.set-start(on);
+                            }
+                            set-updates(on) => {
+                                root.set-updates(on);
+                            }
+                            set-appearance(value) => {
+                                root.set-appearance(value);
+                            }
+                            open-about => {
+                                root.open-sub(Page.settings, "about");
+                            }
+                            open-setup => {
+                                root.setup-asked = true;
+                            }
+                            open-device(id) => {
+                                root.open-device-page(id);
+                            }
+                        }
+                        // The Device page, under Devices or under Settings: wherever it was opened.
+                        if root.on-device && (root.page == Page.settings || root.page == Page.devices): DeviceSettingsPage {
+                            back-label: root.back-label;
+                            device: root.device-page;
+                            paired: root.paired-apps;
+                            after-choices: root.after-choices;
+                            device-displays: root.device-displays;
+                            brightness-choices: root.brightness-choices;
+                            sleep-choices: root.sleep-choices;
+                            virtual-hidden: root.virtual-hidden;
+                            shortcut-text: root.shortcut-text;
+                            shortcut-error: root.shortcut-error;
+                            shortcut-recording: root.shortcut-recording;
+                            confirming-remove <=> root.confirming-remove;
+                            confirming-forget-all <=> root.confirming-forget-all;
+                            confirming-build <=> root.confirming-build;
+                            active-tab <=> root.device-tab;
+                            clock: root.virtual-clock;
+                            go-back => {
+                                root.back(true);
+                            }
+                            edit-layout(id) => {
+                                root.open-sub(Page.layout, "edit:" + id);
+                            }
+                            rename(text) => {
+                                root.rename-device(text);
+                            }
+                            choose-orientation(value) => {
+                                root.choose-orientation(value);
+                            }
+                            cancel-orientation => {
+                                root.cancel-orientation();
+                            }
+                            confirm-orientation => {
+                                root.confirm-orientation();
+                            }
+                            set-photo(on) => {
+                                root.set-photo(on);
+                            }
+                            set-screensaver(value) => {
+                                root.set-screensaver(value);
+                            }
+                            set-after(index) => {
+                                root.set-after(index);
+                            }
+                            choose-folder => {
+                                root.choose-folder();
+                            }
+                            set-display(value) => {
+                                root.set-display(value);
+                            }
+                            set-brightness(index) => {
+                                root.set-brightness(index);
+                            }
+                            set-sleep(index) => {
+                                root.set-sleep(index);
+                            }
+                            set-clock(value) => {
+                                root.set-virtual-clock(value);
+                            }
+                            remove-virtual => {
+                                root.remove-virtual();
+                            }
+                            show-virtual-device => {
+                                root.show-virtual-device();
+                            }
+                            shortcut-change => {
+                                root.shortcut-change();
+                            }
+                            shortcut-recorded(key, ctrl, alt, shift, meta) => {
+                                root.shortcut-recorded(key, ctrl, alt, shift, meta);
+                            }
+                            shortcut-cancel => {
+                                root.shortcut-cancel();
+                            }
+                            shortcut-reset => {
+                                root.shortcut-reset();
+                            }
+                            forget(app) => {
+                                root.forget-app(app);
+                            }
+                            forget-all => {
+                                root.forget-all();
+                            }
+                            update-firmware => {
+                                root.update-firmware();
+                            }
+                            update-firmware-file => {
+                                root.update-firmware-file();
+                            }
+                            cancel-firmware => {
+                                root.cancel-firmware();
+                            }
+                            switch-build => {
+                                root.switch-build();
+                            }
+                            restart => {
+                                root.restart-device();
+                            }
+                        }
+                        // The plugins lane shows the list, a plugin's page or an Icon pack's page from `sub`.
+                        if root.page == Page.plugins: IntegrationsPage {
+                            sub: root.sub;
+                            back-label: root.back-label;
+                            open(sub) => {
+                                root.open-sub(Page.plugins, sub);
+                            }
+                            back => {
+                                root.back(true);
+                            }
+                        }
+                        if root.on-about: AboutPage {
+                            version: root.version;
+                            components: root.components;
+                            update-status: root.update-status;
+                            update-ready: root.update-ready;
+                            update-installing: root.update-installing;
+                            update-checking: root.update-checking;
+                            auto-updates: root.pc.update-on;
+                            auto-updates-enabled: root.pc.update-enabled;
+                            back-label: root.back-label;
+                            go-back => {
+                                root.back(true);
+                            }
+                            install-update => {
+                                root.install-update();
+                            }
+                            check-updates => {
+                                root.check-updates();
+                            }
+                            set-updates(on) => {
+                                root.set-updates(on);
+                            }
+                            open-licences => {
+                                root.open-sub(Page.settings, "licences");
+                            }
+                            open-url(url) => {
+                                root.open-url(url);
+                            }
+                        }
+                        if root.on-licences: LicencesPage {
+                            components: root.components;
+                            trademarks: root.trademarks;
+                            back-label: root.back-label;
+                            go-back => {
+                                root.back(true);
+                            }
+                            open-url(url) => {
+                                root.open-url(url);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.setup-shown: SetupDialog {
+            board: root.boards[0];
+            wizard: root.wizard;
+            install(id) => {
+                // A Device's own Firmware step updates that Device; otherwise it is the New board.
+                if root.wizard-open && root.wizard.step == "firmware" {
+                    root.wizard-update();
+                } else {
+                    root.install-board(id);
+                }
+            }
+            name-edited(text) => {
+                root.wizard-name-edited(text);
+            }
+            choose-orientation(value) => {
+                root.wizard-orientation(value);
+            }
+            save => {
+                root.wizard-next();
+            }
+            edit-layout(id) => {
+                root.setup-asked = false;
+                root.wizard-close();
+                root.navigate(Page.layout, "edit:" + id);
+            }
+            close => {
+                root.setup-asked = false;
+                root.wizard-close();
+            }
+            cancel => {
+                root.setup-asked = false;
+                if root.wizard-open {
+                    root.wizard-close();
+                } else if root.boards.length > 0 {
+                    root.cancel-board(root.boards[0].id);
+                }
+            }
+        }
+
+        // Add Virtual Device, over whichever page asked for it.
+        if root.adding-virtual: AddVirtualDialog {
+            form: root.virtual-form;
+            add-displays: root.add-displays;
+            add-layouts: root.add-layouts;
+            add-name-edited(text) => {
+                root.add-name-edited(text);
+            }
+            add-display(value) => {
+                root.add-display(value);
+            }
+            add-layout(value) => {
+                root.add-layout(value);
+            }
+            add-confirm => {
+                root.add-confirm();
+            }
+            add-cancel => {
+                root.add-cancel();
+            }
+        }
+
+        if root.close-notice-open: CloseNotice {
+            keep-running => {
+                root.keep-running();
+            }
+            quit => {
+                root.quit();
+            }
+        }
+
+        // The one tooltip of the window, above everything.
+        InfoTipOverlay { }
     }
 }

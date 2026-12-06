@@ -57,7 +57,7 @@ fn volume_descriptor_offers_a_draggable_bar_and_only_level_is_settable() {
     let preset = serde_json::to_value(&summary.presets[0]).unwrap();
     assert_eq!(
         preset,
-        json!({"id":"volume_bar","name":"Volume bar","action":{"type":"widget","source":"volume","account":"","field":"level"},"render":"bar","streams":{"value":"number","muted":"number"},"input":true})
+        json!({"id":"volume_bar","name":"Volume slider","action":{"type":"widget","source":"volume","account":"","field":"level"},"render":"bar","streams":{"value":"number","muted":"number"},"input":true})
     );
 }
 

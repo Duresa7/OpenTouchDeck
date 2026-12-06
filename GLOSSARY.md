@@ -25,7 +25,7 @@ _Avoid_: deck software
 ### Computer
 
 **Companion**:
-The background program on the user's computer that runs the Devices, Integrations and actions. It runs in the same program as the app's window.
+The background program on the user's computer that runs the Devices, Plugins and actions. It runs in the same program as the app's window.
 _Avoid_: daemon, service, backend, host
 
 **Carrier**:
@@ -46,11 +46,11 @@ One slot on a Page. It shows something and can run an action when tapped.
 _Avoid_: key, slot
 
 **Live tile**:
-A Tile whose content keeps changing with data from an Integration, such as a graph or now playing.
+A Tile whose content keeps changing with data from a Plugin, such as a graph or now playing.
 _Avoid_: widget, dynamic tile
 
 **Preset tile**:
-A ready-made Tile that an Integration offers, such as a CPU graph, a volume bar or now playing.
+A ready-made Tile that a Plugin offers, such as a CPU graph, a volume slider or now playing. A docs term: the UI lists them under the Plugin's name.
 _Avoid_: widget
 
 **Asset**:
@@ -58,18 +58,22 @@ An icon, image or animation prepared for a Device and stored on it.
 _Avoid_: resource, media file
 
 **Icon pack**:
-An installable, licensed set of icons that the icon picker searches offline. A person downloads a curated one, or imports an Iconify JSON file, on the Icon packs page in Integrations, and turns all of them on or off with its switch; nothing is installed by default.
+An installable, licensed set of icons that the icon picker searches offline. A person installs a curated one from its row in Plugins, or imports an Iconify JSON file, and turns all of them on or off with one switch; nothing is installed by default.
 _Avoid_: icon set, icon library, icon theme
+
+**Screensaver**:
+What a Device shows when nobody has touched it for a while: photos or a clock. Its settings are Off, Clock or Photos, with Start after idle.
+_Avoid_: photo frame, idle screen
 
 **Pushed copy**:
 The Layout this Companion last sent to a Device, kept on the PC. Controls on a Tile only act when the Device shows exactly its Pushed copy.
 _Avoid_: trusted copy, authority copy
 
-### Integrations
+### Plugins
 
-**Integration**:
-A connection to something outside the app that supplies data or accepts commands, such as a CLIProxyAPI hub, the PC or media playback.
-_Avoid_: source, plugin
+**Plugin**:
+A connection to something outside the app that supplies data or accepts commands, such as a CLIProxyAPI hub, the PC or media playback. Today's Plugins are built in; the code and the Companion still call them Integrations.
+_Avoid_: integration, source, extension
 
 ### Connections
 
@@ -78,7 +82,7 @@ The way a Device and the Companion reach each other: USB, Wi-Fi or Bluetooth, or
 _Avoid_: transport, connection type
 
 **Pairing**:
-A Device's approval of one Companion to reach it over Wi-Fi or Bluetooth, given once by entering the code the Device shows. It lasts until someone removes it. A Device keeps at most four; the UI lists them as its paired apps.
+A Device's approval of one Companion to reach it over Wi-Fi or Bluetooth, given once by entering the code the Device shows. It lasts until someone removes it. A Device keeps at most four; the UI lists them as its paired computers.
 _Avoid_: bond (see Keyboard host), trust, registration
 
 **Pairing mode**:
@@ -95,5 +99,5 @@ _Avoid_: bond, paired device, Pairing (that is a Companion's approval)
 
 **Action sink**:
 The destination of a Tile's keys or media keys: the Companion (`link`) or the
-Bluetooth keyboard's computer or phone (`bluetooth`). The editor calls it “Send to”.
+Bluetooth keyboard's computer or phone (`bluetooth`). The Tile action picker offers it as “Type over Bluetooth”.
 Omitting the sink keeps the Companion destination.

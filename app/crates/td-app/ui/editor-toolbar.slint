@@ -1,8 +1,9 @@
 // Bottom toolbar and its popovers. Selection and draft values come from the Worker.
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, TextField, Body, ToggleSwitch } from "controls.slint";
+import { ActionButton, TextField, Body, Hint, ToggleSwitch } from "controls.slint";
 import { Focus } from "page.slint";
+import { InfoTip } from "info-tip.slint";
 import { IconPicker, IconResults } from "editor-icon-picker.slint";
 
 // Keyboard tests read the focused editor area, including the toolbar.
@@ -20,11 +21,27 @@ export global EditorFocus {
 
 export struct EditorField { key: string, label: string, value: string, hint: string }
 export struct PresetChoice { integration: string, id: string, label: string }
+export struct GifSupport { enabled: bool, reason: string }
+// The Tile action picker. Rust filters the rows; a header row names the source below it.
+export struct PickerSource { id: string, name: string }
+export struct PickerRow {
+    id: string, name: string, source: string,
+    // The old name a search matched, shown beside the name only while searching.
+    old: string,
+    header: bool, current: bool, enabled: bool, reason: string,
+}
+// The page of an action with options: which value it Shows and how it is drawn.
+export struct PickerPage {
+    id: string, name: string, plugin: string, info: string,
+    shows: [string], shows-index: int, draw: [string], draw-index: int,
+    // Sticky modifier: Ctrl, Shift, Alt, Win, with the Tile's own key chosen.
+    keys: [string], key-index: int,
+}
 export struct ToolbarState {
     context: string, page: string, layout: string, rows: int, cols: int, usage: bool,
     selected: bool, tile: string, label: string, action: string,
     row: int, col: int, row-span: int, col-span: int,
-    full-screen: bool, portrait: bool, offers-gif: bool,
+    full-screen: bool, portrait: bool, gif-support: GifSupport,
     icon-applicable: bool, has-icon: bool, icon-image: image,
     gif-status: string, gif-busy: bool, gif-retry: bool, gif-cover: bool,
     sink-applicable: bool, bluetooth: bool, input-applicable: bool, input: bool,
@@ -45,12 +62,43 @@ export global EditorTools {
     callback gif(string);
     callback done();
     callback open-picker(int, int);
+    // The docked picker: "" closed, "add" (titled Add Tile) or "action" (the selected Tile).
+    in-out property <string> picker;
+    // The picker shows the chosen action's page instead of the list.
+    in-out property <bool> picker-detail;
+    in-out property <string> picker-source: "all";
+    in-out property <string> picker-query;
+    in property <[PickerSource]> picker-sources;
+    in property <[PickerRow]> picker-rows;
+    in property <PickerPage> picker-page;
+    // The free cell Add Tile will fill, or -1 when it starts a new Page.
+    in-out property <int> picker-row: -1;
+    in-out property <int> picker-col: -1;
+    // Ctrl+F in the picker moves focus to its search field.
+    in-out property <int> picker-find;
+    // The source or the search changed: Rust refilters the rows.
+    callback picker-filter();
+    callback picker-choose(string);
+    callback picker-shows(int);
+    callback picker-draw(int);
+    callback picker-key(int);
+    // Opens the picker on the selected Tile's action, on its page when it has options.
+    callback open-action();
+    callback open-plugins();
+    public function close-picker() {
+        self.picker = "";
+        self.picker-detail = false;
+    }
     public function close() {
         if self.popup == "icon" { IconPicker.closed(); }
         self.popup = "";
     }
     public function escape() {
-        if self.popup == "icon" {
+        if self.picker != "" && self.popup == "" {
+            if self.picker-detail && self.picker == "add" { self.picker-detail = false; }
+            else { self.close-picker(); }
+        }
+        else if self.popup == "icon" {
             self.popup = "look";
             IconPicker.closed();
         }
@@ -69,6 +117,8 @@ component ToolButton inherits ActionButton {
     changed has-focus => { EditorFocus.report("toolbar", self.has-focus); }
 }
 component ToolField inherits TextField {
+    // Its Escape handler acts, so one Esc doesn't also go back.
+    escape-passes: false;
     changed has-focus => { EditorFocus.report("toolbar", self.has-focus); }
     escaped => { EditorTools.escape(); }
 }
@@ -177,7 +227,22 @@ export component EditorToolbar inherits Rectangle {
                     horizontal-stretch: 1;
                     invalid: EditorTools.state.problem != "";
                     description: EditorTools.state.problem;
+                    // The Tile renames as you type; the canvas follows each edit.
+                    edited(value) => { EditorTools.edit("label", value); }
                     accepted(value) => { EditorTools.edit("label", value); }
+                }
+                // The Tile's action, beside its Label, so the name and what it does read together.
+                if EditorTools.state.selected && !root.compact: Text {
+                    text: EditorTools.state.action;
+                    font-size: Theme.caption;
+                    color: Theme.secondary-text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    max-width: 160px * Theme.text-scale;
+                }
+                if EditorTools.state.selected && !root.compact: Rectangle {
+                    width: 1px;
+                    background: Theme.stroke-strong;
                 }
                 if !root.tiny: HorizontalLayout {
                     spacing: 6px;
@@ -188,13 +253,15 @@ export component EditorToolbar inherits Rectangle {
                         clicked => { EditorTools.toggle("grid"); }
                     }
                     if EditorTools.state.selected: ToolButton {
-                        text: EditorTools.state.action;
-                        label: "Action";
+                        text: "Action";
                         description: EditorTools.state.action;
-                        clicked => { EditorTools.toggle("action"); }
+                        clicked => {
+                            if EditorTools.picker == "action" { EditorTools.close-picker(); }
+                            else { EditorTools.popup = ""; EditorTools.open-action(); }
+                        }
                     }
                     if EditorTools.state.selected: ToolButton {
-                        text: "Look";
+                        text: "Style";
                         clicked => { EditorTools.toggle("look"); }
                     }
                 }
@@ -232,7 +299,8 @@ export component EditorToolbar inherits Rectangle {
                     text: "More";
                     clicked => { EditorTools.toggle("more"); }
                 }
-                if EditorTools.state.selected: ToolButton {
+                // The picker has its own Done while it is open.
+                if EditorTools.state.selected && EditorTools.picker == "": ToolButton {
                     text: "Done";
                     clicked => { EditorTools.popup = ""; EditorTools.done(); }
                 }
@@ -246,7 +314,7 @@ export component EditorToolbar inherits Rectangle {
 export component EditorPopover inherits Rectangle {
     in property <length> window-width;
     accessible-role: groupbox;
-    accessible-label: EditorTools.popup == "icon" ? "Icon picker" : EditorTools.popup == "add" ? "Add Tile picker" : EditorTools.popup == "action" ? "Tile action" : EditorTools.popup == "look" ? "Tile look" : EditorTools.popup == "grid" ? "Rows and columns" : "Editor options";
+    accessible-label: EditorTools.popup == "icon" ? "Icon picker" : EditorTools.popup == "look" ? "Tile style" : EditorTools.popup == "grid" ? "Rows and columns" : "Editor options";
     background: Theme.dialog;
     border-radius: 8px;
     border-width: 1px;
@@ -280,68 +348,12 @@ export component EditorPopover inherits Rectangle {
                 padding: 12px;
                 spacing: 8px;
                 if EditorTools.error != "": Body { text: EditorTools.error; color: Theme.critical; }
-                if EditorTools.popup == "add" || EditorTools.popup == "kind": VerticalLayout {
-                    spacing: 6px;
-                    if EditorTools.popup == "add": Body { text: EditorTools.state.destination; }
-                    if EditorTools.popup == "kind": Body { text: "Choose the Tile's action"; }
-                    for choice in [
-                        {id: "key", name: "Key"}, {id: "consumer", name: "Media key"},
-                        {id: "mod", name: "Modifier"}, {id: "page", name: "Go to Page"},
-                        {id: "launch", name: "Launch program"}, {id: "open", name: "Open URL or file"},
-                        {id: "command", name: "Run command"}, {id: "none", name: "No action"}
-                    ]: ToolButton {
-                        text: choice.name;
-                        clicked => {
-                            if EditorTools.popup == "add" { EditorTools.add(choice.id); EditorTools.popup = ""; }
-                            else { EditorTools.edit("kind", choice.id); EditorTools.popup = "action"; }
-                        }
-                    }
-                    if EditorTools.popup == "add" && EditorTools.state.offers-gif: ToolButton {
-                        text: "GIF Tile";
-                        clicked => { EditorTools.pick-gif(true); EditorTools.popup = ""; }
-                    }
-                    if EditorTools.popup == "add" && EditorTools.presets.length > 0: Body { text: "Preset tiles"; }
-                    if EditorTools.popup == "add": VerticalLayout {
-                        spacing: 6px;
-                        for preset in EditorTools.presets: ToolButton {
-                            text: preset.label;
-                            clicked => { EditorTools.preset(preset.integration, preset.id); EditorTools.popup = ""; }
-                        }
-                    }
-                }
                 if EditorTools.popup == "grid": VerticalLayout {
                     spacing: 8px;
                     Body { text: "Rows"; }
                     ToolField { label: "Rows"; value: EditorTools.state.rows; accepted(value) => { EditorTools.edit("rows", value); } }
                     Body { text: "Columns"; }
                     ToolField { label: "Columns"; value: EditorTools.state.cols; accepted(value) => { EditorTools.edit("cols", value); } }
-                }
-                if EditorTools.popup == "action": VerticalLayout {
-                    spacing: 8px;
-                    Body { text: EditorTools.state.action; }
-                    ToolButton { text: "Change action"; clicked => { EditorTools.toggle("kind"); } }
-                    for field in EditorTools.fields: VerticalLayout {
-                        spacing: 4px;
-                        Body { text: field.label; }
-                        ToolField {
-                            label: field.label;
-                            value: field.value;
-                            description: field.hint;
-                            accepted(value) => { EditorTools.edit(field.key, value); }
-                        }
-                        if field.hint != "": Body { text: field.hint; color: Theme.secondary-text; }
-                    }
-                    if EditorTools.state.sink-applicable: ToggleSwitch {
-                        label: "Send to Bluetooth computer or phone";
-                        checked: EditorTools.state.bluetooth;
-                        toggled(on) => { EditorTools.edit("bluetooth", on ? "true" : "false"); }
-                    }
-                    if EditorTools.state.input-applicable: ToggleSwitch {
-                        label: "Drag to set value";
-                        checked: EditorTools.state.input;
-                        toggled(on) => { EditorTools.edit("input", on ? "true" : "false"); }
-                    }
-                    ToolButton { text: "Discard rejected edits"; clicked => { EditorTools.edit("discard", ""); } }
                 }
                 if EditorTools.popup == "icon": PickerControls {
                     tiny: root.window-width < 800px * Theme.text-scale;
@@ -378,8 +390,20 @@ export component EditorPopover inherits Rectangle {
                             clicked => { EditorTools.edit("plain", ""); }
                         }
                     }
-                    Body { text: EditorTools.state.gif-status == "" ? "Choose a GIF for this Tile." : EditorTools.state.gif-status; }
-                    ToolButton { text: "Choose GIF"; enabled: EditorTools.state.offers-gif; clicked => { EditorTools.pick-gif(false); } }
+                    if EditorTools.state.gif-status != "" || EditorTools.state.gif-support.enabled: Body {
+                        text: EditorTools.state.gif-status == "" ? "Choose a GIF for this Tile." : EditorTools.state.gif-status;
+                    }
+                    ToolButton {
+                        text: "Choose GIF";
+                        enabled: EditorTools.state.gif-support.enabled;
+                        description: EditorTools.state.gif-support.reason;
+                        clicked => { EditorTools.pick-gif(false); }
+                    }
+                    if EditorTools.state.gif-support.reason != "": Hint {
+                        accessible-role: text;
+                        accessible-label: self.text;
+                        text: EditorTools.state.gif-support.reason;
+                    }
                     if EditorTools.state.gif-busy: ToolButton { text: "Cancel GIF"; clicked => { EditorTools.gif("cancel"); } }
                     if EditorTools.state.gif-retry: ToolButton { text: "Retry GIF"; clicked => { EditorTools.gif("retry"); } }
                     ToggleSwitch { label: "Fill Tile with GIF"; checked: EditorTools.state.gif-cover; toggled(on) => { EditorTools.gif(on ? "cover" : "contain"); } }
@@ -399,8 +423,8 @@ export component EditorPopover inherits Rectangle {
                     }
                     if EditorTools.state.selected: VerticalLayout {
                         spacing: 8px;
-                        if root.window-width < 800px * Theme.text-scale: ToolButton { text: "Action"; clicked => { EditorTools.toggle("action"); } }
-                        if root.window-width < 800px * Theme.text-scale: ToolButton { text: "Look"; clicked => { EditorTools.toggle("look"); } }
+                        if root.window-width < 800px * Theme.text-scale: ToolButton { text: "Action"; clicked => { EditorTools.popup = ""; EditorTools.open-action(); } }
+                        if root.window-width < 800px * Theme.text-scale: ToolButton { text: "Style"; clicked => { EditorTools.toggle("look"); } }
                         Body { text: "Position and size"; }
                         Body { text: "Row"; }
                         ToolField { label: "Row"; value: EditorTools.state.row; accepted(value) => { EditorTools.edit("row", value); } }
@@ -415,6 +439,475 @@ export component EditorPopover inherits Rectangle {
                     }
                 }
                 ToolButton { text: "Close"; clicked => { EditorTools.close(); } }
+            }
+        }
+    }
+}
+
+// A focus ring: 2 px in the focus colour, 2 px outside the control.
+component LocalRing inherits Rectangle {
+    in property <bool> show;
+    in property <length> radius: Theme.radius;
+    x: -4px;
+    y: -4px;
+    border-radius: self.radius + 4px;
+    border-width: self.show ? 2px : 0;
+    border-color: Theme.focus-ring;
+}
+
+// A segmented radio group: arrow keys move the choice, as in a tablist.
+component LocalSegmented inherits Rectangle {
+    in property <string> label;
+    in property <[string]> options;
+    in property <int> index;
+    callback chose(int);
+    accessible-role: radio-group;
+    accessible-label: self.label;
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+    background: Theme.high-contrast ? Theme.contrast.window : Theme.control;
+    border-width: 1px;
+    border-color: Theme.control-stroke;
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for option[i] in root.options: segment := Rectangle {
+            accessible-role: radio-button;
+            accessible-label: option;
+            accessible-checked: i == root.index;
+            accessible-action-default => { root.chose(i); }
+            border-radius: Theme.radius - 1px;
+            background: i == root.index ? Theme.segment-on : touch.has-hover ? Theme.hover : transparent;
+            animate background { duration: Theme.fade(120ms); easing: cubic-bezier(0.23, 1, 0.32, 1); }
+            touch := TouchArea {
+                clicked => { Theme.pointer(); root.chose(i); keys.focus(); }
+            }
+            keys := FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                        Theme.keyboard();
+                        root.chose(mod(i + 1, root.options.length)); return accept;
+                    }
+                    if event.text == Key.LeftArrow || event.text == Key.UpArrow {
+                        Theme.keyboard();
+                        root.chose(mod(i - 1 + root.options.length, root.options.length)); return accept;
+                    }
+                    return reject;
+                }
+            }
+            changed accessible-checked => { if self.accessible-checked && Theme.via-keyboard { keys.focus(); } }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                Text {
+                    text: option;
+                    font-size: Theme.body;
+                    font-weight: i == root.index ? Theme.semibold : 400;
+                    color: i == root.index && Theme.high-contrast ? Theme.contrast.highlight-text : Theme.text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            LocalRing { show: keys.has-focus; width: parent.width + 8px; height: parent.height + 8px; }
+        }
+    }
+}
+
+// One row of the action list, or the name of the source above its rows.
+component PickerItem inherits Rectangle {
+    in property <PickerRow> item;
+    in property <bool> searching;
+    callback chosen();
+    property <length> glyph: 16px * Theme.icon-scale;
+    height: self.item.header ? max(28px, Theme.caption * 2.2) + 8px : max(36px, Theme.control-height + 4px);
+    accessible-role: button;
+    accessible-label: self.item.name + (self.item.current ? ", current" : "");
+    accessible-description: self.item.reason;
+    accessible-enabled: self.item.header || self.item.enabled;
+    accessible-action-default => { if !root.item.header && root.item.enabled { root.chosen(); } }
+    border-radius: Theme.radius;
+    background: !self.item.header && self.item.current ? Theme.selected : !self.item.header && touch.has-hover && self.item.enabled ? Theme.hover : transparent;
+    animate background { duration: Theme.fade(100ms); }
+    touch := TouchArea {
+        enabled: !root.item.header && root.item.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { Theme.pointer(); root.chosen(); }
+    }
+    keys := FocusScope {
+        enabled: !root.item.header && root.item.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { Theme.keyboard(); root.chosen(); return accept; }
+            return reject;
+        }
+        changed has-focus => {
+            EditorFocus.report("picker", self.has-focus);
+            if self.has-focus { Focus.show(root.absolute-position.y, root.height); }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: root.item.header ? 8px : 0;
+        spacing: 12px;
+        // The same column for header and row text, at every text size.
+        Rectangle { width: root.glyph; }
+        Text {
+            text: root.item.name;
+            font-size: root.item.header ? Theme.caption : Theme.body;
+            font-weight: root.item.header ? Theme.semibold : 400;
+            color: root.item.header ? Theme.secondary-text
+                : !root.item.enabled ? Theme.disabled-text
+                : root.item.current && Theme.high-contrast ? Theme.contrast.highlight-text : Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 0;
+        }
+        if root.searching && root.item.old != "": Text {
+            text: root.item.old;
+            font-size: Theme.caption;
+            color: root.item.current && Theme.high-contrast ? Theme.contrast.highlight-text : Theme.tertiary-text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.item.current: Text {
+            accessible-role: none;
+            text: "✓";
+            font-size: Theme.body;
+            color: Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent;
+            vertical-alignment: center;
+        }
+    }
+    LocalRing { show: keys.has-focus; width: parent.width + 8px; height: parent.height + 8px; }
+}
+
+// The name of a source above its rows, aligned with the row text.
+component PickerHeader inherits Rectangle {
+    in property <PickerRow> item;
+    accessible-role: text;
+    accessible-label: self.item.name;
+    height: max(28px, Theme.caption * 2.2) + 8px;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 8px;
+        spacing: 12px;
+        Rectangle { width: 16px * Theme.icon-scale; }
+        Text {
+            text: root.item.name;
+            font-size: Theme.caption;
+            font-weight: Theme.semibold;
+            color: Theme.secondary-text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// One source on the rail. Up and Down move between sources, as in a vertical tablist.
+component RailItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback chosen();
+    callback move(int);
+    height: max(32px, Theme.control-height);
+    accessible-role: tab;
+    accessible-label: self.text;
+    accessible-item-selected: self.selected;
+    accessible-action-default => { root.chosen(); }
+    border-radius: Theme.radius;
+    background: self.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.fade(100ms); }
+    touch := TouchArea {
+        clicked => { Theme.pointer(); root.chosen(); }
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.DownArrow { Theme.keyboard(); root.move(1); return accept; }
+            if event.text == Key.UpArrow { Theme.keyboard(); root.move(-1); return accept; }
+            if event.text == Key.Return || event.text == " " { root.chosen(); return accept; }
+            return reject;
+        }
+        changed has-focus => { EditorFocus.report("picker", self.has-focus); }
+    }
+    changed selected => { if self.selected && Theme.via-keyboard { keys.focus(); } }
+    // The selection pill; a contrast theme fills the row instead.
+    if root.selected && !Theme.high-contrast: Rectangle {
+        x: 0;
+        width: 3px;
+        height: parent.height * 0.5;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    Text {
+        x: 12px;
+        width: parent.width - 16px;
+        text: root.text;
+        font-size: Theme.body;
+        font-weight: root.selected ? Theme.semibold : 400;
+        color: root.selected && Theme.high-contrast ? Theme.contrast.highlight-text : Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    LocalRing { show: keys.has-focus; width: parent.width + 8px; height: parent.height + 8px; }
+}
+
+// The action rows. Focus moving to a row scrolls it into view.
+component PickerList inherits Rectangle {
+    in property <bool> searching;
+    property <int> focus-moves: Focus.moves;
+    changed focus-moves => {
+        let top = Focus.top - list.absolute-position.y;
+        let bottom = Focus.bottom - list.absolute-position.y;
+        if top < 0 {
+            list.content-y = min(0px, list.content-y - top + 8px);
+        } else if bottom > list.visible-height {
+            list.content-y = max(min(0px, list.visible-height - list.content-height),
+                list.content-y - bottom + list.visible-height - 8px);
+        }
+    }
+    list := ScrollView {
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, rows.preferred-height);
+        rows := VerticalLayout {
+            width: list.visible-width;
+            alignment: start;
+            spacing: 0;
+            for row in EditorTools.picker-rows: VerticalLayout {
+                if row.header: PickerHeader { item: row; }
+                if !row.header: PickerItem {
+                    item: row;
+                    searching: root.searching;
+                    chosen => { EditorTools.picker-choose(row.id); }
+                }
+            }
+            if EditorTools.picker-rows.length == 0: Text {
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-live-region: polite;
+                text: "No match";
+                font-size: Theme.body;
+                color: Theme.secondary-text;
+                horizontal-alignment: center;
+                height: 64px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// The docked "Tile action" panel. Its parent animates the width; the content keeps a fixed
+// width so nothing inside reflows while it slides.
+export component TilePicker inherits Rectangle {
+    // The rail turns into a row of sources when the panel covers the canvas at large text.
+    in property <bool> cover;
+    property <bool> searching: EditorTools.picker-query != "";
+    accessible-role: groupbox;
+    accessible-label: EditorTools.picker-detail ? EditorTools.picker-page.name : EditorTools.picker == "add" ? "Add Tile picker" : "Tile action picker";
+    background: Theme.high-contrast ? Theme.contrast.window : Theme.panel;
+    border-width: 1px;
+    border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
+    border-radius: Theme.radius-card;
+    function pick-source(id: string) {
+        EditorTools.picker-source = id;
+        EditorTools.picker-query = "";
+        EditorTools.picker-filter();
+    }
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape { EditorTools.escape(); return accept; }
+            if (event.text == "f" || event.text == "F") && event.modifiers.control {
+                EditorTools.picker-detail = false;
+                EditorTools.picker-find += 1;
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            // The head: the list's title, or the way back to it.
+            HorizontalLayout {
+                spacing: 8px;
+                if !EditorTools.picker-detail: Text {
+                    accessible-role: none;
+                    text: EditorTools.picker == "add" ? "Add Tile" : "Actions";
+                    font-size: Theme.body-large;
+                    font-weight: Theme.semibold;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if EditorTools.picker-detail: HorizontalLayout {
+                    horizontal-stretch: 1;
+                    alignment: start;
+                    ToolButton {
+                        text: "← Actions";
+                        label: "Actions";
+                        clicked => { EditorTools.picker-detail = false; EditorTools.picker-filter(); }
+                    }
+                }
+                ToolButton {
+                    text: "×";
+                    label: "Close";
+                    clicked => { EditorTools.close-picker(); }
+                }
+            }
+            if !EditorTools.picker-detail: ToolField {
+                property <int> find: EditorTools.picker-find;
+                changed find => { self.focus(); }
+                label: "Search";
+                placeholder: "Search";
+                value: EditorTools.picker-query;
+                commit-on-leave: false;
+                init => { self.focus(); }
+                edited(text) => { EditorTools.picker-query = text; EditorTools.picker-filter(); }
+                accepted(text) => { EditorTools.picker-query = text; EditorTools.picker-filter(); }
+                escaped => {
+                    if EditorTools.picker-query != "" { EditorTools.picker-query = ""; EditorTools.picker-filter(); }
+                    else { EditorTools.escape(); }
+                }
+            }
+            if !EditorTools.picker-detail && root.cover: HorizontalLayout {
+                spacing: 4px;
+                for source[i] in EditorTools.picker-sources: RailItem {
+                    text: source.name;
+                    selected: !root.searching && EditorTools.picker-source == source.id;
+                    chosen => { root.pick-source(source.id); }
+                    move(step) => { root.pick-source(EditorTools.picker-sources[mod(i + step + EditorTools.picker-sources.length, EditorTools.picker-sources.length)].id); }
+                }
+            }
+            if !EditorTools.picker-detail: HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 8px;
+                if !root.cover: VerticalLayout {
+                    width: 128px * min(1.4, Theme.text-scale);
+                    spacing: 2px;
+                    accessible-role: tab-list;
+                    accessible-label: "Source";
+                    for source[i] in EditorTools.picker-sources: RailItem {
+                        text: source.name;
+                        selected: !root.searching && EditorTools.picker-source == source.id;
+                        chosen => { root.pick-source(source.id); }
+                        move(step) => { root.pick-source(EditorTools.picker-sources[mod(i + step + EditorTools.picker-sources.length, EditorTools.picker-sources.length)].id); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    ToolButton {
+                        text: "Plugins ›";
+                        label: "Plugins";
+                        clicked => { EditorTools.close-picker(); EditorTools.open-plugins(); }
+                    }
+                }
+                PickerList {
+                    horizontal-stretch: 1;
+                    searching: root.searching;
+                }
+            }
+            // The chosen action's page. Every control applies at once; the canvas Tile follows.
+            if EditorTools.picker-detail: ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, detail.preferred-height);
+                detail := VerticalLayout {
+                    width: parent.visible-width;
+                    alignment: start;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Text {
+                                text: EditorTools.picker-page.name;
+                                font-size: Theme.body-large;
+                                font-weight: Theme.semibold;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                            if EditorTools.picker-page.plugin != "": Text {
+                                text: EditorTools.picker-page.plugin;
+                                font-size: Theme.caption;
+                                color: Theme.secondary-text;
+                            }
+                        }
+                        if EditorTools.picker-page.info != "": InfoTip {
+                            text: EditorTools.picker-page.info;
+                            label: EditorTools.picker-page.name;
+                        }
+                    }
+                    if EditorTools.error != "": Body { text: EditorTools.error; color: Theme.critical; }
+                    if EditorTools.picker-page.keys.length > 1: VerticalLayout {
+                        spacing: 4px;
+                        Body { accessible-role: none; text: "Key"; }
+                        HorizontalLayout {
+                            alignment: start;
+                            LocalSegmented {
+                                label: "Key";
+                                options: EditorTools.picker-page.keys;
+                                index: EditorTools.picker-page.key-index;
+                                chose(i) => { EditorTools.picker-key(i); }
+                            }
+                        }
+                    }
+                    if EditorTools.picker-page.shows.length > 1: VerticalLayout {
+                        spacing: 4px;
+                        Body { accessible-role: none; text: "Shows"; }
+                        HorizontalLayout {
+                            alignment: start;
+                            LocalSegmented {
+                                label: "Shows";
+                                options: EditorTools.picker-page.shows;
+                                index: EditorTools.picker-page.shows-index;
+                                chose(i) => { EditorTools.picker-shows(i); }
+                            }
+                        }
+                    }
+                    if EditorTools.picker-page.draw.length > 1: VerticalLayout {
+                        spacing: 4px;
+                        Body { accessible-role: none; text: "Draw as"; }
+                        HorizontalLayout {
+                            alignment: start;
+                            LocalSegmented {
+                                label: "Draw as";
+                                options: EditorTools.picker-page.draw;
+                                index: EditorTools.picker-page.draw-index;
+                                chose(i) => { EditorTools.picker-draw(i); }
+                            }
+                        }
+                    }
+                    for field in EditorTools.fields: VerticalLayout {
+                        spacing: 4px;
+                        Body { accessible-role: none; text: field.label; }
+                        ToolField {
+                            label: field.label;
+                            value: field.value;
+                            description: field.hint;
+                            accepted(value) => { EditorTools.edit(field.key, value); }
+                        }
+                    }
+                    if EditorTools.state.problem != "": ToolButton {
+                        text: "Discard rejected edits";
+                        clicked => { EditorTools.edit("discard", ""); }
+                    }
+                    if EditorTools.state.sink-applicable: ToggleSwitch {
+                        label: "Type over Bluetooth";
+                        checked: EditorTools.state.bluetooth;
+                        toggled(on) => { EditorTools.edit("bluetooth", on ? "true" : "false"); }
+                    }
+                    if EditorTools.state.input-applicable: ToggleSwitch {
+                        label: "Slide to set";
+                        checked: EditorTools.state.input;
+                        toggled(on) => { EditorTools.edit("input", on ? "true" : "false"); }
+                    }
+                }
+            }
+            if EditorTools.picker-detail: HorizontalLayout {
+                alignment: end;
+                ActionButton {
+                    text: "Done";
+                    primary: true;
+                    clicked => { EditorTools.close-picker(); }
+                }
             }
         }
     }

@@ -1,8 +1,8 @@
-// Brandfetch logos: their row in the Integrations list and their page. Rust fills the
-// `Brandfetch` global from the Companion's Brandfetch session (td-app `screens/brandfetch.rs`).
+// Brandfetch: its page in Plugins. Rust fills the `Brandfetch` global from the Companion's
+// Brandfetch session (td-app `screens/brandfetch.rs`).
 import { Theme } from "theme.slint";
-import { ActionButton, Body, Card, GroupTitle, Hint, InfoBar, Link, PageTitle, PasswordField, SettingBlock, Severity, SwitchRow, TextField } from "controls.slint";
-import { BackToIntegrations, IntegrationItem, StatusText } from "integration-item.slint";
+import { ActionButton, Hint, InfoBar, Link, PasswordField, Severity, TextField } from "controls.slint";
+import { CardTitle, LocalBareSwitch, PluginArt, PluginBack, PluginCard, PluginInfoTip, PluginRowBlock, PluginStatus, RowLine, StatusText } from "integration-item.slint";
 
 export global Brandfetch {
     // The line under its name in the list, and its tone (ok, bad, wait or ""). It says when the
@@ -57,25 +57,6 @@ export global Brandfetch {
     callback open-url(string);
 }
 
-// Its row in the Icons group. On before both keys are saved opens its page.
-export component BrandfetchRow inherits IntegrationItem {
-    name: "Brandfetch logos";
-    monogram: "B";
-    line: Brandfetch.line;
-    tone: Brandfetch.tone;
-    checked: Brandfetch.enabled;
-    enabled: Brandfetch.loaded && !Brandfetch.busy;
-    settings: true;
-    settings-text: "Open";
-    settings-label: "Open Brandfetch logos";
-    toggled(on) => {
-        Brandfetch.flip(on);
-        if on && !Brandfetch.ready {
-            self.open-settings();
-        }
-    }
-}
-
 // What a change couldn't do, under the part of the page it came from.
 component Problem inherits InfoBar {
     severity: Severity.error;
@@ -87,15 +68,14 @@ component ForgetQuestion inherits Rectangle {
     in property <string> what;
     in property <string> question;
     in property <string> consequence;
-    // Room for both buttons on one line.
-    property <bool> wide: self.width >= 260px * Theme.text-scale;
 
     accessible-role: groupbox;
     accessible-label: self.question;
-    border-radius: 6px;
+    border-radius: Theme.radius;
     border-width: 1px;
-    border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
+    border-color: Theme.stroke-strong;
     background: Theme.high-contrast ? Theme.contrast.window : Theme.subtle-selected;
+    min-height: box.min-height;
 
     function forget() {
         Brandfetch.confirming-forget = "";
@@ -106,7 +86,7 @@ component ForgetQuestion inherits Rectangle {
         }
     }
 
-    VerticalLayout {
+    box := VerticalLayout {
         padding: 12px;
         spacing: 6px;
         Text {
@@ -122,7 +102,7 @@ component ForgetQuestion inherits Rectangle {
             text: root.consequence;
         }
 
-        if root.wide: HorizontalLayout {
+        if !Theme.stack-rows: HorizontalLayout {
             alignment: end;
             spacing: 8px;
             padding-top: 4px;
@@ -145,7 +125,7 @@ component ForgetQuestion inherits Rectangle {
                 }
             }
         }
-        if !root.wide: VerticalLayout {
+        if Theme.stack-rows: VerticalLayout {
             spacing: 8px;
             padding-top: 4px;
             ActionButton {
@@ -170,415 +150,374 @@ component ForgetQuestion inherits Rectangle {
     }
 }
 
-// Two buttons side by side, or one above the other when the text is large.
-component Buttons inherits Rectangle {
-    in property <string> first;
-    in property <string> first-label: self.first;
-    in property <bool> first-primary;
-    in property <bool> first-enabled: true;
-    in property <string> second;
-    in property <string> second-label: self.second;
-    in property <bool> second-enabled: true;
-    // Hides the second button.
-    in property <bool> single;
-    callback first-clicked();
-    callback second-clicked();
-    property <bool> wide: self.width >= 300px * Theme.text-scale;
-    min-height: layout.preferred-height;
-
-    layout := VerticalLayout {
-        if root.wide: HorizontalLayout {
-            alignment: start;
-            spacing: 8px;
-            ActionButton {
-                text: root.first;
-                label: root.first-label;
-                primary: root.first-primary;
-                enabled: root.first-enabled;
-                clicked => {
-                    root.first-clicked();
-                }
-            }
-
-            if !root.single: ActionButton {
-                text: root.second;
-                label: root.second-label;
-                enabled: root.second-enabled;
-                clicked => {
-                    root.second-clicked();
-                }
-            }
-        }
-        if !root.wide: VerticalLayout {
-            spacing: 8px;
-            ActionButton {
-                text: root.first;
-                label: root.first-label;
-                primary: root.first-primary;
-                enabled: root.first-enabled;
-                clicked => {
-                    root.first-clicked();
-                }
-            }
-
-            if !root.single: ActionButton {
-                text: root.second;
-                label: root.second-label;
-                enabled: root.second-enabled;
-                clicked => {
-                    root.second-clicked();
-                }
-            }
-        }
-    }
-}
-
-// The client ID: a plain field with Save and Forget.
-component ClientId inherits SettingBlock {
-    in property <bool> enabled;
-    title: "Client ID";
-    description: "Turns on logo search in the icon picker. Searches go from this window straight to Brandfetch.";
-
-    field := TextField {
-        label: "Client ID";
-        value: Brandfetch.client-id;
-        placeholder: "Paste the client ID";
-        enabled: root.enabled;
-        commit-on-leave: false;
-        accepted(text) => {
-            if text != "" && text != Brandfetch.client-id {
-                Brandfetch.save-client-id(text);
-            }
-        }
-    }
-
-    Buttons {
-        first: "Save";
-        first-label: "Save the client ID";
-        first-primary: true;
-        first-enabled: root.enabled && field.text != "" && field.text != Brandfetch.client-id;
-        second: "Forget";
-        second-label: "Forget the client ID";
-        second-enabled: root.enabled && Brandfetch.client-id != "";
-        first-clicked => {
-            Brandfetch.save-client-id(field.text);
-        }
-        second-clicked => {
-            Brandfetch.confirming-forget = "client-id";
-        }
-    }
-
-    if Brandfetch.client-id-notice != "": Problem {
-        text: Brandfetch.client-id-notice;
-    }
-
-    if Brandfetch.confirming-forget == "client-id": ForgetQuestion {
-        what: "client-id";
-        question: "Forget the client ID?";
-        consequence: "Logo search stops until you add it again.";
-    }
-}
-
-// "Saved", for a key that is stored.
-component SavedWords inherits Text {
-    accessible-role: AccessibleRole.text;
-    accessible-label: "API key: Saved";
-    text: "Saved";
-    font-size: Theme.body;
-    color: Theme.text;
-    vertical-alignment: center;
-}
-
-// The API key: write-only. "Saved" with Replace and Forget, or a field to type a new one.
-component Key inherits SettingBlock {
-    in property <bool> enabled;
-    // Room for "Saved" and both buttons on one line.
-    property <bool> wide: self.width >= 400px * Theme.text-scale;
-    title: "API key";
-    description: "Turns a picked logo into a Tile icon. Each pick uses one Brand API request; Test key is free.";
-
-    if !Brandfetch.key-typing: Rectangle {
-        accessible-role: none;
-        min-height: saved.preferred-height;
-        saved := VerticalLayout {
-            if root.wide: HorizontalLayout {
-                alignment: start;
-                spacing: 8px;
-                SavedWords { }
-
-                ActionButton {
-                    text: "Replace";
-                    label: "Replace the API key";
-                    enabled: root.enabled;
-                    clicked => {
-                        Brandfetch.replace-key();
-                    }
-                }
-
-                ActionButton {
-                    text: "Forget";
-                    label: "Forget the API key";
-                    enabled: root.enabled;
-                    clicked => {
-                        Brandfetch.confirming-forget = "key";
-                    }
-                }
-            }
-            if !root.wide: VerticalLayout {
-                spacing: 8px;
-                SavedWords { }
-
-                Buttons {
-                    first: "Replace";
-                    first-label: "Replace the API key";
-                    first-enabled: root.enabled;
-                    second: "Forget";
-                    second-label: "Forget the API key";
-                    second-enabled: root.enabled;
-                    first-clicked => {
-                        Brandfetch.replace-key();
-                    }
-                    second-clicked => {
-                        Brandfetch.confirming-forget = "key";
-                    }
-                }
-            }
-        }
-    }
-    // The typed key lives only in this field until Save hands it to the Companion; the field
-    // goes once the key is saved.
-    if Brandfetch.key-typing: VerticalLayout {
-        spacing: 8px;
-        key := PasswordField {
-            label: "API key";
-            description: "Paste the API key from the Brandfetch developer portal. Enter saves.";
-            enabled: root.enabled;
-            commit-on-leave: false;
-            accepted(text) => {
-                if text != "" {
-                    Brandfetch.save-key(text);
-                }
-            }
-        }
-
-        Buttons {
-            first: "Save";
-            first-label: "Save the API key";
-            first-primary: true;
-            first-enabled: root.enabled && key.text != "";
-            second: "Keep the saved one";
-            second-label: "Keep the saved API key";
-            second-enabled: root.enabled;
-            single: !Brandfetch.key-set;
-            first-clicked => {
-                Brandfetch.save-key(key.text);
-            }
-            second-clicked => {
-                Brandfetch.keep-key();
-            }
-        }
-    }
-
-    if Brandfetch.key-notice != "": Problem {
-        text: Brandfetch.key-notice;
-    }
-
-    if Brandfetch.confirming-forget == "key": ForgetQuestion {
-        what: "key";
-        question: "Forget the API key?";
-        consequence: "Picking Brandfetch logos stops until you add it again.";
-    }
-
-    HorizontalLayout {
-        alignment: start;
-        ActionButton {
-            text: Brandfetch.testing ? "Testing…" : "Test key";
-            label: "Test key";
-            description: "One free Brand API request with the saved key.";
-            enabled: root.enabled && Brandfetch.key-set;
-            clicked => {
-                Brandfetch.test-key();
-            }
-        }
-    }
-
-    if Brandfetch.result != "": StatusText {
-        text: Brandfetch.result;
-        tone: Brandfetch.result-tone;
-    }
-}
-
-// One point in a list of notes.
-component Point inherits HorizontalLayout {
-    in property <string> text;
-    spacing: 8px;
-    Text {
-        accessible-role: none;
-        horizontal-stretch: 0;
-        text: "•";
-        font-size: Theme.body;
-        color: Theme.text;
-    }
-
-    Body {
-        horizontal-stretch: 1;
-        text: root.text;
-    }
-}
-
-// Its page: the switch, the keys, the logos this PC keeps, and the terms that come with them.
+// Its page: the switch beside its name, the two keys with one Save, and the logos this PC keeps.
+// A key is typed, so it waits for "Save keys"; everything else applies as it changes.
 export component BrandfetchPage inherits VerticalLayout {
+    // The room the page has, from whoever lays it out.
+    in property <length> avail: 760px;
+    // Where the back arrow goes.
+    in property <string> back-label: "Plugins";
     callback back();
     property <bool> editable: Brandfetch.loaded && !Brandfetch.busy;
+    property <bool> wide: !Theme.stack-rows && self.avail >= 440px;
+    property <length> art: 56px * Theme.icon-scale;
+    property <length> names: 148px * Theme.text-scale;
+    // What is typed and not saved yet. The key lives only here until Save hands it over.
+    property <string> typed-id: Brandfetch.client-id;
+    property <string> typed-key;
+    // A saved or forgotten client ID replaces what was typed, as the field itself does.
+    property <string> saved-id: Brandfetch.client-id;
+    changed saved-id => {
+        self.typed-id = self.saved-id;
+    }
+    property <bool> id-changed: self.typed-id != "" && self.typed-id != Brandfetch.client-id;
+    // A key that waits for the client ID's save to finish.
+    property <string> queued-key;
+    property <bool> busy: Brandfetch.busy;
+    property <bool> typing: Brandfetch.key-typing;
+    changed busy => {
+        if !self.busy && self.queued-key != "" {
+            Brandfetch.save-key(self.queued-key);
+            self.queued-key = "";
+        }
+    }
+    changed typing => {
+        self.typed-key = "";
+    }
+    function save() {
+        if self.id-changed {
+            if self.typing && self.typed-key != "" {
+                self.queued-key = self.typed-key;
+            }
+            Brandfetch.save-client-id(self.typed-id);
+        } else if self.typing && self.typed-key != "" {
+            Brandfetch.save-key(self.typed-key);
+        }
+    }
     spacing: 12px;
-    BackToIntegrations {
-        back => {
+
+    PluginBack {
+        label: root.back-label;
+        clicked => {
             root.back();
         }
     }
 
-    PageTitle {
-        text: "Brandfetch logos";
-    }
+    HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            PluginArt {
+                id: "brandfetch";
+                box: root.art;
+            }
+        }
 
-    Hint {
-        text: "Search brand logos in the icon picker with your own Brandfetch account. Turning it off keeps your keys.";
-    }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                text: "Brandfetch";
+                font-size: Theme.subtitle;
+                font-weight: Theme.semibold;
+                color: Theme.text;
+                overflow: elide;
+            }
 
-    Card {
-        SwitchRow {
-            first: true;
-            title: "Brandfetch logos";
-            description: Brandfetch.status;
-            problem: Brandfetch.switch-notice;
-            checked: Brandfetch.enabled;
-            enabled: root.editable;
-            toggled(on) => {
-                Brandfetch.flip(on);
+            Text {
+                accessible-role: none;
+                text: "Brand logos";
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+            }
+        }
+
+        if root.wide && Brandfetch.loaded && !Brandfetch.ready: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            PluginStatus {
+                tone: "idle";
+                word: "Not set up";
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            LocalBareSwitch {
+                label: "Brandfetch on";
+                description: Brandfetch.status;
+                checked: Brandfetch.enabled;
+                enabled: root.editable;
+                toggled(on) => {
+                    Brandfetch.flip(on);
+                }
             }
         }
     }
 
+    if Brandfetch.switch-notice != "": Problem {
+        text: Brandfetch.switch-notice;
+    }
     if Brandfetch.page-notice != "": Problem {
         text: Brandfetch.page-notice;
     }
-
     if !Brandfetch.loaded && Brandfetch.page-notice == "": Hint {
-        text: "Reading the Brandfetch settings…";
+        text: "Loading…";
     }
 
-    if Brandfetch.loaded: VerticalLayout {
-        spacing: 8px;
-        padding-top: 8px;
-        GroupTitle {
-            text: "Keys";
-        }
+    if Brandfetch.loaded: PluginCard {
+        HorizontalLayout {
+            spacing: 4px;
+            CardTitle {
+                horizontal-stretch: 0;
+                text: "Keys";
+            }
 
-        Card {
             VerticalLayout {
-                ClientId {
-                    first: true;
-                    enabled: root.editable;
-                }
-
-                Key {
-                    enabled: root.editable;
+                alignment: center;
+                horizontal-stretch: 0;
+                PluginInfoTip {
+                    about: "Brandfetch keys";
+                    text: "You use your own Brandfetch account. A free one allows 100 requests in total.";
                 }
             }
-        }
-    }
 
-    if Brandfetch.loaded: VerticalLayout {
-        spacing: 8px;
-        padding-top: 8px;
-        GroupTitle {
-            text: "Logos on this PC";
-        }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
 
-        Card {
-            SettingBlock {
-                first: true;
-                Text {
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: self.text;
-                    text: Brandfetch.logos;
-                    font-size: Theme.body;
-                    color: Theme.text;
-                    wrap: word-wrap;
-                }
-
-                Hint {
-                    text: "Gets each logo you picked again with your API key. Tiles that use one offer the new version in the Layout editor.";
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    ActionButton {
-                        text: Brandfetch.refreshing ? "Refreshing logos…" : "Refresh logos";
-                        enabled: root.editable && Brandfetch.key-set && !Brandfetch.refreshing;
-                        clicked => { Brandfetch.refresh-logos(); }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Link {
+                    text: "Get keys";
+                    label: "Get keys from Brandfetch";
+                    url: "https://developers.brandfetch.com/dashboard/keys";
+                    open(url) => {
+                        Brandfetch.open-url(url);
                     }
                 }
-                if !Brandfetch.refreshing && Brandfetch.refresh-result != "": Hint {
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: self.text;
-                    text: Brandfetch.refresh-result;
+            }
+        }
+
+        PluginRowBlock {
+            first: true;
+            label: "Client ID";
+            label-width: root.names;
+            TextField {
+                horizontal-stretch: 1;
+                label: "Client ID";
+                value: Brandfetch.client-id;
+                enabled: root.editable;
+                commit-on-leave: false;
+                edited(text) => {
+                    root.typed-id = text;
                 }
-                if !Brandfetch.refreshing && Brandfetch.refresh-notice != "": Problem {
-                    text: Brandfetch.refresh-notice;
+                accepted(text) => {
+                    root.typed-id = text;
+                    root.save();
+                }
+            }
+        }
+
+        if Brandfetch.client-id-notice != "": Problem {
+            text: Brandfetch.client-id-notice;
+        }
+        if Brandfetch.confirming-forget == "client-id": ForgetQuestion {
+            what: "client-id";
+            question: "Forget the client ID?";
+            consequence: "Logo search stops until you add it again.";
+        }
+
+        PluginRowBlock {
+            first: true;
+            label: "API key";
+            label-width: root.names;
+            if Brandfetch.key-typing: PasswordField {
+                horizontal-stretch: 1;
+                label: "API key";
+                enabled: root.editable;
+                commit-on-leave: false;
+                edited(text) => {
+                    root.typed-key = text;
+                }
+                accepted(text) => {
+                    root.typed-key = text;
+                    root.save();
+                }
+            }
+            if !Brandfetch.key-typing: Text {
+                horizontal-stretch: 1;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "API key: Saved";
+                text: "Saved";
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+                vertical-alignment: center;
+            }
+        }
+
+        if Brandfetch.key-notice != "": Problem {
+            text: Brandfetch.key-notice;
+        }
+        if Brandfetch.confirming-forget == "key": ForgetQuestion {
+            what: "key";
+            question: "Forget the API key?";
+            consequence: "Picking Brandfetch logos stops until you add it again.";
+        }
+        if Brandfetch.result != "": StatusText {
+            text: Brandfetch.result;
+            tone: Brandfetch.result-tone;
+        }
+
+        // What can be done with the saved values, then the one action a typed key waits for. The
+        // buttons sit on one line, or one above the other when the text is large.
+        // Only one of the two exists, so each button is in the accessibility tree once.
+        if !Theme.stack-rows: HorizontalLayout {
+            padding-top: 8px;
+            padding-bottom: 4px;
+            alignment: end;
+            spacing: 8px;
+            if Brandfetch.client-id != "": ActionButton {
+                text: "Forget ID";
+                label: "Forget the client ID";
+                enabled: root.editable;
+                clicked => {
+                    Brandfetch.confirming-forget = "client-id";
+                }
+            }
+            if Brandfetch.key-set && !Brandfetch.key-typing: ActionButton {
+                text: "Replace key";
+                label: "Replace the API key";
+                enabled: root.editable;
+                clicked => {
+                    Brandfetch.replace-key();
+                }
+            }
+            if Brandfetch.key-set && !Brandfetch.key-typing: ActionButton {
+                text: "Forget key";
+                label: "Forget the API key";
+                enabled: root.editable;
+                clicked => {
+                    Brandfetch.confirming-forget = "key";
+                }
+            }
+            if Brandfetch.key-set && Brandfetch.key-typing: ActionButton {
+                text: "Keep saved key";
+                label: "Keep the saved API key";
+                enabled: root.editable;
+                clicked => {
+                    Brandfetch.keep-key();
+                }
+            }
+            if Brandfetch.key-set: ActionButton {
+                text: Brandfetch.testing ? "Testing…" : "Test key";
+                label: "Test key";
+                description: "One free Brand API request with the saved key.";
+                enabled: root.editable;
+                clicked => {
+                    Brandfetch.test-key();
+                }
+            }
+            ActionButton {
+                text: "Save keys";
+                primary: true;
+                enabled: root.editable && (root.id-changed || (root.typing && root.typed-key != ""));
+                clicked => {
+                    root.save();
+                }
+            }
+        }
+        if Theme.stack-rows: VerticalLayout {
+            padding-top: 8px;
+            padding-bottom: 4px;
+            spacing: 8px;
+            ActionButton {
+                text: "Save keys";
+                primary: true;
+                enabled: root.editable && (root.id-changed || (root.typing && root.typed-key != ""));
+                clicked => {
+                    root.save();
+                }
+            }
+
+            if Brandfetch.key-set: ActionButton {
+                text: Brandfetch.testing ? "Testing…" : "Test key";
+                label: "Test key";
+                description: "One free Brand API request with the saved key.";
+                enabled: root.editable;
+                clicked => {
+                    Brandfetch.test-key();
+                }
+            }
+            if Brandfetch.key-set && Brandfetch.key-typing: ActionButton {
+                text: "Keep saved key";
+                label: "Keep the saved API key";
+                enabled: root.editable;
+                clicked => {
+                    Brandfetch.keep-key();
+                }
+            }
+            if Brandfetch.key-set && !Brandfetch.key-typing: ActionButton {
+                text: "Replace key";
+                label: "Replace the API key";
+                enabled: root.editable;
+                clicked => {
+                    Brandfetch.replace-key();
+                }
+            }
+            if Brandfetch.key-set && !Brandfetch.key-typing: ActionButton {
+                text: "Forget key";
+                label: "Forget the API key";
+                enabled: root.editable;
+                clicked => {
+                    Brandfetch.confirming-forget = "key";
+                }
+            }
+            if Brandfetch.client-id != "": ActionButton {
+                text: "Forget ID";
+                label: "Forget the client ID";
+                enabled: root.editable;
+                clicked => {
+                    Brandfetch.confirming-forget = "client-id";
                 }
             }
         }
     }
 
-    VerticalLayout {
-        spacing: 8px;
-        padding-top: 8px;
-        GroupTitle {
-            text: "How the key is stored";
-        }
-
-        Body {
-            text: "The API key is stored in " + Brandfetch.keychain + ", never in a file. Open TouchDeck never shows it again and sends it only to Brandfetch's Brand API, when you pick a logo, test the key or refresh logos.";
-        }
-    }
-
-    VerticalLayout {
-        spacing: 8px;
-        padding-top: 8px;
-        GroupTitle {
-            text: "Good to know";
-        }
-
-        Point {
-            text: "You use your own Brandfetch account and keys. Open TouchDeck ships none.";
-        }
-
-        Point {
-            text: "The client ID searches for logos. The API key downloads the logo you pick.";
-        }
-
-        Point {
-            text: "A free Brandfetch account comes with 100 Brand API requests in total, not each month. Each pick and each refresh uses one; Test key doesn't.";
-        }
-
-        Point {
-            text: "Logos stay the trademarks of their owners.";
-        }
-
-        Point {
-            text: "Logos you pick are saved on this PC and on your Devices, like files you download yourself. They don't expire.";
-        }
-
-        Point {
-            text: "Logos come from Brandfetch through your own API key, so your Brandfetch terms apply.";
-        }
-
-        Link {
-            text: "Get a client ID and API key from Brandfetch";
-            url: "https://developers.brandfetch.com/dashboard/keys";
-            open(url) => {
-                Brandfetch.open-url(url);
+    if Brandfetch.loaded: PluginCard {
+        PluginRowBlock {
+            first: true;
+            label: "Logos on this PC";
+            ActionButton {
+                text: Brandfetch.refreshing ? "Refreshing…" : "Refresh";
+                label: "Refresh logos";
+                description: "Gets each logo you picked again with your API key.";
+                enabled: root.editable && Brandfetch.key-set && !Brandfetch.refreshing;
+                clicked => {
+                    Brandfetch.refresh-logos();
+                }
             }
+        }
+
+        if Brandfetch.logos != "": Text {
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            text: Brandfetch.logos;
+            font-size: Theme.caption;
+            color: Theme.secondary-text;
+            wrap: word-wrap;
+        }
+        if !Brandfetch.refreshing && Brandfetch.refresh-result != "": Hint {
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            text: Brandfetch.refresh-result;
+        }
+        if !Brandfetch.refreshing && Brandfetch.refresh-notice != "": Problem {
+            text: Brandfetch.refresh-notice;
         }
     }
 }

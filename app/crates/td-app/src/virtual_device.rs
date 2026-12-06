@@ -1,6 +1,12 @@
 use td_companion::companion::Handle;
 
 #[cfg(any(windows, test))]
+mod control_state;
+#[cfg(all(test, feature = "mock", windows))]
+mod controls_snapshots;
+#[cfg(test)]
+mod controls_tests;
+#[cfg(any(windows, test))]
 mod floating;
 #[cfg(any(windows, test))]
 mod images;
@@ -21,24 +27,57 @@ pub(crate) use windows::{creating, inactive_attributes};
 pub(crate) fn start(
     companion: Handle,
     runtime: tokio::runtime::Handle,
+    opener: crate::Opener,
 ) -> Result<Host, slint::PlatformError> {
-    Ok(Host(Some(
-        slint::spawn_local(async move {
-            if let Err(error) = windows::run(companion, runtime).await {
-                eprintln!("Open TouchDeck: Virtual Device: {error}");
-            }
-        })
-        .map_err(|error| slint::PlatformError::Other(error.to_string()))?,
-    )))
+    let (actions, requests) = tokio::sync::mpsc::channel(8);
+    let sender = actions.clone();
+    Ok(Host {
+        actions,
+        task: Some(
+            slint::spawn_local(async move {
+                if let Err(error) = windows::run(companion, runtime, opener, sender, requests).await
+                {
+                    eprintln!("Open TouchDeck: Virtual Device: {error}");
+                }
+            })
+            .map_err(|error| slint::PlatformError::Other(error.to_string()))?,
+        ),
+    })
 }
 
 #[cfg(windows)]
-pub(crate) struct Host(Option<slint::JoinHandle<()>>);
+pub(crate) struct Host {
+    actions: tokio::sync::mpsc::Sender<windows::WindowAction>,
+    task: Option<slint::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl Host {
+    pub(crate) fn link_opener(&self, state: &crate::window::State) {
+        let actions = self.actions.clone();
+        state.on_reveal(move |ui| {
+            use slint::ComponentHandle;
+            if actions
+                .try_send(windows::WindowAction::OpenApp(ui.as_weak()))
+                .is_err()
+            {
+                crate::window::reveal(ui);
+            }
+        });
+        let actions = self.actions.clone();
+        state.on_placed(move |ui| {
+            use slint::ComponentHandle;
+            // A full queue already holds work that re-reads the window; the next move or
+            // restore re-checks again.
+            let _ = actions.try_send(windows::WindowAction::RecheckCover(ui.as_weak()));
+        });
+    }
+}
 
 #[cfg(windows)]
 impl Drop for Host {
     fn drop(&mut self) {
-        if let Some(task) = self.0.take() {
+        if let Some(task) = self.task.take() {
             task.abort();
         }
     }
@@ -51,6 +90,7 @@ pub(crate) struct Host;
 pub(crate) fn start(
     companion: Handle,
     _runtime: tokio::runtime::Handle,
+    _opener: crate::Opener,
 ) -> Result<Host, slint::PlatformError> {
     if companion.virtual_devices().get().is_some() {
         eprintln!("Open TouchDeck: Virtual Device windows are not supported on this platform.");
@@ -70,13 +110,19 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
         static PHOTO: RefCell<Option<(Arc<Photo>, Image)>> = const { RefCell::new(None) };
     }
 
+    thread_local! {
+        // The system's clock conventions, read once per thread.
+        static LOCALE: td_virtual::ClockLocale = td_virtual::system_clock_locale();
+    }
+
     let (clock, photo) = match &view.overlay.idle {
         IdleView::Clock(time) => {
-            let text = time.map_or_else(
-                || "--:--".into(),
-                |time| format!("{:02}:{:02}", time.hour, time.minute),
-            );
-            (text, Image::default())
+            let (text, settings, moment) = LOCALE.with(|locale| {
+                crate::screens::virtual_page::clock::overlay(&view.overlay.clock, *time, *locale)
+            });
+            ui.set_clock_settings(settings);
+            ui.set_clock_moment(moment);
+            (text.to_string(), Image::default())
         }
         IdleView::Photo(photo) => (
             String::new(),
@@ -109,6 +155,63 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
     ui.set_asleep(matches!(view.overlay.idle, IdleView::Asleep));
 
     tiles::render(ui, view);
+}
+
+#[cfg(any(windows, test))]
+fn cancel_pointer_grab(ui: &crate::VirtualWindow) {
+    use slint::{ComponentHandle, platform::WindowEvent};
+
+    // TouchArea receives Cancel and clears its button state even if no release arrives.
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+}
+
+/// Ends the deck's press without a release, so the press can't click a Tile.
+#[cfg(any(windows, test))]
+fn cancel_press(ui: &crate::VirtualWindow) {
+    cancel_pointer_grab(ui);
+    ui.invoke_touch_cancel();
+}
+
+/// Plays one step of the primary touch contact as public pointer events.
+///
+/// Slint's own touch handling keeps a contact until the platform ends it, and Windows
+/// doesn't end one that loses capture, so the deck feeds its contact in as the left button.
+#[cfg(any(windows, test))]
+fn forward_touch(
+    ui: &crate::VirtualWindow,
+    step: control_state::TouchStep,
+    position: slint::LogicalPosition,
+) {
+    use control_state::TouchStep;
+    use slint::{
+        ComponentHandle,
+        platform::{PointerEventButton, WindowEvent},
+    };
+
+    let window = ui.window();
+    let press = || {
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+    };
+    match step {
+        TouchStep::Press => press(),
+        TouchStep::Move => window.dispatch_event(WindowEvent::PointerMoved { position }),
+        TouchStep::Release => {
+            window.dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            });
+            // A lifted finger leaves no hover behind, as with Slint's own touch handling.
+            window.dispatch_event(WindowEvent::PointerExited);
+        }
+        TouchStep::Cancel => cancel_press(ui),
+        TouchStep::CancelAndPress => {
+            cancel_press(ui);
+            press();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -206,11 +309,13 @@ mod tests {
                     full_screen: false,
                     bounce: 0,
                 },
+                controls: 0,
                 tiles: Vec::new(),
                 modifiers: [ModState::Off; 4],
                 overlay: Overlay {
                     idle: IdleView::Photo(photo),
                     dim_percent: 0,
+                    clock: Default::default(),
                 },
             },
         );

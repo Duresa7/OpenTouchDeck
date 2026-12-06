@@ -39,8 +39,11 @@ impl Screens {
         on!(self, ui, on_set_updates, |s, on: bool| s.set_updates(on));
         on!(self, ui, on_set_appearance, |s, name: SharedString| s
             .set_appearance(&name));
-        on!(self, ui, on_open_device, |s, id: SharedString| s
-            .open_device(&id));
+        // A Device row opens its page on the current tab, so back returns there.
+        on!(self, ui, on_open_device, |s, id: SharedString| {
+            let tab = s.here().tab;
+            s.navigate(tab, &format!("device:{id}"));
+        });
         on!(self, ui, on_rename_device, |s, text: SharedString| {
             if let Some(device) = s.selected() {
                 let session = s.settings(&device.id);
@@ -235,7 +238,7 @@ impl Screens {
         self.refresh();
     }
 
-    fn open_device(&self, id: &str) {
+    pub(super) fn open_device(&self, id: &str) {
         if let Some(device) = self.device(id) {
             let settings = self.settings(&device.id);
             let pairings =
@@ -289,6 +292,7 @@ impl Screens {
                     id: d.id.as_str().into(),
                     name: shown_name(d).into(),
                     status: home::status(&d.link, d.carrier).0.into(),
+                    virtual_device: d.carrier == Some(Carrier::Virtual),
                 })
                 .collect(),
         );
@@ -333,9 +337,8 @@ impl Screens {
             return;
         }
         let Some(device) = device else {
-            // The Device is gone: back to the list.
-            ui.set_settings_device(SharedString::new());
-            ui.set_confirming_forget_all(false);
+            // The Device is gone: back along the trail.
+            self.leave_device(ui, &selected);
             return;
         };
         let mut page = virtual_page.unwrap_or_else(|| self.device_page(ui, device));
@@ -481,13 +484,13 @@ impl Screens {
             id: device.id.as_str().into(),
             name: name.as_str().into(),
             status: home::status(&device.link, device.carrier).0.into(),
-            offline: if !live && !matches!(device.link, LinkState::Updating { .. }) && !restarting
-            {
-                format!("Plug in {name} to change its settings.")
-            } else {
-                String::new()
-            }
-            .into(),
+            offline:
+                if !live && !matches!(device.link, LinkState::Updating { .. }) && !restarting {
+                    format!("Plug in {name} to change its settings.")
+                } else {
+                    String::new()
+                }
+                .into(),
             editable,
             name_value: name_value.into(),
             name_hint: name_hint.into(),
@@ -512,10 +515,8 @@ impl Screens {
             .into(),
             photo_on: frame.as_ref().is_some_and(|f| f.enabled),
             photo_enabled: editable && frame.is_some(),
-            photo_hint: format!(
-                "Pictures from this PC when {name} sits idle, or a clock when Open TouchDeck isn't running."
-            )
-            .into(),
+            // The Screensaver's ⓘ: what the control can't show.
+            photo_hint: "When the app isn't running, the Device shows a clock.".into(),
             after_index,
             folder: frame
                 .as_ref()
@@ -533,7 +534,10 @@ impl Screens {
             }
             .into(),
             pairings_count: if usb {
-                pairings.as_ref().and_then(|p| p.count()).unwrap_or_default()
+                pairings
+                    .as_ref()
+                    .and_then(|p| p.count())
+                    .unwrap_or_default()
             } else {
                 String::new()
             }
@@ -550,8 +554,7 @@ impl Screens {
                 })
                 .into(),
             pairings_listed: usb && !apps.is_empty(),
-            pairings_editable: !restarting
-                && pairings.as_ref().is_some_and(|p| p.editable(usb)),
+            pairings_editable: !restarting && pairings.as_ref().is_some_and(|p| p.editable(usb)),
             pairings_error: pairings
                 .as_ref()
                 .and_then(|p| p.error.clone())
@@ -604,17 +607,14 @@ impl Screens {
                 _ => "info",
             }
             .into(),
-            notice_detail: notice
-                .and_then(|n| n.detail)
-                .unwrap_or_default()
-                .into(),
+            notice_detail: notice.and_then(|n| n.detail).unwrap_or_default().into(),
             ..Default::default()
         }
     }
 }
 
 pub(crate) fn scheme(appearance: Appearance) -> slint::language::ColorScheme {
-    match appearance {
+    match crate::look::scheme_override().unwrap_or(appearance) {
         Appearance::System => slint::language::ColorScheme::Unknown,
         Appearance::Light => slint::language::ColorScheme::Light,
         Appearance::Dark => slint::language::ColorScheme::Dark,

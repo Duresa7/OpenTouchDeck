@@ -144,7 +144,12 @@ fn idle_timer_shows_the_clock_then_sleeps_and_touch_only_wakes() {
         rig.overlay().idle,
         IdleView::Clock(Some(ClockTime {
             hour: 13,
-            minute: 35
+            minute: 35,
+            second: 0,
+            weekday: 4,
+            day: 1,
+            month: 1,
+            year: 1970,
         }))
     );
     rig.tap_tile();
@@ -165,6 +170,29 @@ fn idle_timer_shows_the_clock_then_sleeps_and_touch_only_wakes() {
     rig.at(4_749);
     rig.tap_tile();
     assert_eq!(rig.next_press()["seq"], 2);
+}
+
+#[test]
+fn the_contact_that_wakes_the_device_cannot_request_controls() {
+    let rig = Rig::open(DeckIdleSettings {
+        idle_timeout_s: 1,
+        sleep_after_s: 1,
+        ..Default::default()
+    });
+    rig.at(2_000);
+    assert_ne!(rig.overlay().idle, IdleView::Active);
+
+    rig.deck.pointer_down(200, 0);
+    rig.deck.pointer_move(200, 216);
+    assert_eq!(rig.overlay().idle, IdleView::Active);
+    assert_eq!(rig.deck.view().controls, 0);
+    rig.deck.pointer_up(200, 216);
+
+    rig.at(2_250);
+    rig.deck.pointer_down(200, 0);
+    rig.deck.pointer_move(200, 216);
+    assert_eq!(rig.deck.view().controls, 1);
+    rig.deck.pointer_up(200, 216);
 }
 
 #[test]
@@ -478,4 +506,60 @@ fn photo_and_asset_put_refuse_an_occupied_transfer_slot() {
         }
         assert_refused(rig.call(json!({"m":end,"xfer":xfer})), "incomplete");
     }
+}
+
+#[test]
+fn the_clock_settings_show_seconds_only_when_chosen_and_wake_the_renderer() {
+    let rig = Rig::open(DeckIdleSettings {
+        idle_timeout_s: 1,
+        ..Default::default()
+    });
+    photo::clock_set(&rig.session, 12 * 3600 + 34 * 56, 0).unwrap();
+    rig.at(1_000);
+    let deadline = Instant::now() + WAIT;
+    while rig.overlay().idle == IdleView::Active && Instant::now() < deadline {
+        thread::park_timeout(td_link::READ_TICK);
+    }
+    let IdleView::Clock(Some(time)) = rig.overlay().idle else {
+        panic!("the clock shows");
+    };
+    assert_eq!(time.second, 0, "hidden seconds stay still");
+    assert_eq!(rig.deck.clock_settings(), ClockSettings::default());
+
+    let mut views = rig.deck.subscribe_view();
+    views.mark_unchanged();
+    let chosen = ClockSettings {
+        show_seconds: true,
+        ..ClockSettings::default()
+    };
+    rig.deck.set_clock_settings(chosen);
+    assert!(views.has_changed().unwrap());
+    assert_eq!(rig.deck.clock_settings(), chosen);
+    let IdleView::Clock(Some(time)) = rig.overlay().idle else {
+        panic!("the clock shows");
+    };
+    assert_ne!(time.second, 0);
+
+    views.mark_unchanged();
+    rig.deck.set_clock_settings(chosen);
+    assert!(
+        !views.has_changed().unwrap(),
+        "an unchanged face doesn't redraw"
+    );
+}
+
+#[test]
+fn a_configured_virtual_device_starts_with_its_saved_clock() {
+    // Opening the idle state reads nothing from disk.
+    let dirs = Dirs {
+        config: std::env::temp_dir().join("td-virtual-unused"),
+    };
+    let settings: VirtualDeviceSettings = serde_json::from_value(json!({
+        "id": "020000000001", "name": "Desk", "display": "floating",
+        "clock": { "face": "corner", "show_seconds": true },
+    }))
+    .unwrap();
+    let idle = Idle::configured(&settings, dirs);
+    assert_eq!(idle.clock_settings(), settings.clock);
+    assert!(idle.clock_settings().show_seconds);
 }

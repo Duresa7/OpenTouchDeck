@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import struct
@@ -88,7 +89,13 @@ def launch(args):
         env = os.environ.copy()
         env.update(TOUCHDECK_APP_DATA_DIR=data, TOUCHDECK_CONFIG_DIR=str(Path(data) / "config"),
                    TOUCHDECK_SNAPSHOT_DIR=str(snapshots), TOUCHDECK_MOCK_PAGE=args.page,
-                   TOUCHDECK_TEXT_SCALE="1", SLINT_BACKEND="winit-software")
+                   TOUCHDECK_TEXT_SCALE=str(getattr(args, "text_scale", 1)), SLINT_BACKEND="winit-software")
+        if getattr(args, "size", None):
+            env["TOUCHDECK_WINDOW_SIZE"] = args.size
+        if getattr(args, "scheme", None):
+            env["TOUCHDECK_SCHEME"] = args.scheme
+        if getattr(args, "contrast", False):
+            env["TOUCHDECK_HIGH_CONTRAST"] = "1"
         # No persistent start-at-sign-in registration or real Device connection is requested.
         options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         process = None
@@ -138,6 +145,27 @@ def launch(args):
         print(json.dumps(result))
 
 
+TABS = {"devices", "layout", "plugins", "settings", "about", "licences"}
+PLUGINS = {"pc", "media", "volume", "cliproxy", "custom", "brandfetch"}
+# 1.x-era names the app still accepts.
+OLD = {"home", "setup", "integrations", "icon-packs", "brandfetch"}
+OLD_INTEGRATIONS = {"cliproxyapi", "this_pc", "media", "volume", "custom", "icon-packs", "brandfetch"}
+
+
+def page_ok(page):
+    """A page name the app's --page / TOUCHDECK_MOCK_PAGE accepts."""
+    kind, _, rest = page.partition(":")
+    if not rest:
+        return page in TABS | OLD
+    if kind == "plugin":
+        return rest in PLUGINS
+    if kind == "integration":
+        return rest in OLD_INTEGRATIONS
+    if kind in ("device", "pack"):
+        return re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", rest) is not None
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -145,19 +173,22 @@ def main():
     for name in ("run", "screenshot"):
         action = sub.add_parser(name)
         action.add_argument("--out", required=True, help="fresh directory under .verify/")
-        action.add_argument("--page", default="home", help="home, setup, settings, integrations, about, device:mock0001 or integration:<id>")
+        action.add_argument("--page", default="devices", help="devices, layout, plugins, settings, about, licences, device:<id>, plugin:<id> or pack:<prefix>")
         if name == "screenshot":
             action.add_argument("--mock", default="device,device")
             action.add_argument("--timeout", type=float, default=30)
             action.add_argument("--settle-seconds", type=float, default=3)
+            action.add_argument("--size", help="window size WIDTHxHEIGHT, e.g. 1280x800")
+            action.add_argument("--text-scale", type=float, default=1, help="text size, 1 to 2.25")
+            action.add_argument("--scheme", choices=["light", "dark"], help="light or dark, else the desktop's")
+            action.add_argument("--contrast", action="store_true", help="the contrast theme (dark fallback colours)")
     args = parser.parse_args()
     if args.command == "identity":
         print(json.dumps(identity()[1], indent=2))
     else:
-        integrations = {"integration:" + i for i in ("cliproxyapi", "this_pc", "media", "volume", "custom", "icon-packs", "brandfetch")}
-        if args.page not in {"home", "setup", "settings", "integrations", "about", "device:mock0001"} | integrations:
+        if not page_ok(args.page):
             parser.error("unsupported page")
-        if args.command == "screenshot" and (not 0 <= args.settle_seconds < args.timeout or not set(args.mock.split(",")) <= {"device", "radio", "v1", "board", "fresh"}):
+        if args.command == "screenshot" and (not 0 <= args.settle_seconds < args.timeout or not set(args.mock.split(",")) <= {"device", "gif", "radio", "v1", "board", "fresh"}):
             parser.error("require 0 <= settle-seconds < timeout and valid mock kinds")
         launch(args)
 

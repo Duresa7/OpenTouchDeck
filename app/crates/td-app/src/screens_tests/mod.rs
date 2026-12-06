@@ -171,18 +171,21 @@ impl Rig {
         found.into_iter().next().unwrap()
     }
 
+    /// Presses a button once it takes input: right after an operation ends, it can still be disabled.
     fn press(&self, label: &str) {
-        self.one(label, AccessibleRole::Button)
-            .invoke_accessible_default_action();
+        let mut button = self.one(label, AccessibleRole::Button);
+        if button.accessible_enabled() == Some(false) {
+            self.until(&format!("{label:?} to be enabled"), |r| {
+                r.one(label, AccessibleRole::Button)
+                    .accessible_enabled()
+                    .unwrap_or(true)
+            });
+            button = self.one(label, AccessibleRole::Button);
+        }
+        button.invoke_accessible_default_action();
     }
 
-    /// Presses a button once it takes input: right after an operation ends, it can still be disabled.
     fn press_when_enabled(&self, label: &str) {
-        self.until(&format!("{label:?} to be enabled"), |r| {
-            r.one(label, AccessibleRole::Button)
-                .accessible_enabled()
-                .unwrap_or(true)
-        });
         self.press(label);
     }
 
@@ -212,8 +215,13 @@ impl Rig {
         });
     }
 
+    /// Goes where the window's `navigate(page, sub)` would.
+    fn go(&self, page: Page, sub: &str) {
+        self.screens.navigate(crate::screens::tab_of(page), sub);
+    }
+
     fn open_device_settings(&self, name: &str) {
-        self.app.ui.set_page(Page::Settings);
+        self.go(Page::Settings, "");
         self.until("the Device in Settings", |r| r.has(name));
         self.one(name, AccessibleRole::Button)
             .invoke_accessible_default_action();
@@ -299,18 +307,14 @@ fn at_the_largest_text_size_setup_and_settings_fit_the_narrowest_window() {
         .add_net_pairing([0x21; 16], "Laptop");
     rig.plug("mock0001", BoardKind::DeviceRadio);
     rig.ports.plug("mock0009", BoardKind::Silent);
-    rig.app.ui.set_page(Page::Setup);
-    rig.until("the New board card", |r| r.has("Install Firmware"));
-    assert_fits(&rig, 500.0, "Setup");
+    rig.go(Page::Devices, "");
+    rig.until("the New board banner", |r| r.has("New board found"));
+    assert_fits(&rig, 500.0, "Devices with the New board banner");
+    rig.press("Set up New board");
+    rig.until("the Set up New board dialog", |r| r.has("Install Firmware"));
+    assert_fits(&rig, 500.0, "Set up New board");
+    rig.press("Cancel");
+    rig.until("the dialog to close", |r| !r.has("Install Firmware"));
 
-    rig.open_device_settings("Mock Device mock0001");
-    rig.until("the paired apps", |r| r.has("Forget Laptop"));
-    // With the photo frame on, its Start after and Folder rows show too.
-    rig.one("Photo frame", AccessibleRole::Switch)
-        .invoke_accessible_default_action();
-    rig.until("the photo frame rows", |r| r.has("Choose folder"));
-    assert_fits(&rig, 500.0, "Device settings");
-    rig.app.ui.set_settings_device(SharedString::new());
-    settle(&rig.app);
-    assert_fits(&rig, 500.0, "Settings");
+    settings::device_settings_fit(&rig, 500.0);
 }

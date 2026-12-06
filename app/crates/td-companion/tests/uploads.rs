@@ -370,13 +370,17 @@ async fn gif_preparation_errors_are_typed() {
         Some(json!({"field":"duration_ms","limit":100,"actual":40,"unit":"ms"}))
     );
 
-    let long = prepare_gif(&td, &device, gif_bytes(8, &[10; 61]))
+    // More frames than the Device holds keeps evenly spaced frames instead of refusing.
+    let dropped = prepare_gif(&td, &device, gif_bytes(8, &[10; 61])).await;
+    assert!(dropped.error.is_none(), "{:?}", dropped.error);
+
+    let long = prepare_gif(&td, &device, gif_bytes(1, &[10; 2001]))
         .await
         .error
         .unwrap();
     assert_eq!(long.code, "asset.too_large");
     assert_eq!(long.message, "This GIF is too long. Choose a shorter GIF.");
-    assert_eq!(long.details.unwrap()["field"], "gif_frames");
+    assert_eq!(long.details.unwrap()["field"], "source_frames");
 }
 
 #[tokio::test]

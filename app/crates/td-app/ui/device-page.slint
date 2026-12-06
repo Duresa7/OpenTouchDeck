@@ -1,0 +1,3107 @@
+// Standalone Device settings page (layout C: 760 px left-aligned column with SubTabs).
+// Exports both `DeviceSettingsContent` (for embedding inside SettingsPage's ScrollingPage)
+// and `DeviceSettingsPage` (standalone ScrollingPage for direct sub "device:<id>" hosting).
+import { Theme } from "theme.slint";
+import { ActionButton, BackButton, Choice, FluentCard, FocusOutline, Glyph, Hint, InfoBar, ProgressBar, Segmented, SettingRow, Severity, StatusDot, SubTabs, TextField } from "controls.slint";
+import { ScrollingPage, Focus } from "page.slint";
+import { ClockSettings, ClockFont, ClockFaceInfo, ClockFonts, ClockFace } from "clock.slint";
+
+// One app / computer a Device keeps a Wi-Fi Pairing with.
+export struct PairedApp {
+    app: string,
+    name: string,
+    this-app: bool,
+    forgetting: bool,
+}
+
+// A computer or phone the Device's Bluetooth keyboard types on.
+export struct KeyboardHost {
+    address: string,
+    connected: bool,
+}
+
+// The Device page's Bluetooth keyboard block, from its session (td-app `screens/bluetooth.rs`).
+export struct BluetoothKeyboardView {
+    shown: bool,
+    // Why the Device's Firmware can't change it, or "". Hides the switch.
+    needs: string,
+    on: bool,
+    switch-enabled: bool,
+    // The keyboard's state in words.
+    status: string,
+    problem: string,
+    // The hosts heading and its count, "2 of 4", or "" before the first read.
+    count: string,
+    can-add: bool,
+    add-enabled: bool,
+    // Why Add is disabled, or "".
+    full: string,
+    adding: bool,
+    // "1:42", read as "1:42 left" when navigating to it.
+    countdown: string,
+    adding-hint: string,
+    // The latest announcement after the adding window closes, or "".
+    adding-status: string,
+    forget-enabled: bool,
+    forgetting: string,
+    forgetting-all: bool,
+    // After a forget: what to do on the computer or phone, or "".
+    forgot: string,
+}
+
+export global BluetoothKeyboard {
+    in property <BluetoothKeyboardView> view;
+    in property <[KeyboardHost]> hosts;
+    // The open question: "" for none, "all" for Forget all, or the address to forget.
+    in-out property <string> confirming;
+    callback set-on(bool);
+    callback add();
+    callback stop-adding();
+    callback forget(string);
+    callback forget-all();
+}
+
+// One Device's settings page.
+export struct DevicePage {
+    virtual-device: bool,
+    id: string,
+    name: string,
+    status: string,
+    offline: string,
+    editable: bool,
+    display: string,
+    brightness-index: int,
+    sleep-index: int,
+    removing: bool,
+    name-value: string,
+    name-hint: string,
+    name-invalid: bool,
+    name-disabled: bool,
+    orientation: string,
+    // The orientation waiting for "Restart", or "".
+    confirm: string,
+    confirm-title: string,
+    // Why the photo frame can't change, or "".
+    photo-needs: string,
+    photo-on: bool,
+    photo-enabled: bool,
+    photo-hint: string,
+    after-index: int,
+    folder: string,
+    folder-hint: string,
+    folder-problem: string,
+    can-pick: bool,
+    pairings-shown: bool,
+    pairings-needs: string,
+    pairings-count: string,
+    pairings-status: string,
+    pairings-listed: bool,
+    pairings-editable: bool,
+    pairings-error: string,
+    forgetting-all: bool,
+    firmware-title: string,
+    firmware-status: string,
+    firmware-offer: bool,
+    firmware-usb: bool,
+    // "Install from a file" can open the file dialog now.
+    firmware-file-enabled: bool,
+    restart-enabled: bool,
+    // idle, choosing, waiting, running, done, failed or cancelled.
+    firmware-step: string,
+    firmware-pct: int,
+    firmware-hint: string,
+    // What a failed or stopped update did, or "".
+    firmware-result: string,
+    firmware-log: string,
+    // While the consent dialog is open on this PC: what to do, or "".
+    firmware-waiting: string,
+    // The Firmware build row, shown only when this Companion carries the other build.
+    build-shown: bool,
+    build-title: string,
+    build-note: string,
+    build-action: string,
+    build-enabled: bool,
+    build-confirm-title: string,
+    build-confirm-note: string,
+    build-confirm-action: string,
+    notice: string,
+    // info, ok or error.
+    notice-kind: string,
+    notice-detail: string,
+    // --- v2.0 additions (default to empty/false so existing Rust constructors keep working) ---
+    // "off" | "clock" | "photos", or "" to fall back to `photo-on`.
+    screensaver: string,
+    // Physical board capability flags for Brightness and Screen off after.
+    brightness-shown: bool,
+    sleep-shown: bool,
+    // Plain version string ("2.0.0"), or "" to fall back to `firmware-title`.
+    firmware-version: string,
+}
+
+// --- Specialized local controls not provided by controls.slint ---
+
+// Compact Fluent pill switch without trailing On/Off words (matches final.css `.sw`).
+component LocalSwitch inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    property <length> w: 40px * Theme.icon-scale;
+    property <length> h: 20px * Theme.icon-scale;
+    property <length> knob-d: 12px * Theme.icon-scale;
+    property <length> inset: 3px * Theme.icon-scale;
+
+    accessible-role: switch;
+    accessible-label: self.label;
+    accessible-description: self.description;
+    accessible-checkable: true;
+    accessible-checked: self.checked;
+    accessible-enabled: self.enabled;
+    accessible-action-default => {
+        if self.enabled {
+            self.toggled(!self.checked);
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    width: self.w;
+    height: max(Theme.control-height, self.h);
+
+    track := Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: root.w;
+        height: root.h;
+        border-radius: self.height / 2;
+        border-width: root.checked && !Theme.high-contrast ? 0px : 1px;
+        border-color: !root.enabled
+            ? Theme.disabled-text
+            : Theme.high-contrast
+            ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text)
+            : Theme.tertiary-text;
+        background: root.checked
+            ? (root.enabled ? Theme.accent : Theme.disabled-fill)
+            : Theme.high-contrast
+            ? Theme.contrast.window
+            : transparent;
+        animate background, border-color { duration: Theme.fade(150ms); }
+
+        knob := Rectangle {
+            width: root.knob-d;
+            height: root.knob-d;
+            border-radius: self.height / 2;
+            y: (parent.height - self.height) / 2;
+            x: root.checked ? parent.width - self.width - root.inset - 1px : root.inset + 1px;
+            background: root.checked
+                ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text)
+                : !root.enabled
+                ? Theme.disabled-text
+                : Theme.secondary-text;
+            animate x {
+                duration: Theme.move(150ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && root.enabled && !event.repeat {
+                Theme.keyboard();
+                root.toggled(!root.checked);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            Theme.pointer();
+            root.toggled(!root.checked);
+        }
+    }
+
+    if keys.has-focus: FocusOutline {
+        x: -3px;
+        y: track.y - 3px;
+        width: root.w + 6px;
+        height: root.h + 6px;
+        radius: root.h / 2;
+    }
+}
+
+// One option inside LocalFontSegmented (bound to ClockFont { key, label }).
+component LocalFontSegment inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in-out property <bool> moving;
+    callback chosen();
+    callback move(int);
+
+    changed checked => {
+        if self.checked && self.moving {
+            self.moving = false;
+            keys.focus();
+        }
+    }
+
+    accessible-role: radio-button;
+    accessible-label: self.text;
+    accessible-checkable: true;
+    accessible-checked: self.checked;
+    accessible-enabled: self.enabled;
+    accessible-action-default => {
+        if self.enabled {
+            self.chosen();
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-height: max(Theme.control-height - 6px, words.preferred-height + 4px);
+    min-width: words.preferred-width + 24px;
+    border-radius: 3px;
+    background: self.checked ? (self.enabled || Theme.high-contrast ? Theme.segment-on : Theme.hover) : transparent;
+    drop-shadow-blur: self.checked && !Theme.dark && !Theme.high-contrast ? 2px : 0px;
+    drop-shadow-offset-y: self.checked && !Theme.dark && !Theme.high-contrast ? 1px : 0px;
+    drop-shadow-color: #0000001f;
+    animate background { duration: 120ms; }
+
+    words := Text {
+        accessible-role: none;
+        text: root.text;
+        font-size: Theme.body;
+        color: !root.enabled ? Theme.disabled-text : root.checked ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.text) : touch.has-hover ? Theme.text : Theme.secondary-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.checked;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) && !event.repeat {
+                Theme.keyboard();
+                root.chosen();
+                return accept;
+            }
+            if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                Theme.keyboard();
+                root.move(1);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.UpArrow {
+                Theme.keyboard();
+                root.move(-1);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            Theme.pointer();
+            root.chosen();
+        }
+    }
+
+    if keys.has-focus: FocusOutline {
+        radius: 3px;
+    }
+}
+
+// 3-option Font segmented control driven directly by `[ClockFont]` from `clock.slint`.
+component LocalFontSegmented inherits Rectangle {
+    in property <string> label: "Font";
+    in property <[ClockFont]> fonts;
+    in property <string> value;
+    in property <bool> enabled: true;
+    callback chose(string);
+    property <bool> moving;
+
+    // At the largest text sizes three font names side by side are wider than a narrow window,
+    // so the options stack, as the Face thumbnails form a grid.
+    property <bool> stacked: Theme.stack-rows;
+
+    accessible-role: radio-group;
+    accessible-label: self.label;
+    accessible-enabled: self.enabled;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    min-height: options.min-height;
+    min-width: options.min-width;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: self.enabled ? Theme.stroke-strong : Theme.high-contrast ? Theme.contrast.gray-text : Theme.stroke;
+    background: Theme.control;
+
+    options := VerticalLayout {
+        padding: 3px;
+        if root.stacked: VerticalLayout {
+            spacing: 2px;
+            for font[idx] in root.fonts: LocalFontSegment {
+                text: font.label;
+                checked: font.key == root.value;
+                enabled: root.enabled;
+                moving <=> root.moving;
+                chosen => {
+                    root.chose(font.key);
+                }
+                move(step) => {
+                    if root.enabled && root.fonts.length > 0 {
+                        root.moving = true;
+                        root.chose(root.fonts[mod(idx + step + root.fonts.length, root.fonts.length)].key);
+                    }
+                }
+            }
+        }
+
+        if !root.stacked: HorizontalLayout {
+            spacing: 2px;
+            for font[idx] in root.fonts: LocalFontSegment {
+                text: font.label;
+                checked: font.key == root.value;
+                enabled: root.enabled;
+                moving <=> root.moving;
+                chosen => {
+                    root.chose(font.key);
+                }
+                move(step) => {
+                    if root.enabled && root.fonts.length > 0 {
+                        root.moving = true;
+                        root.chose(root.fonts[mod(idx + step + root.fonts.length, root.fonts.length)].key);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// High-contrast-safe Fluent dropdown for `[string]` models with `current-index`.
+component LocalStringSelect inherits Rectangle {
+    in property <string> label;
+    in property <[string]> model;
+    in property <int> current-index: -1;
+    in property <bool> enabled: true;
+    in property <bool> wide: false;
+    callback selected(int);
+
+    property <string> current-text: root.current-index >= 0 && root.current-index < root.model.length
+        ? root.model[root.current-index]
+        : "";
+
+    accessible-role: combobox;
+    accessible-label: self.label;
+    accessible-value: self.current-text;
+    accessible-enabled: self.enabled;
+    accessible-expandable: true;
+    accessible-action-default => {
+        if self.enabled {
+            popup.show();
+        }
+    }
+    accessible-action-expand => {
+        if self.enabled {
+            popup.show();
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-width: root.wide ? min(240px * Theme.text-scale, 320px) : min(112px * Theme.text-scale, 220px);
+    min-height: Theme.control-height;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: !self.enabled ? Theme.disabled-text : Theme.stroke-strong;
+    background: !self.enabled ? Theme.control : touch.has-hover ? Theme.control-hover : Theme.control;
+
+    HorizontalLayout {
+        padding-left: Theme.space-3;
+        padding-right: Theme.space-2;
+        spacing: Theme.space-2;
+        Text {
+            accessible-role: none;
+            horizontal-stretch: 1;
+            min-width: 0;
+            text: root.current-text;
+            font-size: Theme.body;
+            color: root.enabled ? Theme.text : Theme.disabled-text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Path {
+                width: 14px * Theme.icon-scale;
+                height: self.width;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M6 9 L12 15 L18 9";
+                fill: transparent;
+                stroke: root.enabled ? Theme.secondary-text : Theme.disabled-text;
+                stroke-width: self.width * 0.12;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if !root.enabled {
+                return reject;
+            }
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                Theme.keyboard();
+                popup.show();
+                return accept;
+            }
+            if event.text == Key.DownArrow && root.model.length > 0 {
+                Theme.keyboard();
+                root.selected(min(root.model.length - 1, max(0, root.current-index + 1)));
+                return accept;
+            }
+            if event.text == Key.UpArrow && root.model.length > 0 {
+                Theme.keyboard();
+                root.selected(max(0, root.current-index - 1));
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            Theme.pointer();
+            popup.show();
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: max(root.width, 160px * Theme.text-scale);
+        close-policy: PopupClosePolicy.close-on-click-outside;
+
+        Rectangle {
+            background: Theme.dialog;
+            border-width: 1px;
+            border-color: Theme.stroke-strong;
+            border-radius: Theme.radius;
+            drop-shadow-blur: Theme.high-contrast ? 0px : 16px;
+            drop-shadow-offset-y: Theme.high-contrast ? 0px : 8px;
+            drop-shadow-color: #00000042;
+
+            VerticalLayout {
+                padding: Theme.space-1;
+                spacing: 2px;
+                for item[idx] in root.model: Rectangle {
+                    accessible-role: list-item;
+                    accessible-label: item;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: idx == root.current-index;
+                    accessible-action-default => {
+                        root.selected(idx);
+                        popup.close();
+                    }
+                    min-height: Theme.control-height;
+                    border-radius: 3px;
+                    background: idx == root.current-index
+                        ? Theme.selected
+                        : item-touch.has-hover
+                        ? Theme.hover
+                        : transparent;
+                    border-width: Theme.high-contrast && item-touch.has-hover ? 1px : 0px;
+                    border-color: Theme.text;
+
+                    HorizontalLayout {
+                        padding-left: Theme.space-3;
+                        padding-right: Theme.space-3;
+                        Text {
+                            accessible-role: none;
+                            text: item;
+                            font-size: Theme.body;
+                            color: idx == root.current-index ? Theme.selected-text : Theme.text;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    item-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            Theme.pointer();
+                            root.selected(idx);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if keys.has-focus: FocusOutline { }
+}
+
+// High-contrast-safe Fluent dropdown for `[Choice]` models (used for Monitor).
+component LocalChoiceSelect inherits Rectangle {
+    in property <string> label;
+    in property <[Choice]> choices;
+    in property <string> value;
+    in property <bool> enabled: true;
+    callback chose(string);
+
+    accessible-role: combobox;
+    accessible-label: self.label;
+    accessible-enabled: self.enabled;
+    accessible-expandable: true;
+    accessible-action-default => {
+        if self.enabled {
+            popup.show();
+        }
+    }
+    accessible-action-expand => {
+        if self.enabled {
+            popup.show();
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-width: min(240px * Theme.text-scale, 320px);
+    min-height: Theme.control-height;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: !self.enabled ? Theme.disabled-text : Theme.stroke-strong;
+    background: !self.enabled ? Theme.control : touch.has-hover ? Theme.control-hover : Theme.control;
+
+    HorizontalLayout {
+        padding-left: Theme.space-3;
+        padding-right: Theme.space-2;
+        spacing: Theme.space-2;
+
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0;
+            min-height: Theme.body * 1.4;
+            for choice in root.choices: Text {
+                accessible-role: none;
+                visible: choice.value == root.value;
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                text: choice.hint != "" ? choice.label + " (" + choice.hint + ")" : choice.label;
+                font-size: Theme.body;
+                color: root.enabled ? Theme.text : Theme.disabled-text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Path {
+                width: 14px * Theme.icon-scale;
+                height: self.width;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M6 9 L12 15 L18 9";
+                fill: transparent;
+                stroke: root.enabled ? Theme.secondary-text : Theme.disabled-text;
+                stroke-width: self.width * 0.12;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if !root.enabled {
+                return reject;
+            }
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                Theme.keyboard();
+                popup.show();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            Theme.pointer();
+            popup.show();
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: max(root.width, 240px * Theme.text-scale);
+        close-policy: PopupClosePolicy.close-on-click-outside;
+
+        Rectangle {
+            background: Theme.dialog;
+            border-width: 1px;
+            border-color: Theme.stroke-strong;
+            border-radius: Theme.radius;
+            drop-shadow-blur: Theme.high-contrast ? 0px : 16px;
+            drop-shadow-offset-y: Theme.high-contrast ? 0px : 8px;
+            drop-shadow-color: #00000042;
+
+            VerticalLayout {
+                padding: Theme.space-1;
+                spacing: 2px;
+                for choice in root.choices: Rectangle {
+                    accessible-role: list-item;
+                    accessible-label: choice.label;
+                    accessible-description: choice.hint;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: choice.value == root.value;
+                    accessible-action-default => {
+                        root.chose(choice.value);
+                        popup.close();
+                    }
+                    min-height: max(Theme.control-height, choice-col.preferred-height + 8px);
+                    border-radius: 3px;
+                    background: choice.value == root.value
+                        ? Theme.selected
+                        : choice-touch.has-hover
+                        ? Theme.hover
+                        : transparent;
+                    border-width: Theme.high-contrast && choice-touch.has-hover ? 1px : 0px;
+                    border-color: Theme.text;
+
+                    choice-col := VerticalLayout {
+                        padding-left: Theme.space-3;
+                        padding-right: Theme.space-3;
+                        padding-top: Theme.space-1;
+                        padding-bottom: Theme.space-1;
+                        alignment: center;
+                        Text {
+                            accessible-role: none;
+                            text: choice.label;
+                            font-size: Theme.body;
+                            color: choice.value == root.value ? Theme.selected-text : Theme.text;
+                            wrap: word-wrap;
+                        }
+                        if choice.hint != "": Text {
+                            accessible-role: none;
+                            text: choice.hint;
+                            font-size: Theme.caption;
+                            color: choice.value == root.value ? Theme.selected-text : Theme.secondary-text;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    choice-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            Theme.pointer();
+                            root.chose(choice.value);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if keys.has-focus: FocusOutline { }
+}
+
+// Fluent horizontal brightness slider mapped to `brightness-choices` (index 0 = highest, last = lowest).
+component LocalBrightnessSlider inherits HorizontalLayout {
+    in property <[string]> choices;
+    in property <int> current-index: 0;
+    in property <bool> enabled: true;
+    callback set-index(int);
+
+    property <int> count: root.choices.length;
+    property <int> safe-index: root.count > 0 ? clamp(root.current-index, 0, root.count - 1) : 0;
+    property <float> fraction: root.count <= 1 ? 0.8 : (root.count - 1 - root.safe-index) / (root.count - 1);
+    property <string> value-label: root.count > 0 ? root.choices[root.safe-index] : "80%";
+
+    spacing: Theme.space-3;
+    alignment: end;
+    horizontal-stretch: 0;
+
+    track-area := Rectangle {
+        accessible-role: AccessibleRole.slider;
+        accessible-label: "Brightness";
+        accessible-value: root.value-label;
+        accessible-enabled: root.enabled;
+        accessible-value-minimum: 0;
+        accessible-value-maximum: max(1, root.count - 1);
+        accessible-value-step: 1;
+        accessible-action-increment => {
+            if root.enabled && root.count > 1 {
+                root.set-index(max(0, root.safe-index - 1));
+            }
+        }
+        accessible-action-decrement => {
+            if root.enabled && root.count > 1 {
+                root.set-index(min(root.count - 1, root.safe-index + 1));
+            }
+        }
+        forward-focus: keys;
+        width: 160px;
+        height: max(Theme.control-height, 24px * Theme.icon-scale);
+
+        property <length> knob-size: 20px * Theme.icon-scale;
+        property <length> track-w: max(1px, self.width - self.knob-size);
+        property <length> knob-x: self.track-w * root.fraction;
+
+        Rectangle {
+            x: track-area.knob-size / 2;
+            y: (parent.height - self.height) / 2;
+            width: track-area.track-w;
+            height: Theme.high-contrast ? 6px : 4px;
+            border-radius: self.height / 2;
+            background: Theme.high-contrast ? Theme.contrast.window : Theme.tertiary-text;
+            border-width: Theme.high-contrast ? 1px : 0px;
+            border-color: Theme.text;
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * root.fraction;
+                height: parent.height;
+                border-radius: parent.border-radius;
+                background: root.enabled ? Theme.accent : Theme.disabled-fill;
+            }
+        }
+
+        thumb := Rectangle {
+            x: track-area.knob-x;
+            y: (parent.height - self.height) / 2;
+            width: track-area.knob-size;
+            height: track-area.knob-size;
+            border-radius: self.width / 2;
+            background: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #454545 : #ffffff;
+            border-width: 1px;
+            border-color: Theme.stroke-strong;
+
+            Rectangle {
+                width: parent.width * 0.52;
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: self.width / 2;
+                background: root.enabled ? Theme.accent : Theme.disabled-fill;
+            }
+        }
+
+        keys := FocusScope {
+            focus-on-click: false;
+            key-pressed(event) => {
+                if !root.enabled || root.count <= 1 {
+                    return reject;
+                }
+                if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                    Theme.keyboard();
+                    root.set-index(max(0, root.safe-index - 1));
+                    return accept;
+                }
+                if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.DownArrow {
+                    Theme.keyboard();
+                    root.set-index(min(root.count - 1, root.safe-index + 1));
+                    return accept;
+                }
+                return reject;
+            }
+            changed has-focus => {
+                if self.has-focus {
+                    Focus.show(track-area.absolute-position.y, track-area.height);
+                }
+            }
+        }
+
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: self.enabled ? pointer : default;
+            function apply(px: length) {
+                if root.count <= 1 {
+                    return;
+                }
+                let f = clamp((px - track-area.knob-size / 2) / track-area.track-w, 0.0, 1.0);
+                let idx = round((1.0 - f) * (root.count - 1));
+                if idx != root.safe-index {
+                    root.set-index(idx);
+                }
+            }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    Theme.pointer();
+                    self.apply(self.mouse-x);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    self.apply(self.mouse-x);
+                }
+            }
+        }
+
+        if keys.has-focus: FocusOutline { }
+    }
+
+    Text {
+        accessible-role: none;
+        min-width: 36px * Theme.text-scale;
+        text: root.value-label;
+        font-size: Theme.caption;
+        color: root.enabled ? Theme.secondary-text : Theme.disabled-text;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+// Destructive secondary button (matches `.btn.danger`: red text in dark/light, system button text in HC).
+component DangerButton inherits Rectangle {
+    in property <string> text;
+    in property <string> label: self.text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: self.label;
+    accessible-enabled: self.enabled;
+    accessible-action-default => {
+        if self.enabled {
+            self.clicked();
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    preferred-width: max(96px, words.preferred-width + 24px);
+    min-width: min(96px, self.preferred-width);
+    min-height: max(Theme.control-height, content.min-height);
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.high-contrast
+        ? (root.enabled ? Theme.contrast.button-text : Theme.contrast.gray-text)
+        : Theme.stroke-strong;
+    background: !root.enabled
+        ? Theme.control
+        : (touch.has-hover || touch.pressed ? Theme.control-hover : Theme.control);
+    animate background { duration: 120ms; }
+
+    content := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        words := Text {
+            accessible-role: none;
+            text: root.text;
+            font-size: Theme.body;
+            color: !root.enabled
+                ? Theme.disabled-text
+                : Theme.high-contrast
+                ? Theme.control-text
+                : Theme.critical;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && root.enabled && !event.repeat {
+                Theme.keyboard();
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            Theme.pointer();
+            root.clicked();
+        }
+    }
+
+    if keys.has-focus: FocusOutline { }
+}
+
+// Compact Device miniature artwork for the Device header (96 x 56 px at 1x).
+component DeviceThumbnail inherits Rectangle {
+    in property <bool> virtual-device;
+    width: 96px;
+    height: 56px;
+    border-radius: 6px;
+    background: #15171a;
+    border-width: 1px;
+    border-color: Theme.high-contrast ? Theme.text : #2a2e33;
+
+    Rectangle {
+        x: 3px;
+        y: 3px;
+        width: parent.width - 6px;
+        height: parent.height - 6px;
+        border-radius: 3px;
+        background: #081018;
+        clip: true;
+
+        if !root.virtual-device: VerticalLayout {
+            padding: 4px;
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 3px;
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle {
+                    horizontal-stretch: 2;
+                    background: #121c28;
+                    border-radius: 2px;
+                    Rectangle {
+                        x: 3px; y: 3px; width: 8px; height: 8px; border-radius: 1px;
+                        background: @linear-gradient(135deg, #ff7a90 0%, #58a8ff 100%);
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 3px;
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle {
+                    horizontal-stretch: 2;
+                    background: #121c28;
+                    border-radius: 2px;
+                    Rectangle {
+                        x: 4px; y: parent.height / 2 - 1px; width: parent.width - 12px; height: 2px; border-radius: 1px;
+                        background: #58a8ff;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 3px;
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+            }
+        }
+
+        if root.virtual-device: VerticalLayout {
+            padding: 4px;
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 3px;
+                vertical-stretch: 2;
+                Rectangle {
+                    horizontal-stretch: 3;
+                    background: #121c28;
+                    border-radius: 2px;
+                    Rectangle {
+                        x: 4px; y: 4px; width: 14px; height: 14px; border-radius: 2px;
+                        background: @linear-gradient(135deg, #ff7a90 0%, #58a8ff 100%);
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 2;
+                    spacing: 3px;
+                    Rectangle {
+                        background: #121c28;
+                        border-radius: 2px;
+                        Rectangle {
+                            x: 4px; y: parent.height / 2 - 1px; width: parent.width - 10px; height: 2px; border-radius: 1px;
+                            background: #58a8ff;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 3px;
+                        Rectangle { background: #121c28; border-radius: 2px; }
+                        Rectangle { background: #121c28; border-radius: 2px; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 3px;
+                vertical-stretch: 1;
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+                Rectangle { background: #121c28; border-radius: 2px; }
+            }
+        }
+    }
+}
+
+// --- Confirm and Waiting inline callouts inside cards ---
+
+component Confirm inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <string> action;
+    in property <string> action-label: self.action;
+    in property <bool> enabled: true;
+    in property <bool> cancel-enabled: true;
+    callback cancel();
+    callback confirm();
+
+    accessible-role: groupbox;
+    accessible-label: self.title;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+    background: Theme.high-contrast ? Theme.contrast.window : Theme.subtle-selected;
+
+    VerticalLayout {
+        padding: Theme.space-3;
+        spacing: 6px;
+        Text {
+            accessible-role: none;
+            text: root.title;
+            font-size: Theme.body;
+            font-weight: Theme.semibold;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+
+        Hint {
+            text: root.text;
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.space-2;
+            padding-top: Theme.space-1;
+            cancel := ActionButton {
+                text: "Cancel";
+                enabled: root.cancel-enabled;
+                clicked => {
+                    root.cancel();
+                }
+                init => {
+                    self.focus();
+                }
+            }
+
+            ActionButton {
+                text: root.action;
+                label: root.action-label;
+                primary: true;
+                enabled: root.enabled;
+                clicked => {
+                    root.confirm();
+                }
+            }
+        }
+    }
+}
+
+component Waiting inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    callback cancel();
+
+    accessible-role: groupbox;
+    accessible-label: self.title;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+    background: Theme.high-contrast ? Theme.contrast.window : Theme.subtle-selected;
+
+    VerticalLayout {
+        padding: Theme.space-3;
+        spacing: 6px;
+        Text {
+            accessible-role: none;
+            text: root.title;
+            font-size: Theme.body;
+            font-weight: Theme.semibold;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+
+        Hint {
+            text: root.text;
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            padding-top: Theme.space-1;
+            ActionButton {
+                text: "Cancel";
+                label: "Cancel the update";
+                clicked => {
+                    root.cancel();
+                }
+            }
+        }
+    }
+}
+
+// --- Bluetooth keyboard components (keeps `AddKeyboardHost::adding-status` element ID!) ---
+
+component AddKeyboardHost inherits Rectangle {
+    in property <BluetoothKeyboardView> view;
+    property <bool> adding: view.adding;
+    property <string> adding-title: "Adding a computer or phone";
+
+    border-radius: 6px;
+    border-width: self.adding ? 1px : 0px;
+    border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+    background: !self.adding ? transparent : Theme.high-contrast ? Theme.contrast.window : Theme.subtle-selected;
+
+    VerticalLayout {
+        padding: root.adding ? Theme.space-3 : 0px;
+        adding-status := Text {
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+            text: root.view.adding-status;
+            height: self.text == "" ? 0px : self.preferred-height;
+            font-size: Theme.body;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+
+        if root.adding: Rectangle {
+            accessible-role: groupbox;
+            accessible-label: root.adding-title;
+            accessible-description: root.view.adding-hint;
+
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    accessible-role: none;
+                    text: root.adding-title;
+                    font-size: Theme.body;
+                    font-weight: Theme.semibold;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    accessible-role: text;
+                    accessible-label: self.text + " left";
+                    text: root.view.countdown;
+                    font-size: Theme.body;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+
+                Hint {
+                    text: root.view.adding-hint;
+                }
+
+            }
+        }
+    }
+}
+
+component KeyboardHostRow inherits Rectangle {
+    in property <KeyboardHost> host;
+    in property <bool> forgetting;
+    in property <bool> enabled;
+    in property <bool> disabled-visual;
+    in property <length> action-width: 96px * Theme.text-scale;
+    property <bool> stacked: Theme.stack-rows || root.width < 400px * Theme.text-scale;
+    min-height: layout.preferred-height;
+
+    layout := VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: Theme.space-2;
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    accessible-role: list-item;
+                    accessible-label: root.host.address;
+                    accessible-description: root.host.connected ? "Connected" : "Not connected";
+                    text: root.host.address;
+                    font-size: Theme.body;
+                    color: root.disabled-visual ? Theme.disabled-text : Theme.text;
+                    wrap: char-wrap;
+                }
+
+                Text {
+                    accessible-role: none;
+                    text: root.host.connected ? "Connected" : "Not connected";
+                    font-size: Theme.caption;
+                    color: root.disabled-visual ? Theme.disabled-text : Theme.secondary-text;
+                    wrap: word-wrap;
+                }
+            }
+
+            if !root.stacked: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                ActionButton {
+                    min-width: root.action-width;
+                    text: root.forgetting ? "Forgetting…" : "Forget";
+                    label: root.forgetting ? "Forgetting " + root.host.address + "…" : "Forget " + root.host.address;
+                    enabled: root.enabled;
+                    clicked => {
+                        BluetoothKeyboard.confirming = root.host.address;
+                    }
+                }
+            }
+        }
+
+        if root.stacked: HorizontalLayout {
+            alignment: start;
+            ActionButton {
+                text: root.forgetting ? "Forgetting…" : "Forget";
+                label: root.forgetting ? "Forgetting " + root.host.address + "…" : "Forget " + root.host.address;
+                enabled: root.enabled;
+                clicked => {
+                    BluetoothKeyboard.confirming = root.host.address;
+                }
+            }
+        }
+    }
+}
+
+// --- Clock face chooser & colour swatches (Virtual Device Screen tab) ---
+
+component ClockFaceOption inherits Rectangle {
+    in property <ClockFaceInfo> info;
+    in property <ClockSettings> preview-settings;
+    in property <string> preview-time;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    in-out property <bool> moving;
+    callback chosen();
+    callback move(int);
+
+    changed selected => {
+        if self.selected && self.moving {
+            self.moving = false;
+            keys.focus();
+        }
+    }
+
+    accessible-role: radio-button;
+    accessible-label: self.info.label;
+    accessible-checkable: true;
+    accessible-checked: self.selected;
+    accessible-enabled: self.enabled;
+    accessible-action-default => {
+        if self.enabled {
+            self.chosen();
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    property <length> thumb-w: 84px * min(1.5, Theme.icon-scale);
+    property <length> thumb-h: 50px * min(1.5, Theme.icon-scale);
+    preferred-width: self.thumb-w + 4px;
+    min-height: col.preferred-height;
+
+    col := VerticalLayout {
+        spacing: Theme.space-1;
+        alignment: start;
+
+        Rectangle {
+            width: root.thumb-w + 4px;
+            height: root.thumb-h + 4px;
+            border-radius: Theme.radius + 2px;
+            border-width: root.selected ? 2px : 0px;
+            border-color: Theme.accent;
+
+            Rectangle {
+                x: 2px;
+                y: 2px;
+                width: root.thumb-w;
+                height: root.thumb-h;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.stroke-strong;
+                background: #000000;
+                clip: true;
+
+                ClockFace {
+                    width: parent.width;
+                    height: parent.height;
+                    settings: root.preview-settings;
+                    time: root.preview-time;
+                }
+            }
+        }
+
+        Text {
+            accessible-role: none;
+            width: root.thumb-w + 4px;
+            text: root.info.label;
+            font-size: Theme.caption;
+            color: !root.enabled
+                ? Theme.disabled-text
+                : root.selected
+                ? Theme.text
+                : Theme.secondary-text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.selected;
+        key-pressed(event) => {
+            if !root.enabled {
+                return reject;
+            }
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                Theme.keyboard();
+                root.chosen();
+                return accept;
+            }
+            if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                Theme.keyboard();
+                root.move(1);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.UpArrow {
+                Theme.keyboard();
+                root.move(-1);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            Theme.pointer();
+            root.chosen();
+        }
+    }
+
+    if keys.has-focus: FocusOutline { }
+}
+
+component ClockSwatchOption inherits Rectangle {
+    in property <string> label;
+    in property <color> swatch-color;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    in-out property <bool> moving;
+    callback chosen();
+    callback move(int);
+
+    changed selected => {
+        if self.selected && self.moving {
+            self.moving = false;
+            keys.focus();
+        }
+    }
+
+    accessible-role: radio-button;
+    accessible-label: self.label;
+    accessible-checkable: true;
+    accessible-checked: self.selected;
+    accessible-enabled: self.enabled;
+    accessible-action-default => {
+        if self.enabled {
+            self.chosen();
+        }
+    }
+    forward-focus: keys;
+    // Round-3: selected swatch carries a crisp checkmark inside the circle (no overhanging ring or halo).
+    width: 24px * Theme.icon-scale;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: root.swatch-color;
+    border-width: 1px;
+    border-color: Theme.high-contrast && self.selected ? Theme.accent : Theme.stroke-strong;
+
+    if root.selected: Path {
+        width: parent.width * 0.56;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M20 6 L9 17 L4 12";
+        fill: transparent;
+        stroke: #00121c;
+        stroke-width: self.width * 0.16;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.selected;
+        key-pressed(event) => {
+            if !root.enabled {
+                return reject;
+            }
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                Theme.keyboard();
+                root.chosen();
+                return accept;
+            }
+            if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                Theme.keyboard();
+                root.move(1);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.UpArrow {
+                Theme.keyboard();
+                root.move(-1);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            Theme.pointer();
+            root.chosen();
+        }
+    }
+
+    if keys.has-focus: FocusOutline {
+        radius: root.width / 2;
+    }
+}
+
+// --- Preserved Virtual Device Shortcut row (exact logic, bindings, element ids and callbacks) ---
+
+component ShortcutRow inherits Rectangle {
+    in property <string> text;
+    in property <string> error;
+    in property <bool> recording;
+    in property <bool> first;
+    callback change();
+    callback recorded(string, bool, bool, bool, bool);
+    callback cancel();
+    callback reset();
+    property <bool> wide: root.width >= 320px * Theme.text-scale;
+
+    min-height: layout.preferred-height;
+
+    if !root.first: Rectangle {
+        x: 0;
+        y: 0;
+        height: 1px;
+        width: parent.width;
+        background: Theme.line;
+    }
+
+    layout := VerticalLayout {
+        padding-top: Theme.space-3;
+        padding-bottom: Theme.space-3;
+        spacing: Theme.space-2;
+
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                accessible-role: none;
+                text: "Shortcut";
+                font-size: Theme.body;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+
+            Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                text: root.recording ? "Press a shortcut… Press Esc to cancel." : root.text;
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+                wrap: word-wrap;
+            }
+
+            if root.error != "": Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                text: root.error;
+                font-size: Theme.caption;
+                color: Theme.critical;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.recording: recorder := FocusScope {
+            property <bool> active: root.recording;
+            height: 0px;
+            init => {
+                if self.active {
+                    self.focus();
+                }
+            }
+            changed active => {
+                if self.active {
+                    self.focus();
+                }
+            }
+            key-pressed(event) => {
+                if !root.recording {
+                    return reject;
+                }
+                if event.repeat || event.text == "" {
+                    return accept;
+                }
+                if event.text == Key.Escape {
+                    root.cancel();
+                    return accept;
+                }
+                if event.text == Key.Shift
+                    || event.text == Key.ShiftR
+                    || event.text == Key.Control
+                    || event.text == Key.ControlR
+                    || event.text == Key.Alt
+                    || event.text == Key.AltGr
+                    || event.text == Key.Meta
+                    || event.text == Key.MetaR
+                {
+                    return accept;
+                }
+                root.recorded(
+                    event.text,
+                    event.modifiers.control,
+                    event.modifiers.alt,
+                    event.modifiers.shift,
+                    event.modifiers.meta,
+                );
+                return accept;
+            }
+        }
+
+        if root.wide: HorizontalLayout {
+            alignment: start;
+            spacing: Theme.space-2;
+            ActionButton {
+                text: root.recording ? "Cancel" : "Change";
+                clicked => {
+                    if root.recording {
+                        root.cancel();
+                    } else {
+                        root.change();
+                    }
+                }
+            }
+
+            ActionButton {
+                text: "Reset to default";
+                clicked => {
+                    root.reset();
+                }
+            }
+        }
+
+        if !root.wide: VerticalLayout {
+            spacing: Theme.space-2;
+            ActionButton {
+                text: root.recording ? "Cancel" : "Change";
+                horizontal-stretch: 1;
+                clicked => {
+                    if root.recording {
+                        root.cancel();
+                    } else {
+                        root.change();
+                    }
+                }
+            }
+
+            ActionButton {
+                text: "Reset to default";
+                horizontal-stretch: 1;
+                clicked => {
+                    root.reset();
+                }
+            }
+        }
+    }
+}
+
+// --- Device page body (used inside SettingsPage AND standalone DeviceSettingsPage) ---
+
+export component DeviceSettingsContent inherits VerticalLayout {
+    in property <DevicePage> device;
+    in property <[PairedApp]> paired;
+    in property <[string]> after-choices;
+    in property <[Choice]> device-displays;
+    in property <[string]> brightness-choices;
+    in property <[string]> sleep-choices;
+    in property <bool> virtual-hidden;
+    in property <string> shortcut-text;
+    in property <string> shortcut-error;
+    in property <bool> shortcut-recording;
+    in-out property <bool> confirming-remove;
+    in-out property <bool> confirming-forget-all;
+    in-out property <bool> confirming-build;
+    in-out property <string> active-tab: "general";
+
+    in property <ClockSettings> clock: {
+        face: "big",
+        hour24: true,
+        show-date: true,
+        show-seconds: false,
+        colour: "blue",
+        font: "archivo",
+    };
+    in property <string> clock-preview-time: "09:41";
+
+    callback edit-layout(string);
+    callback rename(string);
+    callback choose-orientation(string);
+    callback cancel-orientation();
+    callback confirm-orientation();
+    callback set-photo(bool);
+    callback set-screensaver(string);
+    callback set-after(int);
+    callback choose-folder();
+    callback set-display(string);
+    callback set-brightness(int);
+    callback set-sleep(int);
+    callback set-clock(ClockSettings);
+    callback remove-virtual();
+    callback show-virtual-device();
+    callback shortcut-change();
+    callback shortcut-recorded(string, bool, bool, bool, bool);
+    callback shortcut-cancel();
+    callback shortcut-reset();
+    callback forget(string);
+    callback forget-all();
+    callback update-firmware();
+    callback update-firmware-file();
+    callback cancel-firmware();
+    callback switch-build();
+    callback restart();
+
+    // Per-face remembered font (so switching faces never lands on an invalid font).
+    property <string> font-big: "archivo";
+    property <string> font-date: "archivo";
+    property <string> font-analogue: "archivo";
+    property <string> font-corner: "archivo";
+
+    pure function font-for-face(face: string) -> string {
+        face == "date"
+            ? root.font-date
+            : face == "analogue"
+            ? root.font-analogue
+            : face == "corner"
+            ? root.font-corner
+            : root.font-big
+    }
+
+    function remember-font(face: string, font: string) {
+        if font == "" {
+            return;
+        }
+        if face == "date" {
+            root.font-date = font;
+        } else if face == "analogue" {
+            root.font-analogue = font;
+        } else if face == "corner" {
+            root.font-corner = font;
+        } else {
+            root.font-big = font;
+        }
+    }
+
+    function select-face(face: string) {
+        root.remember-font(root.clock.face, root.clock.font);
+        root.set-clock({
+            face: face,
+            hour24: root.clock.hour24,
+            show-date: root.clock.show-date,
+            show-seconds: root.clock.show-seconds,
+            colour: root.clock.colour,
+            font: root.font-for-face(face),
+        });
+    }
+
+    function select-font(font: string) {
+        root.remember-font(root.clock.face, font);
+        root.set-clock({
+            face: root.clock.face,
+            hour24: root.clock.hour24,
+            show-date: root.clock.show-date,
+            show-seconds: root.clock.show-seconds,
+            colour: root.clock.colour,
+            font: font,
+        });
+    }
+
+    changed clock => {
+        root.remember-font(root.clock.face, root.clock.font);
+    }
+
+    property <string> current-device-id: root.device.id;
+    changed current-device-id => {
+        root.active-tab = "general";
+    }
+
+    property <string> saver-mode: root.device.screensaver != ""
+        ? root.device.screensaver
+        : root.device.virtual-device
+        ? (root.device.photo-on ? "photos" : "clock")
+        : (root.device.photo-on ? "photos" : "off");
+
+    property <bool> show-wireless: !root.device.virtual-device && (root.device.pairings-shown || BluetoothKeyboard.view.shown);
+    property <bool> show-firmware: !root.device.virtual-device;
+    property <string> effective-tab: (root.active-tab == "wireless" && !root.show-wireless)
+        || (root.active-tab == "firmware" && !root.show-firmware)
+        ? "general"
+        : root.active-tab;
+
+    // Tab list & index for shared `SubTabs` from `controls.slint`.
+    property <[string]> tab-labels: root.device.virtual-device
+        ? ["General", "Screen"]
+        : root.show-wireless
+        ? ["General", "Screen", "Wireless", "Firmware"]
+        : ["General", "Screen", "Firmware"];
+
+    property <int> tab-index: root.effective-tab == "screen"
+        ? 1
+        : root.effective-tab == "wireless"
+        ? 2
+        : root.effective-tab == "firmware"
+        ? (root.show-wireless ? 3 : 2)
+        : 0;
+
+    function tab-key-at(idx: int) -> string {
+        idx == 1
+            ? "screen"
+            : idx == 2
+            ? (root.show-wireless ? "wireless" : "firmware")
+            : idx == 3
+            ? "firmware"
+            : "general"
+    }
+
+    property <bool> is-analogue: root.clock.face == "analogue";
+    property <bool> bt-disabled: !BluetoothKeyboard.view.on;
+    property <length> count-col-w: 56px * Theme.text-scale;
+    property <length> wireless-btn-w: 96px * Theme.text-scale;
+    property <bool> face-moving;
+    property <bool> colour-moving;
+
+    spacing: Theme.space-3;
+
+    // Device header: thumbnail + name/status + Edit Layout ending at the card's right edge.
+    HorizontalLayout {
+        spacing: Theme.space-4;
+        alignment: space-between;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: Theme.space-4;
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                DeviceThumbnail {
+                    virtual-device: root.device.virtual-device;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: root.device.name;
+                    text: root.device.name;
+                    font-size: Theme.subtitle;
+                    font-weight: Theme.semibold;
+                    font-family: Theme.display-font;
+                    color: Theme.text;
+                    overflow: elide;
+                    min-width: 0;
+                }
+
+                StatusDot {
+                    tone: root.device.offline == "" ? "good" : "idle";
+                    word: root.device.status;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            ActionButton {
+                text: "Edit Layout";
+                label: "Edit Layout for " + root.device.name;
+                clicked => {
+                    root.edit-layout(root.device.id);
+                }
+            }
+        }
+    }
+
+    if root.device.offline != "": InfoBar {
+        text: root.device.offline;
+        severity: Severity.info;
+    }
+
+    // Shared SubTabs (one font weight P1, aligned to row labels P15, arrow keys, sliding underline).
+    SubTabs {
+        label: root.device.name;
+        labels: root.tab-labels;
+        current: root.tab-index;
+        selected(idx) => {
+            root.active-tab = root.tab-key-at(idx);
+        }
+    }
+
+    // --- Tab 1: General ---
+    if root.effective-tab == "general": FluentCard {
+        accessible-role: tab-panel;
+        accessible-label: "General";
+
+        // Board: Name + Orientation.
+        if !root.device.virtual-device: SettingRow {
+            first: true;
+            label: "Name";
+            hint: root.device.name-invalid ? "" : root.device.name-hint;
+
+            TextField {
+                min-width: min(220px * Theme.text-scale, 300px);
+                // The name gets the room the row has, so a long one shows whole at large text.
+                preferred-width: 220px * Theme.text-scale;
+                horizontal-stretch: 1;
+                label: "Name";
+                value: root.device.name-value;
+                enabled: root.device.editable && !root.device.name-disabled;
+                invalid: root.device.name-invalid;
+                description: root.device.name-hint;
+                accepted(text) => {
+                    root.rename(text);
+                }
+            }
+        }
+
+        if !root.device.virtual-device && root.device.name-invalid && root.device.name-hint != "": Text {
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            text: root.device.name-hint;
+            font-size: Theme.caption;
+            color: Theme.critical;
+            wrap: word-wrap;
+        }
+
+        if !root.device.virtual-device: SettingRow {
+            label: "Orientation";
+            info: "Each orientation keeps its own Layout. Changing it restarts the Device.";
+
+            Segmented {
+                label: "Orientation";
+                options: ["Landscape", "Portrait"];
+                current: (root.device.confirm != "" ? root.device.confirm : root.device.orientation) == "portrait" ? 1 : 0;
+                enabled: root.device.editable;
+                selected(idx) => {
+                    root.choose-orientation(idx == 1 ? "portrait" : "landscape");
+                }
+            }
+        }
+
+        if !root.device.virtual-device && root.device.confirm != "": VerticalLayout {
+            padding-bottom: Theme.space-2;
+            Confirm {
+                title: root.device.confirm-title;
+                text: "Each orientation keeps its own Layout.";
+                action: "Restart";
+                cancel => {
+                    root.cancel-orientation();
+                }
+                confirm => {
+                    root.confirm-orientation();
+                }
+            }
+        }
+
+        // Virtual Device: Hidden/Show (preserved), Name, Monitor, Shortcut (preserved), Remove.
+        if root.device.virtual-device && root.virtual-hidden: Rectangle {
+            accessible-role: groupbox;
+            accessible-label: "Hidden";
+            min-height: hidden-row.preferred-height;
+
+            hidden-row := HorizontalLayout {
+                padding-top: Theme.space-2;
+                padding-bottom: Theme.space-2;
+                spacing: Theme.space-4;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        accessible-role: none;
+                        text: "Hidden";
+                        font-size: Theme.body;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                        text: root.device.name + " is hidden.";
+                        font-size: Theme.caption;
+                        color: Theme.secondary-text;
+                        wrap: word-wrap;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    ActionButton {
+                        text: "Show";
+                        primary: true;
+                        clicked => {
+                            root.show-virtual-device();
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.device.virtual-device: SettingRow {
+            first: !root.virtual-hidden;
+            label: "Name";
+            hint: root.device.name-invalid ? "" : root.device.name-hint;
+
+            TextField {
+                min-width: min(220px * Theme.text-scale, 300px);
+                // The name gets the room the row has, so a long one shows whole at large text.
+                preferred-width: 220px * Theme.text-scale;
+                horizontal-stretch: 1;
+                label: "Name";
+                value: root.device.name-value != "" ? root.device.name-value : root.device.name;
+                enabled: root.device.editable && !root.device.name-disabled;
+                invalid: root.device.name-invalid;
+                description: root.device.name-hint;
+                accepted(text) => {
+                    root.rename(text);
+                }
+            }
+        }
+
+        if root.device.virtual-device && root.device.name-invalid && root.device.name-hint != "": Text {
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            text: root.device.name-hint;
+            font-size: Theme.caption;
+            color: Theme.critical;
+            wrap: word-wrap;
+        }
+
+        if root.device.virtual-device: SettingRow {
+            label: "Monitor";
+
+            LocalChoiceSelect {
+                label: "Monitor";
+                choices: root.device-displays;
+                value: root.device.display;
+                chose(value) => {
+                    root.set-display(value);
+                }
+            }
+        }
+
+        if root.device.virtual-device: ShortcutRow {
+            first: false;
+            text: root.shortcut-text;
+            error: root.shortcut-error;
+            recording: root.shortcut-recording;
+            change => {
+                root.shortcut-change();
+            }
+            recorded(key, ctrl, alt, shift, meta) => {
+                root.shortcut-recorded(key, ctrl, alt, shift, meta);
+            }
+            cancel => {
+                root.shortcut-cancel();
+            }
+            reset => {
+                root.shortcut-reset();
+            }
+        }
+
+        if root.device.virtual-device: SettingRow {
+            label: "Remove Virtual Device";
+
+            if !root.confirming-remove: DangerButton {
+                text: "Remove";
+                label: "Remove Virtual Device";
+                enabled: !root.device.removing;
+                clicked => {
+                    root.confirming-remove = true;
+                }
+            }
+        }
+
+        if root.device.virtual-device && root.confirming-remove: VerticalLayout {
+            padding-bottom: Theme.space-2;
+            Confirm {
+                title: "Remove " + root.device.name + "?";
+                text: "Its window closes, and its Layout and settings are deleted from this PC. A board's Layout isn't touched.";
+                action: root.device.removing ? "Removing…" : "Remove";
+                action-label: root.device.removing ? self.action : "Remove " + root.device.name;
+                enabled: !root.device.removing;
+                cancel-enabled: !root.device.removing;
+                cancel => {
+                    root.confirming-remove = false;
+                }
+                confirm => {
+                    root.remove-virtual();
+                }
+            }
+        }
+    }
+
+    if root.effective-tab == "general" && root.device.virtual-device: Hint {
+        text: "Key Tiles can't type into apps running as administrator.";
+    }
+
+    // --- Tab 2: Screen ---
+    if root.effective-tab == "screen": FluentCard {
+        accessible-role: tab-panel;
+        accessible-label: "Screen";
+
+        // Brightness (always on Virtual Device; on board when supported).
+        if root.device.virtual-device || root.device.brightness-shown: SettingRow {
+            first: true;
+            label: "Brightness";
+
+            LocalBrightnessSlider {
+                choices: root.brightness-choices;
+                current-index: root.device.brightness-index;
+                enabled: root.device.editable;
+                set-index(idx) => {
+                    root.set-brightness(idx);
+                }
+            }
+        }
+
+        // Screensaver: Off / Photos (board) or Off / Clock / Photos (Virtual Device).
+        if !root.device.virtual-device && root.device.photo-needs != "": SettingRow {
+            first: !root.device.brightness-shown;
+            label: "Screensaver";
+            info: "When the app isn't running, the Device shows a clock.";
+            hint: root.device.photo-needs;
+        }
+
+        if root.device.virtual-device || root.device.photo-needs == "": SettingRow {
+            first: !root.device.virtual-device && !root.device.brightness-shown;
+            label: "Screensaver";
+            info: root.device.virtual-device ? "" : "When the app isn't running, the Device shows a clock.";
+
+            if !root.device.virtual-device: Segmented {
+                label: "Screensaver";
+                options: ["Off", "Photos"];
+                current: root.saver-mode == "photos" ? 1 : 0;
+                enabled: root.device.photo-enabled;
+                selected(idx) => {
+                    root.set-screensaver(idx == 1 ? "photos" : "off");
+                    root.set-photo(idx == 1);
+                }
+            }
+
+            if root.device.virtual-device: Segmented {
+                label: "Screensaver";
+                // The Virtual Device always has a screensaver: "Start after idle" says when.
+                options: ["Clock", "Photos"];
+                current: root.saver-mode == "photos" ? 1 : 0;
+                enabled: root.device.photo-enabled || root.device.editable;
+                selected(idx) => {
+                    root.set-screensaver(idx == 1 ? "photos" : "clock");
+                    root.set-photo(idx == 1);
+                }
+            }
+        }
+
+        // Start after idle (hidden when Screensaver is Off).
+        if (root.device.virtual-device || root.device.photo-needs == "") && root.saver-mode != "off": SettingRow {
+            label: "Start after idle";
+
+            LocalStringSelect {
+                label: "Start after idle";
+                model: root.after-choices;
+                current-index: root.device.after-index;
+                enabled: root.device.photo-enabled || (root.device.virtual-device && root.device.editable);
+                selected(idx) => {
+                    root.set-after(idx);
+                }
+            }
+        }
+
+        // Photo folder (shown only when Screensaver is Photos).
+        if (root.device.virtual-device || root.device.photo-needs == "") && root.saver-mode == "photos": SettingRow {
+            label: "Photo folder";
+
+            Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: root.device.folder;
+                text: root.device.folder;
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+                vertical-alignment: center;
+                overflow: elide;
+                max-width: 180px * Theme.text-scale;
+            }
+
+            if root.device.can-pick: ActionButton {
+                text: "Choose";
+                label: "Choose photo folder";
+                enabled: root.device.photo-enabled;
+                clicked => {
+                    root.choose-folder();
+                }
+            }
+        }
+
+        if (root.device.virtual-device || root.device.photo-needs == "") && root.saver-mode == "photos" && root.device.folder-problem != "": Text {
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            text: root.device.folder-problem;
+            font-size: Theme.caption;
+            color: Theme.critical;
+            wrap: word-wrap;
+        }
+
+        // --- Virtual Device clock settings (shown only when Screensaver is Clock) ---
+
+        // Face: four thumbnails with labels underneath (ClockFace from ui/clock.slint).
+        if root.device.virtual-device && root.saver-mode == "clock": SettingRow {
+            label: "Face";
+
+            Rectangle {
+                accessible-role: radio-group;
+                accessible-label: "Clock face";
+                preferred-width: face-grid.preferred-width;
+                min-height: face-grid.preferred-height;
+
+                face-grid := VerticalLayout {
+                    spacing: Theme.space-2;
+                    if !Theme.stack-rows: HorizontalLayout {
+                        spacing: Theme.space-2;
+                        for face-info[idx] in ClockFonts.faces: ClockFaceOption {
+                            info: face-info;
+                            preview-settings: {
+                                face: face-info.key,
+                                hour24: root.clock.hour24,
+                                show-date: root.clock.show-date,
+                                show-seconds: root.clock.show-seconds,
+                                colour: root.clock.colour,
+                                font: root.font-for-face(face-info.key),
+                            };
+                            preview-time: root.clock-preview-time;
+                            selected: root.clock.face == face-info.key;
+                            enabled: root.device.editable;
+                            moving <=> root.face-moving;
+                            chosen => {
+                                root.select-face(face-info.key);
+                            }
+                            move(step) => {
+                                if root.device.editable && ClockFonts.faces.length > 0 {
+                                    root.face-moving = true;
+                                    root.select-face(ClockFonts.faces[mod(idx + step + ClockFonts.faces.length, ClockFonts.faces.length)].key);
+                                }
+                            }
+                        }
+                    }
+
+                    // 2x2 grid at 2.25x so the four thumbnails never overflow.
+                    if Theme.stack-rows: VerticalLayout {
+                        spacing: Theme.space-2;
+                        HorizontalLayout {
+                            spacing: Theme.space-2;
+                            alignment: start;
+                            for face-info[idx] in ClockFonts.faces: Rectangle {
+                                visible: idx < 2;
+                                width: idx < 2 ? self.preferred-width : 0px;
+                                height: idx < 2 ? self.preferred-height : 0px;
+                                if idx < 2: ClockFaceOption {
+                                    info: face-info;
+                                    preview-settings: {
+                                        face: face-info.key,
+                                        hour24: root.clock.hour24,
+                                        show-date: root.clock.show-date,
+                                        show-seconds: root.clock.show-seconds,
+                                        colour: root.clock.colour,
+                                        font: root.font-for-face(face-info.key),
+                                    };
+                                    preview-time: root.clock-preview-time;
+                                    selected: root.clock.face == face-info.key;
+                                    enabled: root.device.editable;
+                                    moving <=> root.face-moving;
+                                    chosen => {
+                                        root.select-face(face-info.key);
+                                    }
+                                    move(step) => {
+                                        if root.device.editable && ClockFonts.faces.length > 0 {
+                                            root.face-moving = true;
+                                            root.select-face(ClockFonts.faces[mod(idx + step + ClockFonts.faces.length, ClockFonts.faces.length)].key);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.space-2;
+                            alignment: start;
+                            for face-info[idx] in ClockFonts.faces: Rectangle {
+                                visible: idx >= 2;
+                                width: idx >= 2 ? self.preferred-width : 0px;
+                                height: idx >= 2 ? self.preferred-height : 0px;
+                                if idx >= 2: ClockFaceOption {
+                                    info: face-info;
+                                    preview-settings: {
+                                        face: face-info.key,
+                                        hour24: root.clock.hour24,
+                                        show-date: root.clock.show-date,
+                                        show-seconds: root.clock.show-seconds,
+                                        colour: root.clock.colour,
+                                        font: root.font-for-face(face-info.key),
+                                    };
+                                    preview-time: root.clock-preview-time;
+                                    selected: root.clock.face == face-info.key;
+                                    enabled: root.device.editable;
+                                    moving <=> root.face-moving;
+                                    chosen => {
+                                        root.select-face(face-info.key);
+                                    }
+                                    move(step) => {
+                                        if root.device.editable && ClockFonts.faces.length > 0 {
+                                            root.face-moving = true;
+                                            root.select-face(ClockFonts.faces[mod(idx + step + ClockFonts.faces.length, ClockFonts.faces.length)].key);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Time: 12-hour / 24-hour (DISABLED, not hidden, for Analogue).
+        if root.device.virtual-device && root.saver-mode == "clock": SettingRow {
+            label: "Time";
+            enabled: !root.is-analogue;
+
+            Segmented {
+                label: "Time";
+                options: ["12-hour", "24-hour"];
+                current: root.clock.hour24 ? 1 : 0;
+                enabled: root.device.editable && !root.is-analogue;
+                selected(idx) => {
+                    root.set-clock({
+                        face: root.clock.face,
+                        hour24: idx == 1,
+                        show-date: root.clock.show-date,
+                        show-seconds: root.clock.show-seconds,
+                        colour: root.clock.colour,
+                        font: root.clock.font,
+                    });
+                }
+            }
+        }
+
+        // Show: Date + Seconds switches on one row.
+        if root.device.virtual-device && root.saver-mode == "clock": SettingRow {
+            label: "Show";
+
+            HorizontalLayout {
+                spacing: Theme.space-4;
+
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    LocalSwitch {
+                        label: "Show date";
+                        checked: root.clock.show-date;
+                        enabled: root.device.editable;
+                        toggled(on) => {
+                            root.set-clock({
+                                face: root.clock.face,
+                                hour24: root.clock.hour24,
+                                show-date: on,
+                                show-seconds: root.clock.show-seconds,
+                                colour: root.clock.colour,
+                                font: root.clock.font,
+                            });
+                        }
+                    }
+                    Text {
+                        accessible-role: none;
+                        text: "Date";
+                        font-size: Theme.body;
+                        color: root.device.editable ? Theme.secondary-text : Theme.disabled-text;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    LocalSwitch {
+                        label: "Show seconds";
+                        checked: root.clock.show-seconds;
+                        enabled: root.device.editable;
+                        toggled(on) => {
+                            root.set-clock({
+                                face: root.clock.face,
+                                hour24: root.clock.hour24,
+                                show-date: root.clock.show-date,
+                                show-seconds: on,
+                                colour: root.clock.colour,
+                                font: root.clock.font,
+                            });
+                        }
+                    }
+                    Text {
+                        accessible-role: none;
+                        text: "Seconds";
+                        font-size: Theme.body;
+                        color: root.device.editable ? Theme.secondary-text : Theme.disabled-text;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Colour: five swatches with accessible names (Blue, Green, Amber, Pink, White) and a checkmark on the active one.
+        if root.device.virtual-device && root.saver-mode == "clock": SettingRow {
+            label: "Colour";
+
+            Text {
+                accessible-role: none;
+                text: root.clock.colour == "green"
+                    ? "Green"
+                    : root.clock.colour == "amber"
+                    ? "Amber"
+                    : root.clock.colour == "pink"
+                    ? "Pink"
+                    : root.clock.colour == "white"
+                    ? "White"
+                    : "Blue";
+                font-size: Theme.caption;
+                color: root.device.editable ? Theme.secondary-text : Theme.disabled-text;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                accessible-role: radio-group;
+                accessible-label: "Colour";
+                preferred-width: swatch-row.preferred-width;
+                min-height: swatch-row.preferred-height;
+
+                swatch-row := HorizontalLayout {
+                    spacing: Theme.space-2;
+                    for swatch[idx] in ClockFonts.colours: ClockSwatchOption {
+                        label: swatch.label;
+                        swatch-color: swatch.color;
+                        selected: root.clock.colour == swatch.key;
+                        enabled: root.device.editable;
+                        moving <=> root.colour-moving;
+                        chosen => {
+                            root.set-clock({
+                                face: root.clock.face,
+                                hour24: root.clock.hour24,
+                                show-date: root.clock.show-date,
+                                show-seconds: root.clock.show-seconds,
+                                colour: swatch.key,
+                                font: root.clock.font,
+                            });
+                        }
+                        move(step) => {
+                            if root.device.editable && ClockFonts.colours.length > 0 {
+                                root.colour-moving = true;
+                                let next = ClockFonts.colours[mod(idx + step + ClockFonts.colours.length, ClockFonts.colours.length)];
+                                root.set-clock({
+                                    face: root.clock.face,
+                                    hour24: root.clock.hour24,
+                                    show-date: root.clock.show-date,
+                                    show-seconds: root.clock.show-seconds,
+                                    colour: next.key,
+                                    font: root.clock.font,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Font: 3-option segmented control (fonts per face).
+        if root.device.virtual-device && root.saver-mode == "clock": SettingRow {
+            label: "Font";
+
+            LocalFontSegmented {
+                label: "Font";
+                fonts: ClockFonts.fonts-for(root.clock.face);
+                value: root.clock.font != "" ? root.clock.font : root.font-for-face(root.clock.face);
+                enabled: root.device.editable;
+                chose(font) => {
+                    root.select-font(font);
+                }
+            }
+        }
+
+        // Screen off after (always on Virtual Device; on board when supported).
+        if root.device.virtual-device || root.device.sleep-shown: SettingRow {
+            label: "Screen off after";
+
+            LocalStringSelect {
+                label: "Screen off after";
+                model: root.sleep-choices;
+                current-index: root.device.sleep-index;
+                enabled: root.device.editable;
+                selected(idx) => {
+                    root.set-sleep(idx);
+                }
+            }
+        }
+    }
+
+    // --- Tab 3: Wireless (board only) ---
+    if root.effective-tab == "wireless" && root.show-wireless: FluentCard {
+        accessible-role: tab-panel;
+        accessible-label: "Wireless";
+
+        // Paired over Wi-Fi.
+        if root.device.pairings-shown: SettingRow {
+            first: true;
+            label: "Paired over Wi-Fi";
+            info: "Computers allowed to reach this Device over Wi-Fi. Up to four.";
+            hint: root.device.pairings-needs != "" ? root.device.pairings-needs : root.device.pairings-status;
+
+            // Fixed right-aligned count column (P4).
+            Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: root.device.pairings-count;
+                width: root.count-col-w;
+                text: root.device.pairings-count;
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                width: root.wireless-btn-w;
+                height: forget-all-wifi.preferred-height;
+                forget-all-wifi := HorizontalLayout {
+                    alignment: end;
+                    if root.device.pairings-needs == "" && root.device.pairings-listed && !root.confirming-forget-all: ActionButton {
+                        min-width: root.wireless-btn-w;
+                        text: "Forget all";
+                        label: "Forget all Wi-Fi computers";
+                        enabled: root.device.pairings-editable;
+                        clicked => {
+                            root.confirming-forget-all = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Wi-Fi paired hosts list (each with Forget).
+        if root.device.pairings-shown && root.device.pairings-needs == "" && root.device.pairings-listed: Rectangle {
+            accessible-role: list;
+            accessible-label: "Paired over Wi-Fi";
+            accessible-item-count: root.paired.length;
+
+            VerticalLayout {
+                padding-left: Theme.space-4;
+                padding-bottom: Theme.space-2;
+                spacing: Theme.space-1;
+
+                for app in root.paired: HorizontalLayout {
+                    spacing: Theme.space-3;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text {
+                            accessible-role: list-item;
+                            accessible-label: app.name;
+                            accessible-description: app.this-app ? "This app" : "";
+                            text: app.name;
+                            font-size: Theme.body;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+
+                        if app.this-app: Text {
+                            accessible-role: none;
+                            text: "This app";
+                            font-size: Theme.caption;
+                            color: Theme.secondary-text;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ActionButton {
+                            min-width: root.wireless-btn-w;
+                            text: app.forgetting ? "Forgetting…" : "Forget";
+                            label: "Forget " + app.name;
+                            enabled: root.device.pairings-editable;
+                            clicked => {
+                                root.forget(app.app);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.device.pairings-shown && root.device.pairings-listed && root.confirming-forget-all: VerticalLayout {
+            padding-bottom: Theme.space-2;
+            Confirm {
+                title: "Forget every paired computer?";
+                text: "None of them can reach " + root.device.name + " over Wi-Fi until it pairs again with a new code.";
+                action: root.device.forgetting-all ? "Forgetting…" : "Forget all";
+                enabled: root.device.pairings-editable;
+                cancel => {
+                    root.confirming-forget-all = false;
+                }
+                confirm => {
+                    root.forget-all();
+                }
+            }
+        }
+
+        if root.device.pairings-shown && root.device.pairings-error != "": VerticalLayout {
+            padding-bottom: Theme.space-2;
+            InfoBar {
+                text: root.device.pairings-error;
+                severity: Severity.error;
+            }
+        }
+
+        // Bluetooth keyboard switch.
+        if BluetoothKeyboard.view.shown: SettingRow {
+            first: !root.device.pairings-shown;
+            label: "Bluetooth keyboard";
+            info: "Tiles type on another computer or phone, with no app there.";
+            hint: BluetoothKeyboard.view.needs != "" ? BluetoothKeyboard.view.needs : BluetoothKeyboard.view.status;
+
+            if BluetoothKeyboard.view.needs == "": LocalSwitch {
+                label: "Bluetooth keyboard";
+                description: BluetoothKeyboard.view.status;
+                checked: BluetoothKeyboard.view.on;
+                enabled: BluetoothKeyboard.view.switch-enabled;
+                toggled(on) => {
+                    BluetoothKeyboard.set-on(on);
+                }
+            }
+        }
+
+        if BluetoothKeyboard.view.shown && BluetoothKeyboard.view.problem != "": Text {
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            text: BluetoothKeyboard.view.problem;
+            font-size: Theme.caption;
+            color: Theme.critical;
+            wrap: word-wrap;
+        }
+
+        // Paired over Bluetooth (nested/indented under Bluetooth keyboard, disabled while off).
+        if BluetoothKeyboard.view.shown && BluetoothKeyboard.view.needs == "": SettingRow {
+            indent: Theme.space-5;
+            enabled: !root.bt-disabled;
+            label: "Paired over Bluetooth";
+            hint: BluetoothKeyboard.view.full;
+
+            // Fixed right-aligned count column matching Paired over Wi-Fi (P4).
+            Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: BluetoothKeyboard.view.count;
+                width: root.count-col-w;
+                text: BluetoothKeyboard.view.count;
+                font-size: Theme.caption;
+                color: root.bt-disabled ? Theme.disabled-text : Theme.secondary-text;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+
+            // One button adds and stops adding, so keyboard focus stays on it while the window
+            // opens and closes. Its accessible name says what it adds.
+            ActionButton {
+                property <bool> adding: BluetoothKeyboard.view.adding;
+                min-width: root.wireless-btn-w;
+                text: self.adding ? "Stop adding" : "Add";
+                label: self.adding ? "Stop adding" : "Add a computer or phone over Bluetooth";
+                changed adding => {
+                    if self.adding {
+                        self.focus();
+                    }
+                }
+                enabled: !root.bt-disabled && (BluetoothKeyboard.view.adding ? BluetoothKeyboard.view.switch-enabled : (BluetoothKeyboard.view.can-add && BluetoothKeyboard.view.add-enabled));
+                description: BluetoothKeyboard.view.adding ? "" : BluetoothKeyboard.view.full;
+                clicked => {
+                    if BluetoothKeyboard.view.adding {
+                        BluetoothKeyboard.stop-adding();
+                    } else {
+                        BluetoothKeyboard.add();
+                    }
+                }
+            }
+        }
+
+        // Indented Bluetooth host list, adding countdown/live region, confirms, Forget all, forgot hint.
+        if BluetoothKeyboard.view.shown && BluetoothKeyboard.view.needs == "": VerticalLayout {
+            padding-left: Theme.space-5;
+            padding-bottom: Theme.space-2;
+            spacing: Theme.space-2;
+
+            AddKeyboardHost {
+                view: BluetoothKeyboard.view;
+            }
+
+            if BluetoothKeyboard.hosts.length > 0: Rectangle {
+                accessible-role: list;
+                accessible-label: "Paired over Bluetooth";
+                accessible-item-count: BluetoothKeyboard.hosts.length;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    for host in BluetoothKeyboard.hosts: KeyboardHostRow {
+                        host: host;
+                        forgetting: BluetoothKeyboard.view.forgetting == host.address;
+                        enabled: !root.bt-disabled && BluetoothKeyboard.view.forget-enabled;
+                        disabled-visual: root.bt-disabled;
+                        action-width: root.wireless-btn-w;
+                    }
+                }
+            }
+
+            if BluetoothKeyboard.confirming != "" && BluetoothKeyboard.confirming != "all": Confirm {
+                title: "Forget " + BluetoothKeyboard.confirming + "?";
+                text: "It needs a new code from " + root.device.name + " to be added again.";
+                action: "Forget";
+                enabled: !root.bt-disabled && BluetoothKeyboard.view.forget-enabled;
+                cancel => {
+                    BluetoothKeyboard.confirming = "";
+                }
+                confirm => {
+                    BluetoothKeyboard.forget(BluetoothKeyboard.confirming);
+                    BluetoothKeyboard.confirming = "";
+                }
+            }
+
+            if BluetoothKeyboard.hosts.length > 0 && BluetoothKeyboard.confirming != "all": HorizontalLayout {
+                alignment: start;
+                ActionButton {
+                    text: "Forget all";
+                    label: "Forget all computers and phones";
+                    enabled: !root.bt-disabled && BluetoothKeyboard.view.forget-enabled;
+                    clicked => {
+                        BluetoothKeyboard.confirming = "all";
+                    }
+                }
+            }
+
+            if BluetoothKeyboard.hosts.length > 0 && BluetoothKeyboard.confirming == "all": Confirm {
+                title: "Forget every computer and phone?";
+                text: "Each one needs a new code from " + root.device.name + " to be added again.";
+                action: BluetoothKeyboard.view.forgetting-all ? "Forgetting…" : "Forget all";
+                action-label: BluetoothKeyboard.view.forgetting-all ? self.action : "Forget all computers and phones";
+                enabled: !root.bt-disabled && BluetoothKeyboard.view.forget-enabled;
+                cancel-enabled: !BluetoothKeyboard.view.forgetting-all;
+                cancel => {
+                    BluetoothKeyboard.confirming = "";
+                }
+                confirm => {
+                    BluetoothKeyboard.forget-all();
+                }
+            }
+
+            if BluetoothKeyboard.view.forgot != "": InfoBar {
+                text: BluetoothKeyboard.view.forgot;
+                severity: Severity.info;
+            }
+        }
+    }
+
+    // --- Tab 4: Firmware (board only) ---
+    if root.effective-tab == "firmware" && root.show-firmware: FluentCard {
+        accessible-role: tab-panel;
+        accessible-label: "Firmware";
+
+        // Version row.
+        SettingRow {
+            first: true;
+            label: "Version";
+            hint: root.device.firmware-offer ? root.device.firmware-status : "";
+
+            Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                text: root.device.firmware-version != "" ? root.device.firmware-version : root.device.firmware-title;
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+                vertical-alignment: center;
+            }
+
+            if root.device.firmware-offer: ActionButton {
+                text: "Update";
+                label: "Update Firmware";
+                primary: true;
+                enabled: root.device.firmware-usb;
+                clicked => {
+                    root.update-firmware();
+                }
+            }
+
+            if !root.device.firmware-offer && root.device.firmware-status != "": StatusDot {
+                tone: root.device.firmware-status == "Up to date" ? "good" : "idle";
+                word: root.device.firmware-status;
+            }
+        }
+
+        // Active update progress / consent / errors / hints.
+        if root.device.firmware-step == "running"
+            || root.device.firmware-waiting != ""
+            || root.device.firmware-hint != ""
+            || root.device.firmware-step == "failed"
+            || root.device.firmware-step == "cancelled": VerticalLayout {
+            padding-bottom: Theme.space-2;
+            spacing: Theme.space-2;
+
+            if root.device.firmware-step == "running": ProgressBar {
+                label: "Updating " + root.device.name;
+                value: root.device.firmware-pct;
+                value-text: root.device.firmware-status;
+            }
+
+            if root.device.firmware-waiting != "": Waiting {
+                title: "Waiting for confirmation on this PC";
+                text: root.device.firmware-waiting;
+                cancel => {
+                    root.cancel-firmware();
+                }
+            }
+
+            if root.device.firmware-hint != "": Hint {
+                text: root.device.firmware-hint;
+            }
+
+            if root.device.firmware-step == "failed": InfoBar {
+                text: root.device.firmware-result;
+                severity: Severity.error;
+                details: root.device.firmware-log;
+            }
+
+            if root.device.firmware-step == "cancelled": InfoBar {
+                text: root.device.firmware-result;
+                severity: Severity.info;
+                details: root.device.firmware-log;
+            }
+        }
+
+        // Install from a file.
+        SettingRow {
+            label: "Install from a file";
+
+            ActionButton {
+                text: "Choose file";
+                label: "Choose a Firmware file";
+                enabled: root.device.firmware-file-enabled;
+                clicked => {
+                    root.update-firmware-file();
+                }
+            }
+        }
+
+        // Firmware build (only when this Companion carries the other build).
+        if root.device.build-shown: SettingRow {
+            label: "Firmware build";
+            hint: root.device.build-title + (root.device.build-note != "" ? " — " + root.device.build-note : "");
+
+            if !root.confirming-build: ActionButton {
+                text: root.device.build-action;
+                enabled: root.device.build-enabled;
+                clicked => {
+                    root.confirming-build = true;
+                }
+            }
+        }
+
+        if root.device.build-shown && root.confirming-build: VerticalLayout {
+            padding-bottom: Theme.space-2;
+            Confirm {
+                title: root.device.build-confirm-title;
+                text: root.device.build-confirm-note;
+                action: root.device.build-confirm-action;
+                enabled: root.device.build-enabled;
+                cancel => {
+                    root.confirming-build = false;
+                }
+                confirm => {
+                    root.confirming-build = false;
+                    root.switch-build();
+                }
+            }
+        }
+
+        // Restart Device.
+        SettingRow {
+            label: "Restart Device";
+
+            ActionButton {
+                text: "Restart";
+                label: "Restart " + root.device.name;
+                enabled: root.device.restart-enabled;
+                clicked => {
+                    root.restart();
+                }
+            }
+        }
+    }
+
+    // Notice bar below the active tab card.
+    if root.device.notice != "": InfoBar {
+        text: root.device.notice;
+        severity: root.device.notice-kind == "error" ? Severity.error : root.device.notice-kind == "ok" ? Severity.success : Severity.info;
+        details: root.device.notice-detail;
+    }
+}
+
+// --- Standalone exported Device settings page (760 px left-aligned column with BackButton) ---
+
+export component DeviceSettingsPage inherits ScrollingPage {
+    in property <string> back-label;
+    in property <DevicePage> device;
+    in property <[PairedApp]> paired;
+    in property <[string]> after-choices;
+    in property <[Choice]> device-displays;
+    in property <[string]> brightness-choices;
+    in property <[string]> sleep-choices;
+    in property <bool> virtual-hidden;
+    in property <string> shortcut-text;
+    in property <string> shortcut-error;
+    in property <bool> shortcut-recording;
+    in-out property <bool> confirming-remove;
+    in-out property <bool> confirming-forget-all;
+    in-out property <bool> confirming-build;
+    in-out property <string> active-tab: "general";
+
+    in property <ClockSettings> clock: {
+        face: "big",
+        hour24: true,
+        show-date: true,
+        show-seconds: false,
+        colour: "blue",
+        font: "archivo",
+    };
+    in property <string> clock-preview-time: "09:41";
+
+    callback go-back();
+    callback edit-layout(string);
+    callback rename(string);
+    callback choose-orientation(string);
+    callback cancel-orientation();
+    callback confirm-orientation();
+    callback set-photo(bool);
+    callback set-screensaver(string);
+    callback set-after(int);
+    callback choose-folder();
+    callback set-display(string);
+    callback set-brightness(int);
+    callback set-sleep(int);
+    callback set-clock(ClockSettings);
+    callback remove-virtual();
+    callback show-virtual-device();
+    callback shortcut-change();
+    callback shortcut-recorded(string, bool, bool, bool, bool);
+    callback shortcut-cancel();
+    callback shortcut-reset();
+    callback forget(string);
+    callback forget-all();
+    callback update-firmware();
+    callback update-firmware-file();
+    callback cancel-firmware();
+    callback switch-build();
+    callback restart();
+
+    narrow: true;
+    nav-back-label: self.back-label;
+    nav-back => {
+        self.go-back();
+    }
+    title: root.device.name;
+
+    DeviceSettingsContent {
+        device: root.device;
+        paired: root.paired;
+        after-choices: root.after-choices;
+        device-displays: root.device-displays;
+        brightness-choices: root.brightness-choices;
+        sleep-choices: root.sleep-choices;
+        virtual-hidden: root.virtual-hidden;
+        shortcut-text: root.shortcut-text;
+        shortcut-error: root.shortcut-error;
+        shortcut-recording: root.shortcut-recording;
+        confirming-remove <=> root.confirming-remove;
+        confirming-forget-all <=> root.confirming-forget-all;
+        confirming-build <=> root.confirming-build;
+        active-tab <=> root.active-tab;
+        clock: root.clock;
+        clock-preview-time: root.clock-preview-time;
+        edit-layout(id) => {
+            root.edit-layout(id);
+        }
+        rename(text) => {
+            root.rename(text);
+        }
+        choose-orientation(value) => {
+            root.choose-orientation(value);
+        }
+        cancel-orientation => {
+            root.cancel-orientation();
+        }
+        confirm-orientation => {
+            root.confirm-orientation();
+        }
+        set-photo(on) => {
+            root.set-photo(on);
+        }
+        set-screensaver(mode) => {
+            root.set-screensaver(mode);
+        }
+        set-after(index) => {
+            root.set-after(index);
+        }
+        choose-folder => {
+            root.choose-folder();
+        }
+        set-display(value) => {
+            root.set-display(value);
+        }
+        set-brightness(index) => {
+            root.set-brightness(index);
+        }
+        set-sleep(index) => {
+            root.set-sleep(index);
+        }
+        set-clock(c) => {
+            root.set-clock(c);
+        }
+        remove-virtual => {
+            root.remove-virtual();
+        }
+        show-virtual-device => {
+            root.show-virtual-device();
+        }
+        shortcut-change => {
+            root.shortcut-change();
+        }
+        shortcut-recorded(key, ctrl, alt, shift, meta) => {
+            root.shortcut-recorded(key, ctrl, alt, shift, meta);
+        }
+        shortcut-cancel => {
+            root.shortcut-cancel();
+        }
+        shortcut-reset => {
+            root.shortcut-reset();
+        }
+        forget(app) => {
+            root.forget(app);
+        }
+        forget-all => {
+            root.forget-all();
+        }
+        update-firmware => {
+            root.update-firmware();
+        }
+        update-firmware-file => {
+            root.update-firmware-file();
+        }
+        cancel-firmware => {
+            root.cancel-firmware();
+        }
+        switch-build => {
+            root.switch-build();
+        }
+        restart => {
+            root.restart();
+        }
+    }
+}
