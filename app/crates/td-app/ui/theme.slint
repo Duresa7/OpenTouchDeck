@@ -90,4 +90,79 @@ export global Theme {
     out property <length> subtitle: 20px * text-scale;
     out property <length> title: 28px * text-scale;
     out property <int> semibold: 600;
+
+    // --- 2.0 UI rework: Fluent tokens from the agreed design. Additive only. ---
+    // The running system: "windows", "linux" or "macos". Rust sets it; the PC plugin shows its mark.
+    in property <string> os: "windows";
+    // The last input was a key press. Nothing animates after one. Key handlers set it and
+    // pointer handlers clear it.
+    in-out property <bool> via-keyboard: false;
+
+    // Spacing steps.
+    out property <length> space-1: 4px;
+    out property <length> space-2: 8px;
+    out property <length> space-3: 12px;
+    out property <length> space-4: 16px;
+    out property <length> space-5: 24px;
+    out property <length> space-6: 32px;
+    // Corners: controls and cards.
+    out property <length> radius: 4px;
+    out property <length> radius-card: 8px;
+    // Icons, switches and status dots grow with the text, up to twice their size.
+    out property <float> icon-scale: min(2, text-scale);
+    // A control is 32 px tall and a row 48 px at the default text size; both follow the text.
+    out property <length> control-height: 14px + 18px * text-scale;
+    out property <length> row-height: self.control-height + 16px;
+    // Every page starts 32 px in, so titles and the back arrow never jump between screens.
+    out property <length> page-margin: 32px;
+    // The reading column of a detail page, left-aligned. At large text it takes the whole width.
+    out property <length> column: text-scale >= 1.5 ? 100000px : 760px;
+    // A row's control wraps under its label from this text size on.
+    out property <bool> stack-rows: text-scale >= 1.5;
+
+    // More colours of the design. A contrast theme gets system colours only.
+    out property <brush> tertiary-text: high-contrast ? contrast.window-text : dark ? #ffffff8f : #0000008f;
+    out property <brush> surface: high-contrast ? contrast.window : dark ? #ffffff0d : #ffffffb3;
+    out property <brush> surface-hover: high-contrast ? contrast.window : dark ? #ffffff14 : #ffffffe6;
+    out property <brush> stroke: high-contrast ? contrast.window-text : dark ? #ffffff12 : #0000000f;
+    out property <brush> stroke-strong: high-contrast ? contrast.window-text : dark ? #ffffff24 : #00000029;
+    out property <brush> line: high-contrast ? contrast.window-text : dark ? #ffffff12 : #0000000f;
+    out property <brush> hover: high-contrast ? transparent : dark ? #ffffff0f : #0000000a;
+    out property <brush> selected: high-contrast ? contrast.highlight : dark ? #ffffff17 : #00000010;
+    out property <brush> selected-text: high-contrast ? contrast.highlight-text : self.text;
+    out property <brush> segment-on: high-contrast ? contrast.highlight : dark ? #ffffff24 : #ffffff;
+    out property <brush> sheet: high-contrast ? transparent : dark ? #ffffff08 : #ffffff80;
+    out property <brush> panel: high-contrast ? contrast.window : dark ? #24252c : #f7f8fa;
+    out property <brush> banner: high-contrast ? contrast.window : dark ? #433519 : #fff4ce;
+    out property <brush> art: high-contrast ? contrast.window : dark ? #ffffff12 : #0000000a;
+    out property <brush> toast: high-contrast ? contrast.window-text : dark ? #f3f3f3 : #2b2b2b;
+    out property <brush> toast-text: high-contrast ? contrast.window : dark ? #1a1a1a : #ffffff;
+    // The keyboard focus ring: 2 px in the accent colour, 2 px away from the control, in every
+    // theme. In a contrast theme it is the highlight colour, and the 2 px gap shows the window
+    // behind it, so the ring stands clear of a control filled with that same colour.
+    out property <brush> focus-ring: high-contrast ? contrast.highlight : Palette.accent-background;
+    out property <brush> focus-ring-on-fill: self.focus-ring;
+
+    // Motion. Use `easing: cubic-bezier(0.23, 1, 0.32, 1)` (ease-out), `(0.77, 0, 0.175, 1)`
+    // (in-out) or `(0.32, 0.72, 0, 1)` (drawer) with these durations.
+    // A move or resize: none after a key press or when the system asks for less motion.
+    pure public function move(span: duration) -> duration {
+        return reduce-motion || via-keyboard ? 0ms : span;
+    }
+    // A fade: none after a key press, at most 120 ms when the system asks for less motion.
+    pure public function fade(span: duration) -> duration {
+        return via-keyboard ? 0ms : reduce-motion ? min(span, 120ms) : span;
+    }
+    // A pointer press or click: animations may run again.
+    public function pointer() {
+        if via-keyboard {
+            via-keyboard = false;
+        }
+    }
+    // A key press: nothing animates until the pointer is used again.
+    public function keyboard() {
+        if !via-keyboard {
+            via-keyboard = true;
+        }
+    }
 }

@@ -1,17 +1,45 @@
 // Small controls drawn from `Theme`, so a contrast theme reaches every one of them. Fluent's own
 // Button doesn't follow contrast themes.
 import { Theme } from "theme.slint";
-import { Focus } from "page.slint";
+import { Focus } from "focus.slint";
+import { InfoTip, InfoTipOverlay, InfoTips } from "info-tip.slint";
+export { InfoTip, InfoTipOverlay, InfoTips }
 
 // The keyboard focus outline: 2px in the text colour, as Windows 11 draws it. Give it the
 // focused control's size plus 6px.
 component FocusRing inherits Rectangle {
     in property <length> radius: 4px;
+    // Kept for callers; every ring follows one rule now.
+    in property <bool> on-fill;
     x: -3px;
     y: -3px;
-    border-width: 2px;
-    border-radius: self.radius + 3px;
-    border-color: Theme.focus;
+    // One rule everywhere: the ring sits 2 px off the control, so the window shows between them
+    // and the ring stays clear of a control filled with the highlight colour.
+    Rectangle {
+        x: -1px;
+        y: -1px;
+        width: root.width + 2px;
+        height: root.height + 2px;
+        border-width: 2px;
+        border-radius: root.radius + 4px;
+        border-color: Theme.focus-ring;
+    }
+}
+
+// The same outline for the 2.0 controls: 2 px, 2 px away from the control it is placed in.
+export component FocusOutline inherits Rectangle {
+    in property <length> radius: Theme.radius;
+    // The control under it is filled with the highlight colour (a chosen tab in a contrast theme).
+    in property <bool> on-fill;
+    Rectangle {
+        x: -4px;
+        y: -4px;
+        width: root.width + 8px;
+        height: root.height + 8px;
+        border-width: 2px;
+        border-radius: root.radius + 4px;
+        border-color: root.on-fill ? Theme.focus-ring-on-fill : Theme.focus-ring;
+    }
 }
 
 // One page in the navigation pane. Enter or Space opens it, like a click.
@@ -76,6 +104,7 @@ export component NavItem inherits Rectangle {
 
     touch := TouchArea {
         clicked => {
+            Theme.pointer();
             root.activated();
         }
     }
@@ -162,6 +191,7 @@ export component ActionButton inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         clicked => {
+            Theme.pointer();
             root.clicked();
         }
     }
@@ -169,6 +199,7 @@ export component ActionButton inherits Rectangle {
     if keys.has-focus: FocusRing {
         width: root.width + 6px;
         height: root.height + 6px;
+        on-fill: root.primary && root.enabled;
     }
 }
 
@@ -328,7 +359,10 @@ export component ToggleSwitch inherits Rectangle {
                     y: 4px;
                     x: root.checked ? parent.width - self.width - 4px : 4px;
                     background: root.checked ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text) : !root.enabled ? Theme.disabled-text : Theme.secondary-text;
-                    animate x, width { duration: 120ms; }
+                    animate x, width {
+                        duration: Theme.move(150ms);
+                        easing: cubic-bezier(0.23, 1, 0.32, 1);
+                    }
                 }
             }
         }
@@ -352,6 +386,7 @@ export component ToggleSwitch inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         clicked => {
+            Theme.pointer();
             root.toggled(!root.checked);
         }
     }
@@ -473,6 +508,7 @@ component ChoiceItem inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         clicked => {
+            Theme.pointer();
             root.chosen();
         }
     }
@@ -538,6 +574,9 @@ export component TextField inherits Rectangle {
     in property <int> lines: 6;
     // Commit when focus leaves, as Settings does. Setup commits with its Next button.
     in property <bool> commit-on-leave: true;
+    // Escape in an unchanged field passes on to the window, which goes back. Turn it off where
+    // `escaped` already acts on the key.
+    in property <bool> escape-passes: true;
     out property <string> text <=> input.text;
     out property <bool> has-focus <=> input.has-focus;
     callback edited(string);
@@ -625,10 +664,15 @@ export component TextField inherits Rectangle {
                 return accept;
             }
             if event.text == Key.Escape {
-                self.text = root.value;
-                root.edited(self.text);
+                if self.text != root.value {
+                    self.text = root.value;
+                    root.edited(self.text);
+                    root.escaped();
+                    return accept;
+                }
                 root.escaped();
-                return accept;
+                // Nothing to put back: the key passes on, so the window can go back.
+                return root.escape-passes ? reject : accept;
             }
             return reject;
         }
@@ -1133,4 +1177,827 @@ export component StackedRow inherits Rectangle {
     }
 
     if !root.first: Divider { }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The 2.0 shell and its shared pieces: Fluent sizes, one focus ring, and motion that only ever
+// answers a pointer.
+// ---------------------------------------------------------------------------------------------
+
+// Line icons on a 24-unit grid, drawn as paths so they take any colour and follow contrast themes.
+global Glyphs {
+    pure public function commands(name: string) -> string {
+        return name == "devices" ? "M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z M6 10h.5 M10 10h.5 M14 10h.5 M18 10h.5 M7 14h10"
+            : name == "layout" ? "M4 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M15 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M15 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z M4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z"
+            : name == "plugins" ? "M15 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"
+            : name == "settings" ? "M21 4h-7 M10 4H3 M21 12h-9 M8 12H3 M21 20h-5 M12 20H3 M14 2v4 M8 10v4 M16 18v4"
+            : name == "back" ? "M12 19l-7-7 7-7 M19 12H5"
+            : name == "chevron" ? "M9 18l6-6-6-6"
+            : name == "info" ? "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20z M12 16v-4 M12 8v.01"
+            : name == "media" ? "M9 18V5l12-2v13 M9 18a3 3 0 1 1-6 0a3 3 0 0 1 6 0z M21 16a3 3 0 1 1-6 0a3 3 0 0 1 6 0z"
+            : name == "volume" ? "M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6a1.4 1.4 0 0 1-1 .4H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5z M16 9a5 5 0 0 1 0 6 M19.4 18.4a9 9 0 0 0 0-12.7"
+            : name == "custom" ? "M16 18l6-6-6-6 M8 6l-6 6 6 6"
+            : name == "cliproxy" || name == "neutral-ai" ? "M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3z"
+            : name == "brandfetch" || name == "neutral-logo" ? "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M7 9a2 2 0 1 0 4 0a2 2 0 1 0-4 0 M21 15l-3.1-3.1a2 2 0 0 0-2.8 0L6 21"
+            : name == "pack" ? "M21 8l-9-5-9 5v8l9 5 9-5z M3 8l9 5 9-5 M12 13v8"
+            : name == "plug" ? "M12 22v-5 M9 8V2 M15 8V2 M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"
+            : name == "close" ? "M18 6L6 18 M6 6l12 12"
+            : name == "check" ? "M20 6L9 17l-5-5"
+            : name == "search" ? "M21 21l-4.3-4.3 M11 19a8 8 0 1 0 0-16a8 8 0 0 0 0 16z"
+            : "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M8 21h8 M12 17v4";
+    }
+    // Marks that are solid shapes rather than lines. None of the built-in ones is.
+    pure public function solid(name: string) -> bool {
+        return false;
+    }
+}
+
+// One icon. Names: devices, layout, plugins, settings, back, chevron, info, media, volume, custom,
+// cliproxy, brandfetch, pack, plug, close, check, search; anything else draws a screen.
+// Beside text it grows with the text size, up to twice.
+export component Glyph inherits Rectangle {
+    in property <string> name;
+    in property <length> size: 16px * Theme.icon-scale;
+    in property <brush> ink: Theme.text;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    width: self.size;
+    height: self.size;
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: Glyphs.commands(root.name);
+        fill: Glyphs.solid(root.name) ? root.ink : transparent;
+        stroke: Glyphs.solid(root.name) ? transparent : root.ink;
+        stroke-width: Glyphs.solid(root.name) ? 0px : root.size * 0.094;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+// A plugin's mark in its tile, from ui/marks (see its README for sources and licences). `id`: pc,
+// media, volume, cliproxy, custom, brandfetch. PC shows the running system's mark. Any other id
+// (an Icon pack) draws the built-in `Glyph` of that name. `mark` replaces the picture.
+export component PluginGlyph inherits Rectangle {
+    in property <string> id;
+    in property <image> mark;
+    in property <length> size: Theme.control-height;
+    // The row it leads is greyed: the mark takes the disabled colour (GrayText in a contrast theme).
+    in property <bool> enabled: true;
+    property <brush> ink: self.enabled ? Theme.secondary-text : Theme.disabled-text;
+    property <image> known: self.id == "pc" ? (Theme.os == "linux" ? @image-url("marks/linux.svg") : Theme.os == "macos" ? @image-url("marks/macos.svg") : @image-url("marks/windows.svg"))
+        : self.id == "media" ? @image-url("marks/media.svg")
+        : self.id == "volume" ? @image-url("marks/volume.svg")
+        : self.id == "custom" ? @image-url("marks/custom.svg")
+        : self.id == "cliproxy" ? @image-url("marks/neutral-ai.svg")
+        : self.id == "brandfetch" ? @image-url("marks/neutral-logo.svg")
+        : self.mark;
+    property <image> picture: self.mark.width > 0 ? self.mark : self.known;
+    accessible-role: none;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    width: self.size;
+    height: self.size;
+    border-radius: Theme.radius;
+    background: Theme.art;
+    border-width: Theme.high-contrast ? 1px : 0;
+    border-color: self.enabled ? Theme.stroke : Theme.disabled-text;
+    // Every mark is one colour, tinted to follow the theme.
+    if root.picture.width > 0: Image {
+        width: root.size * 0.5;
+        height: root.size * 0.5;
+        source: root.picture;
+        image-fit: contain;
+        colorize: root.ink;
+    }
+    if root.picture.width == 0: Glyph {
+        name: root.id;
+        size: root.size * 0.5;
+        ink: root.ink;
+    }
+}
+
+// One tab of the window's tab bar.
+component TopTab inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> current;
+    // The arrow keys just moved the choice, so focus follows it.
+    in-out property <bool> moving;
+    callback activated();
+    callback move(int);
+    // Tells the bar where the current tab is, so its mark can sit under it.
+    callback place(length, length);
+
+    function report() {
+        if self.current {
+            self.place(self.x, self.width);
+        }
+    }
+    init => {
+        self.report();
+    }
+    changed x => {
+        self.report();
+    }
+    changed width => {
+        self.report();
+    }
+    changed current => {
+        self.report();
+        if self.current && self.moving {
+            self.moving = false;
+            keys.focus();
+        }
+    }
+
+    accessible-role: tab;
+    accessible-label: self.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: self.current;
+    accessible-action-default => {
+        self.activated();
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-height: max(36px, words.preferred-height + 14px * (Theme.text-scale - 1) + 12px);
+    preferred-width: content.preferred-width;
+    min-width: min(content.preferred-width, 48px);
+    border-radius: Theme.radius;
+    background: self.current ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    border-width: Theme.high-contrast && touch.has-hover && !self.current ? 2px : 0;
+    border-color: Theme.contrast.window-text;
+    animate background { duration: 120ms; }
+
+    content := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 6px * (Theme.text-scale - 1);
+        padding-bottom: 8px * (Theme.text-scale - 1);
+        spacing: 8px;
+        if root.glyph != "": VerticalLayout {
+            alignment: center;
+            Glyph {
+                name: root.glyph;
+                ink: root.current ? Theme.selected-text : touch.has-hover ? Theme.text : Theme.secondary-text;
+            }
+        }
+        words := Text {
+            accessible-role: none;
+            text: root.text;
+            font-size: Theme.body;
+            color: root.current ? Theme.selected-text : touch.has-hover ? Theme.text : Theme.secondary-text;
+            vertical-alignment: center;
+            min-width: 0;
+            overflow: elide;
+        }
+    }
+
+    // Only the current tab is a Tab stop; the arrow keys reach the others.
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.current;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                root.activated();
+                return accept;
+            }
+            if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                root.move(1);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.UpArrow {
+                root.move(-1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            Theme.pointer();
+            root.activated();
+        }
+    }
+
+    if keys.has-focus: FocusOutline {
+        on-fill: root.current;
+    }
+}
+
+// The window's tab bar. The arrow keys move between the tabs, and a short bar under the current
+// one slides to the tab that was clicked.
+export component TopTabs inherits Rectangle {
+    in property <[string]> labels;
+    // A `Glyph` name for each tab; "" for none.
+    in property <[string]> glyphs;
+    in property <int> current;
+    in property <string> label: "Sections";
+    callback selected(int);
+    // The bar slides only after a click here, never while the window first lays itself out.
+    property <bool> armed;
+    property <bool> moving;
+    property <length> mark-x;
+    property <length> mark-width;
+
+    accessible-role: tab-list;
+    accessible-label: self.label;
+    horizontal-stretch: 0;
+    min-height: row.min-height;
+    min-width: 0;
+    preferred-width: row.preferred-width;
+
+    row := HorizontalLayout {
+        alignment: start;
+        spacing: 4px;
+        for name[index] in root.labels: TopTab {
+            text: name;
+            glyph: root.glyphs[index];
+            current: index == root.current;
+            moving <=> root.moving;
+            activated => {
+                root.armed = !Theme.via-keyboard;
+                root.selected(index);
+            }
+            move(step) => {
+                root.armed = false;
+                root.moving = true;
+                root.selected(mod(index + step + root.labels.length, root.labels.length));
+            }
+            place(x, width) => {
+                root.mark-x = x;
+                root.mark-width = width;
+            }
+        }
+    }
+
+    Rectangle {
+        x: root.mark-x + root.mark-width / 2 - 8px;
+        y: root.height - 3px;
+        width: 16px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        // In a contrast theme the tab's fill shows the choice, and a bar would notch it.
+        visible: !Theme.high-contrast && root.current >= 0 && root.current < root.labels.length && root.mark-width > 0;
+        animate x {
+            duration: root.armed ? Theme.move(150ms) : 0ms;
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+    }
+}
+
+// One of a page's small tabs.
+component SubTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> current;
+    in-out property <bool> moving;
+    callback activated();
+    callback move(int);
+    callback place(length, length);
+
+    function report() {
+        if self.current {
+            self.place(self.x, self.width);
+        }
+    }
+    init => {
+        self.report();
+    }
+    changed x => {
+        self.report();
+    }
+    changed width => {
+        self.report();
+    }
+    changed current => {
+        self.report();
+        if self.current && self.moving {
+            self.moving = false;
+            keys.focus();
+        }
+    }
+
+    accessible-role: tab;
+    accessible-label: self.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: self.current;
+    accessible-action-default => {
+        self.activated();
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-height: max(36px, words.preferred-height + 12px);
+    preferred-width: content.preferred-width;
+    min-width: min(content.preferred-width, 48px);
+    border-radius: Theme.radius;
+    background: Theme.high-contrast && self.current ? Theme.selected : touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
+    border-width: Theme.high-contrast && touch.has-hover && !self.current ? 2px : 0;
+    border-color: Theme.contrast.window-text;
+    animate background { duration: 120ms; }
+
+    content := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        // One weight for every tab, so the names never shift as the choice moves.
+        words := Text {
+            accessible-role: none;
+            text: root.text;
+            font-size: Theme.body;
+            color: root.current ? Theme.selected-text : touch.has-hover ? Theme.text : Theme.secondary-text;
+            vertical-alignment: center;
+            min-width: 0;
+            overflow: elide;
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.current;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                root.activated();
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.move(1);
+                return accept;
+            }
+            if event.text == Key.LeftArrow && !event.modifiers.alt {
+                root.move(-1);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            Theme.pointer();
+            root.activated();
+        }
+    }
+
+    if keys.has-focus: FocusOutline {
+        on-fill: root.current;
+    }
+}
+
+// A page's own tabs (General, Screen, Wireless, Firmware). Left and Right move between them.
+// Every name keeps one weight; the underline slides to the tab that was clicked. The first name
+// starts on the tabs' own left edge (the page edge, with the back arrow and the card): its hover
+// plate reaches 12 px further out.
+export component SubTabs inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> current;
+    in property <string> label;
+    callback selected(int);
+    property <bool> armed;
+    property <bool> moving;
+    property <length> mark-x;
+    property <length> mark-width;
+
+    accessible-role: tab-list;
+    accessible-label: self.label;
+    min-height: row.min-height;
+    min-width: 0;
+    preferred-width: row.preferred-width + self.inset;
+
+    property <length> inset: Theme.high-contrast ? 0px : -12px;
+
+    row := HorizontalLayout {
+        x: root.inset;
+        width: root.width - root.inset;
+        alignment: start;
+        spacing: 4px;
+        for name[index] in root.labels: SubTab {
+            text: name;
+            current: index == root.current;
+            moving <=> root.moving;
+            activated => {
+                root.armed = !Theme.via-keyboard;
+                root.selected(index);
+            }
+            move(step) => {
+                root.armed = false;
+                root.moving = true;
+                root.selected(mod(index + step + root.labels.length, root.labels.length));
+            }
+            place(x, width) => {
+                root.mark-x = x;
+                root.mark-width = width;
+            }
+        }
+    }
+
+    if !Theme.high-contrast && root.current >= 0 && root.current < root.labels.length && root.mark-width > 0: Rectangle {
+        x: root.inset + root.mark-x + 12px;
+        y: root.height - 3px;
+        width: max(0px, root.mark-width - 24px);
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        animate x, width {
+            duration: root.armed ? Theme.move(150ms) : 0ms;
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+    }
+}
+
+// "← Devices": goes back to where the person came from. Place it on the page's 32 px edge: the
+// arrow sits on that edge and the hover plate reaches 8 px further out. Alt+Left, Esc and the
+// mouse's back button do the same; hovering shows the shortcut.
+export component BackButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    property <int> ticket: -1;
+    property <bool> hinted;
+
+    accessible-role: button;
+    accessible-label: "Back to " + self.label;
+    accessible-description: "Alt+Left";
+    accessible-action-default => {
+        self.clicked();
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    min-height: max(Theme.control-height, words.preferred-height + 8px);
+    preferred-width: content.preferred-width;
+    min-width: 0;
+
+    Rectangle {
+        x: -8px;
+        width: parent.width + 8px;
+        border-radius: Theme.radius;
+        background: touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
+        border-width: Theme.high-contrast && touch.has-hover ? 2px : 0;
+        border-color: Theme.contrast.window-text;
+        animate background { duration: 120ms; }
+    }
+
+    content := HorizontalLayout {
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Glyph {
+                name: "back";
+                ink: touch.has-hover ? Theme.text : Theme.secondary-text;
+            }
+        }
+
+        words := Text {
+            accessible-role: none;
+            text: root.label;
+            font-size: Theme.body;
+            color: touch.has-hover ? Theme.text : Theme.secondary-text;
+            vertical-alignment: center;
+            min-width: 0;
+            overflow: elide;
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            Theme.pointer();
+            InfoTips.hide(root.ticket);
+            root.clicked();
+        }
+        changed has-hover => {
+            if !self.has-hover {
+                root.hinted = false;
+                if !InfoTips.pinned {
+                    InfoTips.hide(root.ticket);
+                }
+            }
+        }
+    }
+
+    // The shortcut shows after the pointer has rested on the button, as a tooltip does.
+    Timer {
+        interval: 600ms;
+        running: touch.has-hover && !root.hinted;
+        triggered => {
+            root.hinted = true;
+            if !InfoTips.pinned {
+                root.ticket = InfoTips.show("Alt+Left", root.absolute-position.x, root.absolute-position.y, root.width, root.height, 0px, false);
+            }
+        }
+    }
+
+    if keys.has-focus: Rectangle {
+        x: -12px;
+        y: -4px;
+        width: root.width + 16px;
+        height: root.height + 8px;
+        border-width: 2px;
+        border-radius: Theme.radius + 4px;
+        border-color: Theme.focus-ring;
+    }
+}
+
+// One choice of a `Segmented` control.
+component Segment inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled;
+    // The arrow keys just moved the choice, so focus follows it.
+    in-out property <bool> moving;
+    callback chosen();
+    callback move(int);
+
+    changed checked => {
+        if self.checked && self.moving {
+            self.moving = false;
+            keys.focus();
+        }
+    }
+
+    accessible-role: radio-button;
+    accessible-label: self.text;
+    accessible-checkable: true;
+    accessible-checked: self.checked;
+    accessible-enabled: self.enabled;
+    accessible-action-default => {
+        if self.enabled {
+            self.chosen();
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-height: max(Theme.control-height - 6px, words.preferred-height + 4px);
+    min-width: words.preferred-width + 24px;
+    border-radius: 3px;
+    // A greyed control keeps its choice, drawn dim, so it shows what comes back.
+    background: !self.checked ? transparent : self.enabled ? Theme.segment-on : Theme.high-contrast ? transparent : Theme.hover;
+    border-width: self.checked && !self.enabled && Theme.high-contrast ? 1px : 0;
+    border-color: Theme.contrast.gray-text;
+    drop-shadow-blur: self.checked && self.enabled && !Theme.dark && !Theme.high-contrast ? 2px : 0;
+    drop-shadow-offset-y: self.checked && self.enabled && !Theme.dark && !Theme.high-contrast ? 1px : 0;
+    drop-shadow-color: #0000001f;
+    animate background { duration: 120ms; }
+
+    words := Text {
+        accessible-role: none;
+        text: root.text;
+        font-size: Theme.body;
+        color: !root.enabled ? Theme.disabled-text : root.checked ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.text) : touch.has-hover ? Theme.text : Theme.secondary-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.checked;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) && !event.repeat {
+                root.chosen();
+                return accept;
+            }
+            if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                root.move(1);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.UpArrow {
+                root.move(-1);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            Theme.pointer();
+            root.chosen();
+        }
+    }
+
+    if keys.has-focus: FocusOutline {
+        radius: 3px;
+        on-fill: root.checked;
+    }
+}
+
+// A few choices side by side, one of them on (Landscape | Portrait). The arrow keys move the
+// choice, as in a radio group. `current` is the index of the one that is on.
+export component Segmented inherits Rectangle {
+    in property <string> label;
+    in property <[string]> options;
+    in property <int> current;
+    in property <bool> enabled: true;
+    callback selected(int);
+    property <bool> moving;
+
+    accessible-role: radio-group;
+    accessible-label: self.label;
+    accessible-enabled: self.enabled;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    min-height: row.min-height;
+    min-width: row.min-width;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: self.enabled ? Theme.stroke-strong : Theme.high-contrast ? Theme.contrast.gray-text : Theme.stroke;
+    background: Theme.control;
+
+    row := HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for option[index] in root.options: Segment {
+            text: option;
+            checked: index == root.current;
+            enabled: root.enabled;
+            moving <=> root.moving;
+            chosen => {
+                if index != root.current {
+                    root.selected(index);
+                }
+            }
+            move(step) => {
+                root.moving = true;
+                root.selected(mod(index + step + root.options.length, root.options.length));
+            }
+        }
+    }
+}
+
+// A dot and a word: the state of a Device, a plugin or an account. `tone`: "good", "bad", "warn",
+// "idle" (a hollow dot) or "" (grey). In a contrast theme the word carries the state: only "good"
+// keeps a filled dot.
+export component StatusDot inherits Rectangle {
+    in property <string> tone;
+    in property <string> word;
+    property <bool> hollow: self.tone == "idle" || (Theme.high-contrast && self.tone != "good");
+    property <brush> ink: Theme.high-contrast ? Theme.contrast.window-text : self.tone == "good" ? Theme.good : self.tone == "bad" ? Theme.critical : self.tone == "warn" ? Theme.caution : Theme.tertiary-text;
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: self.word;
+    horizontal-stretch: 0;
+    min-height: row.min-height;
+    min-width: 0;
+    preferred-width: row.preferred-width;
+
+    row := HorizontalLayout {
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px * Theme.icon-scale;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: root.hollow ? transparent : root.ink;
+                border-width: root.hollow ? 1.5px : 0;
+                border-color: root.ink;
+            }
+        }
+
+        if root.word != "": Text {
+            accessible-role: none;
+            text: root.word;
+            font-size: Theme.caption;
+            color: root.tone == "bad" ? Theme.critical : Theme.secondary-text;
+            vertical-alignment: center;
+            min-width: 0;
+            overflow: elide;
+        }
+    }
+}
+
+// A card of the 2.0 design: 12 px above and below, 16 px at the sides, rows inside. `title` adds a
+// heading; `flush` drops the padding for content that reaches the card's edges.
+export component FluentCard inherits Rectangle {
+    in property <string> title;
+    in property <bool> flush;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    border-radius: Theme.radius-card;
+
+    VerticalLayout {
+        padding-top: root.flush ? 0 : 12px;
+        padding-bottom: root.flush ? 0 : 12px;
+        padding-left: root.flush ? 0 : 16px;
+        padding-right: root.flush ? 0 : 16px;
+        if root.title != "": Text {
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            text: root.title;
+            font-size: Theme.body;
+            font-weight: Theme.semibold;
+            font-family: Theme.display-font;
+            color: Theme.text;
+            vertical-alignment: center;
+            min-height: 28px;
+            wrap: word-wrap;
+        }
+        @children
+    }
+}
+
+// One setting in a `FluentCard`: its name on the left, an optional info button after the name, and
+// the control (the children) on the right. From text size 1.5 up, or in a narrow card, the
+// control moves under the name. `first` drops the line above the row. `indent` nests it.
+export component SettingRow inherits Rectangle {
+    in property <string> label;
+    // What the info button says; "" leaves the button out.
+    in property <string> info;
+    // A short line under the name, only where the name can't stand alone.
+    in property <string> hint;
+    in property <bool> first;
+    in property <bool> enabled: true;
+    in property <length> indent;
+    out property <bool> stacked: Theme.stack-rows || self.width < 320px;
+    property <length> room: self.width - self.indent;
+
+    min-height: self.stacked ? 8px + names.height + 8px + control.height + 8px : max(Theme.row-height, max(names.height, control.height) + 16px);
+
+    if !root.first: Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.line;
+    }
+
+    names := VerticalLayout {
+        x: root.indent;
+        y: root.stacked ? 8px : (root.height - self.height) / 2;
+        width: root.stacked ? root.room : max(0px, root.room - control.width - 16px);
+        height: self.preferred-height;
+        spacing: 2px;
+        HorizontalLayout {
+            alignment: start;
+            // 8 px between the name and the info button's box, 12 px at the largest text.
+            spacing: Theme.text-scale >= 2 ? 12px : 8px;
+            title := Text {
+                accessible-role: none;
+                text: root.label;
+                font-size: Theme.body;
+                color: root.enabled ? Theme.text : Theme.disabled-text;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            if root.info != "": VerticalLayout {
+                alignment: center;
+                InfoTip {
+                    text: root.info;
+                    label: root.label;
+                    // Up to the control beside it, or to the row's end when the control is below.
+                    room: (root.stacked ? root.width : root.width - control.width - 16px) - (self.absolute-position.x - root.absolute-position.x) - self.width;
+                }
+            }
+        }
+
+        if root.hint != "": Text {
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            text: root.hint;
+            font-size: Theme.caption;
+            color: Theme.secondary-text;
+            wrap: word-wrap;
+        }
+    }
+
+    control := HorizontalLayout {
+        x: root.stacked ? root.indent : root.width - self.width;
+        y: root.stacked ? 8px + names.height + 8px : (root.height - self.height) / 2;
+        width: max(self.min-width, min(self.preferred-width, root.stacked ? root.room : root.room * 0.7));
+        height: self.preferred-height;
+        spacing: 12px;
+        @children
+    }
 }
