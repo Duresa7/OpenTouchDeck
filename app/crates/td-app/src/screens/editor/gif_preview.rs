@@ -308,6 +308,8 @@ mod tests {
     fn a_prepared_gif_is_decoded_once_for_its_preview() {
         with_companion(|handle, _| {
             let id = handle.put_asset(&two_frames(true)).unwrap();
+            // The counter is per thread: it sees these decodes because `load` decodes on the
+            // calling thread. A decode moved to another thread would need a shared counter.
             let before = gif_decodes();
             let decoded = load(handle, &format!("sha256:{id}")).expect("the preview's frames");
             assert_eq!(gif_decodes() - before, 1, "decodes for one preview");

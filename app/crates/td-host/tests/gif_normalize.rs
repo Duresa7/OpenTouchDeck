@@ -371,6 +371,43 @@ fn a_spread_group_shows_the_frame_the_source_shows_longest_and_the_first_on_a_ti
 }
 
 #[test]
+fn a_short_tail_joins_the_last_group_and_can_be_the_frame_it_shows() {
+    // At 100 ms minimum, 50 + 60 ms make one group; the 80 ms tail is too short to stand
+    // alone, so it joins that group and, lasting longest, is what the group shows.
+    let input = numbered_delays(&[5, 6, 8]);
+    let output = normalize_gif(&input, target(), &limits()).unwrap();
+    assert_eq!(output.delays_ms, [190]);
+    assert_eq!(shown_frames(&output.bytes), [2]);
+}
+
+#[test]
+fn the_frame_a_group_shows_keeps_the_short_setup_frame_drawn_before_it() {
+    // A 20 ms patch sets up the corner, then a 90 ms frame covers the rest and leaves the
+    // corner transparent. The group shows the 90 ms frame, with the patch still drawn.
+    let mut setup = frame(1, 1, 2, 2);
+    setup.dispose = gif::DisposalMethod::Keep;
+    let mut cover = frame(4, 4, 3, 9);
+    cover.transparent = Some(0);
+    let mut indices = vec![3; 16];
+    indices[0] = 0;
+    cover.buffer = Cow::Owned(indices);
+    let input = source(4, 4, &[frame(4, 4, 1, 10), setup, cover]);
+    let output = normalize_gif(&input, target(), &limits()).unwrap();
+    assert_eq!(output.delays_ms, [100, 110]);
+    let shown = played(&output.bytes);
+    assert_eq!(
+        shown[1].get_pixel(0, 0).0,
+        [0, 255, 0, 255],
+        "the setup patch"
+    );
+    assert_eq!(
+        shown[1].get_pixel(1, 0).0,
+        [0, 0, 255, 255],
+        "the longer frame"
+    );
+}
+
+#[test]
 fn a_dropped_frame_still_draws_on_the_canvas_for_later_frames() {
     let patch = |x: u16, color: u8, delay: u16, dispose| {
         let mut f = frame(1, 1, color, delay);
