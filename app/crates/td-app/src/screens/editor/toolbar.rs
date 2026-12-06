@@ -1,6 +1,6 @@
 //! Toolbar fields map directly to typed edits. File picking and reads run off the UI thread.
 use super::*;
-use crate::{EditorField, EditorTools, PresetChoice, ToolbarState};
+use crate::{EditorField, EditorTools, GifSupport, PresetChoice, ToolbarState};
 use slint::ComponentHandle;
 use td_companion::{
     devices::{ControlLayout, ControlLayoutUnavailable},
@@ -163,6 +163,9 @@ impl Screens {
     }
 
     fn pick_gif(&self, add: bool) {
+        if !self.with_shown(|view, _| view.offers_gif).unwrap_or(false) {
+            return;
+        }
         let Some(worker) = self.editor.worker.borrow().clone() else {
             return;
         };
@@ -268,6 +271,22 @@ fn destination(target: Option<AddTarget>) -> String {
         _ => String::new(),
     }
 }
+const GIF_UNSUPPORTED_REASON: &str = "This Device's Firmware doesn't support GIFs yet.";
+
+fn gif_support(offers_gif: bool) -> GifSupport {
+    if offers_gif {
+        GifSupport {
+            enabled: true,
+            reason: SharedString::new(),
+        }
+    } else {
+        GifSupport {
+            enabled: false,
+            reason: GIF_UNSUPPORTED_REASON.into(),
+        }
+    }
+}
+
 pub(super) fn gif_status(work: Option<&GifWork>, has_asset: bool) -> String {
     match work {
         Some(GifWork::Queued { file }) => format!("Queued: {file}"),
@@ -313,6 +332,7 @@ fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<Ed
         return (
             ToolbarState {
                 portrait: view.orientation == Orientation::Portrait,
+                gif_support: gif_support(view.offers_gif),
                 ..Default::default()
             },
             vec![],
@@ -331,7 +351,7 @@ fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<Ed
         usage: page.usage,
         full_screen: layout.full_screen,
         portrait: view.orientation == Orientation::Portrait,
-        offers_gif: view.offers_gif,
+        gif_support: gif_support(view.offers_gif),
         can_add: view.add_target.is_some()
             && !(view.add_target == Some(AddTarget::NewPage) && layout.pages.len() >= MAX_PAGES),
         destination: destination(view.add_target).into(),

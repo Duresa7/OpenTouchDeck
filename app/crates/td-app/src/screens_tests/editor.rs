@@ -1199,3 +1199,78 @@ fn preview_shortcut_and_arrows_follow_the_filmstrip_from_the_toolbar() {
     key("p".into());
     assert!(!rig.app.ui.global::<EditorTools>().get_preview());
 }
+
+#[test]
+fn the_editor_disables_gif_actions_with_a_reason_when_the_device_lacks_gif_support() {
+    const REASON: &str = "This Device's Firmware doesn't support GIFs yet.";
+    let rig = Rig::start(960.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+
+    rig.press("Add Tile");
+    rig.until("the picker", |r| r.has("Add Tile picker"));
+    assert_eq!(
+        tools(&rig).gif_support,
+        crate::GifSupport {
+            enabled: false,
+            reason: REASON.into(),
+        }
+    );
+    let add_gif = rig.one("GIF Tile", AccessibleRole::Button);
+    assert_eq!(add_gif.accessible_enabled(), Some(false));
+    assert_eq!(add_gif.accessible_description().as_deref(), Some(REASON));
+    rig.one(REASON, AccessibleRole::Text);
+
+    rig.press("Key");
+    rig.until("the selected key Tile", |r| {
+        r.app.ui.get_editor().tile_selected
+    });
+    rig.press("Look");
+    rig.until("Tile look", |r| r.has("Tile look"));
+    let choose_gif = rig.one("Choose GIF", AccessibleRole::Button);
+    assert_eq!(choose_gif.accessible_enabled(), Some(false));
+    assert_eq!(choose_gif.accessible_description().as_deref(), Some(REASON));
+    rig.one(REASON, AccessibleRole::Text);
+}
+
+#[test]
+fn the_editor_enables_gif_actions_on_a_gif_capable_device() {
+    const REASON: &str = "This Device's Firmware doesn't support GIFs yet.";
+    let rig = Rig::start(960.0);
+    rig.ports
+        .board("mock0001", BoardKind::Device)
+        .set_gif_capabilities(true);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+
+    rig.press("Add Tile");
+    rig.until("the picker", |r| r.has("Add Tile picker"));
+    assert_eq!(
+        tools(&rig).gif_support,
+        crate::GifSupport {
+            enabled: true,
+            reason: SharedString::new(),
+        }
+    );
+    let add_gif = rig.one("GIF Tile", AccessibleRole::Button);
+    assert_eq!(add_gif.accessible_enabled(), Some(true));
+    assert_eq!(
+        add_gif.accessible_description().as_deref().unwrap_or(""),
+        ""
+    );
+    assert!(!rig.has(REASON));
+
+    rig.press("Key");
+    rig.until("the selected key Tile", |r| {
+        r.app.ui.get_editor().tile_selected
+    });
+    rig.press("Look");
+    rig.until("Tile look", |r| r.has("Tile look"));
+    let choose_gif = rig.one("Choose GIF", AccessibleRole::Button);
+    assert_eq!(choose_gif.accessible_enabled(), Some(true));
+    assert_eq!(
+        choose_gif.accessible_description().as_deref().unwrap_or(""),
+        ""
+    );
+    assert!(!rig.has(REASON));
+}
