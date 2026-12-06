@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import struct
@@ -138,6 +139,27 @@ def launch(args):
         print(json.dumps(result))
 
 
+TABS = {"devices", "layout", "plugins", "settings", "about", "licences"}
+PLUGINS = {"pc", "media", "volume", "cliproxy", "custom", "brandfetch"}
+# 1.x-era names the app still accepts.
+OLD = {"home", "setup", "integrations", "icon-packs", "brandfetch"}
+OLD_INTEGRATIONS = {"cliproxyapi", "this_pc", "media", "volume", "custom", "icon-packs", "brandfetch"}
+
+
+def page_ok(page):
+    """A page name the app's --page / TOUCHDECK_MOCK_PAGE accepts."""
+    kind, _, rest = page.partition(":")
+    if not rest:
+        return page in TABS | OLD
+    if kind == "plugin":
+        return rest in PLUGINS
+    if kind == "integration":
+        return rest in OLD_INTEGRATIONS
+    if kind in ("device", "pack"):
+        return re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", rest) is not None
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -145,7 +167,7 @@ def main():
     for name in ("run", "screenshot"):
         action = sub.add_parser(name)
         action.add_argument("--out", required=True, help="fresh directory under .verify/")
-        action.add_argument("--page", default="home", help="home, setup, settings, integrations, about, device:mock0001 or integration:<id>")
+        action.add_argument("--page", default="devices", help="devices, layout, plugins, settings, about, licences, device:<id>, plugin:<id> or pack:<prefix>")
         if name == "screenshot":
             action.add_argument("--mock", default="device,device")
             action.add_argument("--timeout", type=float, default=30)
@@ -154,8 +176,7 @@ def main():
     if args.command == "identity":
         print(json.dumps(identity()[1], indent=2))
     else:
-        integrations = {"integration:" + i for i in ("cliproxyapi", "this_pc", "media", "volume", "custom", "icon-packs", "brandfetch")}
-        if args.page not in {"home", "setup", "settings", "integrations", "about", "device:mock0001"} | integrations:
+        if not page_ok(args.page):
             parser.error("unsupported page")
         if args.command == "screenshot" and (not 0 <= args.settle_seconds < args.timeout or not set(args.mock.split(",")) <= {"device", "gif", "radio", "v1", "board", "fresh"}):
             parser.error("require 0 <= settle-seconds < timeout and valid mock kinds")

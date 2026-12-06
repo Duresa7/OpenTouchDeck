@@ -11,7 +11,7 @@ UI tickets copy strings from here. When a screen needs a string this guide doesn
 3. Errors say what happened and how to fix it. They don't apologize and they aren't vague. "Couldn't send to Desk. Check that it's plugged in, then retry." Never "Something went wrong" on its own.
 4. Empty states invite an action. They say what to do next, not that nothing is there.
 5. No all-caps labels. No ellipsis except on in-progress states ("Updating…"). Use the single character `…`, not three dots.
-6. Use glossary terms only (`GLOSSARY.md`). The UI says Device, New board, Firmware, Companion, Layout, Page, Tile, Live tile, Preset tile, Asset and Integration, and never the words the glossary lists under "Avoid".
+6. Use glossary terms only (`GLOSSARY.md`). The UI says Device, New board, Firmware, Companion, Layout, Page, Tile, Live tile, Preset tile, Asset and Plugin, and never the words the glossary lists under "Avoid".
 7. Glossary terms keep their capital letter anywhere in a sentence, as in the glossary, the spec and ADR 0004: "Add Tile", "Needs Firmware 1.4", "Install Firmware".
 8. Prefer the Device's name to the word "Device". "Sent to Desk." In this guide `{device}` stands for the name. Say "the Device" only where no name exists yet.
 9. Say "this PC", not "this computer". Say "Open TouchDeck", never "TouchDeck" alone. Wire names such as `touchdeck` and `.tdfw` appear only in Details (ADR 0003).
@@ -30,12 +30,15 @@ UI tickets copy strings from here. When a screen needs a string this guide doesn
 | Layout | buttons, layout (lowercase), config, profile | All Pages of one Device |
 | Page | page (lowercase), screen | One screen of Tiles |
 | Tile | button, key, slot | One slot on a Page |
-| Live tile | widget, AI usage button | A Tile fed by an Integration |
-| Preset tile | widget | A ready-made Tile an Integration offers |
+| Live tile | widget, AI usage button | A Tile fed by a Plugin |
+| Preset tile | widget | A ready-made Tile a Plugin offers. A docs term: the UI lists them under the Plugin's name |
 | Asset | picture, icon file, resource | An icon, image or animation stored on a Device |
 | Icon | picture, symbol | The picture on a Tile, in the picker |
-| Integration | source, AI usage, hub (as a page name) | A connection that supplies data or takes commands |
-| CLIProxyAPI | AI usage | The Integration that reads AI usage limits |
+| Plugin | Integration, source, AI usage, hub (as a page name) | A connection that supplies data or takes commands. Code still says Integration |
+| CLIProxyAPI | AI usage | The Plugin that reads AI account limits |
+| PC | This PC (as a name) | The Plugin and a Device kind. Sentences still say "this PC" |
+| Screensaver | Photo frame, Idle screen | What a Device shows when idle: Off, Clock or Photos |
+| Paired computers | Paired apps | A Device's Pairings |
 | Usage page | AI usage page, dashboard | The CLIProxyAPI Page kind |
 | Update | version updates, download update, install | App and Firmware updates |
 | Companion | daemon, service, backend, host | The background program, named only in errors and the tray |
@@ -47,18 +50,224 @@ UI tickets copy strings from here. When a screen needs a string this guide doesn
 | Add (a computer or phone) | pair, bond (for the Bluetooth keyboard) | Making a Keyboard host. "Pair" stays for a Pairing with this app over Wi-Fi |
 | Remove | delete | Removing a Tile, a Page or unused Assets |
 
+## v2.0.0 names (UI rework)
+
+The 2.0.0 window replaces the sidebar with four top tabs and renames much of the UI. These tables are the
+before → after list (rows marked **R3** came from the third design round); where an older section below
+disagrees, this one wins. **GLOSSARY** marks a term that changed in `GLOSSARY.md`. Toasts are one or two
+words: Added, Removed, Ignored, Saved, Sent.
+
+In About, the Updates row's status is one of: Up to date, Not checked yet, {version} ready. Installing restarts
+Open TouchDeck., Installing…, Couldn't update. {reason}. Off Windows it says Automatic on Windows only.
+Licences lists Third-party software, the bundled clock fonts (Archivo, Bebas Neue, DM Serif Display, DSEG7
+Classic, Space Mono, all SIL OFL 1.1) and a Trademarks line.
+
+### Shell and navigation
+
+| Before | After | Why |
+| --- | --- | --- |
+| Sidebar: Home, Layout, Setup, Integrations, Settings, About | Top tabs: Devices, Layout, Plugins, Settings | Four places instead of six. |
+| Home | Devices | The page lists Devices. |
+| Setup (nav item) | "New board found" banner on Devices, button **Set up** | It appears only when a New board is plugged in. |
+| Set up your Device, 4 steps | **Set up New board**, 3 steps: Install, Name, Done | Says what is being set up. Name and orientation share a step. |
+| How does it stand? | Orientation | The same word as on the Device page. |
+| About (nav item) | Settings › About | A row, not a tab. |
+| "Integrations ›" / "Settings ›" breadcrumbs | A back arrow named after the page you came from: ← Plugins, ← Settings, ← Devices, ← About | One way back, and it never lies about where it goes. |
+| "● Connected Desk" in the title area | "● 2 connected" | One name is ambiguous with two Devices. |
+
+### Plugins (was Integrations)
+
+| Before | After | Why |
+| --- | --- | --- |
+| Integrations, Integration | Plugins, plugin | **GLOSSARY** (Integration lists "plugin" under _Avoid_). Operator-approved. |
+| Audio & Media | Audio | One word. The plugin inside it is already called Media. |
+| System | System | Unchanged. |
+| AI & Developer | Developer | One word that covers both CLIProxyAPI and Custom. |
+| Icons & Logos | Icons | A logo on a Tile is an icon. |
+| This PC | PC | The operator's example. "This" adds nothing. |
+| Custom | Custom | Unchanged (round 1's "Custom data" is withdrawn). Its line says what it reads. |
+| Brandfetch logos | Brandfetch | A plugin is named after the service. |
+| Icon packs (a page with a list) | Seven rows under Icons, each with its own page | **GLOSSARY** (Icon pack's definition names the old page; the term stays). |
+| Tabler Icons, Material Design Icons, Font Awesome 6 Brands | Tabler, Material Design, Font Awesome Brands | They sit under "Icons"; the word and the version number repeat nothing useful. |
+| Download | Install | One verb for every pack. |
+| "Installed" on Media, Volume, This PC | On / Off (and Connected for CLIProxyAPI) | They are built in and can't be removed. Installed stays for Icon packs. |
+| "● On" beside the switch on a plugin's page | The switch alone, accessible name "PC on". "Connected" stays on CLIProxyAPI | **R3.** The word repeated the switch. It stays where it says more than on or off. |
+| Save (Custom, Brandfetch) | Custom applies as you type. Brandfetch: **Save keys** | **R3.** One rule: changes apply at once; only typed secrets have a button. |
+| Value (Custom) | Value path | **R3.** "Value" read as a place to type the value. |
+| (Custom) | Name | **R3.** The name the picker shows for it. |
+| "6 installed" | Removed. The category bar shows a count per category | The old count left out the two plugins that need setting up. |
+| "2,064 icons · 8.3 MB · version 1.2.0" | Two aligned columns: "2,064 icons" and "8.3 MB" | Numbers line up down the list. Version moved off the row. |
+| Status (section), Accounts | Status sits beside the title; Accounts unchanged | One section fewer. |
+| Preset tiles, "Add to Layout" | Tiles, a plain list | **GLOSSARY** (Preset tile stays a docs term). **R3:** no borders, so they don't look like buttons. |
+| Hub address, Management key, Check every | Unchanged | They are CLIProxyAPI's own words. |
+| Made by, Size on disk | Author, Size | Shorter, same meaning. |
+
+### Tile action picker
+
+| Before | After | Why |
+| --- | --- | --- |
+| Add Tile popover and "Choose the Tile's action" | One docked panel. **Action** opens it on the Tile's current action, with "← Actions" to change it. **Add Tile** opens the list, titled "Add Tile" | **R3.** Editing and adding no longer look the same, and changing a setting is one click. |
+| Label (toolbar field) | Label, kept as a field beside the action's name | **R3.** Round 2 had dropped it; it is where a Tile is named. |
+| (new) | "Plugins ›" at the foot of the rail | **R3.** The way to a plugin that is off or not set up. |
+| "Preset tiles" mixed with actions | A source rail: All, Basics, Media, Volume, PC, CLIProxyAPI | You can see which plugin an action comes from. |
+| Hint line under every action (round 1) | None. The name carries it | Operator's order. |
+| Key | Press a key | A verb. |
+| Media key | Press a media key | A verb, and it no longer reads like the Media plugin. |
+| Modifier | **Sticky modifier** | **R3.** `key_engine.rs`: one tap arms it for the next key, a second tap within 300 ms locks it. Nothing is held. Windows calls this Sticky Keys. Search still finds "modifier", "hold", "ctrl", "shift", "alt" and "win". |
+| Launch program | Open an app | Plain words. |
+| Open URL or file | Open a website or file | "URL" is jargon. |
+| Go to Page | Go to a Page | Reads as a sentence. |
+| Run command | Run a command | Reads as a sentence. |
+| GIF Tile | Show a GIF | A verb, like the others. |
+| No action | Label or icon only | Accepted in council. Says what the Tile is for. |
+| CPU usage, GPU usage | CPU use, GPU use | Accepted in council. Task Manager's words. |
+| RAM usage, RAM used, RAM total | Memory use, with **Shows**: Percent, Used, Total | Approved merge. **R3:** "In use" and "Used" meant the same; "Installed" clashed with Icon packs. |
+| Disk read, Disk write | Disk activity, with **Shows**: Busy, Read, Write | Approved merge. |
+| Requests OK, Requests failed, Requests 10 min | Requests, with **Shows**: All, OK, Failed | Approved merge. **R3:** three filters on one axis. The 10-minute window is in the Tile's label ("Requests · 10 min"). |
+| Plan | Account status, with **Shows**: Status, Plan | A plan is a fact about the account. |
+| Network receive, Network send | Download speed, Upload speed | What people call them. |
+| Volume bar | Volume slider | You slide it. |
+| Shows: Value, Graph, Bar | **Draw as**: Number, Graph, Bar | "Shows" now picks which value. This control picks how it is drawn. |
+| "{name} value", "{name} graph" (Custom) | "{name}", with Draw as | Halves the Custom group. |
+| Send to Bluetooth computer or phone | Type over Bluetooth | Accepted in council. **R3:** shown on Press a key and Press a media key only. Sticky modifier has no such setting (`Action::Mod` has no sink). |
+| Drag to set value | Slide to set | Matches "Volume slider". |
+| Look | Style | "Look" reads as a verb. |
+| Change action | Action opens the panel | One step fewer. |
+| Send to Device | Send | The Device's name is beside the button. |
+| (status) | Sent | One word. |
+
+Search still finds every old name: "ram", "disk write", "launch", "requests failed", "no action"
+and the rest. The row shows the old name it matched, on the same line, only while you search.
+
+Old Layouts map one to one (the build needs the round-trip test PLAN.md asks for):
+
+| Old action | New action | Shows |
+| --- | --- | --- |
+| RAM usage | Memory use | Percent |
+| RAM used | Memory use | Used |
+| RAM total | Memory use | Total |
+| Disk read, Disk write | Disk activity | Read, Write |
+| Requests 10 min | Requests | All |
+| Requests OK | Requests | OK |
+| Requests failed | Requests | Failed |
+| Plan | Account status | Plan |
+| Modifier | Sticky modifier | (none) |
+
+### Settings and the Device page
+
+| Before | After | Why |
+| --- | --- | --- |
+| This PC (settings section) | General | "PC" is a plugin's name. |
+| Appearance: Match Windows, Light, Dark | Theme: System, Light, Dark | Works on Linux too. |
+| Check for updates (switch in Settings) | Check automatically (in About) | It sits beside Check now. |
+| Devices section with inline panels | One row per Device that opens its page | The page was too long. |
+| Screen (group) | Screen (tab) | Unchanged. Round 1's "Screen and screensaver" is withdrawn as too long. |
+| Photo frame, Idle screen | Screensaver: Off, Clock, Photos | One name for the idle feature on every Device. New glossary term. |
+| Start after | Start after idle | Says after what, in three words. |
+| Go dark after, Screen off after | Screen off after | One label on both kinds of Device. |
+| Folder | Photo folder | Says which folder. Button: Choose. |
+| Shows on | Monitor | It picks a monitor. |
+| Paired apps | **Paired over Wi-Fi**, 2 of 4, then one row per computer with **Forget** | **GLOSSARY** (Pairing says "paired apps"). **R3:** the row names the radio, and each computer can be forgotten. |
+| Keyboard hosts · 2 of 4 | **Paired over Bluetooth**, 1 of 4, under the Bluetooth keyboard switch; greyed while it is off | **R3.** Two lists of paired computers needed the radio in the name. |
+| Add a computer or phone | Add (accessible name: Add a computer or phone over Bluetooth) | The row names them; a screen reader still hears the whole phrase. |
+| Manage | Removed | **R3.** The computers are listed in place. |
+| Firmware build | Version | It sits in the Firmware tab. |
+| From a file, Update from a file… | Install from a file | One name. |
+| Restart | Restart Device | Clear in a row on its own. |
+| Remove (section) | Remove Virtual Device (a row in General) | No tab for one button. |
+| (new) | Face: Big digits, Digits and date, Analogue, Corner | Virtual Device only. **R3:** each small picture carries its name, and the clock page uses the same four names. |
+| (new) | Time: 12-hour, 24-hour (greyed for Analogue) | A dial has no 12 or 24. **R3:** greyed, not hidden, so the rows below don't move. |
+| (new) | Show: Date, Seconds | Two switches on one row. |
+| (new) | Colour: Blue, Green, Amber, Pink, White | **R3.** The chosen name shows beside the swatches; each swatch has it as its accessible name and tooltip. |
+| (new) | Font: three per face, as a segmented control | **R3.** One control in the app and on the clock page. Short names: Archivo, Bebas Neue, DSEG7, DM Serif, Space Mono. |
+| Theme (in a contrast theme) | Theme, greyed, with "High contrast is on" | **R3.** None of System, Light or Dark applies then. |
+
+### About and Licences
+
+| Before | After | Why |
+| --- | --- | --- |
+| App updates | Updates | "App" adds nothing here. |
+| "You're up to date." | Up to date | Status only. |
+| Version 2.0.0 | 2.0.0 | It sits under the app's name. |
+| Licence (section) | Licences (sub-page) | About stays one card. |
+| Components | Third-party software | The usual name. |
+| Made with Slint | Removed | Per the plan. The licence text still names Slint. |
+| (new) | Trademarks | Per the plan. |
+| (new) | Fonts | **R3.** The five clock fonts and their licence (SIL OFL 1.1). |
+
+### Text removed
+
+| Where | Removed | Why |
+| --- | --- | --- |
+| Devices | "2 Devices on this PC" | You can count two cards. |
+| Devices | "A Device keeps working while this window is closed…" | The close notice already says it when you close the window. |
+| New board banner | "A board on USB doesn't run Open TouchDeck Firmware yet…" | "New board found" and Set up are enough. |
+| Device card | "Board · USB" line, Page count, resolution | One status line: state, carrier, Firmware. |
+| Plugins | "Add Tiles, live data and icons to your Layout. 6 installed." | The page shows it. |
+| Plugins list | Volume's description | The name stands alone. |
+| Plugins list | All seven pack descriptions | The four sample icons, the count and the size say more. |
+| Picker | Every hint line, "Built in" and "Plugin" tags, the "Turn on more in Plugins" footer, the placeholder examples | Operator's order. Names explain themselves. |
+| Picker, nothing found | "Nothing matches. Try another word…" → "No match" | Two words. |
+| Settings | "Runs in the tray, so your Devices work right away." | "Start at sign-in" is a familiar setting. |
+| Settings | Kind line under each Device, "updates and licences" under About | The icon shows board or monitor; About shows only the version. |
+| Device page | Brightness, Screen off after, Photo folder and Install from a file hints | Each control says it when you use it. |
+| Device page | "Takes about a minute. Keep the Device plugged in." | The update dialog says it at the moment it matters. |
+| Device page | The Remove explanation | It belongs in the confirm dialog, where you decide. |
+| CLIProxyAPI | "Limits show the share used. Gemini… report request counts only." | The cells say "Requests only". |
+| CLIProxyAPI | "Find them under CLIProxyAPI when you add a Tile…" | The picker's rail shows it. |
+| Icon pack | The npm and checksum paragraph | It is a build fact, kept in the docs. |
+| About | "Version", the Licences subtitle, the copyright sentence | The card is name, number, link, three rows. |
+| Licences | The second GPL paragraph and the list's intro line | Folded into one paragraph; nothing legal is lost. |
+| Setup | The opening sentence, the orientation hint, "It starts with a blank Layout…" | Each step has one job. |
+| Add Virtual Device | "A Virtual Device is a Device this PC draws…" | Moved to the info icon beside the button. |
+| Toasts | Sentences → one or two words (Added, Removed, Ignored, Saved) | A toast confirms; it doesn't explain. |
+| Plugin page (R3) | "On" beside the switch on Media, Volume and PC | The switch says it. |
+| Plugins, one category (R3) | The heading that repeated the chosen category | "Icons" sat 16 px under the "Icons" tab. |
+| Wireless (R3) | The info icon on the Wi-Fi list | The row is named "Paired over Wi-Fi" and its count reads "2 of 4". |
+| Setup, step 1 (R3) | The empty progress bar before Install Firmware is pressed | It looked stalled at 0%. |
+| Custom (R3) | The info icon while URL is chosen | The rule is about commands; it shows beside the Command field. |
+
+#### Descriptions kept, and why
+
+| Plugin | Line | Why it stays |
+| --- | --- | --- |
+| Media | Now playing | "Media" alone could be files, a player or keys. |
+| PC | CPU, memory, disk, network | "PC" alone doesn't say what it measures. |
+| CLIProxyAPI | AI account limits | A product name most people haven't met. |
+| Custom | A value from a URL or command | The name is an adjective. |
+| Brandfetch | Brand logos | A product name. |
+
+#### Info icons kept (nine)
+
+Each is a 32 px button (40 px at 2.25× text) with the accessible name "About …". It opens on
+hover and on focus; a click or tap pins it; Esc or a click elsewhere closes it. The tip stays
+inside its card and the window. Round 3 removed one (the Wi-Fi list) and added one (Sticky
+modifier), so the count is still nine.
+
+| Where | Says | Why it earns an icon |
+| --- | --- | --- |
+| Add Virtual Device | A Device this PC draws on a touchscreen monitor. One per PC. | A concept unique to this app, met once. |
+| Orientation | Each orientation keeps its own Layout. Changing it restarts the Device. | The switch swaps your Layout and restarts. |
+| Screensaver (board) | When the app isn't running, the Device shows a clock. | Behaviour the control can't show (council fix). |
+| Bluetooth keyboard | Tiles type on another computer or phone, with no app there. | The name doesn't say who types where. |
+| Management key | Stored in Windows Credential Manager, never in a file. (On Linux: "Stored in your keyring, never in a file." The app already has this string per system.) | Where a secret goes. |
+| Sticky modifier | Tap once for the next key. Double-tap to lock it. | **R3.** The name can't say how the two taps differ. |
+| Brandfetch keys | You use your own Brandfetch account. A free one allows 100 requests in total. | Named by the operator. Terms and a hard limit. |
+| Custom (Command), and Run a command | A command runs only after you approve it on this PC. | Named by the operator. The security rule. |
+| Check automatically | Asks GitHub once a day. Nothing about you or your Devices is sent. | The privacy promise. |
+
 ## Native Layout editor
 
 The toolbar groups are named `Page: {name}` and `Tile: {label}`. Controls use
 **Page name**, **Rows and columns**, **Layout name**, **Full screen**, **Label**,
-**Action**, **Change action**, **Look**, **Position and size**, **Duplicate**, **Remove Tile** and
+**Action** (opens the Tile action panel), **Style**, **Position and size**, **Duplicate**, **Remove Tile** and
 **Done**. The picker says `Add at row {row}, column {column}` or
 `Add on a new Page`. Geometry uses rows and columns starting at 1.
 
 GIF work says `Queued: {file}`, `Preparing: {file}`, `GIF failed: {reason}` or
 `GIF ready`. Actions are **Choose GIF**, **Cancel GIF**, **Retry GIF** and
 **Fill Tile with GIF**. Key and media-key actions offer
-**Send to Bluetooth computer or phone**.
+**Type over Bluetooth**.
 
 Controls status says **Checking Controls…**, then clears when the Pushed copy
 matches. Otherwise it explains that Controls are paused and asks for a send or
@@ -597,16 +806,14 @@ Opens from Settings, and from Get more icons in the icon picker.
 | Too many imports | You can import up to 20 packs. Remove one, then import “{file}” again. |
 | Footnote | Downloads come from the npm registry and must match a pinned checksum. Logos belong to their owners. |
 
-## Tooltip names for the nav icons
+## Top tabs and back
 
-| Icon | Tooltip |
+| Element | String |
 | --- | --- |
-| Home | Home |
-| Layout | Layout |
-| Integrations | Integrations |
-| Settings | Settings |
-| Update, shown only when one exists | Update available |
-| Device name, in the header | Device settings |
+| Tabs | Devices, Layout, Plugins, Settings |
+| Back arrow | ← and the name of the page you came from: Devices, Settings, Plugins, About, Layout, or a Device's name |
+| Back arrow tooltip | Back (Alt+Left) |
+| Title area, Devices connected | ● {count} connected |
 
 ## Old-to-new table
 

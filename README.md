@@ -4,6 +4,8 @@ A customizable touchscreen Device for your desk. Design its Layout in the app, t
 
 [**Download for Windows 11**](https://github.com/Duresa7/OpenTouchDeck/releases/latest) · [**User guide**](docs/usage.md) · [**Releases**](https://github.com/Duresa7/OpenTouchDeck/releases)
 
+<a href="https://slint.dev"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-dark.svg"><img alt="Made with Slint" src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg" height="40"></picture></a>
+
 ![Layout editor in light mode, with demo data](docs/images/app-layout-light.png)
 
 I made this project to get around the limitations of numpads and keyboards that lock useful features behind proprietary software. Layouts, actions and Assets stay customizable.
