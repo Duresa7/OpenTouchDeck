@@ -78,11 +78,17 @@ impl Drop for Hold {
 
 impl Checkpoints {
     /// Work that reaches `at` waits while the guard is held.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `at` is already held. After the owner closes the checkpoints, this returns a
+    /// guard that holds nothing.
     pub fn hold(&self, at: Checkpoint) -> Hold {
         self.hold_point(at, false)
     }
 
-    /// Like `hold`, but only the next arrival waits; later work passes while it does.
+    /// Like `hold`, but only the next arrival waits; later work passes while it does. Panics as
+    /// `hold` does.
     pub fn hold_once(&self, at: Checkpoint) -> Hold {
         self.hold_point(at, true)
     }
