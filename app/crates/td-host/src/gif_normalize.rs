@@ -21,7 +21,7 @@ const STORED_FRAMES: usize = 300;
 /// Bound on the decoded canvases kept while normalizing: the working canvas and the canvas
 /// saved for disposal 3. The scratch buffer for one decoded source frame comes on top (at
 /// most one more canvas), and fitted output frames are bounded by the Device budget and by
-/// `SOURCE_RGBA / 4` pixels in total.
+/// `SOURCE_RGBA / 4` pixels in total. A retry may briefly hold one resized frame alongside them.
 const SOURCE_RGBA: usize = 64 << 20;
 const MAX_DELAY_CS: u32 = u16::MAX as u32;
 const MIN_SIDE: u16 = 32;
@@ -141,7 +141,9 @@ struct Scan {
 /// pixel clear in some frames is drawn with the background colour there. A multi-frame loop shorter
 /// than the minimum delay is refused rather than lengthened; a single frame just
 /// gets the minimum delay. The canvas shrinks by 7/8 steps while its longer side
-/// stays at least 32 px. All returned delays are exact 10 ms units.
+/// stays at least 32 px. When the fitted frames can shrink without changing the crop or
+/// padding, the byte-budget retry replaces them one at a time. All returned delays are exact
+/// 10 ms units.
 pub fn normalize_gif(
     bytes: &[u8],
     target: Target,
@@ -188,12 +190,29 @@ pub fn normalize_gif_until(
     let mut height = target.height.min(limits.image.1).min(SOURCE_SIDE as u16);
     let mut smallest = usize::MAX;
     let mut peak_bytes = 0;
+    let mut fitted = Vec::<RgbaImage>::new();
     loop {
         stop.check()?;
         let pixels = usize::from(width) * usize::from(height) * timeline.len();
         if pixels <= limits.max_frame_pixels_total && pixels <= SOURCE_RGBA / 4 {
-            let size = (width, height, target.fit);
-            let fitted = render(bytes, &source, &timeline, size, &stop, &mut peak_bytes)?;
+            let (w, h) = (u32::from(width), u32::from(height));
+            let can_shrink = fitted.first().is_some_and(|image| {
+                let (old_w, old_h) = image.dimensions();
+                // A changed aspect ratio needs a fresh crop. Contain with padding
+                // also needs a fresh fit to keep the transparent borders sharp.
+                // Reuse only downscaled fits so the retry reads fewer pixels.
+                old_w * h == old_h * w
+                    && (target.fit == Fit::Cover || source.width * h == source.height * w)
+                    && old_w <= source.width
+                    && old_h <= source.height
+            });
+            if can_shrink {
+                shrink_fitted(&mut fitted, w, h, &stop, &mut peak_bytes)?;
+            } else {
+                fitted.clear();
+                let size = (width, height, target.fit);
+                fitted = render(bytes, &source, &timeline, size, &stop, &mut peak_bytes)?;
+            }
             let bytes = encode(&fitted, &timeline, width, height, background, &stop)?;
             stop.check()?;
             smallest = smallest.min(bytes.len());
@@ -361,9 +380,11 @@ fn render(
             stop.check()?;
             let image = fit(&canvas, w, h, mode);
             // A delay longer than one GIF frame can hold repeats its frame.
+            kept.next();
             while kept.next_if_eq(&index).is_some() {
                 fitted.push(image.clone());
             }
+            fitted.push(image);
             *peak = (*peak).max(canvases + fitted.len() * frame_bytes);
         }
         match dispose {
@@ -385,6 +406,26 @@ fn render(
         return Err(GifError::Corrupt);
     }
     Ok(fitted)
+}
+
+/// Replace the frames one at a time so a retry never holds two sets of frames.
+fn shrink_fitted(
+    fitted: &mut [RgbaImage],
+    width: u32,
+    height: u32,
+    stop: &Stop,
+    peak: &mut usize,
+) -> Result<(), GifError> {
+    let mut held_bytes: usize = fitted.iter().map(|frame| frame.as_raw().len()).sum();
+    for frame in fitted {
+        stop.check()?;
+        let smaller = imageops::resize(frame, width, height, FilterType::Lanczos3);
+        *peak = (*peak).max(held_bytes + smaller.as_raw().len());
+        held_bytes += smaller.as_raw().len();
+        held_bytes -= frame.as_raw().len();
+        *frame = smaller;
+    }
+    Ok(())
 }
 
 /// Merges frames shorter than the minimum delay into the frames after them, then
