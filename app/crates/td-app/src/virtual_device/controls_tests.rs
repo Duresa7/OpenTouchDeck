@@ -59,6 +59,32 @@ fn center(element: &ElementHandle) -> LogicalPosition {
 }
 
 #[test]
+fn an_interrupted_press_allows_the_next_right_click_without_a_left_button_up() {
+    let ui = deck_window(800, 480);
+    let requested = Rc::new(Cell::new(false));
+    ui.on_controls_requested({
+        let requested = requested.clone();
+        move || requested.set(true)
+    });
+    let position = LogicalPosition::new(400.0, 300.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Right,
+    });
+    assert!(!requested.get());
+    super::cancel_pointer_grab(&ui);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Right,
+    });
+    assert!(requested.get());
+}
+
+#[test]
 fn the_control_strip_buttons_exist_only_when_open_and_fire_their_callbacks() {
     let ui = deck_window(800, 480);
     for label in [

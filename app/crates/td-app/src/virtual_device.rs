@@ -1,5 +1,7 @@
 use td_companion::companion::Handle;
 
+#[cfg(any(windows, test))]
+mod control_state;
 #[cfg(all(test, feature = "mock", windows))]
 mod controls_snapshots;
 #[cfg(test)]
@@ -25,24 +27,50 @@ pub(crate) use windows::{creating, inactive_attributes};
 pub(crate) fn start(
     companion: Handle,
     runtime: tokio::runtime::Handle,
+    opener: crate::Opener,
 ) -> Result<Host, slint::PlatformError> {
-    Ok(Host(Some(
-        slint::spawn_local(async move {
-            if let Err(error) = windows::run(companion, runtime).await {
-                eprintln!("Open TouchDeck: Virtual Device: {error}");
-            }
-        })
-        .map_err(|error| slint::PlatformError::Other(error.to_string()))?,
-    )))
+    let (actions, requests) = tokio::sync::mpsc::channel(8);
+    let sender = actions.clone();
+    Ok(Host {
+        actions,
+        task: Some(
+            slint::spawn_local(async move {
+                if let Err(error) = windows::run(companion, runtime, opener, sender, requests).await
+                {
+                    eprintln!("Open TouchDeck: Virtual Device: {error}");
+                }
+            })
+            .map_err(|error| slint::PlatformError::Other(error.to_string()))?,
+        ),
+    })
 }
 
 #[cfg(windows)]
-pub(crate) struct Host(Option<slint::JoinHandle<()>>);
+pub(crate) struct Host {
+    actions: tokio::sync::mpsc::Sender<windows::WindowAction>,
+    task: Option<slint::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl Host {
+    pub(crate) fn link_opener(&self, state: &crate::window::State) {
+        let actions = self.actions.clone();
+        state.on_reveal(move |ui| {
+            use slint::ComponentHandle;
+            if actions
+                .try_send(windows::WindowAction::OpenApp(ui.as_weak()))
+                .is_err()
+            {
+                crate::window::reveal(ui);
+            }
+        });
+    }
+}
 
 #[cfg(windows)]
 impl Drop for Host {
     fn drop(&mut self) {
-        if let Some(task) = self.0.take() {
+        if let Some(task) = self.task.take() {
             task.abort();
         }
     }
@@ -55,6 +83,7 @@ pub(crate) struct Host;
 pub(crate) fn start(
     companion: Handle,
     _runtime: tokio::runtime::Handle,
+    _opener: crate::Opener,
 ) -> Result<Host, slint::PlatformError> {
     if companion.virtual_devices().get().is_some() {
         eprintln!("Open TouchDeck: Virtual Device windows are not supported on this platform.");
@@ -113,6 +142,14 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
     ui.set_asleep(matches!(view.overlay.idle, IdleView::Asleep));
 
     tiles::render(ui, view);
+}
+
+#[cfg(any(windows, test))]
+fn cancel_pointer_grab(ui: &crate::VirtualWindow) {
+    use slint::{ComponentHandle, platform::WindowEvent};
+
+    // TouchArea receives Cancel and clears its button state even if no release arrives.
+    ui.window().dispatch_event(WindowEvent::PointerExited);
 }
 
 #[cfg(test)]

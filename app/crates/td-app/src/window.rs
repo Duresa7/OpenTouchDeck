@@ -32,6 +32,9 @@ pub(crate) fn close_action(close_to_tray: bool, notice_shown: bool) -> Close {
     }
 }
 
+#[cfg(windows)]
+type RevealHook = Box<dyn Fn(&AppWindow)>;
+
 pub(crate) struct State {
     prefs: RefCell<Prefs>,
     close_to_tray: bool,
@@ -40,8 +43,15 @@ pub(crate) struct State {
     /// Saves a moment after the window stops moving, so a killed process loses little.
     save_soon: Timer,
     quit_requested: Cell<bool>,
+    #[cfg(windows)]
+    reveal: RefCell<Option<RevealHook>>,
 }
 impl State {
+    #[cfg(windows)]
+    pub(crate) fn on_reveal(&self, reveal: impl Fn(&AppWindow) + 'static) {
+        self.reveal.replace(Some(Box::new(reveal)));
+    }
+
     /// Records where the window is. While it's maximised the last normal place stays, so
     /// restoring it later returns there; a minimised or hidden window records nothing.
     pub(crate) fn remember(&self, window: &slint::Window) {
@@ -190,6 +200,8 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         writer: Default::default(),
         save_soon: Timer::default(),
         quit_requested: Cell::new(false),
+        #[cfg(windows)]
+        reveal: Default::default(),
     });
     STATE.with(|current| *current.borrow_mut() = Rc::downgrade(&state));
 
@@ -373,16 +385,36 @@ impl Opener {
     /// Shows the window, restores it if minimised, and brings it to the front. It does nothing
     /// once the program is ending.
     pub fn open(&self) {
-        let _ = self.0.upgrade_in_event_loop(|ui| reveal(&ui));
+        let _ = self.0.upgrade_in_event_loop(|ui| {
+            #[cfg(windows)]
+            if let Some(state) = STATE.with(|state| state.borrow().upgrade())
+                && let Some(reveal) = state.reveal.borrow().as_ref()
+            {
+                reveal(&ui);
+                return;
+            }
+            reveal(&ui);
+        });
     }
 }
 
 pub(crate) fn reveal(ui: &AppWindow) {
     let was_hidden = !ui.window().is_visible();
+    if show(ui) {
+        restore_reveal(ui, was_hidden);
+        focus(ui);
+    }
+}
+
+pub(crate) fn show(ui: &AppWindow) -> bool {
     if let Err(error) = ui.show() {
         eprintln!("Open TouchDeck: could not show the window: {error}");
-        return;
+        return false;
     }
+    true
+}
+
+pub(crate) fn restore_reveal(ui: &AppWindow, was_hidden: bool) {
     let window = ui.window();
     // Some window managers place a window afresh each time it's shown (KWin with X11 does);
     // a window coming back from the tray returns to where it was.
@@ -397,6 +429,10 @@ pub(crate) fn reveal(ui: &AppWindow) {
         // Its monitor may have gone while the window was hidden.
         keep_on_screen(window);
     }
+}
+
+pub(crate) fn focus(ui: &AppWindow) {
+    let window = ui.window();
     if window.is_minimized() {
         window.set_minimized(false);
     }

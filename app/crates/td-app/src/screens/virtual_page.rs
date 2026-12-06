@@ -18,6 +18,8 @@ use td_core::settings::{VirtualDeviceSettings, VirtualDisplay};
 use td_host::monitors::MonitorSnapshot;
 use tokio::sync::{mpsc, watch};
 
+mod shortcut;
+
 const BRIGHTNESS: [u8; 10] = [100, 90, 80, 70, 60, 50, 40, 30, 20, 10];
 const SLEEP: [u32; 6] = [0, 300, 900, 1800, 3600, 7200];
 const MISSING: &str = "missing";
@@ -92,6 +94,7 @@ struct Data {
 
 enum Request {
     Read,
+    Show,
     Change {
         id: DeviceId,
         name: String,
@@ -144,31 +147,25 @@ impl Screens {
         self.workers.borrow_mut().push(worker);
         state.send(Request::Read);
 
-        let (hidden_tx, hidden_rx) = watch::channel(false);
-        self.bind_virtual_hidden(hidden_rx, move || {
-            let _ = hidden_tx.send(false);
-        });
-        let (shortcut_tx, shortcut_rx) = watch::channel(ShortcutView::default());
-        self.bind_virtual_shortcut(shortcut_rx, move |action| {
-            let mut next = shortcut_tx.borrow().clone();
-            match action {
-                ShortcutAction::Change => {
-                    next.recording = true;
-                    next.error.clear();
-                }
-                ShortcutAction::Recorded {
-                    key: _,
-                    ctrl: _,
-                    alt: _,
-                    shift: _,
-                    meta: _,
-                }
-                | ShortcutAction::Cancel
-                | ShortcutAction::Reset => {
-                    next.recording = false;
-                }
+        let hidden = self.handle.virtual_devices().observe_hidden();
+        let show = state.work.get().cloned();
+        self.bind_virtual_hidden(hidden, move || {
+            if let Some(show) = &show {
+                let _ = show.send(Request::Show);
             }
-            let _ = shortcut_tx.send(next);
+        });
+        let (actions, requests) = mpsc::channel(8);
+        let (view, updates) = watch::channel(ShortcutView {
+            text: self.handle.virtual_devices().shortcut().to_string(),
+            ..Default::default()
+        });
+        let handle = self.handle.clone();
+        let worker = self.runtime.spawn(shortcut::run(handle, view, requests));
+        self.workers.borrow_mut().push(worker);
+        self.bind_virtual_shortcut(updates, move |action| {
+            if let Err(error) = actions.try_send(action) {
+                eprintln!("Open TouchDeck: couldn't queue the shortcut action: {error}");
+            }
         });
         state.wired.set(true);
 
@@ -511,6 +508,12 @@ impl Screens {
 
 fn perform(handle: &Handle, data: &Mutex<Data>, request: Request) {
     let devices = handle.virtual_devices();
+    if matches!(request, Request::Show) {
+        if let Err(error) = devices.set_hidden(false) {
+            eprintln!("Open TouchDeck: couldn't show the Virtual Device: {error}");
+        }
+        return;
+    }
     let Request::Change { id, name, change } = request else {
         let monitors = devices.list_monitors().unwrap_or_default();
         let saved = devices.get();
