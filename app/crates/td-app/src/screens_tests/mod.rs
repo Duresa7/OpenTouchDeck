@@ -172,8 +172,12 @@ impl Rig {
     }
 
     fn press(&self, label: &str) {
-        self.one(label, AccessibleRole::Button)
-            .invoke_accessible_default_action();
+        let button = self.one(label, AccessibleRole::Button);
+        if button.accessible_enabled() == Some(false) {
+            self.press_when_enabled(label);
+        } else {
+            button.invoke_accessible_default_action();
+        }
     }
 
     /// Presses a button once it takes input: right after an operation ends, it can still be disabled.
@@ -183,7 +187,8 @@ impl Rig {
                 .accessible_enabled()
                 .unwrap_or(true)
         });
-        self.press(label);
+        self.one(label, AccessibleRole::Button)
+            .invoke_accessible_default_action();
     }
 
     fn text_containing(&self, needle: &str) -> bool {
