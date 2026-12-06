@@ -1,173 +1,886 @@
-// About: the version, the program's GPL-3.0 notice, the Slint credit and the licences of the
-// components it uses directly. The notice covers what GPL-3.0 section 0 asks an interactive
-// program to show: a copyright notice, no warranty, the right to convey, and the licence text.
+// About (Layout A, one compact card) and Licences (Layout C, 760px column: GPL, Trademarks, Third-party software).
 import { Theme } from "theme.slint";
-import { ActionButton, Body, Card, Link, PageTitle, SectionTitle } from "controls.slint";
-import { ScrollingPage } from "page.slint";
+import { ActionButton, Body, Card, FluentCard, FocusOutline, Glyph, InfoTip, PageTitle } from "controls.slint";
+import { ScrollingPage, Focus } from "page.slint";
 
 export struct Component {
     name: string,
     license: string,
 }
 
-// One component and its licence.
-component ComponentRow inherits Rectangle {
-    in property <Component> entry;
-    in property <bool> first;
+component LocalDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
 
-    accessible-role: list-item;
-    accessible-label: self.entry.name;
-    accessible-description: self.entry.license;
+// Compact Fluent switch without redundant On/Off caption beside the track.
+component LocalSwitch inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
 
-    VerticalLayout {
-        padding-top: 8px;
-        padding-bottom: 8px;
-        spacing: 2px;
-        Text {
-            accessible-role: none;
-            text: root.entry.name;
-            font-size: Theme.body;
-            color: Theme.text;
-            wrap: word-wrap;
+    property <float> sw-scale: min(1.5, Theme.text-scale);
+    property <length> track-w: 40px * self.sw-scale;
+    property <length> track-h: 20px * self.sw-scale;
+    property <length> knob-s: 12px * self.sw-scale;
+    property <length> inset: 4px * self.sw-scale;
+
+    accessible-role: switch;
+    accessible-label: self.label;
+    accessible-description: self.description;
+    accessible-checkable: true;
+    accessible-checked: self.checked;
+    accessible-enabled: self.enabled;
+    accessible-action-default => {
+        if self.enabled {
+            self.toggled(!self.checked);
         }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    width: self.track-w;
+    height: self.track-h;
+    border-radius: self.track-h / 2;
+    border-width: self.checked && !Theme.high-contrast ? 0 : 1px;
+    border-color: !self.enabled
+        ? Theme.disabled-text
+        : Theme.high-contrast
+            ? (self.checked ? Theme.contrast.highlight : Theme.contrast.window-text)
+            : Theme.secondary-text;
+    background: self.checked
+        ? (self.enabled ? Theme.accent : Theme.disabled-fill)
+        : (Theme.high-contrast ? Theme.contrast.window : transparent);
 
-        Text {
-            accessible-role: none;
-            text: root.entry.license;
-            font-size: Theme.caption;
-            color: Theme.secondary-text;
-            wrap: word-wrap;
+    knob := Rectangle {
+        width: root.knob-s;
+        height: root.knob-s;
+        border-radius: self.height / 2;
+        y: (parent.height - self.height) / 2;
+        x: root.checked ? parent.width - self.width - root.inset : root.inset;
+        background: root.checked
+            ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text)
+            : !root.enabled
+                ? Theme.disabled-text
+                : Theme.secondary-text;
+        animate x {
+            duration: Theme.move(150ms);
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
         }
     }
 
-    // A divider above every row but the first.
-    Rectangle {
-        visible: !root.first;
-        y: 0;
-        height: 1px;
-        background: Theme.card-stroke;
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && root.enabled && !event.repeat {
+                root.toggled(!root.checked);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            Theme.pointer();
+            root.toggled(!root.checked);
+        }
+    }
+
+    if keys.has-focus: FocusOutline {
+        radius: root.track-h / 2;
+        on-fill: root.checked;
     }
 }
 
+// Inline external link with external-link glyph and hover/HC underline.
+component LocalExtLink inherits Rectangle {
+    in property <string> text;
+    in property <string> url;
+    callback open(string);
+
+    accessible-role: button;
+    accessible-label: self.text;
+    accessible-description: self.url;
+    accessible-action-default => {
+        root.open(root.url);
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-height: max(24px, row.preferred-height);
+
+    row := HorizontalLayout {
+        spacing: 5px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            Text {
+                accessible-role: none;
+                text: root.text;
+                font-size: Theme.caption;
+                color: Theme.link;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                height: 1px;
+                background: touch.has-hover || Theme.high-contrast ? Theme.link : transparent;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 12px * Theme.icon-scale;
+                height: 12px * Theme.icon-scale;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: Theme.link;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                commands: "M 15 3 L 21 3 L 21 9 M 10 14 L 21 3 M 18 13 L 18 19 A 2 2 0 0 1 16 21 L 5 21 A 2 2 0 0 1 3 19 L 3 8 A 2 2 0 0 1 5 6 L 11 6";
+            }
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                root.open(root.url);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Theme.pointer();
+            root.open(root.url);
+        }
+    }
+
+    if keys.has-focus: FocusOutline {
+        radius: 3px;
+    }
+}
+
+// About (Layout A): one compact card with name, version, GitHub link, Updates, Check automatically, and Licences ›.
 export component AboutPage inherits ScrollingPage {
     in property <string> version;
+    // Retained for backwards compatibility with existing AppWindow bindings.
     in property <[Component]> components;
     in property <string> update-status;
     in property <bool> update-ready;
     in property <bool> update-installing;
+    // V2 properties & callbacks.
+    in property <string> back-label: "Settings";
+    in property <bool> update-checking: false;
+    in property <bool> auto-updates: true;
+    in property <bool> auto-updates-enabled: true;
     callback install-update();
     callback open-url(string);
-    title: "About";
+    callback go-back();
+    callback check-updates();
+    callback set-updates(bool);
+    callback open-licences();
 
-    PageTitle {
-        text: "About";
+    title: "About";
+    narrow: true;
+    nav-back-label: root.back-label;
+    nav-back => {
+        root.go-back();
     }
+
+    property <float> logo-scale: min(1.5, Theme.text-scale);
+    property <bool> narrow-row: Theme.stack-rows || root.width < 520px;
+    property <string> shown-version: root.version != "" ? root.version : "2.0.0";
+    property <string> shown-update-status: root.update-status != "" ? root.update-status : "Up to date";
+    property <string> auto-tip-text: "Asks GitHub once a day. Nothing about you or your Devices is sent.";
 
     Card {
         VerticalLayout {
-            padding: 16px;
-            spacing: 4px;
+            padding-left: Theme.space-5;
+            padding-right: Theme.space-5;
+            padding-top: Theme.space-5;
+            padding-bottom: Theme.space-4;
+            spacing: 0px;
+
+            // Header: app mark, Open TouchDeck, 2.0.0, GitHub icon link.
+            HorizontalLayout {
+                padding-bottom: Theme.space-4;
+                spacing: Theme.space-4;
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    Rectangle {
+                        width: 48px * root.logo-scale;
+                        height: 48px * root.logo-scale;
+                        border-radius: 12px;
+                        background: Theme.accent;
+
+                        Glyph {
+                            name: "devices";
+                            size: 24px * root.logo-scale;
+                            ink: Theme.accent-text;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+
+                    Text {
+                        text: "Open TouchDeck";
+                        font-size: Theme.subtitle;
+                        font-weight: Theme.semibold;
+                        font-family: Theme.display-font;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: root.shown-version;
+                        font-size: Theme.caption;
+                        color: Theme.secondary-text;
+                        wrap: word-wrap;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    gh-btn := Rectangle {
+                        accessible-role: button;
+                        accessible-label: "Open TouchDeck on GitHub";
+                        accessible-description: "https://github.com/Duresa7/OpenTouchDeck";
+                        accessible-action-default => {
+                            root.open-url("https://github.com/Duresa7/OpenTouchDeck");
+                        }
+                        forward-focus: gh-keys;
+                        width: Theme.control-height;
+                        height: Theme.control-height;
+                        border-radius: Theme.radius;
+                        border-width: 1px;
+                        border-color: Theme.stroke-strong;
+                        background: gh-touch.has-hover ? Theme.control-hover : Theme.control;
+
+                        // GitHub mark (16x16 viewbox)
+                        Path {
+                            width: 18px * root.logo-scale;
+                            height: 18px * root.logo-scale;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 16;
+                            viewbox-height: 16;
+                            fill: gh-touch.has-hover ? Theme.text : Theme.control-text;
+                            commands: "M 8 0 C 3.58 0 0 3.58 0 8 C 0 11.54 2.29 14.53 5.47 15.59 C 5.87 15.66 6.02 15.42 6.02 15.21 C 6.02 15.02 6.01 14.39 6.01 13.72 C 4 14.09 3.48 13.23 3.32 12.78 C 3.23 12.55 2.84 11.84 2.5 11.65 C 2.22 11.5 1.82 11.13 2.49 11.12 C 3.12 11.11 3.57 11.7 3.72 11.94 C 4.44 13.15 5.59 12.81 6.05 12.6 C 6.12 12.08 6.33 11.73 6.56 11.53 C 4.78 11.33 2.92 10.64 2.92 7.58 C 2.92 6.71 3.23 5.99 3.74 5.43 C 3.66 5.23 3.38 4.41 3.82 3.31 C 3.82 3.31 4.49 3.1 6.02 4.13 C 6.66 3.95 7.34 3.86 8.02 3.86 C 8.7 3.86 9.38 3.95 10.02 4.13 C 11.55 3.09 12.22 3.31 12.22 3.31 C 12.66 4.41 12.38 5.23 12.3 5.43 C 12.81 5.99 13.12 6.7 13.12 7.58 C 13.12 10.65 11.25 11.33 9.47 11.53 C 9.76 11.78 10.01 12.26 10.01 13.01 C 10.01 14.08 10 14.94 10 15.21 C 10 15.42 10.15 15.67 10.55 15.59 C 13.71 14.53 16 11.53 16 8 C 16 3.58 12.42 0 8 0 Z";
+                        }
+
+                        gh-keys := FocusScope {
+                            focus-on-click: false;
+                            key-pressed(event) => {
+                                if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                                    root.open-url("https://github.com/Duresa7/OpenTouchDeck");
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            changed has-focus => {
+                                if self.has-focus {
+                                    Focus.show(gh-btn.absolute-position.y, gh-btn.height);
+                                }
+                            }
+                        }
+
+                        gh-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                Theme.pointer();
+                                root.open-url("https://github.com/Duresa7/OpenTouchDeck");
+                            }
+                        }
+
+                        if gh-keys.has-focus: FocusOutline {
+                            radius: Theme.radius;
+                        }
+                    }
+                }
+            }
+
+            LocalDivider { }
+
+            // Updates row: status + Check now (or Install and restart when staged).
+            if !root.narrow-row: HorizontalLayout {
+                min-height: Theme.row-height;
+                padding-top: Theme.space-2;
+                padding-bottom: Theme.space-2;
+                spacing: Theme.space-4;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text {
+                        text: "Updates";
+                        font-size: Theme.body;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: root.shown-update-status;
+                        font-size: Theme.caption;
+                        color: Theme.secondary-text;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    if root.update-ready || root.update-installing: ActionButton {
+                        text: "Install and restart";
+                        primary: true;
+                        enabled: root.update-ready && !root.update-installing;
+                        clicked => {
+                            root.install-update();
+                        }
+                    }
+                    if !root.update-ready && !root.update-installing: ActionButton {
+                        text: root.update-checking ? "Checking…" : "Check now";
+                        enabled: !root.update-checking;
+                        clicked => {
+                            root.check-updates();
+                        }
+                    }
+                }
+            }
+            if root.narrow-row: VerticalLayout {
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: Theme.space-2;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Text {
+                        text: "Updates";
+                        font-size: Theme.body;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: root.shown-update-status;
+                        font-size: Theme.caption;
+                        color: Theme.secondary-text;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    if root.update-ready || root.update-installing: ActionButton {
+                        text: "Install and restart";
+                        primary: true;
+                        enabled: root.update-ready && !root.update-installing;
+                        clicked => {
+                            root.install-update();
+                        }
+                    }
+                    if !root.update-ready && !root.update-installing: ActionButton {
+                        text: root.update-checking ? "Checking…" : "Check now";
+                        enabled: !root.update-checking;
+                        clicked => {
+                            root.check-updates();
+                        }
+                    }
+                }
+            }
+
+            LocalDivider { }
+
+            // Check automatically row with shared InfoTip (renders via root InfoTipOverlay).
+            HorizontalLayout {
+                min-height: Theme.row-height;
+                padding-top: Theme.space-2;
+                padding-bottom: Theme.space-2;
+                spacing: Theme.space-3;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-1;
+                    alignment: start;
+
+                    Text {
+                        text: "Check automatically";
+                        font-size: Theme.body;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        InfoTip {
+                            label: "Automatic checks";
+                            text: root.auto-tip-text;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    LocalSwitch {
+                        label: "Check for updates automatically";
+                        description: root.auto-tip-text;
+                        checked: root.auto-updates;
+                        enabled: root.auto-updates-enabled;
+                        toggled(on) => {
+                            root.set-updates(on);
+                        }
+                    }
+                }
+            }
+
+            LocalDivider { }
+
+            // Licences › navigation row (clean full-width divider above and below, no HC border overlap).
+            lic-row := Rectangle {
+                accessible-role: button;
+                accessible-label: "Licences";
+                accessible-action-default => {
+                    root.open-licences();
+                }
+                forward-focus: lic-keys;
+                min-height: Theme.row-height;
+                border-radius: Theme.radius;
+                background: lic-touch.has-hover ? Theme.hover : transparent;
+                border-width: Theme.high-contrast && lic-touch.has-hover ? 2px : 0;
+                border-color: Theme.contrast.window-text;
+
+                HorizontalLayout {
+                    padding-top: Theme.space-2;
+                    padding-bottom: Theme.space-2;
+                    spacing: Theme.space-3;
+
+                    Text {
+                        accessible-role: none;
+                        text: "Licences";
+                        font-size: Theme.body;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Glyph {
+                            name: "chevron";
+                            ink: Theme.secondary-text;
+                        }
+                    }
+                }
+
+                lic-keys := FocusScope {
+                    focus-on-click: false;
+                    key-pressed(event) => {
+                        if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                            root.open-licences();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    changed has-focus => {
+                        if self.has-focus {
+                            Focus.show(lic-row.absolute-position.y, lic-row.height);
+                        }
+                    }
+                }
+
+                lic-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        Theme.pointer();
+                        root.open-licences();
+                    }
+                }
+
+                if lic-keys.has-focus: FocusOutline {
+                    radius: Theme.radius;
+                }
+            }
+
+            LocalDivider { }
+
+            VerticalLayout {
+                padding-top: Theme.space-3;
+                Text {
+                    text: "© Duresa Kadi";
+                    font-size: Theme.caption;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+// One row of the Third-party software list (horizontal at 1x, stacked at large text).
+component LicenceItem inherits Rectangle {
+    in property <Component> entry;
+    in property <bool> stacked: false;
+
+    accessible-role: list-item;
+    accessible-label: self.entry.name;
+    accessible-description: self.entry.license;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        if !root.stacked: HorizontalLayout {
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: Theme.space-3;
+
             Text {
-                text: "Open TouchDeck";
-                font-size: Theme.body-large;
-                font-weight: Theme.semibold;
-                font-family: Theme.display-font;
+                accessible-role: none;
+                text: root.entry.name;
+                font-size: Theme.caption;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                min-width: 0;
+                overflow: elide;
+            }
+
+            Text {
+                accessible-role: none;
+                text: root.entry.license;
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                min-width: 0;
+                overflow: elide;
+            }
+        }
+
+        if root.stacked: VerticalLayout {
+            padding-top: Theme.space-2;
+            padding-bottom: Theme.space-2;
+            spacing: 2px;
+
+            Text {
+                accessible-role: none;
+                text: root.entry.name;
+                font-size: Theme.caption;
                 color: Theme.text;
                 wrap: word-wrap;
             }
 
-            Body {
-                text: "Version " + root.version;
+            Text {
+                accessible-role: none;
+                text: root.entry.license;
+                font-size: Theme.caption;
                 color: Theme.secondary-text;
-            }
-
-            Body {
-                text: "Copyright Duresa Kadi";
-                color: Theme.secondary-text;
+                wrap: word-wrap;
             }
         }
+
+        LocalDivider { }
+    }
+}
+
+// Licences sub-page (Layout C, 760px column):
+// 1. Open TouchDeck (one GPL-3.0 paragraph + links)
+// 2. Trademarks (Windows, Linux/Tux, macOS/Apple, CLIProxyAPI, Brandfetch, Simple Icons CC0)
+// 3. Fonts (the 5 bundled SIL OFL 1.1 clock fonts with foundry attributions + OFL 1.1 link)
+// 4. Third-party software (existing `components` list model from Rust)
+export component LicencesPage inherits ScrollingPage {
+    in property <string> back-label: "About";
+    in property <[Component]> components;
+    // Bundled SIL OFL 1.1 clock fonts (R3 dedicated Fonts card).
+    in property <[Component]> fonts: [
+        { name: "Archivo SemiBold", license: "Omnibus-Type · OFL-1.1" },
+        { name: "Bebas Neue", license: "Dharma Type · OFL-1.1" },
+        { name: "DSEG7 Classic", license: "Keshikan · OFL-1.1" },
+        { name: "DM Serif Display", license: "Colophon Foundry · OFL-1.1" },
+        { name: "Space Mono", license: "Colophon Foundry · OFL-1.1" },
+    ];
+    // Optional trademark notice override from `about::TRADEMARKS`.
+    in property <string> trademarks;
+    callback go-back();
+    callback open-url(string);
+
+    title: "Licences";
+    narrow: true;
+    nav-back-label: root.back-label;
+    nav-back => {
+        root.go-back();
     }
 
-    SectionTitle { text: "App updates"; }
+    property <bool> two-col: root.width >= 660px && !Theme.stack-rows;
+    property <bool> stacked-item: Theme.stack-rows || root.width < 440px;
+    property <string> trademarks-text: root.trademarks != ""
+        ? root.trademarks
+        : "Windows, Linux and Tux, macOS and Apple, CLIProxyAPI, Brandfetch, and the logos in Icon packs belong to their owners. Open TouchDeck isn't affiliated with or endorsed by them. System marks from Simple Icons are used under CC0 1.0.";
 
-    Body { text: root.update-status; }
-
-    if root.update-ready || root.update-installing: ActionButton {
-        text: "Install and restart";
-        enabled: root.update-ready && !root.update-installing;
-        clicked => { root.install-update(); }
+    PageTitle {
+        text: "Licences";
     }
 
-    SectionTitle {
-        text: "Licence";
-    }
+    // Card 1: Open TouchDeck (one GPL-3.0 paragraph + links).
+    FluentCard {
+        title: "Open TouchDeck";
 
-    Body {
-        text: "Open TouchDeck is free software: you can share it and change it under the terms of the GNU General Public License, version 3 (GPL-3.0). It comes with no warranty, to the extent the law allows.";
-    }
-
-    Body {
-        text: "The program is GPL-3.0 because it includes Slint, which it uses under that licence. Open TouchDeck's own source code is also available under the Apache License 2.0.";
-    }
-
-    Link {
-        text: "Read the GNU General Public License";
-        url: "https://www.gnu.org/licenses/gpl-3.0.html";
-        open(url) => {
-            root.open-url(url);
-        }
-    }
-
-    Link {
-        text: "Get the source code";
-        url: "https://github.com/Duresa7/OpenTouchDeck";
-        open(url) => {
-            root.open-url(url);
-        }
-    }
-
-    SectionTitle {
-        text: "Made with Slint";
-    }
-
-    Body {
-        text: "The window is built with Slint, a toolkit by SixtyFPS GmbH, used under the GPL-3.0.";
-    }
-
-    Link {
-        text: "slint.dev";
-        url: "https://slint.dev";
-        open(url) => {
-            root.open-url(url);
-        }
-    }
-
-    SectionTitle {
-        text: "Components";
-    }
-
-    Body {
-        text: "Open TouchDeck uses these components directly, some on one platform only. Each may include more components under their own licences.";
-        color: Theme.secondary-text;
-    }
-
-    // The components and their licences, as one list for screen readers.
-    if root.components.length > 0: Rectangle {
-        accessible-role: list;
-        accessible-label: "Components";
-        accessible-item-count: root.components.length;
-        background: Theme.card;
-        border-width: 1px;
-        border-color: Theme.card-stroke;
-        border-radius: 8px;
         VerticalLayout {
-            padding-left: 16px;
-            padding-right: 16px;
-            padding-top: 4px;
-            padding-bottom: 4px;
-            for entry[index] in root.components: ComponentRow {
-                entry: entry;
-                first: index == 0;
+            spacing: Theme.space-2;
+
+            Body {
+                text: "Free software under the GNU General Public License, version 3 (GPL-3.0), with no warranty, to the extent the law allows. It is GPL-3.0 because it includes Slint. Its own source code is also available under the Apache License 2.0.";
+                color: Theme.secondary-text;
+            }
+
+            if !root.stacked-item: HorizontalLayout {
+                padding-top: 2px;
+                spacing: Theme.space-5;
+                alignment: start;
+
+                LocalExtLink {
+                    text: "GNU General Public License";
+                    url: "https://www.gnu.org/licenses/gpl-3.0.html";
+                    open(url) => {
+                        root.open-url(url);
+                    }
+                }
+
+                LocalExtLink {
+                    text: "Source code";
+                    url: "https://github.com/Duresa7/OpenTouchDeck";
+                    open(url) => {
+                        root.open-url(url);
+                    }
+                }
+            }
+
+            if root.stacked-item: VerticalLayout {
+                padding-top: 2px;
+                spacing: Theme.space-2;
+
+                LocalExtLink {
+                    text: "GNU General Public License";
+                    url: "https://www.gnu.org/licenses/gpl-3.0.html";
+                    open(url) => {
+                        root.open-url(url);
+                    }
+                }
+
+                LocalExtLink {
+                    text: "Source code";
+                    url: "https://github.com/Duresa7/OpenTouchDeck";
+                    open(url) => {
+                        root.open-url(url);
+                    }
+                }
+            }
+        }
+    }
+
+    // Card 2: Trademarks.
+    FluentCard {
+        title: "Trademarks";
+
+        Body {
+            text: root.trademarks-text;
+            color: Theme.secondary-text;
+        }
+    }
+
+    // Card 3: Fonts (5 bundled SIL OFL 1.1 clock fonts, R3).
+    if root.fonts.length > 0: FluentCard {
+        VerticalLayout {
+            spacing: Theme.space-2;
+
+            HorizontalLayout {
+                spacing: Theme.space-2;
+                alignment: start;
+
+                Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                    text: "Fonts";
+                    font-size: Theme.body;
+                    font-weight: Theme.semibold;
+                    font-family: Theme.display-font;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: root.fonts.length;
+                    font-size: Theme.caption;
+                    color: Theme.secondary-text;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                accessible-role: list;
+                accessible-label: "Fonts";
+                accessible-item-count: root.fonts.length;
+
+                if root.two-col: VerticalLayout {
+                    spacing: 0px;
+
+                    for font[idx] in root.fonts: VerticalLayout {
+                        if mod(idx, 2) == 0: HorizontalLayout {
+                            spacing: Theme.space-6;
+                            LicenceItem {
+                                entry: root.fonts[idx];
+                                stacked: false;
+                            }
+
+                            if idx + 1 < root.fonts.length: LicenceItem {
+                                entry: root.fonts[idx + 1];
+                                stacked: false;
+                            }
+
+                            if idx + 1 == root.fonts.length: Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                            }
+                        }
+                    }
+                }
+
+                if !root.two-col: VerticalLayout {
+                    spacing: 0px;
+
+                    for font in root.fonts: LicenceItem {
+                        entry: font;
+                        stacked: root.stacked-item;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                padding-top: Theme.space-1;
+                alignment: start;
+                LocalExtLink {
+                    text: "SIL Open Font License 1.1";
+                    url: "https://openfontlicense.org/open-font-license-official-text/";
+                    open(url) => {
+                        root.open-url(url);
+                    }
+                }
+            }
+        }
+    }
+
+    // Card 4: Third-party software (existing component list model).
+    FluentCard {
+        VerticalLayout {
+            spacing: Theme.space-2;
+
+            HorizontalLayout {
+                spacing: Theme.space-2;
+                alignment: start;
+
+                Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                    text: "Third-party software";
+                    font-size: Theme.body;
+                    font-weight: Theme.semibold;
+                    font-family: Theme.display-font;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: root.components.length;
+                    font-size: Theme.caption;
+                    color: Theme.secondary-text;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                accessible-role: list;
+                accessible-label: "Third-party software";
+                accessible-item-count: root.components.length;
+
+                // Two-column layout at 1x.
+                if root.two-col: VerticalLayout {
+                    spacing: 0px;
+
+                    for entry[idx] in root.components: VerticalLayout {
+                        if mod(idx, 2) == 0: HorizontalLayout {
+                            spacing: Theme.space-6;
+                            LicenceItem {
+                                entry: root.components[idx];
+                                stacked: false;
+                            }
+
+                            if idx + 1 < root.components.length: LicenceItem {
+                                entry: root.components[idx + 1];
+                                stacked: false;
+                            }
+
+                            if idx + 1 == root.components.length: Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                            }
+                        }
+                    }
+                }
+
+                // Single-column layout when narrow or text-scale >= 1.5.
+                if !root.two-col: VerticalLayout {
+                    spacing: 0px;
+
+                    for entry in root.components: LicenceItem {
+                        entry: entry;
+                        stacked: root.stacked-item;
+                    }
+                }
             }
         }
     }
