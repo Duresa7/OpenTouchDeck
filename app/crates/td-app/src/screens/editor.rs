@@ -4,6 +4,7 @@
 //! The editor reads each file icon into a cache and queues edits on the Worker.
 use super::{Screens, opening, sync};
 mod approvals;
+mod gif_preview;
 mod icons;
 mod toolbar;
 use crate::{
@@ -71,6 +72,7 @@ pub(super) struct Editor {
     seen: Cell<u64>,
     models: Models,
     icons: icons::Icons,
+    gifs: gif_preview::GifPreviews,
     add_target: Cell<Option<AddTarget>>,
 }
 
@@ -380,12 +382,33 @@ impl Screens {
     fn show_editor(&self, ui: &AppWindow, mut mapped: Mapped) {
         let models = &self.editor.models;
         self.editor.icons.drain_loaded();
+        self.editor.gifs.drain_loaded();
         self.show_toolbar(ui);
         self.show_icon_picker(ui);
+        let mut gifs = Vec::new();
         self.with_shown(|view, _| {
             for canvas_tile in &mut mapped.tiles {
-                if let Some(image) = tile(view, &canvas_tile.id)
-                    .and_then(|(_, tile)| tile.icon.as_deref())
+                let Some((_, tile)) = tile(view, &canvas_tile.id) else {
+                    continue;
+                };
+                if let Some(asset) = gif_asset(tile) {
+                    gifs.push((canvas_tile.id.clone(), asset.to_owned()));
+                    if let Some(frame) =
+                        self.editor
+                            .gifs
+                            .frame(asset, &self.handle, &self.runtime, super::wake)
+                    {
+                        canvas_tile.icon = frame;
+                        canvas_tile.has_icon = true;
+                        // The preview shows the GIF is ready; work in progress or a failure
+                        // still shows as text.
+                        if view_gif_idle(view, &canvas_tile.id) {
+                            canvas_tile.gif_status = SharedString::new();
+                        }
+                    }
+                } else if let Some(image) = tile
+                    .icon
+                    .as_deref()
                     .and_then(|icon| self.editor.icons.file_image(icon))
                 {
                     canvas_tile.icon = image;
@@ -398,6 +421,7 @@ impl Screens {
         sync(&models.thumbs, mapped.thumbs);
         sync(&models.tiles, mapped.tiles);
         sync(&models.cells, mapped.cells);
+        self.editor.gifs.show(&models.tiles, gifs);
     }
 }
 
@@ -920,6 +944,22 @@ fn tile<'a>(view: &'a EditorView, id: &str) -> Option<(&'a PageView, &'a td_core
     let (_, _, page) = current(view)?;
     let tile = page.tiles.iter().map(|t| &t.tile).find(|t| t.id == id)?;
     Some((page, tile))
+}
+
+/// The prepared Asset a GIF Tile plays.
+fn gif_asset(tile: &td_core::layout::Tile) -> Option<&str> {
+    (tile.render == Some(td_core::layout::TileRender::Gif))
+        .then_some(tile.asset.as_deref())
+        .flatten()
+}
+
+/// No GIF is being prepared for the Tile, and none failed.
+fn view_gif_idle(view: &EditorView, id: &str) -> bool {
+    current(view).is_some_and(|(_, _, page)| {
+        page.tiles
+            .iter()
+            .any(|t| t.tile.id == id && t.gif.is_none())
+    })
 }
 
 /// A Move to `row`, `col`, unless the Tile is already there.

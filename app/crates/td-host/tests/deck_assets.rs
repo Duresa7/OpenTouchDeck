@@ -141,3 +141,77 @@ fn gif_rejects_invalid_files_short_delays_and_exceeded_limits() {
         .is_ok()
     );
 }
+
+/// A moving dot on a dark field, like a small animated GIF someone would pick for a Tile.
+fn moving_dot(side: u16, frames: u16) -> Vec<u8> {
+    let palette: Vec<u8> = (0..=255u8)
+        .flat_map(|i| [i, i.wrapping_mul(7), 255 - i])
+        .collect();
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = Encoder::new(&mut bytes, side, side, &palette).unwrap();
+        encoder.set_repeat(Repeat::Infinite).unwrap();
+        for n in 0..frames {
+            let (cx, cy) = (
+                i32::from(side / 4 + n * side / 2 / frames),
+                i32::from(side / 2),
+            );
+            let buffer = (0..i32::from(side) * i32::from(side))
+                .map(|i| {
+                    let (x, y) = (i % i32::from(side), i / i32::from(side));
+                    let d = (x - cx).pow(2) + (y - cy).pow(2);
+                    if d < i32::from(side * side / 36) {
+                        200 + (n % 50) as u8
+                    } else {
+                        ((x + y) % 40) as u8
+                    }
+                })
+                .collect::<Vec<_>>();
+            encoder
+                .write_frame(&Frame {
+                    width: side,
+                    height: side,
+                    delay: 12,
+                    buffer: Cow::Owned(buffer),
+                    ..Frame::default()
+                })
+                .unwrap();
+        }
+    }
+    bytes
+}
+
+#[test]
+fn the_deck_plays_every_gif_the_editor_prepares() {
+    use td_host::gif_normalize::{AnimLimits, Fit, Target, normalize_gif};
+    // The Virtual Device's GIF limits (td-virtual `assets`), and Tile sizes from its screens.
+    let limits = AnimLimits {
+        image: (4096, 4096),
+        min_delay_ms: 100,
+        max_frames: 300,
+        max_frame_pixels_total: 8 << 20,
+        max_bytes: 1 << 20,
+    };
+    let deck = GifLimits {
+        max_frames: 300,
+        max_decoded_bytes: (8 << 20) * 4,
+    };
+    for (side, frames) in [(64, 8), (96, 12), (120, 10)] {
+        for (width, height) in [(380, 300), (430, 256), (200, 200)] {
+            for fit in [Fit::Contain, Fit::Cover] {
+                let prepared = normalize_gif(
+                    &moving_dot(side, frames),
+                    Target { width, height, fit },
+                    &limits,
+                )
+                .unwrap();
+                let decoded = decode_gif(&prepared.bytes, deck).unwrap_or_else(|error| {
+                    panic!(
+                        "{side} px, {frames} frames fitted to {width} x {height} ({fit:?}): {error}"
+                    )
+                });
+                assert_eq!(decoded.frames().len(), prepared.frames);
+            }
+        }
+    }
+}
