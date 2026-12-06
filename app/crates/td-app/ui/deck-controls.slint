@@ -116,8 +116,14 @@ export component DeckControls inherits Rectangle {
 
     // Targets are at least 64 design px tall on the deck's `unit` scale, and stay comfortable to
     // click on a small floating window too.
+    // Windows keeps touches in roughly the top 28 px of a full-screen window for its own edge
+    // gestures, so the tab's touch target gets a physical floor: on a 1024×600 panel at 100 %
+    // `40 * unit` alone leaves only about 22 px a finger can reach.
     private property <length> handle-w: 96 * root.unit;
-    private property <length> handle-h: 40 * root.unit;
+    private property <length> handle-h: max(64px, 40 * root.unit);
+    // A drag that starts on the tab and travels this far down opens the controls, like the
+    // top-edge swipe the tab sits over.
+    private property <length> handle-swipe: max(12px, 24 * root.unit);
     private property <length> button-h: max(28px, 64 * root.unit);
     private property <length> pad-v: max(4px, 12 * root.unit);
     private property <length> pad-h: max(6px, 16 * root.unit);
@@ -183,8 +189,9 @@ export component DeckControls inherits Rectangle {
         }
     }
 
-    // Persistent top-edge pull tab: invisible 96×40 design px touch target with a quiet pill
-    // tucked into the title strip's top padding so it never crowds the Page title.
+    // Persistent top-edge pull tab: invisible touch target (96 design px wide, at least 64 px
+    // tall) with a quiet pill tucked into the title strip's top padding so it never crowds the
+    // Page title. A tap or a downward swipe on it opens the controls.
     if root.handle-active && !root.open: handle := Rectangle {
         x: (root.width - self.width) / 2;
         y: 0px;
@@ -217,12 +224,24 @@ export component DeckControls inherits Rectangle {
 
         handle-touch := TouchArea {
             private property <bool> left-down;
+            // Set once a swipe from this press has opened the controls, so its release doesn't
+            // count as a second, tap request.
+            private property <bool> swiped;
+            moved => {
+                if self.left-down && !self.swiped
+                    && self.mouse-y - self.pressed-y >= root.handle-swipe
+                {
+                    self.swiped = true;
+                    root.controls-requested();
+                }
+            }
             pointer-event(event) => {
                 if event.kind == PointerEventKind.cancel {
                     self.left-down = false;
                 } else if event.button == PointerEventButton.left {
                     if event.kind == PointerEventKind.down {
                         self.left-down = true;
+                        self.swiped = false;
                     } else if event.kind == PointerEventKind.up {
                         self.left-down = false;
                     }
@@ -234,7 +253,9 @@ export component DeckControls inherits Rectangle {
                 }
             }
             clicked => {
-                root.controls-requested();
+                if !self.swiped {
+                    root.controls-requested();
+                }
             }
         }
     }
