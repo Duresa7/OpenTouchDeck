@@ -55,10 +55,38 @@ function Protect-Text([string]$Text) {
     $Text
 }
 
-# Runs msiexec silently with a log. Returns its exit code and the log text; keeps a cleaned copy of the log.
+# Each wait has its own limit, well inside the job's, so a hang fails here with evidence instead of the
+# runner cancelling the job before the artifacts upload.
+$msiexecTimeoutSeconds = 180
+$appExitTimeoutSeconds = 30
+
+# Prints and keeps what a stuck wait leaves behind: the processes that matter, with their parents and
+# command lines, and the end of the msiexec log if there is one.
+function Write-Diagnostics([string]$Name, [string]$Log) {
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.Add("Diagnostics for $Name at $([DateTime]::UtcNow.ToString('o'))")
+    $lines.Add('Processes (msiexec, td-app):')
+    Get-CimInstance Win32_Process -Filter "Name='msiexec.exe' OR Name='td-app.exe'" -ErrorAction SilentlyContinue |
+        ForEach-Object { $lines.Add("  $($_.ProcessId) parent $($_.ParentProcessId) started $($_.CreationDate): $($_.CommandLine)") }
+    if ($Log -and (Test-Path -LiteralPath $Log)) {
+        $lines.Add("Last 80 lines of $(Split-Path -Leaf $Log):")
+        Get-Content -LiteralPath $Log -Tail 80 | ForEach-Object { $lines.Add("  $_") }
+    }
+    $text = Protect-Text ($lines -join "`n")
+    Set-Content -LiteralPath (Join-Path $ArtifactDir "diagnostics-$Name.txt") -Value $text -Encoding utf8
+    Write-Host $text
+}
+
+# Runs msiexec silently with a verbose log. Returns its exit code and the log text; keeps a cleaned copy of
+# the log. It waits for msiexec itself, not for every process msiexec leaves behind, and only so long.
 function Invoke-Msiexec([string]$Name, [string[]]$Arguments) {
     $log = Join-Path $env:RUNNER_TEMP "msiexec-$Name.log"
-    $process = Start-Process -FilePath msiexec.exe -ArgumentList ($Arguments + @('/qn', '/norestart', '/l*', "`"$log`"")) -Wait -PassThru
+    $process = Start-Process -FilePath msiexec.exe -ArgumentList ($Arguments + @('/qn', '/norestart', '/l*v', "`"$log`"")) -PassThru
+    if (-not $process.WaitForExit($msiexecTimeoutSeconds * 1000)) {
+        Write-Diagnostics "msiexec-$Name" $log
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        throw "FAILED: msiexec $Name didn't finish within $msiexecTimeoutSeconds s."
+    }
     $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
     Set-Content -LiteralPath (Join-Path $ArtifactDir "$Name.log") -Value (Protect-Text $text) -Encoding utf8
     Write-Host "msiexec $Name exited with $($process.ExitCode)"
@@ -247,7 +275,13 @@ else {
         $run = Get-ItemPropertyValue -LiteralPath $runKey -Name 'Open TouchDeck'
         Assert-That ($run -eq "`"$installedExe`" --packaged") 'First packaged start registers the app Run command.'
     } finally {
-        if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force; $app.WaitForExit() }
+        if (-not $app.HasExited) {
+            Stop-Process -Id $app.Id -Force
+            if (-not $app.WaitForExit($appExitTimeoutSeconds * 1000)) {
+                Write-Diagnostics 'app-exit' $null
+                throw "FAILED: td-app.exe didn't exit within $appExitTimeoutSeconds s of being stopped."
+            }
+        }
         if (Test-Path -LiteralPath $appErrors) {
             $diagnostic = Protect-Text (Get-Content -LiteralPath $appErrors -Raw)
             Set-Content -LiteralPath (Join-Path $ArtifactDir 'app-stderr.txt') -Value $diagnostic
