@@ -1367,7 +1367,19 @@ fn a_gif_tile_plays_its_prepared_gif_on_the_canvas() {
     assert_eq!(rig.screens.gif_previews_cached(), 0);
     assert!(!tiles(&rig)[0].has_icon);
 
+    // The page change alone asks for the frames again: no test refresh runs until the decode
+    // has started.
     rig.app.ui.set_page(Page::Layout);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while rig.screens.gif_previews_cached() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the page change to resume the GIF preview"
+        );
+        settle(&rig.app);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20));
+    }
     rig.until("the GIF preview to play again", |r| {
         r.screens.gif_previews_playing()
     });

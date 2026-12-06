@@ -428,9 +428,14 @@ impl Screens {
         self.editor.gifs.show(&models.tiles, gifs);
     }
 
-    /// Pauses or resumes the canvas GIFs when the page or the window's visibility changes.
+    /// Pauses the canvas GIFs when their page closes. Back on the Layout page, the refresh asks
+    /// for their frames again, since pausing dropped them.
     pub(super) fn sync_gif_previews(&self, ui: &AppWindow) {
-        self.editor.gifs.set_active(previewing(ui));
+        if previewing(ui) {
+            self.refresh();
+        } else {
+            self.editor.gifs.set_active(false);
+        }
     }
 
     /// Pauses the canvas GIFs while the window is hidden or minimised.
@@ -970,13 +975,13 @@ fn tile<'a>(view: &'a EditorView, id: &str) -> Option<(&'a PageView, &'a td_core
     Some((page, tile))
 }
 
-/// The prepared Asset a GIF Tile plays.
 /// Whether the editor canvas is on screen, so its GIFs are worth playing.
 fn previewing(ui: &AppWindow) -> bool {
     let window = slint::ComponentHandle::window(ui);
     ui.get_page() == Page::Layout && window.is_visible() && !window.is_minimized()
 }
 
+/// The prepared Asset a GIF Tile plays.
 fn gif_asset(tile: &td_core::layout::Tile) -> Option<&str> {
     (tile.render == Some(td_core::layout::TileRender::Gif))
         .then_some(tile.asset.as_deref())
