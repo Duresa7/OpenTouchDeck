@@ -255,22 +255,35 @@ fn identity_flags(icon: &NOTIFYICONDATAW) -> u32 {
 }
 
 /// True when no other live instance of the app holds the tray, so an icon already registered
-/// under the GUID was left by one that crashed. The first call claims a named mutex that the
-/// process holds until it exits; Windows releases it if the process crashes.
+/// under the GUID was left by one that crashed. The first call, made before the first
+/// `NIM_ADD`, claims a named mutex that the owning process holds until it exits; Windows
+/// releases it if the process crashes. A process that finds it taken closes its handle, so the
+/// mutex goes away with the owner.
 fn sole_tray_owner() -> bool {
     static SOLE: OnceLock<bool> = OnceLock::new();
     *SOLE.get_or_init(|| {
         let name = wide(r"Local\OpenTouchDeck.TrayIcon");
-        // SAFETY: `name` is a live nul-terminated string. The handle is deliberately kept
-        // open for the life of the process, which is what marks this instance as live.
+        // SAFETY: `name` is a live nul-terminated string. The owner deliberately keeps its
+        // handle open for the life of the process, which is what marks this instance as live.
+        // A non-owner closes the handle it was given.
         unsafe {
             let mutex = CreateMutexW(null(), 0, name.as_ptr());
-            !mutex.is_null() && GetLastError() != ERROR_ALREADY_EXISTS
+            if mutex.is_null() {
+                return false;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(mutex);
+                return false;
+            }
+            true
         }
     })
 }
 
 fn add_icon(icon: &mut NOTIFYICONDATAW) {
+    // Claim tray ownership before the first add, so a later instance can never mistake this
+    // live icon for one a crashed instance left behind.
+    let sole = sole_tray_owner();
     icon.uFlags = identity_flags(icon) | NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     // SAFETY: The tray thread owns the window and icon and passes initialized icon data.
     let mut added = unsafe { Shell_NotifyIconW(NIM_ADD, icon) } != 0;
@@ -278,7 +291,6 @@ fn add_icon(icon: &mut NOTIFYICONDATAW) {
         // Explorer may not have been ready a moment ago, and a crashed instance can leave its
         // icon registered under the GUID. Try the GUID once more, clearing that stale icon
         // first unless another live instance owns it.
-        let sole = sole_tray_owner();
         // SAFETY: The same live notification data identifies the icon by its GUID.
         unsafe {
             if sole {
