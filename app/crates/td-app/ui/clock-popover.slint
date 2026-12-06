@@ -14,6 +14,11 @@ export global ClockPopover {
         root.window-width > 0 && root.window-width - (card-right + 28px) - 12px >= width
     }
 
+    // A left edge for a popover `width` wide, kept 12 px inside the window.
+    public pure function clamp-x(x: length, width: length) -> length {
+        root.window-width > 0 ? max(12px, min(x, root.window-width - 12px - width)) : x
+    }
+
     // A top edge for a popover `height` tall, kept 12 px inside the window.
     public pure function clamp-y(y: length, height: length) -> length {
         root.window-height > 0 ? max(12px, min(y, root.window-height - 12px - height)) : y
@@ -42,15 +47,24 @@ export component PopoverPlace {
     out property <bool> beside: ClockPopover.beside(root.card-right, root.popup-width);
     out property <bool> below: ClockPopover.fits-below(root.anchor-y + root.anchor-height, root.popup-height)
         || root.anchor-y - 4px - root.popup-height < 12px;
-    out property <length> px: root.beside
-        ? root.card-right + 28px - root.anchor-x
-        : root.anchor-width - root.popup-width;
-    out property <length> py: root.beside
-        ? ClockPopover.clamp-y(root.row-y + (root.row-height - root.popup-height) / 2, root.popup-height) - root.anchor-y
+    property <length> abs-x: root.beside
+        ? root.card-right + 28px
+        : ClockPopover.clamp-x(root.anchor-x + root.anchor-width - root.popup-width, root.popup-width);
+    property <length> abs-y: root.beside
+        ? ClockPopover.clamp-y(root.row-y + (root.row-height - root.popup-height) / 2, root.popup-height)
         : root.below
-        ? root.anchor-height + 4px
-        : -4px - root.popup-height;
+        ? root.anchor-y + root.anchor-height + 4px
+        : root.anchor-y - 4px - root.popup-height;
+    out property <length> px: self.abs-x - root.anchor-x;
+    out property <length> py: self.abs-y - root.anchor-y;
     // -1 or 1: the slide starts 4 px towards the button.
     out property <float> from-x: root.beside ? -1 : 0;
     out property <float> from-y: root.beside ? 0 : root.below ? -1 : 1;
+    // Where the popover scales from: the trigger row when beside the card, or the button edge.
+    out property <length> origin-x: root.beside
+        ? 0px
+        : clamp(root.anchor-x + root.anchor-width / 2 - self.abs-x, 0px, root.popup-width);
+    out property <length> origin-y: root.beside
+        ? clamp(root.row-y + root.row-height / 2 - self.abs-y, 0px, root.popup-height)
+        : root.below ? 0px : root.popup-height;
 }

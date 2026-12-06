@@ -554,13 +554,16 @@ component DeviceCard inherits Card {
     in property <DeviceRow> device;
     in property <bool> stacked-actions: false;
     in property <bool> vertical-buttons: false;
+    // The Virtual Device is hidden: its window is open but out of sight, so it isn't "Showing".
+    in property <bool> virtual-hidden;
     callback edit-layout();
     callback open-settings();
 
-    property <string> state-label: root.device.state-word != "" ? root.device.state-word : root.device.status;
-    property <string> dot-tone: root.device.tone == Tone.good ? "good" : root.device.tone == Tone.caution ? "warn" : "bad";
+    property <bool> hidden: root.device.is-virtual && root.virtual-hidden && root.device.tone == Tone.good;
+    property <string> state-label: root.hidden ? "Hidden" : root.device.state-word != "" ? root.device.state-word : root.device.status;
+    property <string> dot-tone: root.hidden ? "idle" : root.device.tone == Tone.good ? "good" : root.device.tone == Tone.caution ? "warn" : "bad";
     property <string> full-status: root.device.state-word != ""
-        ? (root.device.state-word
+        ? (root.state-label
             + (root.device.carrier != "" ? " · " + root.device.carrier : "")
             + (root.device.detail != "" ? " · " + root.device.detail : ""))
         : root.device.status;
@@ -601,6 +604,9 @@ component DeviceCard inherits Card {
                     font-family: Theme.display-font;
                     color: Theme.text;
                     min-width: 0;
+                    // Two lines, so two long names that differ only at the end stay apart.
+                    wrap: word-wrap;
+                    max-height: 2.8 * self.font-size;
                     overflow: elide;
                 }
 
@@ -688,6 +694,8 @@ component DeviceCard inherits Card {
                         font-family: Theme.display-font;
                         color: Theme.text;
                         min-width: 0;
+                        wrap: word-wrap;
+                        max-height: 2.8 * self.font-size;
                         overflow: elide;
                     }
 
@@ -911,6 +919,7 @@ component AddVirtualCard inherits Rectangle {
 
 export component HomePage inherits ScrollingPage {
     in property <[DeviceRow]> devices;
+    in property <bool> virtual-hidden;
     in property <VirtualAdd> virtual-add;
     // New boards waiting for Firmware; Setup folds into Devices via this banner.
     in property <[BoardCard]> boards;
@@ -998,6 +1007,7 @@ export component HomePage inherits ScrollingPage {
                     spacing: Theme.space-3;
                     DeviceCard {
                         device: root.devices[idx];
+                        virtual-hidden: root.virtual-hidden;
                         stacked-actions: false;
                         vertical-buttons: false;
                         edit-layout => {
@@ -1010,6 +1020,7 @@ export component HomePage inherits ScrollingPage {
 
                     if idx + 1 < root.devices.length: DeviceCard {
                         device: root.devices[idx + 1];
+                        virtual-hidden: root.virtual-hidden;
                         stacked-actions: false;
                         vertical-buttons: false;
                         edit-layout => {
@@ -1063,6 +1074,7 @@ export component HomePage inherits ScrollingPage {
             spacing: Theme.space-3;
             for device in root.devices: DeviceCard {
                 device: device;
+                virtual-hidden: root.virtual-hidden;
                 stacked-actions: root.stacked-card;
                 vertical-buttons: root.vertical-buttons;
                 edit-layout => {

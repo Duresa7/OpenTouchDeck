@@ -404,6 +404,8 @@ impl Screens {
             .as_mut()
             .is_some_and(|receiver| *receiver.borrow_and_update());
         ui.set_virtual_hidden(device.is_some() && hidden);
+        // The Devices card says "Hidden" whichever page is open.
+        ui.set_virtual_device_hidden(hidden);
 
         let shortcut = state
             .shortcut

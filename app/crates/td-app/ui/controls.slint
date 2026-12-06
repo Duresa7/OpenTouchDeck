@@ -135,8 +135,12 @@ export component ActionButton inherits Rectangle {
     in property <bool> quiet;
     // A progress ring in place of the icon, from 0 to 1; below 0 the icon shows.
     in property <float> ring: -1;
+    // Spins an indeterminate arc when `ring == 0` (progress unknown).
+    in property <bool> ring-spin;
     // The words and icon fade with this, so a label can change softly.
     in property <float> ink-opacity: 1;
+    // Scales the icon/ring softly on state arrival (1 at rest).
+    in property <float> ink-scale: 1;
     in property <bool> enabled: true;
     // Read when it gets focus, such as the hint below a field.
     in property <string> description;
@@ -157,8 +161,10 @@ export component ActionButton inherits Rectangle {
     horizontal-stretch: 0;
     // As wide as its words on one line, at least 96 px, but it can narrow to fit its space:
     // the words then wrap, as a WinUI button's content does, and the button grows taller.
-    preferred-width: max(root.compact ? 32px : 96px, content.preferred-width);
-    min-width: min(root.compact ? 32px : 96px, self.preferred-width);
+    // An icon alone (no words) is as small as a compact button, at any text size.
+    property <length> least-width: root.compact || (root.text == "" && root.glyph != "") ? 32px : 96px;
+    preferred-width: max(self.least-width, content.preferred-width);
+    min-width: min(self.least-width, self.preferred-width);
     min-height: max(32px, content.min-height);
     border-radius: 4px;
     property <bool> bare: root.quiet && !root.primary && !touch.has-hover && !touch.pressed;
@@ -196,6 +202,7 @@ export component ActionButton inherits Rectangle {
                 width: 16px * Theme.icon-scale;
                 height: self.width;
                 opacity: root.ink-opacity;
+                transform-scale: root.ink-scale;
                 if root.ring < 0: Path {
                     width: parent.width;
                     height: parent.height;
@@ -223,6 +230,20 @@ export component ActionButton inherits Rectangle {
                     stroke: root.ink;
                     opacity: 0.3;
                     stroke-width: max(1.5px, self.width * 0.125);
+                }
+                if root.ring == 0 && root.ring-spin: Path {
+                    property <angle> spin: Theme.reduce-motion ? 0deg : mod(animation-tick() / 900ms, 1) * 360deg;
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M" + (12 + 9 * sin(self.spin)) + " " + (12 - 9 * cos(self.spin)) + " A9 9 0 0 1 " + (12 + 9 * sin(self.spin + 90deg)) + " " + (12 - 9 * cos(self.spin + 90deg));
+                    fill: transparent;
+                    stroke: root.ink;
+                    stroke-width: max(1.5px, self.width * 0.125);
+                    stroke-line-cap: round;
                 }
                 if root.ring > 0: Path {
                     property <float> done: min(root.ring, 0.9999);
@@ -444,19 +465,32 @@ export component ToggleSwitch inherits Rectangle {
     }
     forward-focus: keys;
     horizontal-stretch: 0;
-    min-width: track.width + words.preferred-width + 12px;
+    min-width: track.width + max(off-word.preferred-width, words.preferred-width) + 12px;
     min-height: max(32px, max(words.preferred-height, track.height));
     // The switch grows with the text, up to twice its size, as the icons do.
     property <float> s: Theme.icon-scale;
+
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        off-word := Text {
+            accessible-role: none;
+            text: "Off";
+            font-size: Theme.body;
+        }
+    }
 
     HorizontalLayout {
         spacing: 12px;
         alignment: end;
         words := Text {
             accessible-role: none;
+            min-width: off-word.preferred-width;
             text: root.checked ? "On" : "Off";
             font-size: Theme.body;
             color: root.enabled ? Theme.text : Theme.disabled-text;
+            horizontal-alignment: right;
             vertical-alignment: center;
         }
 
@@ -1523,6 +1557,7 @@ component TopTab inherits Rectangle {
             text: root.text;
             font-size: Theme.body;
             color: root.current ? Theme.selected-text : touch.has-hover ? Theme.text : Theme.secondary-text;
+            animate color { duration: Theme.fade(120ms); }
             vertical-alignment: center;
             min-width: 0;
             overflow: elide;
@@ -1604,6 +1639,15 @@ export component TopTabs inherits Rectangle {
         self.mark-x = x;
         self.mark-bottom = bottom;
         self.mark-width = width;
+    }
+
+    // Disarm after the slide settles so a later window resize snaps the bar instead of dragging it.
+    Timer {
+        interval: 200ms;
+        running: root.armed;
+        triggered => {
+            root.armed = false;
+        }
     }
 
     accessible-role: tab-list;
@@ -1748,6 +1792,7 @@ component SubTab inherits Rectangle {
             text: root.text;
             font-size: Theme.body;
             color: root.current ? Theme.selected-text : touch.has-hover ? Theme.text : Theme.secondary-text;
+            animate color { duration: Theme.fade(120ms); }
             vertical-alignment: center;
             min-width: 0;
             overflow: elide;
@@ -1813,6 +1858,14 @@ export component SubTabs inherits Rectangle {
 
     property <length> inset: Theme.high-contrast ? 0px : -12px;
 
+    Timer {
+        interval: 200ms;
+        running: root.armed;
+        triggered => {
+            root.armed = false;
+        }
+    }
+
     row := HorizontalLayout {
         x: root.inset;
         width: root.width - root.inset;
@@ -1874,11 +1927,17 @@ export component BackButton inherits Rectangle {
     preferred-width: content.preferred-width;
     min-width: 0;
 
+    transform-scale: touch.pressed && !Theme.reduce-motion ? 0.97 : 1;
+    animate transform-scale {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
     Rectangle {
         x: -8px;
         width: parent.width + 8px;
         border-radius: Theme.radius;
-        background: touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
+        background: touch.pressed && !Theme.high-contrast ? Theme.selected : touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
         border-width: Theme.high-contrast && touch.has-hover ? 2px : 0;
         border-color: Theme.contrast.window-text;
         animate background { duration: Theme.fade(120ms); }
@@ -1900,6 +1959,7 @@ export component BackButton inherits Rectangle {
             text: root.label;
             font-size: Theme.body;
             color: touch.has-hover ? Theme.text : Theme.secondary-text;
+            animate color { duration: Theme.fade(120ms); }
             vertical-alignment: center;
             min-width: 0;
             overflow: elide;
@@ -1925,11 +1985,16 @@ export component BackButton inherits Rectangle {
     touch := TouchArea {
         clicked => {
             Theme.pointer();
-            InfoTips.hide(root.ticket);
+            InfoTips.close-now();
             root.clicked();
         }
         changed has-hover => {
-            if !self.has-hover {
+            if self.has-hover {
+                if InfoTips.warm && !InfoTips.pinned && !self.pressed {
+                    root.hinted = true;
+                    root.ticket = InfoTips.show("Alt+Left", root.absolute-position.x, root.absolute-position.y, root.width, root.height, 0px, false);
+                }
+            } else {
                 root.hinted = false;
                 if !InfoTips.pinned {
                     InfoTips.hide(root.ticket);
@@ -1941,7 +2006,7 @@ export component BackButton inherits Rectangle {
     // The shortcut shows after the pointer has rested on the button, as a tooltip does.
     Timer {
         interval: 600ms;
-        running: touch.has-hover && !root.hinted;
+        running: touch.has-hover && !touch.pressed && !root.hinted && !InfoTips.warm;
         triggered => {
             root.hinted = true;
             if !InfoTips.pinned {
@@ -2179,13 +2244,16 @@ export component SavedMark inherits Rectangle {
     in property <bool> saved;
     in property <int> saves;
     property <bool> on;
+    // Another row took the save while this one was still showing: clear faster so two rows don't
+    // both read "✓ Saved" at once.
+    property <bool> displaced;
 
     horizontal-stretch: 0;
     width: words.preferred-width;
     height: words.preferred-height;
     opacity: root.on ? 1 : 0;
     animate opacity {
-        duration: root.on ? Theme.fade(120ms) : Theme.fade(250ms);
+        duration: root.on ? Theme.fade(140ms) : root.displaced ? Theme.fade(80ms) : Theme.fade(200ms);
         easing: cubic-bezier(0.23, 1, 0.32, 1);
     }
     accessible-role: text;
@@ -2193,6 +2261,7 @@ export component SavedMark inherits Rectangle {
 
     changed saves => {
         if root.saved {
+            root.displaced = false;
             root.on = true;
             hold.running = false;
             hold.running = true;
@@ -2200,14 +2269,17 @@ export component SavedMark inherits Rectangle {
     }
     changed saved => {
         if !root.saved {
+            hold.running = false;
+            root.displaced = true;
             root.on = false;
         }
     }
     hold := Timer {
-        interval: 1720ms;
+        interval: 1740ms;
         running: false;
         triggered => {
             self.running = false;
+            root.displaced = false;
             root.on = false;
         }
     }

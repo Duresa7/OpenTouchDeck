@@ -222,6 +222,12 @@ export component BrandfetchPage inherits VerticalLayout {
                             font-size: Theme.caption;
                         }
                     }
+
+                    refreshing-word := Text {
+                        accessible-role: none;
+                        text: "Refreshing…";
+                        font-size: Theme.body;
+                    }
                 }
             }
 
@@ -254,14 +260,6 @@ export component BrandfetchPage inherits VerticalLayout {
             }
         }
 
-        if root.wide && root.idle: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            PluginStatus {
-                tone: "idle";
-                word: "Not set up";
-            }
-        }
         if root.switch-beside: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
@@ -273,6 +271,14 @@ export component BrandfetchPage inherits VerticalLayout {
                 toggled(on) => {
                     Brandfetch.flip(on);
                 }
+            }
+        }
+        if root.wide && root.idle: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            PluginStatus {
+                tone: "idle";
+                word: "Not set up";
             }
         }
         // The switch stays by the name; the rest of the line is left empty.
@@ -454,6 +460,8 @@ export component BrandfetchPage inherits VerticalLayout {
             first: true;
             label: "Logos on this PC";
             ActionButton {
+                min-width: max(96px, refreshing-word.preferred-width + 24px);
+                preferred-width: self.min-width;
                 text: Brandfetch.refreshing ? "Refreshing…" : "Refresh";
                 label: "Refresh logos";
                 description: "Gets each logo you picked again with your API key.";

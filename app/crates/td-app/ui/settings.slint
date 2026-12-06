@@ -540,36 +540,43 @@ export component SettingsPage inherits ScrollingPage {
             spacing: Theme.space-3;
 
             // Equal halves whatever their content, in line with the Devices page cards.
-            GeneralCard {
+            // Each card hugs its rows: a long Devices list mustn't stretch General's.
+            VerticalLayout {
+                alignment: start;
                 horizontal-stretch: 1;
                 width: (parent.width - Theme.space-3) / 2;
-                pc: root.pc;
-                version: root.version;
-                set-start(on) => {
-                    root.set-start(on);
-                }
-                set-appearance(v) => {
-                    root.set-appearance(v);
-                }
-                open-about => {
-                    root.open-about();
+                GeneralCard {
+                    pc: root.pc;
+                    version: root.version;
+                    set-start(on) => {
+                        root.set-start(on);
+                    }
+                    set-appearance(v) => {
+                        root.set-appearance(v);
+                    }
+                    open-about => {
+                        root.open-about();
+                    }
                 }
             }
 
-            DevicesCard {
+            VerticalLayout {
+                alignment: start;
                 horizontal-stretch: 1;
                 width: (parent.width - Theme.space-3) / 2;
-                devices: root.devices;
-                virtual-add: root.virtual-add;
-                has-new-board: root.has-new-board;
-                open-device(id) => {
-                    root.open-device(id);
-                }
-                add-virtual => {
-                    root.add-virtual();
-                }
-                open-setup => {
-                    root.open-setup();
+                DevicesCard {
+                    devices: root.devices;
+                    virtual-add: root.virtual-add;
+                    has-new-board: root.has-new-board;
+                    open-device(id) => {
+                        root.open-device(id);
+                    }
+                    add-virtual => {
+                        root.add-virtual();
+                    }
+                    open-setup => {
+                        root.open-setup();
+                    }
                 }
             }
         }

@@ -172,8 +172,8 @@ export component TileArt inherits Rectangle {
     // The corners of an app icon: 22 % of the side, as the fill's path draws them.
     border-radius: self.box * 0.22;
     background: Theme.high-contrast ? Theme.contrast.window : transparent;
-    border-width: Theme.high-contrast ? (self.hover ? 2.5px : 1.5px) : 0;
-    border-color: Theme.contrast.window-text;
+    border-width: Theme.high-contrast ? (self.hover || self.pressed ? 2.5px : 1.5px) : 0;
+    border-color: Theme.high-contrast && self.pressed ? Theme.contrast.highlight : Theme.contrast.window-text;
 
     // The gradient as a rounded square of its own: a gradient background draws square corners
     // whatever its radius. The path's corners are the same 22 % of the side.
@@ -193,7 +193,10 @@ export component TileArt inherits Rectangle {
     Rectangle {
         border-radius: root.border-radius;
         background: Theme.high-contrast ? transparent : root.pressed ? #00000029 : root.hover ? #ffffff1a : transparent;
-        animate background { duration: Theme.fade(150ms); }
+        animate background {
+            duration: Theme.fade(120ms);
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
     }
 
     // A faint rim, as on an app icon.
@@ -220,12 +223,13 @@ export component TileArt inherits Rectangle {
     if root.mark == "pack" && root.samples.length > 0: Rectangle {
         width: root.grid;
         height: root.grid;
+        // One icon fills the grid; two sit in one centred row; a third centres under them.
         for sample[index] in root.samples: Image {
             visible: index < 4;
-            x: mod(index, 2) * (root.cell + 3px * Theme.icon-scale);
-            y: floor(index / 2) * (root.cell + 3px * Theme.icon-scale);
-            width: root.cell;
-            height: root.cell;
+            x: root.samples.length == 1 ? 0 : root.samples.length == 3 && index == 2 ? (root.grid - root.cell) / 2 : mod(index, 2) * (root.cell + 3px * Theme.icon-scale);
+            y: root.samples.length == 1 ? 0 : root.samples.length == 2 ? (root.grid - root.cell) / 2 : floor(index / 2) * (root.cell + 3px * Theme.icon-scale);
+            width: root.samples.length == 1 ? root.grid : root.cell;
+            height: root.samples.length == 1 ? root.grid : root.cell;
             source: sample;
             image-fit: contain;
             // On the coloured square every pack draws in the ink, colour packs too.
@@ -300,6 +304,9 @@ export component PluginTile inherits Rectangle {
     // Where it sits: which section of the page, and its place in that section.
     in property <int> section;
     in property <int> slot;
+    // Set by Store during a "Show all" reveal so tiles enter as one non-uniform wave.
+    in property <bool> waving;
+    in property <duration> wave-elapsed: 1000ms;
     callback open();
     // An arrow key: -1, 0 or 1 across and down.
     callback step(int, int);
@@ -308,6 +315,19 @@ export component PluginTile inherits Rectangle {
     property <int> asked: TileNav.ticket;
     // The tooltip's number while this tile holds it.
     property <int> tip: -1;
+    // Shrinking gaps (35, 30, 25, 20, 15 ms) capped at slot 5 so the wave finishes in 275 ms;
+    // under reduced motion every delay and offset drops to zero and the group fades in 120 ms.
+    property <duration> wave-delay: Theme.reduce-motion ? 0ms : self.slot == 0 ? 0ms : self.slot == 1 ? 35ms : self.slot == 2 ? 65ms : self.slot == 3 ? 90ms : self.slot == 4 ? 110ms : 125ms;
+    property <duration> wave-span: Theme.reduce-motion ? 120ms : self.slot == 0 ? 180ms : self.slot == 1 ? 170ms : self.slot == 2 ? 160ms : self.slot == 3 ? 155ms : 150ms;
+    property <length> wave-rise: Theme.reduce-motion ? 0px : self.slot == 0 ? 8px : self.slot <= 2 ? 6px : 4px;
+    property <float> wave-p: self.waving ? clamp((self.wave-elapsed - self.wave-delay) / self.wave-span, 0, 1) : 1;
+    property <float> wave-eased: self.waving ? 1 - pow(1 - self.wave-p, 5) : 1;
+    property <length> wave-dy: self.waving ? (1 - self.wave-eased) * self.wave-rise : 0px;
+    function show-tip() {
+        if !InfoTips.pinned {
+            root.tip = InfoTips.show(root.state, root.absolute-position.x + (root.width - root.art) / 2, root.absolute-position.y + 12px, root.art, root.art + 8px, 0, false);
+        }
+    }
     changed asked => {
         if TileNav.section == self.section && TileNav.slot == self.slot {
             keys.focus();
@@ -323,6 +343,7 @@ export component PluginTile inherits Rectangle {
     forward-focus: keys;
 
     keys := FocusScope {
+        focus-on-click: false;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") && !event.repeat {
                 root.open();
@@ -356,44 +377,53 @@ export component PluginTile inherits Rectangle {
     touch := TouchArea {
         clicked => {
             Theme.pointer();
-            InfoTips.hide(root.tip);
+            InfoTips.close-now();
             root.open();
         }
         changed has-hover => {
-            if !self.has-hover && !InfoTips.pinned {
+            if self.has-hover {
+                if InfoTips.warm && !InfoTips.pinned && !self.pressed {
+                    root.show-tip();
+                }
+            } else if !InfoTips.pinned {
+                InfoTips.hide(root.tip);
+            }
+        }
+        changed pressed => {
+            if self.pressed && !InfoTips.pinned {
                 InfoTips.hide(root.tip);
             }
         }
     }
 
-    // The state in words for the pointer, after a short rest, under the tile.
+    // The state in words for the pointer: waits briefly on first hover, then opens at once when
+    // moving between neighbouring tiles while the tooltip group is warm.
     Timer {
-        interval: 600ms;
-        running: touch.has-hover && !touch.pressed && !(InfoTips.open && InfoTips.owner == root.tip);
+        interval: 500ms;
+        running: touch.has-hover && !touch.pressed && !InfoTips.warm && !(InfoTips.open && InfoTips.owner == root.tip);
         triggered => {
-            if !InfoTips.pinned {
-                root.tip = InfoTips.show(root.state, root.absolute-position.x + (root.width - root.art) / 2, root.absolute-position.y + 12px, root.art, root.art + 8px, 0, false);
-            }
+            root.show-tip();
         }
     }
 
-    // While pressed the art sinks to 96 % about its centre; with reduced motion only its colour
-    // changes. (Its size moves rather than a transform, which would square the corners.)
+    // While pressed the art sinks to 96 % about its centre and darkens; with reduced motion only
+    // its colour changes. (Its size moves rather than a transform, which would square the corners.)
     property <length> art-now: touch.pressed && !Theme.reduce-motion ? root.art * 0.96 : root.art;
     animate art-now {
-        duration: Theme.move(150ms);
-        easing: ease-out;
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
     }
     TileArt {
         x: (root.width - self.width) / 2;
-        y: 12px + (root.art - self.height) / 2;
+        y: 12px + (root.art - self.height) / 2 + root.wave-dy;
+        opacity: root.waving ? root.wave-eased : 1;
         key: root.key;
         mark: root.mark;
         box: root.art-now;
         samples: root.samples;
         mono: root.mono;
         hover: touch.has-hover;
-        pressed: touch.pressed && (Theme.reduce-motion || Theme.high-contrast);
+        pressed: touch.pressed;
 
         if root.badge != "": Badge {
             kind: root.badge;
@@ -403,7 +433,8 @@ export component PluginTile inherits Rectangle {
 
     Text {
         x: 4px;
-        y: 12px + root.art + 8px;
+        y: 12px + root.art + 8px + root.wave-dy;
+        opacity: root.waving ? root.wave-eased : 1;
         width: root.width - 8px;
         height: root.attention ? root.line : 2 * root.line;
         accessible-role: none;
@@ -418,7 +449,8 @@ export component PluginTile inherits Rectangle {
 
     if root.attention: Text {
         x: 4px;
-        y: 12px + root.art + 8px + root.line;
+        y: 12px + root.art + 8px + root.line + root.wave-dy;
+        opacity: root.waving ? root.wave-eased : 1;
         width: root.width - 8px;
         height: root.line;
         accessible-role: none;
@@ -456,8 +488,13 @@ export component ShowAll inherits Rectangle {
     min-width: row.preferred-width + 8px;
     height: max(Theme.control-height - 4px, row.preferred-height);
     border-radius: Theme.radius;
-    background: touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
+    background: touch.pressed && !Theme.high-contrast ? Theme.selected : touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
     animate background { duration: Theme.fade(120ms); }
+    transform-scale: touch.pressed && !Theme.reduce-motion ? 0.97 : 1;
+    animate transform-scale {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
 
     row := HorizontalLayout {
         padding-left: 4px;
@@ -482,6 +519,7 @@ export component ShowAll inherits Rectangle {
     }
 
     keys := FocusScope {
+        focus-on-click: false;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") && !event.repeat {
                 root.clicked();

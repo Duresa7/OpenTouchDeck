@@ -148,6 +148,12 @@ fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
     rig.open_device_settings("Mock Device mock0001");
     let name = rig.one("Name", AccessibleRole::TextInput);
     assert_eq!(name.accessible_value().unwrap(), "Mock Device mock0001");
+    // Wide enough for a full 48-byte name.
+    assert!(
+        name.size().width >= 300.0,
+        "the Name field is {} px wide",
+        name.size().width
+    );
 
     rig.type_and_enter("Name", "tab\there");
     rig.until("the name problem", |r| {

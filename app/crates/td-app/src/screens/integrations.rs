@@ -3,10 +3,10 @@
 //! its view to the `Integrations` global and sends the page's callbacks back as operations.
 use super::{Screens, sync};
 use crate::{
-    AppWindow, DeliveryProblem, IntegrationField, IntegrationPage, IntegrationRow,
-    IntegrationSecret, Integrations, TableCell, UsageAccount,
+    AppWindow, DeliveryProblem, IconPackItem, IconPacks, IntegrationField, IntegrationPage,
+    IntegrationRow, IntegrationSecret, Integrations, TableCell, UsageAccount,
 };
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{rc::Rc, time::SystemTime};
 use td_companion::integrations::session::{
     Busy, DetailView, FieldKind, FieldValue, IntegrationsSession, Load, NoticeKind, Outcome, Tone,
@@ -100,6 +100,23 @@ fn kind(kind: FieldKind) -> &'static str {
     }
 }
 
+/// Whether the Plugins search `query` (lower case, trimmed) finds `pack`, by the same words the
+/// list searches: its short name, its full name and "icons icon pack".
+fn pack_matches(pack: &IconPackItem, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let short = match pack.name.as_str() {
+        "Tabler Icons" => "Tabler",
+        "Material Design Icons" => "Material Design",
+        "Font Awesome 6 Brands" | "Font Awesome Brands" => "Font Awesome Brands",
+        name => name,
+    };
+    format!("{short} {} icons icon pack", pack.name)
+        .to_lowercase()
+        .contains(query)
+}
+
 impl Screens {
     pub(super) fn wire_integrations(self: &Rc<Self>, ui: &AppWindow) {
         let page = ui.global::<Integrations>();
@@ -110,6 +127,30 @@ impl Screens {
         page.set_accounts(ModelRc::from(self.models.accounts.clone()));
         // The list's search: a row hides when its words don't hold what was typed.
         page.on_search_misses(|words, query| !words.contains(query.trim()));
+        let weak = ui.as_weak();
+        page.on_packs_before(move |curated, upto, query| {
+            let Some(ui) = weak.upgrade() else {
+                return 0;
+            };
+            let packs = ui.global::<IconPacks>();
+            let list = if curated {
+                packs.get_curated()
+            } else {
+                packs.get_imported()
+            };
+            // Slint reruns this binding when the list or any pack in it changes.
+            let tracker = list.model_tracker();
+            tracker.track_row_count_changes();
+            for row in 0..list.row_count() {
+                tracker.track_row_data_changes(row);
+            }
+            let hits = list
+                .iter()
+                .take(usize::try_from(upto).unwrap_or(0))
+                .filter(|pack| pack_matches(pack, query.trim()))
+                .count();
+            i32::try_from(hits).unwrap_or(i32::MAX)
+        });
         on!(self, page, on_flip, |s, id: SharedString, on: bool| {
             let session = s.integrations.clone();
             s.spawn(async move {

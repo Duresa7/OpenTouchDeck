@@ -761,3 +761,28 @@ pub(super) fn fits(rig: &Rig, page: &str) {
         }
     }
 }
+
+#[test]
+fn the_plugins_list_counts_any_number_of_icon_packs() {
+    use slint::{ModelRc, VecModel};
+    let rig = Rig::start(960.0);
+    let packs: Vec<crate::IconPackItem> = (0..44)
+        .map(|i| crate::IconPackItem {
+            name: format!("Pack {i}").into(),
+            ..Default::default()
+        })
+        .collect();
+    rig.app
+        .ui
+        .global::<crate::IconPacks>()
+        .set_imported(ModelRc::new(VecModel::from(packs)));
+    let list = rig.app.ui.global::<Integrations>();
+    // No cap: every pack takes its place, and "upto" stops the count where a slot asks.
+    assert_eq!(list.invoke_packs_before(false, 100_000, "".into()), 44);
+    assert_eq!(list.invoke_packs_before(false, 30, "".into()), 30);
+    // The search: "pack 2" finds Pack 2 and Pack 20 to Pack 29.
+    assert_eq!(
+        list.invoke_packs_before(false, 100_000, "pack 2".into()),
+        11
+    );
+}

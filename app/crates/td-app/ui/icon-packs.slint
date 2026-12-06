@@ -110,7 +110,7 @@ export component InstallButton inherits Rectangle {
     property <brush> ink: !self.enabled && !self.busy ? Theme.disabled-text : self.primary && !self.busy ? Theme.accent-text : Theme.control-text;
 
     horizontal-stretch: 0;
-    min-width: max(80px * Theme.text-scale, words.preferred-width + 24px);
+    min-width: max(80px * Theme.text-scale, max(installing-word.preferred-width, words.preferred-width) + 24px);
     preferred-width: self.min-width;
     height: Theme.control-height;
     border-radius: Theme.radius;
@@ -119,8 +119,13 @@ export component InstallButton inherits Rectangle {
     background: self.busy ? Theme.control
         : !self.enabled ? (self.primary && !Theme.high-contrast ? Theme.disabled-fill : Theme.control)
         : self.primary ? (press.pressed ? Theme.accent.darker(0.15) : press.has-hover ? Theme.accent.darker(0.08) : Theme.accent)
-        : (press.pressed || press.has-hover ? Theme.control-hover : Theme.control);
+        : (press.pressed ? Theme.control-pressed : press.has-hover ? Theme.control-hover : Theme.control);
     animate background { duration: Theme.fade(120ms); }
+    transform-scale: press.pressed && self.enabled && !self.busy && !Theme.reduce-motion ? 0.97 : 1;
+    animate transform-scale {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
 
     Rectangle {
         clip: true;
@@ -133,6 +138,18 @@ export component InstallButton inherits Rectangle {
             height: Theme.high-contrast ? 4px : parent.height;
             background: Theme.accent;
             opacity: Theme.high-contrast ? 1 : 0.28;
+        }
+    }
+
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        installing-word := Text {
+            accessible-role: none;
+            text: "Installing";
+            font-size: Theme.body;
+            font-weight: root.primary ? Theme.semibold : 400;
         }
     }
 
@@ -173,6 +190,7 @@ export component InstalledMark inherits Rectangle {
     preferred-width: row.preferred-width;
     height: max(Theme.control-height, row.preferred-height);
     opacity: self.landed ? 1 : 0;
+    transform-origin: { x: self.width, y: self.height / 2 };
     transform-scale: self.landed || Theme.reduce-motion ? 1 : 0.9;
     animate opacity {
         duration: Theme.fade(160ms);
@@ -365,8 +383,9 @@ export component PackPage inherits VerticalLayout {
     property <length> art: 72px * Theme.icon-scale;
     // The room the page has, from whoever lays it out.
     in property <length> avail: 760px;
-    // The buttons sit beside the name while there is room.
-    property <bool> wide: !Theme.stack-rows && self.avail >= 440px;
+    // The buttons sit beside the name while there is room: the art, about 240 px of name (an
+    // imported pack's name runs to 80 characters) and "Installed" + Remove.
+    property <bool> wide: !Theme.stack-rows && self.avail >= 600px;
     // The facts stand side by side while they fit, else one above the other.
     property <bool> stacked: Theme.stack-rows || self.avail < 480px;
     property <string> blurb: self.meta.blurb != "" ? self.meta.blurb : self.imported ? "An Icon pack from a file" : "Icon pack";
@@ -600,7 +619,9 @@ export component PackPage inherits VerticalLayout {
         }
     }
 
-    if root.meta.samples.length > 0: VerticalLayout {
+    // Reserve the 6-square Preview strip while an installed pack renders its thumbnails, so the
+    // Icon picker toggle below never jumps down when samples arrive.
+    if root.meta.samples.length > 0 || root.pack.installed: VerticalLayout {
         spacing: 8px;
         CardTitle {
             text: "Preview";
@@ -610,10 +631,25 @@ export component PackPage inherits VerticalLayout {
         samples := Rectangle {
             property <length> cell: 40px * Theme.icon-scale;
             property <int> per-line: max(1, floor((self.width + 8px) / (self.cell + 8px)));
+            property <int> count: root.meta.samples.length > 0 ? root.meta.samples.length : 6;
             accessible-role: list;
             accessible-label: "Preview";
             accessible-item-count: root.meta.samples.length;
-            height: ceil(root.meta.samples.length / self.per-line) * (self.cell + 8px) - 8px;
+            height: ceil(self.count / self.per-line) * (self.cell + 8px) - 8px;
+            if root.meta.samples.length == 0: Rectangle {
+                width: parent.width;
+                height: parent.height;
+                for index in [0, 1, 2, 3, 4, 5]: Rectangle {
+                    x: mod(index, samples.per-line) * (samples.cell + 8px);
+                    y: floor(index / samples.per-line) * (samples.cell + 8px);
+                    width: samples.cell;
+                    height: samples.cell;
+                    border-radius: Theme.radius;
+                    background: Theme.art;
+                    border-width: Theme.high-contrast ? 1px : 0;
+                    border-color: Theme.stroke;
+                }
+            }
             for sample[index] in root.meta.samples: Rectangle {
                 x: mod(index, samples.per-line) * (samples.cell + 8px);
                 y: floor(index / samples.per-line) * (samples.cell + 8px);

@@ -105,14 +105,14 @@ export component AppWindow inherits Window {
     in property <string> update-page;
     callback page-changed();
     changed page => {
-        InfoTips.close();
+        InfoTips.close-now();
         if self.page == Page.layout {
             root.editor-shown();
         }
         root.page-changed();
     }
     changed sub => {
-        InfoTips.close();
+        InfoTips.close-now();
     }
     in property <[DeviceRow]> devices;
     in property <string> version;
@@ -120,6 +120,7 @@ export component AppWindow inherits Window {
     // Licences' Trademarks line, from `about::TRADEMARKS`.
     in property <string> trademarks;
     in property <string> update-status;
+    in property <string> update-detail;
     in property <bool> update-ready;
     in property <bool> update-installing;
     callback install-update();
@@ -159,6 +160,9 @@ export component AppWindow inherits Window {
     in property <[string]> brightness-choices;
     in property <[string]> sleep-choices;
     in property <bool> virtual-hidden;
+    // The configured Virtual Device is hidden, whichever page is open (`virtual-hidden` is only
+    // true on its own page).
+    in property <bool> virtual-device-hidden;
     in property <string> shortcut-text;
     in property <string> shortcut-error;
     in property <bool> shortcut-recording;
@@ -273,19 +277,19 @@ export component AppWindow inherits Window {
     property <int> tab: root.page == Page.devices ? 0 : root.page == Page.layout ? 1 : root.page == Page.plugins ? 2 : 3;
 
     function open-tab(index: int) {
-        InfoTips.close();
+        InfoTips.close-now();
         root.navigate(index == 0 ? Page.devices : index == 1 ? Page.layout : index == 2 ? Page.plugins : Page.settings, "");
     }
     // Opens a sub-page. It slides in only when a click asked for it.
     function open-sub(page: Page, sub: string) {
-        InfoTips.close();
+        InfoTips.close-now();
         if !Theme.via-keyboard {
             slide.play(1);
         }
         root.navigate(page, sub);
     }
     function back(pointer: bool) {
-        InfoTips.close();
+        InfoTips.close-now();
         if root.back-label == "" {
             return;
         }
@@ -393,6 +397,7 @@ export component AppWindow inherits Window {
                     slide := PageSlide {
                         if root.page == Page.devices && !root.on-device: HomePage {
                             devices: root.devices;
+                            virtual-hidden: root.virtual-device-hidden;
                             virtual-add: root.virtual-add;
                             boards: root.boards;
                             setup-later: root.setup-later;
@@ -648,6 +653,7 @@ export component AppWindow inherits Window {
                             version: root.version;
                             components: root.components;
                             update-status: root.update-status;
+                            update-detail: root.update-detail;
                             update-ready: root.update-ready;
                             update-installing: root.update-installing;
                             update-checking: root.update-checking;

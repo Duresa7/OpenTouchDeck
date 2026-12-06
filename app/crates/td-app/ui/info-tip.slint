@@ -19,8 +19,14 @@ export global InfoTips {
     out property <length> room;
     // Which trigger opened it. Each one takes a new number when it opens the tooltip.
     out property <int> owner;
+    // True while a tooltip is open or just closed on pointer leave, so moving to a neighbour opens
+    // immediately with no delay and no entrance animation.
+    out property <bool> warm;
+    // Skips the fade/slide: handing off to a neighbour while warm, or clearing on a page change.
+    out property <bool> instant;
 
     public function show(text: string, x: length, y: length, width: length, height: length, room: length, pin: bool) -> int {
+        self.instant = self.warm;
         self.text = text;
         self.room = room;
         self.anchor-x = x;
@@ -29,19 +35,38 @@ export global InfoTips {
         self.anchor-height = height;
         self.pinned = pin;
         self.owner += 1;
+        self.warm = true;
         self.open = true;
         return self.owner;
     }
-    // Closes the tooltip if `owner` still holds it.
+    // Closes the tooltip if `owner` still holds it, keeping the group warm for neighbour hovers.
     public function hide(owner: int) {
-        if self.owner == owner {
-            self.close();
+        if self.owner == owner && self.open {
+            self.instant = false;
+            self.open = false;
+            self.pinned = false;
         }
     }
     public function close() {
         if self.open {
+            self.instant = false;
             self.open = false;
             self.pinned = false;
+        }
+        self.warm = false;
+    }
+    // Clears the tooltip at once (page changes, clicks that navigate), so it never lingers over
+    // the incoming page.
+    public function close-now() {
+        self.instant = true;
+        self.open = false;
+        self.pinned = false;
+        self.warm = false;
+    }
+    public function cool() {
+        if !self.open {
+            self.warm = false;
+            self.instant = false;
         }
     }
 }
@@ -83,10 +108,15 @@ export component InfoTip inherits Rectangle {
         width: root.mark;
         height: root.mark;
         border-radius: self.width / 2;
-        background: touch.has-hover || root.showing ? Theme.hover : transparent;
+        background: touch.pressed && !Theme.high-contrast ? Theme.selected : touch.has-hover || root.showing ? Theme.hover : transparent;
         border-width: Theme.high-contrast && (touch.has-hover || root.showing) ? 1px : 0;
         border-color: Theme.contrast.window-text;
         animate background { duration: Theme.fade(120ms); }
+        transform-scale: touch.pressed && !Theme.reduce-motion ? 0.94 : 1;
+        animate transform-scale {
+            duration: Theme.move(120ms);
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
 
         Path {
             width: 16px * Theme.icon-scale;
@@ -145,11 +175,23 @@ export component InfoTip inherits Rectangle {
         }
         changed has-hover => {
             if self.has-hover {
-                if !InfoTips.pinned {
+                if !InfoTips.pinned && InfoTips.warm {
                     root.show(false);
                 }
             } else if !InfoTips.pinned {
                 InfoTips.hide(root.ticket);
+            }
+        }
+    }
+
+    // First hover waits briefly to avoid accidental triggers; once any tooltip is warm, moving
+    // onto another opens it immediately.
+    Timer {
+        interval: 300ms;
+        running: touch.has-hover && !touch.pressed && !root.showing && !InfoTips.pinned && !InfoTips.warm;
+        triggered => {
+            if !InfoTips.pinned {
+                root.show(false);
             }
         }
     }
@@ -181,11 +223,22 @@ export component InfoTipOverlay inherits Rectangle {
     property <length> tip-x: self.beside ? self.beside-x : max(self.margin, min(InfoTips.anchor-x - 8px, self.width - self.tip-width - self.margin));
     property <length> tip-y: self.beside ? max(self.margin, min(InfoTips.anchor-y + (InfoTips.anchor-height - self.tip-height) / 2, self.height - self.tip-height - self.margin))
         : self.flip ? InfoTips.anchor-y - 4px - self.tip-height : max(self.margin, min(self.below, self.height - self.tip-height - self.margin));
-    // It moves 4 px into place from its trigger; with reduced motion it only fades.
+    // It moves 4 px into place from its trigger; with reduced motion it only fades. Moving
+    // between warm triggers skips the animation; closing is faster than opening.
     property <length> rest: InfoTips.open ? 0px : (self.flip ? 4px : -4px);
     animate rest {
-        duration: Theme.move(125ms);
+        duration: InfoTips.instant ? 0ms : Theme.move(InfoTips.open ? 125ms : 90ms);
         easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
+    // Keeps the tooltip group warm for 300 ms after a pointer leaves a trigger so adjacent
+    // triggers open immediately with no delay.
+    Timer {
+        interval: 300ms;
+        running: InfoTips.warm && !InfoTips.open;
+        triggered => {
+            InfoTips.cool();
+        }
     }
 
     // A pinned tooltip closes on a click anywhere.
@@ -212,7 +265,16 @@ export component InfoTipOverlay inherits Rectangle {
         height: root.tip-height;
         opacity: InfoTips.open ? 1 : 0;
         animate opacity {
-            duration: Theme.fade(125ms);
+            duration: InfoTips.instant ? 0ms : Theme.fade(InfoTips.open ? 125ms : 90ms);
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        transform-origin: {
+            x: root.beside ? 0px : clamp(InfoTips.anchor-x + InfoTips.anchor-width / 2 - root.tip-x, 0px, self.width),
+            y: root.beside ? self.height / 2 : root.flip ? self.height : 0px,
+        };
+        transform-scale: InfoTips.open || Theme.reduce-motion || Theme.via-keyboard ? 1 : 0.97;
+        animate transform-scale {
+            duration: InfoTips.instant ? 0ms : Theme.move(InfoTips.open ? 125ms : 90ms);
             easing: cubic-bezier(0.23, 1, 0.32, 1);
         }
         background: Theme.dialog;

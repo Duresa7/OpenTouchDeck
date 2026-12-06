@@ -110,6 +110,23 @@ fn home_lists_a_connected_device() {
 }
 
 #[test]
+fn a_hidden_virtual_device_says_hidden_not_showing() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), false);
+    let mut desk = device("a1", Some("Desk deck"), connected());
+    desk.carrier = Some(td_companion::devices::Carrier::Virtual);
+    home::show(&app.ui, &[desk]);
+    let card = || with_role(&app.ui, "Desk deck", AccessibleRole::ListItem);
+    assert_eq!(
+        card().accessible_description().unwrap(),
+        "Showing · Virtual"
+    );
+    app.ui.set_virtual_device_hidden(true);
+    settle(&app.ui);
+    assert_eq!(card().accessible_description().unwrap(), "Hidden · Virtual");
+}
+
+#[test]
 fn home_lists_a_disconnected_device() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
@@ -247,6 +264,37 @@ fn about_offers_install_for_staged_updates_and_explains_verification_failure() {
     ));
     assert!(text_containing(&app.ui, "Keep using this version"));
     assert!(labelled(&app.ui, "Install and restart").is_empty());
+}
+
+#[test]
+fn a_failed_update_check_says_so_plainly_and_keeps_the_reason_under_details() {
+    use td_companion::updates::Status;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), false);
+    app.open_page("about");
+    app.ui.show().unwrap();
+    about::show_update(
+        &app.ui,
+        &Status::Failed {
+            message: "update request failed: http status: 403".into(),
+        },
+    );
+    settle(&app.ui);
+    assert!(text_containing(
+        &app.ui,
+        "Couldn't check for updates. Try again later."
+    ));
+    assert!(!text_containing(&app.ui, "Couldn't update."));
+    assert_eq!(
+        app.ui.get_update_detail(),
+        "update request failed: http status: 403"
+    );
+    with_role(&app.ui, "Details", AccessibleRole::Button);
+
+    about::show_update(&app.ui, &Status::UpToDate);
+    settle(&app.ui);
+    assert_eq!(app.ui.get_update_detail(), "");
+    assert!(labelled(&app.ui, "Details").is_empty());
 }
 
 #[test]

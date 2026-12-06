@@ -217,8 +217,22 @@ component TimeRow inherits HorizontalLayout {
     spacing: root.size * 0.12;
 
     Rectangle {
-        width: digits.preferred-width;
+        // Reserve the width of "88:88" / "8:88" in this face so proportional clock fonts never
+        // jitter horizontally when digits tick.
+        width: max(digits-max.preferred-width, digits.preferred-width);
         height: root.line;
+        Rectangle {
+            visible: false;
+            width: 0;
+            height: 0;
+            digits-max := Text {
+                text: root.time.character-count > 4 ? "88:88" : "8:88";
+                font-family: root.family;
+                font-weight: root.weight;
+                font-size: root.size;
+                letter-spacing: root.size * root.spacing-em;
+            }
+        }
         if root.ghost && !root.unset: Text {
             x: 0;
             width: parent.width;
@@ -229,10 +243,11 @@ component TimeRow inherits HorizontalLayout {
             font-size: root.size;
             color: root.digits;
             opacity: 0.1;
+            horizontal-alignment: center;
             vertical-alignment: center;
         }
         digits := Text {
-            x: 0;
+            x: (parent.width - self.preferred-width) / 2;
             height: parent.height;
             text: root.time;
             font-family: root.family;
@@ -263,7 +278,18 @@ component TimeRow inherits HorizontalLayout {
         }
         Rectangle {
             height: secs.preferred-height;
-            width: secs.preferred-width;
+            width: root.show-seconds ? max(secs-max.preferred-width, secs.preferred-width) : 0px;
+            Rectangle {
+                visible: false;
+                width: 0;
+                height: 0;
+                secs-max := Text {
+                    text: "88";
+                    font-family: root.family;
+                    font-weight: root.weight;
+                    font-size: root.size * root.seconds-scale;
+                }
+            }
             if root.ghost && root.show-seconds: Text {
                 width: parent.width;
                 height: parent.height;

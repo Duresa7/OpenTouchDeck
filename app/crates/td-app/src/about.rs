@@ -111,8 +111,15 @@ pub(crate) fn show_update(ui: &AppWindow, status: &td_companion::updates::Status
         }
         Status::Installing => "Installing…".into(),
         Status::Checking => "Checking…".into(),
-        Status::Failed { message } => format!("Couldn't update. {message}"),
+        // An install failure already says what happened; a failed check says it plainly and
+        // keeps the server's words for Details.
+        Status::Failed { message } if message.starts_with("Couldn't") => message.clone(),
+        Status::Failed { .. } => "Couldn't check for updates. Try again later.".into(),
     };
+    ui.set_update_detail(match status {
+        Status::Failed { message } if !message.starts_with("Couldn't") => message.as_str().into(),
+        _ => "".into(),
+    });
     ui.set_update_status(message.into());
 }
 

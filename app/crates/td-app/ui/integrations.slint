@@ -136,10 +136,13 @@ export global Integrations {
     // The list's search: true when `words` doesn't hold `query`. Both arrive in lower case; trim
     // the query. Left unset, nothing is ever hidden.
     pure callback search-misses(words: string, query: string) -> bool;
+    // How many packs of a kind come before pack `upto` and hold `query` (all when it's empty).
+    // Counted in Rust, so any number of packs takes its place in the grid.
+    pure callback packs-before(curated: bool, upto: int, query: string) -> int;
 }
 
-// The list's state and its sums. Slint has no loops, so each sum is written out: up to 16
-// plugins and 24 packs of each kind take their place in the grid.
+// The list's state and its sums. Slint has no loops, so the plugin sum is written out (up to 16
+// plugins); packs are counted in Rust.
 global Catalogue {
     // What the search field holds, as typed and in lower case.
     in-out property <string> typed;
@@ -201,20 +204,12 @@ global Catalogue {
             + self.row-hit(cat, 8, upto, filtered) + self.row-hit(cat, 9, upto, filtered) + self.row-hit(cat, 10, upto, filtered) + self.row-hit(cat, 11, upto, filtered)
             + self.row-hit(cat, 12, upto, filtered) + self.row-hit(cat, 13, upto, filtered) + self.row-hit(cat, 14, upto, filtered) + self.row-hit(cat, 15, upto, filtered);
     }
-    pure function pack-hit(curated: bool, k: int, upto: int, filtered: bool) -> int {
-        return k < upto && k < (curated ? IconPacks.curated.length : IconPacks.imported.length) && (!filtered || !self.hides(self.pack-words(curated ? IconPacks.curated[k] : IconPacks.imported[k]))) ? 1 : 0;
-    }
     // How many packs of a kind come before pack `upto`.
     public pure function packs-before(curated: bool, upto: int, filtered: bool) -> int {
-        return self.pack-hit(curated, 0, upto, filtered) + self.pack-hit(curated, 1, upto, filtered) + self.pack-hit(curated, 2, upto, filtered) + self.pack-hit(curated, 3, upto, filtered)
-            + self.pack-hit(curated, 4, upto, filtered) + self.pack-hit(curated, 5, upto, filtered) + self.pack-hit(curated, 6, upto, filtered) + self.pack-hit(curated, 7, upto, filtered)
-            + self.pack-hit(curated, 8, upto, filtered) + self.pack-hit(curated, 9, upto, filtered) + self.pack-hit(curated, 10, upto, filtered) + self.pack-hit(curated, 11, upto, filtered)
-            + self.pack-hit(curated, 12, upto, filtered) + self.pack-hit(curated, 13, upto, filtered) + self.pack-hit(curated, 14, upto, filtered) + self.pack-hit(curated, 15, upto, filtered)
-            + self.pack-hit(curated, 16, upto, filtered) + self.pack-hit(curated, 17, upto, filtered) + self.pack-hit(curated, 18, upto, filtered) + self.pack-hit(curated, 19, upto, filtered)
-            + self.pack-hit(curated, 20, upto, filtered) + self.pack-hit(curated, 21, upto, filtered) + self.pack-hit(curated, 22, upto, filtered) + self.pack-hit(curated, 23, upto, filtered);
+        return Integrations.packs-before(curated, upto, filtered ? self.query : "");
     }
     pure function icons(filtered: bool) -> int {
-        return (self.brandfetch-shown(filtered) ? 1 : 0) + self.packs-before(true, 24, filtered) + self.packs-before(false, 24, filtered);
+        return (self.brandfetch-shown(filtered) ? 1 : 0) + self.packs-before(true, 100000, filtered) + self.packs-before(false, 100000, filtered);
     }
     // How many rows a category holds, with or without the search.
     public pure function count(cat: string, filtered: bool) -> int {
@@ -324,7 +319,27 @@ component CategoryTab inherits Rectangle {
     in property <bool> selected;
     // The bar has the keyboard focus and this is its tab.
     in property <bool> focused;
+    // Draws its own static bar when wrapped; on one line CategoryBar slides a shared bar.
+    in property <bool> local-bar;
     callback chosen();
+    callback place(length, length);
+    function report() {
+        if self.selected {
+            self.place(self.x, self.width);
+        }
+    }
+    init => {
+        self.report();
+    }
+    changed x => {
+        self.report();
+    }
+    changed width => {
+        self.report();
+    }
+    changed selected => {
+        self.report();
+    }
     accessible-role: tab;
     accessible-label: self.name + ", " + self.count;
     accessible-item-selectable: true;
@@ -336,10 +351,21 @@ component CategoryTab inherits Rectangle {
     min-width: content.min-width;
     height: Theme.control-height;
     border-radius: Theme.radius;
-    background: self.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    background: self.selected || touch.pressed ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
     border-width: Theme.high-contrast && touch.has-hover && !self.selected ? 2px : 0;
     border-color: Theme.text;
     animate background { duration: Theme.fade(120ms); }
+
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        count-max := Text {
+            accessible-role: none;
+            text: "99";
+            font-size: Theme.caption;
+        }
+    }
 
     content := HorizontalLayout {
         padding-left: 12px;
@@ -350,20 +376,23 @@ component CategoryTab inherits Rectangle {
             text: root.name;
             font-size: Theme.body;
             color: root.selected ? Theme.selected-text : touch.has-hover ? Theme.text : Theme.secondary-text;
+            animate color { duration: Theme.fade(120ms); }
             vertical-alignment: center;
         }
 
         Text {
             accessible-role: none;
+            min-width: count-max.preferred-width;
             text: root.count;
             font-size: Theme.caption;
             color: root.selected && Theme.high-contrast ? Theme.selected-text : Theme.tertiary-text;
+            horizontal-alignment: left;
             vertical-alignment: center;
         }
     }
 
-    // The accent bar under the chosen category. A contrast theme's fill already says it.
-    if root.selected && !Theme.high-contrast: Rectangle {
+    // The accent bar under the chosen category when wrapped. A contrast theme's fill already says it.
+    if root.local-bar && root.selected && !Theme.high-contrast: Rectangle {
         x: (parent.width - 16px) / 2;
         y: parent.height - 3px;
         width: 16px;
@@ -386,11 +415,33 @@ component CategoryTab inherits Rectangle {
 
 // The category bar: one Tab stop, and the arrow keys move between categories.
 component CategoryBar inherits Rectangle {
+    callback picked(string, int);
     property <[string]> ids: ["all", "audio", "system", "dev", "icons"];
     property <int> current: Catalogue.cat == "audio" ? 1 : Catalogue.cat == "system" ? 2 : Catalogue.cat == "dev" ? 3 : Catalogue.cat == "icons" ? 4 : 0;
     // One line of pills while they fit; else All, Audio and System over Developer and Icons.
     property <bool> wraps: self.width < measure.min-width;
     property <length> gap: 4px;
+    property <bool> armed;
+    property <length> mark-x;
+    property <length> mark-width;
+    pure function index-of(id: string) -> int {
+        return id == "audio" ? 1 : id == "system" ? 2 : id == "dev" ? 3 : id == "icons" ? 4 : 0;
+    }
+    function select-id(id: string) {
+        let next = self.index-of(id);
+        let dir = next > self.current ? 1 : next < self.current ? -1 : 0;
+        self.armed = !Theme.via-keyboard && dir != 0;
+        if dir != 0 {
+            self.picked(id, dir);
+        }
+    }
+    Timer {
+        interval: 200ms;
+        running: root.armed;
+        triggered => {
+            root.armed = false;
+        }
+    }
     accessible-role: tab-list;
     accessible-label: "Categories";
     forward-focus: keys;
@@ -416,7 +467,7 @@ component CategoryBar inherits Rectangle {
 
                 Text {
                     accessible-role: none;
-                    text: Catalogue.count(id, false);
+                    text: "99";
                     font-size: Theme.caption;
                 }
             }
@@ -426,19 +477,23 @@ component CategoryBar inherits Rectangle {
     keys := FocusScope {
         key-pressed(event) => {
             if event.text == Key.RightArrow || event.text == Key.DownArrow {
-                Catalogue.cat = root.ids[mod(root.current + 1, 5)];
+                root.armed = false;
+                root.picked(root.ids[mod(root.current + 1, 5)], 0);
                 return accept;
             }
             if event.text == Key.LeftArrow || event.text == Key.UpArrow {
-                Catalogue.cat = root.ids[mod(root.current + 4, 5)];
+                root.armed = false;
+                root.picked(root.ids[mod(root.current + 4, 5)], 0);
                 return accept;
             }
             if event.text == Key.Home {
-                Catalogue.cat = "all";
+                root.armed = false;
+                root.picked("all", 0);
                 return accept;
             }
             if event.text == Key.End {
-                Catalogue.cat = "icons";
+                root.armed = false;
+                root.picked("icons", 0);
                 return accept;
             }
             return reject;
@@ -454,8 +509,24 @@ component CategoryBar inherits Rectangle {
             selected: Catalogue.cat == id;
             focused: keys.has-focus && Catalogue.cat == id;
             chosen => {
-                Catalogue.cat = id;
+                root.select-id(id);
             }
+            place(x, width) => {
+                root.mark-x = x;
+                root.mark-width = width;
+            }
+        }
+    }
+    if !root.wraps && !Theme.high-contrast && root.mark-width > 0: Rectangle {
+        x: root.mark-x + root.mark-width / 2 - 8px;
+        y: root.height - 3px;
+        width: 16px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        animate x {
+            duration: root.armed ? Theme.move(150ms) : 0ms;
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
         }
     }
     if root.wraps: VerticalLayout {
@@ -468,8 +539,9 @@ component CategoryBar inherits Rectangle {
                 count: Catalogue.count(id, false);
                 selected: Catalogue.cat == id;
                 focused: keys.has-focus && Catalogue.cat == id;
+                local-bar: true;
                 chosen => {
-                    Catalogue.cat = id;
+                    root.select-id(id);
                 }
             }
         }
@@ -482,8 +554,9 @@ component CategoryBar inherits Rectangle {
                 count: Catalogue.count(id, false);
                 selected: Catalogue.cat == id;
                 focused: keys.has-focus && Catalogue.cat == id;
+                local-bar: true;
                 chosen => {
-                    Catalogue.cat = id;
+                    root.select-id(id);
                 }
             }
         }
@@ -507,6 +580,7 @@ component SectionHead inherits HorizontalLayout {
     in property <string> cat;
     in property <int> count;
     in property <bool> more;
+    callback expand(string);
     spacing: 16px;
     Text {
         horizontal-stretch: 1;
@@ -524,7 +598,7 @@ component SectionHead inherits HorizontalLayout {
         section: Catalogue.cat-name(root.cat);
         count: root.count;
         clicked => {
-            Catalogue.cat = root.cat;
+            root.expand(root.cat);
         }
     }
 }
@@ -548,8 +622,11 @@ component PluginSection inherits VerticalLayout {
     in property <string> cat;
     in property <int> section;
     in property <Grid> grid;
+    in property <bool> waving;
+    in property <duration> wave-elapsed: 1000ms;
     callback open(IntegrationRow);
     callback step(int, int, int, int);
+    callback expand(string);
     property <int> count: Catalogue.count(self.cat, true);
     property <int> shown: Catalogue.cat == "all" ? min(self.count, self.grid.first) : self.count;
     spacing: 4px;
@@ -557,6 +634,9 @@ component PluginSection inherits VerticalLayout {
         cat: root.cat;
         count: root.count;
         more: root.count > root.grid.first;
+        expand(cat) => {
+            root.expand(cat);
+        }
     }
 
     HorizontalLayout {
@@ -581,6 +661,8 @@ component PluginSection inherits VerticalLayout {
                     attention: row.tone == "bad";
                     section: root.section;
                     slot: parent.slot;
+                    waving: root.waving;
+                    wave-elapsed: root.wave-elapsed;
                     open => {
                         root.open(row);
                     }
@@ -597,12 +679,15 @@ component PluginSection inherits VerticalLayout {
 component IconsSection inherits VerticalLayout {
     in property <Grid> grid;
     in property <int> section;
+    in property <bool> waving;
+    in property <duration> wave-elapsed: 1000ms;
     callback open(string);
     callback step(int, int, int, int);
+    callback expand(string);
     property <int> count: Catalogue.count("icons", true);
     property <int> shown: Catalogue.cat == "all" ? min(self.count, self.grid.first) : self.count;
     property <int> lead: Catalogue.brandfetch-shown(true) ? 1 : 0;
-    property <int> curated: Catalogue.packs-before(true, 24, true);
+    property <int> curated: Catalogue.packs-before(true, 100000, true);
     property <string> brandfetch-state: Brandfetch.tone == "bad" ? "Problem: needs attention"
         : Brandfetch.enabled ? "On"
         : Brandfetch.loaded && !Brandfetch.ready ? "Not set up" : "Off";
@@ -611,6 +696,9 @@ component IconsSection inherits VerticalLayout {
         cat: "icons";
         count: root.count;
         more: root.count > root.grid.first;
+        expand(cat) => {
+            root.expand(cat);
+        }
     }
 
     if root.count > 0: HorizontalLayout {
@@ -633,6 +721,8 @@ component IconsSection inherits VerticalLayout {
                 attention: Brandfetch.tone == "bad";
                 section: root.section;
                 slot: 0;
+                waving: root.waving;
+                wave-elapsed: root.wave-elapsed;
                 open => {
                     root.open("plugin:brandfetch");
                 }
@@ -656,6 +746,8 @@ component IconsSection inherits VerticalLayout {
                     badge: Catalogue.pack-badge(pack);
                     section: root.section;
                     slot: parent.slot;
+                    waving: root.waving;
+                    wave-elapsed: root.wave-elapsed;
                     open => {
                         root.open("pack:" + pack.prefix);
                     }
@@ -680,6 +772,8 @@ component IconsSection inherits VerticalLayout {
                     badge: Catalogue.pack-badge(pack);
                     section: root.section;
                     slot: parent.slot;
+                    waving: root.waving;
+                    wave-elapsed: root.wave-elapsed;
                     open => {
                         root.open("pack:" + pack.prefix);
                     }
@@ -750,6 +844,49 @@ component Store inherits VerticalLayout {
     property <length> grid-width: self.grid.cols * self.grid.cell + (self.grid.cols - 1) * 8px;
     // The search sits beside the categories while both fit.
     property <bool> wide: self.fit >= 700px * Theme.text-scale;
+    // Grid entrance choreography: tab switch glides the container ±8 px (160 ms, tiles static);
+    // "Show all" keeps the container static and reveals the tiles as a non-uniform wave (275 ms).
+    // Both stop on search typing and skip after a key press.
+    property <duration> enter-began;
+    property <bool> enter-running;
+    // 0 = "Show all" tile wave; ±1 = category tab switch direction.
+    property <int> enter-dir;
+    property <duration> enter-span: self.enter-dir == 0 ? (Theme.reduce-motion ? 120ms : 275ms) : (Theme.reduce-motion ? 120ms : 160ms);
+    property <duration> enter-elapsed: self.enter-running ? max(0ms, animation-tick() - self.enter-began) : 1000ms;
+    property <float> tab-progress: self.enter-running && self.enter-dir != 0 ? clamp(self.enter-elapsed / self.enter-span, 0, 1) : 1;
+    property <float> tab-eased: 1 - pow(1 - self.tab-progress, 5);
+    property <bool> waving: self.enter-running && self.enter-dir == 0;
+    function play-enter(dir: int) {
+        if Theme.via-keyboard {
+            self.enter-running = false;
+            return;
+        }
+        self.enter-dir = dir;
+        self.enter-began = animation-tick();
+        self.enter-running = true;
+        enter-timer.running = false;
+        enter-timer.running = true;
+    }
+    function pick-tab(cat: string, dir: int) {
+        Catalogue.cat = cat;
+        if dir != 0 {
+            self.play-enter(dir);
+        } else {
+            self.enter-running = false;
+        }
+    }
+    function expand-cat(cat: string) {
+        Catalogue.cat = cat;
+        self.play-enter(0);
+    }
+    enter-timer := Timer {
+        interval: root.enter-span + 40ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.enter-running = false;
+        }
+    }
     spacing: 24px;
 
     pure function cat-at(section: int) -> string {
@@ -813,6 +950,7 @@ component Store inherits VerticalLayout {
 
         if !root.wide: SearchField {
             edited(text) => {
+                root.enter-running = false;
                 Catalogue.typed = text;
                 Catalogue.query = text.to-lowercase();
             }
@@ -824,6 +962,9 @@ component Store inherits VerticalLayout {
             CategoryBar {
                 horizontal-stretch: 1;
                 min-width: 0;
+                picked(cat, dir) => {
+                    root.pick-tab(cat, dir);
+                }
             }
 
             if root.wide: VerticalLayout {
@@ -832,6 +973,7 @@ component Store inherits VerticalLayout {
                 SearchField {
                     width: 280px;
                     edited(text) => {
+                        root.enter-running = false;
                         Catalogue.typed = text;
                         Catalogue.query = text.to-lowercase();
                     }
@@ -846,58 +988,85 @@ component Store inherits VerticalLayout {
         details: Integrations.notice-detail;
     }
 
-    VerticalLayout {
-        spacing: 28px;
-        if (Catalogue.cat == "all" || Catalogue.cat == "audio") && Catalogue.count("audio", true) > 0: PluginSection {
-            cat: "audio";
-            section: 0;
-            grid: root.grid;
-            open(row) => {
-                root.open-plugin(row);
+    Rectangle {
+        min-height: sections.min-height;
+        preferred-height: sections.preferred-height;
+        sections := VerticalLayout {
+            x: root.enter-running && root.enter-dir != 0 && !Theme.reduce-motion ? (1 - root.tab-eased) * 8px * root.enter-dir : 0px;
+            width: parent.width;
+            opacity: root.enter-running && root.enter-dir != 0 ? root.tab-eased : 1;
+            spacing: 28px;
+            if (Catalogue.cat == "all" || Catalogue.cat == "audio") && Catalogue.count("audio", true) > 0: PluginSection {
+                cat: "audio";
+                section: 0;
+                grid: root.grid;
+                waving: root.waving;
+                wave-elapsed: root.enter-elapsed;
+                open(row) => {
+                    root.open-plugin(row);
+                }
+                step(section, slot, dx, dy) => {
+                    root.step(section, slot, dx, dy);
+                }
+                expand(cat) => {
+                    root.expand-cat(cat);
+                }
             }
-            step(section, slot, dx, dy) => {
-                root.step(section, slot, dx, dy);
+            if (Catalogue.cat == "all" || Catalogue.cat == "system") && Catalogue.count("system", true) > 0: PluginSection {
+                cat: "system";
+                section: 1;
+                grid: root.grid;
+                waving: root.waving;
+                wave-elapsed: root.enter-elapsed;
+                open(row) => {
+                    root.open-plugin(row);
+                }
+                step(section, slot, dx, dy) => {
+                    root.step(section, slot, dx, dy);
+                }
+                expand(cat) => {
+                    root.expand-cat(cat);
+                }
             }
-        }
-        if (Catalogue.cat == "all" || Catalogue.cat == "system") && Catalogue.count("system", true) > 0: PluginSection {
-            cat: "system";
-            section: 1;
-            grid: root.grid;
-            open(row) => {
-                root.open-plugin(row);
+            if (Catalogue.cat == "all" || Catalogue.cat == "dev") && Catalogue.count("dev", true) > 0: PluginSection {
+                cat: "dev";
+                section: 2;
+                grid: root.grid;
+                waving: root.waving;
+                wave-elapsed: root.enter-elapsed;
+                open(row) => {
+                    root.open-plugin(row);
+                }
+                step(section, slot, dx, dy) => {
+                    root.step(section, slot, dx, dy);
+                }
+                expand(cat) => {
+                    root.expand-cat(cat);
+                }
             }
-            step(section, slot, dx, dy) => {
-                root.step(section, slot, dx, dy);
+            if (Catalogue.cat == "all" || Catalogue.cat == "icons") && (Catalogue.count("icons", true) > 0 || Catalogue.query == ""): IconsSection {
+                section: 3;
+                grid: root.grid;
+                waving: root.waving;
+                wave-elapsed: root.enter-elapsed;
+                open(sub) => {
+                    root.open(sub);
+                }
+                step(section, slot, dx, dy) => {
+                    root.step(section, slot, dx, dy);
+                }
+                expand(cat) => {
+                    root.expand-cat(cat);
+                }
             }
-        }
-        if (Catalogue.cat == "all" || Catalogue.cat == "dev") && Catalogue.count("dev", true) > 0: PluginSection {
-            cat: "dev";
-            section: 2;
-            grid: root.grid;
-            open(row) => {
-                root.open-plugin(row);
-            }
-            step(section, slot, dx, dy) => {
-                root.step(section, slot, dx, dy);
-            }
-        }
-        if (Catalogue.cat == "all" || Catalogue.cat == "icons") && (Catalogue.count("icons", true) > 0 || Catalogue.query == ""): IconsSection {
-            section: 3;
-            grid: root.grid;
-            open(sub) => {
-                root.open(sub);
-            }
-            step(section, slot, dx, dy) => {
-                root.step(section, slot, dx, dy);
-            }
-        }
 
-        if Catalogue.count(Catalogue.cat, true) == 0: Text {
-            accessible-role: AccessibleRole.text;
-            accessible-label: self.text;
-            text: "No match";
-            font-size: Theme.body;
-            color: Theme.secondary-text;
+            if Catalogue.count(Catalogue.cat, true) == 0: Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                text: "No match";
+                font-size: Theme.body;
+                color: Theme.secondary-text;
+            }
         }
     }
 }
@@ -1332,10 +1501,12 @@ component Detail inherits VerticalLayout {
     property <length> art: 72px * Theme.icon-scale;
     property <length> names: 148px * Theme.text-scale;
     // The head line by measured fit: the art, the name and the switch, 16 px apart, while they
-    // fit; else the switch goes under the name. "Connected" joins them only when it fits too.
+    // fit; else the switch goes under the name. "Connected" and late health status join them on
+    // the right of the switch only when they fit too, so the switch and the cards below never move.
     property <length> head: self.art + 16px + title.preferred-width + 16px + 40px * Theme.icon-scale;
     property <bool> switch-beside: self.avail >= self.head;
     property <bool> wide: self.switch-beside && self.avail >= self.head + 16px + connected-word.preferred-width;
+    property <bool> problem-beside: self.switch-beside && self.avail >= self.art + 16px + head-text.preferred-width + 16px + 40px * Theme.icon-scale + 16px + 200px * Theme.text-scale;
     // The Accounts table needs a wide column; the cards below it reflow on their own.
     property <bool> table: self.avail >= 620px && self.avail >= 440px * Theme.text-scale;
     // The Tiles it adds to the picker.
@@ -1385,7 +1556,7 @@ component Detail inherits VerticalLayout {
             }
         }
 
-        VerticalLayout {
+        head-text := VerticalLayout {
             alignment: center;
             horizontal-stretch: root.switch-beside ? 0 : 1;
             // A name too long for the row wraps rather than losing its end.
@@ -1470,14 +1641,6 @@ component Detail inherits VerticalLayout {
             }
         }
 
-        if root.wide && root.connected: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            PluginStatus {
-                tone: "good";
-                word: "Connected";
-            }
-        }
         if root.switch-beside: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
@@ -1491,8 +1654,40 @@ component Detail inherits VerticalLayout {
                 }
             }
         }
+        if root.wide && root.connected: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            PluginStatus {
+                tone: "good";
+                word: "Connected";
+            }
+        }
+        if root.problem-beside && (root.tone == "bad" || root.tone == "wait"): VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px;
+                PluginStatus {
+                    horizontal-stretch: 0;
+                    tone: root.tone;
+                    word: root.tone == "bad" ? "Problem" : "Waiting";
+                }
+
+                Small {
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    text: root.live ? Integrations.page.header : "";
+                    color: root.tone == "bad" ? Theme.critical : Theme.secondary-text;
+                }
+            }
+
+            if root.live && Integrations.page.status-detail != "": Details {
+                text: Integrations.page.status-detail;
+            }
+        }
         // The switch stays by the name; the rest of the line is left empty.
-        if root.switch-beside: Rectangle {
+        if root.switch-beside && !(root.problem-beside && (root.tone == "bad" || root.tone == "wait")): Rectangle {
             horizontal-stretch: 1;
         }
     }
@@ -1503,8 +1698,8 @@ component Detail inherits VerticalLayout {
     }
 
     // What is wrong, or what it waits for, in the Companion's words.
-    // The list's state shows at once; the Companion's words follow when the page has loaded.
-    if root.tone == "bad" || root.tone == "wait": HorizontalLayout {
+    // Shown below the header only when the header is too narrow to hold it beside the switch.
+    if !root.problem-beside && (root.tone == "bad" || root.tone == "wait"): HorizontalLayout {
         spacing: 8px;
         PluginStatus {
             horizontal-stretch: 0;
@@ -1519,7 +1714,7 @@ component Detail inherits VerticalLayout {
         }
     }
 
-    if root.live && Integrations.page.status-detail != "": Details {
+    if !root.problem-beside && root.live && Integrations.page.status-detail != "": Details {
         text: Integrations.page.status-detail;
     }
 
@@ -1544,7 +1739,7 @@ component Detail inherits VerticalLayout {
         }
     }
 
-    if !root.live || Integrations.page.load == "loading": Hint {
+    if root.plugin.settings && (!root.live || Integrations.page.load == "loading"): Hint {
         text: "Loading…";
     }
 
@@ -1612,6 +1807,8 @@ component Detail inherits VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 0;
                 ActionButton {
+                    min-width: max(96px, max(check-word.preferred-width, checking-word.preferred-width) + 24px);
+                    preferred-width: self.min-width;
                     text: Integrations.page.checking ? "Checking…" : "Check now";
                     enabled: Integrations.page.refresh-usable && !Integrations.page.checking;
                     clicked => {
@@ -1630,6 +1827,8 @@ component Detail inherits VerticalLayout {
             padding-top: 8px;
             padding-bottom: 8px;
             ActionButton {
+                min-width: max(96px, max(check-word.preferred-width, checking-word.preferred-width) + 24px);
+                preferred-width: self.min-width;
                 text: Integrations.page.checking ? "Checking…" : "Check now";
                 enabled: Integrations.page.refresh-usable && !Integrations.page.checking;
                 clicked => {

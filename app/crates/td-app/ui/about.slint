@@ -1,6 +1,6 @@
 // About (Layout A, one compact card) and Licences (Layout C, 760px column: GPL, Trademarks, Third-party software).
 import { Theme } from "theme.slint";
-import { ActionButton, Body, Card, FluentCard, FocusOutline, Glyph, InfoTip, PageTitle } from "controls.slint";
+import { ActionButton, Body, Card, Details, FluentCard, FocusOutline, Glyph, InfoTip, PageTitle } from "controls.slint";
 import { ScrollingPage, Focus } from "page.slint";
 
 export struct Component {
@@ -191,6 +191,8 @@ export component AboutPage inherits ScrollingPage {
     // Retained for backwards compatibility with existing AppWindow bindings.
     in property <[Component]> components;
     in property <string> update-status;
+    // What went wrong in a failed check, under Details; "" for none.
+    in property <string> update-detail;
     in property <bool> update-ready;
     in property <bool> update-installing;
     // V2 properties & callbacks.
@@ -425,6 +427,8 @@ export component AboutPage inherits ScrollingPage {
                         }
                     }
                     if !root.update-ready && !root.update-installing && root.update-page == "": ActionButton {
+                        min-width: max(96px, max(action-word.preferred-width, checking-word.preferred-width) + 24px);
+                        preferred-width: self.min-width;
                         text: root.update-checking ? "Checking…" : "Check now";
                         enabled: !root.update-checking;
                         clicked => {
@@ -476,12 +480,21 @@ export component AboutPage inherits ScrollingPage {
                         }
                     }
                     if !root.update-ready && !root.update-installing && root.update-page == "": ActionButton {
+                        min-width: max(96px, max(action-word.preferred-width, checking-word.preferred-width) + 24px);
+                        preferred-width: self.min-width;
                         text: root.update-checking ? "Checking…" : "Check now";
                         enabled: !root.update-checking;
                         clicked => {
                             root.check-updates();
                         }
                     }
+                }
+            }
+            // Why a check failed, for whoever wants it.
+            if root.update-detail != "": VerticalLayout {
+                padding-bottom: Theme.space-2;
+                Details {
+                    text: root.update-detail;
                 }
             }
 

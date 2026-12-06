@@ -12,10 +12,16 @@ component Thumb inherits Rectangle {
     in property <color> fill;
     in property <length> size: 16px;
     in property <length> ring: 2px;
+    in property <bool> active;
     width: self.size;
     height: self.size;
     border-radius: self.size / 2;
     background: #0007;
+    transform-scale: self.active && !Theme.reduce-motion ? 1.12 : 1;
+    animate transform-scale {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
     Rectangle {
         x: 1px;
         y: 1px;
@@ -48,8 +54,13 @@ component Chip inherits Rectangle {
     height: 22px;
     border-radius: 11px;
     background: root.fill;
-    border-width: 1px;
-    border-color: Theme.high-contrast && root.selected ? Theme.text : #0002;
+    border-width: Theme.high-contrast && (root.selected || chip-touch.has-hover) ? 2px : 1px;
+    border-color: Theme.high-contrast && (root.selected || chip-touch.has-hover) ? Theme.text : chip-touch.has-hover ? Theme.stroke-strong : #0002;
+    transform-scale: chip-touch.pressed && !Theme.reduce-motion ? 0.92 : chip-touch.has-hover && !Theme.reduce-motion ? 1.08 : 1;
+    animate transform-scale {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
 
     if root.selected: Path {
         width: parent.width * 0.6;
@@ -68,7 +79,7 @@ component Chip inherits Rectangle {
         stroke-line-join: round;
     }
 
-    TouchArea {
+    chip-touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
             Theme.pointer();
@@ -172,6 +183,12 @@ export component ClockColourButton inherits Rectangle {
     border-width: 1px;
     border-color: !self.enabled ? Theme.disabled-text : Theme.stroke-strong;
     background: !self.enabled ? Theme.control : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : Theme.control;
+    animate background { duration: Theme.fade(120ms); }
+    transform-scale: touch.pressed && root.enabled && !Theme.reduce-motion ? 0.97 : 1;
+    animate transform-scale {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
 
     row := HorizontalLayout {
         padding-left: 8px;
@@ -243,7 +260,7 @@ export component ClockColourButton inherits Rectangle {
         }
     }
 
-    if keys.has-focus: FocusOutline { }
+    if keys.has-focus && Theme.via-keyboard: FocusOutline { }
 
     place := PopoverPlace {
         anchor-x: root.absolute-position.x;
@@ -279,12 +296,14 @@ export component ClockColourButton inherits Rectangle {
             x: self.shown ? 0 : place.from-x * 4px;
             y: self.shown ? 0 : place.from-y * 4px;
             opacity: self.shown ? 1 : 0;
-            animate x, y {
-                duration: Theme.move(100ms);
+            transform-origin: { x: place.origin-x, y: place.origin-y };
+            transform-scale: self.shown || Theme.reduce-motion || Theme.via-keyboard ? 1 : 0.96;
+            animate x, y, transform-scale {
+                duration: Theme.move(150ms);
                 easing: cubic-bezier(0.23, 1, 0.32, 1);
             }
             animate opacity {
-                duration: Theme.fade(100ms);
+                duration: Theme.fade(150ms);
                 easing: cubic-bezier(0.23, 1, 0.32, 1);
             }
             width: parent.width;
@@ -364,6 +383,7 @@ export component ClockColourButton inherits Rectangle {
                             x: root.sat * parent.width - self.width / 2;
                             y: (1 - root.val) * parent.height - self.height / 2;
                             fill: root.shown;
+                            active: area-touch.pressed;
                         }
                         area-touch := TouchArea {
                             mouse-cursor: crosshair;
@@ -438,8 +458,9 @@ export component ClockColourButton inherits Rectangle {
                             x: root.hue / 360 * parent.width - self.width / 2;
                             y: 0;
                             fill: hsv(root.hue, 1, 1);
+                            active: hue-touch.pressed;
                         }
-                        TouchArea {
+                        hue-touch := TouchArea {
                             mouse-cursor: pointer;
                             function track() {
                                 root.set-hue(min(359.9, max(0, self.mouse-x / self.width * 360)));

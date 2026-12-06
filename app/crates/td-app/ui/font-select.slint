@@ -57,11 +57,18 @@ export component ClockFontSelect inherits Rectangle {
     forward-focus: keys;
     horizontal-stretch: 0;
     min-width: min(190px * Theme.text-scale, 300px);
+    preferred-width: self.min-width;
     min-height: Theme.control-height;
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: !self.enabled ? Theme.disabled-text : Theme.stroke-strong;
     background: !self.enabled ? Theme.control : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : Theme.control;
+    animate background { duration: Theme.fade(120ms); }
+    transform-scale: touch.pressed && root.enabled && !Theme.reduce-motion ? 0.97 : 1;
+    animate transform-scale {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
 
     HorizontalLayout {
         padding-left: Theme.space-3;
@@ -140,7 +147,7 @@ export component ClockFontSelect inherits Rectangle {
         }
     }
 
-    if keys.has-focus: FocusOutline { }
+    if keys.has-focus && Theme.via-keyboard: FocusOutline { }
 
     place := PopoverPlace {
         anchor-x: root.absolute-position.x;
@@ -163,8 +170,10 @@ export component ClockFontSelect inherits Rectangle {
 
         flyout := Rectangle {
             property <bool> shown;
+            property <bool> closing;
             property <int> highlight: root.current;
             init => {
+                self.closing = false;
                 self.shown = true;
                 self.highlight = root.current;
                 self.reveal();
@@ -179,20 +188,44 @@ export component ClockFontSelect inherits Rectangle {
                     rows.content-y = -(top + root.row-h - rows.visible-height);
                 }
             }
-            function choose(i: int) {
+            // Pointer picks exit in 100 ms back toward the trigger; keyboard and accessible
+            // actions close at once and return keyboard focus to the button.
+            function choose(i: int, smooth: bool) {
+                if self.closing {
+                    return;
+                }
                 root.chose(ClockFonts.fonts[i].key);
-                popup.close();
-                keys.focus();
+                if smooth && Theme.fade(100ms) > 0ms {
+                    self.closing = true;
+                    self.shown = false;
+                    close-timer.running = true;
+                } else {
+                    popup.close();
+                    if !smooth {
+                        keys.focus();
+                    }
+                }
+            }
+            close-timer := Timer {
+                interval: 100ms;
+                running: false;
+                triggered => {
+                    self.running = false;
+                    flyout.closing = false;
+                    popup.close();
+                }
             }
             x: self.shown ? 0 : place.from-x * 4px;
             y: self.shown ? 0 : place.from-y * 4px;
             opacity: self.shown ? 1 : 0;
-            animate x, y {
-                duration: Theme.move(100ms);
+            transform-origin: { x: place.origin-x, y: place.origin-y };
+            transform-scale: self.shown || Theme.reduce-motion || Theme.via-keyboard ? 1 : 0.96;
+            animate x, y, transform-scale {
+                duration: Theme.move(self.shown ? 150ms : 100ms);
                 easing: cubic-bezier(0.23, 1, 0.32, 1);
             }
             animate opacity {
-                duration: Theme.fade(100ms);
+                duration: Theme.fade(self.shown ? 150ms : 100ms);
                 easing: cubic-bezier(0.23, 1, 0.32, 1);
             }
             width: parent.width;
@@ -223,7 +256,7 @@ export component ClockFontSelect inherits Rectangle {
                     }
                     if (event.text == Key.Return || event.text == " ") && !event.repeat {
                         Theme.keyboard();
-                        flyout.choose(flyout.highlight);
+                        flyout.choose(flyout.highlight, false);
                         return accept;
                     }
                     if event.text == Key.DownArrow {
@@ -257,15 +290,16 @@ export component ClockFontSelect inherits Rectangle {
                         accessible-item-selected: self.chosen;
                         accessible-item-index: i;
                         accessible-action-default => {
-                            flyout.choose(i);
+                            flyout.choose(i, false);
                         }
                         height: root.row-h;
                         border-radius: 4px;
-                        background: self.chosen
+                        background: self.chosen || row-touch.pressed
                             ? Theme.selected
                             : (self.lit && list-keys.has-focus && Theme.via-keyboard) || row-touch.has-hover
                             ? Theme.hover
                             : transparent;
+                        animate background { duration: Theme.fade(120ms); }
                         border-width: Theme.high-contrast && (row-touch.has-hover || (self.lit && list-keys.has-focus)) && !self.chosen ? 1px : 0px;
                         border-color: Theme.text;
 
@@ -330,7 +364,7 @@ export component ClockFontSelect inherits Rectangle {
                             mouse-cursor: pointer;
                             clicked => {
                                 Theme.pointer();
-                                flyout.choose(i);
+                                flyout.choose(i, true);
                             }
                         }
 

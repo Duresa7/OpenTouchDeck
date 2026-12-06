@@ -828,6 +828,15 @@ component ConflictDialog inherits Rectangle {
     callback replace();
 
     background: Theme.smoke;
+    property <bool> shown;
+    init => {
+        self.shown = true;
+    }
+    opacity: self.shown ? 1 : 0;
+    animate opacity {
+        duration: Theme.fade(180ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
     TouchArea { }
 
     FocusScope {
@@ -840,6 +849,11 @@ component ConflictDialog inherits Rectangle {
         }
 
         dialog := Rectangle {
+            transform-scale: root.shown || Theme.reduce-motion ? 1 : 0.97;
+            animate transform-scale {
+                duration: Theme.move(180ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
             accessible-role: groupbox;
             accessible-label: root.title;
             width: min(root.width - 32px, max(440px, 320px * Theme.text-scale));
@@ -917,30 +931,56 @@ component ConflictDialog inherits Rectangle {
 // A menu of buttons that opens below its button and closes on Escape or a choice.
 component MenuPanel inherits Rectangle {
     in property <string> label;
+    in property <length> origin-x: self.width / 2;
     callback close();
+    property <bool> shown;
+    init => {
+        self.shown = true;
+    }
+    property <length> shift: self.shown ? 0px : -4px;
+    animate shift {
+        duration: Theme.move(140ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
     accessible-role: groupbox;
     accessible-label: self.label;
-    background: Theme.dialog;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
-    drop-shadow-blur: Theme.high-contrast ? 0 : 16px;
-    drop-shadow-offset-y: 4px;
-    drop-shadow-color: #00000030;
     height: items.preferred-height;
-    opacity: 1;
-    FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.close();
-                return accept;
-            }
-            return reject;
+
+    Rectangle {
+        y: root.shift;
+        width: parent.width;
+        height: parent.height;
+        opacity: root.shown ? 1 : 0;
+        transform-origin: { x: root.origin-x, y: 0px };
+        transform-scale: root.shown || Theme.reduce-motion || Theme.via-keyboard ? 1 : 0.96;
+        animate opacity {
+            duration: Theme.fade(140ms);
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
         }
-        items := VerticalLayout {
-            padding: 4px;
-            spacing: 4px;
-            @children
+        animate transform-scale {
+            duration: Theme.move(140ms);
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        background: Theme.dialog;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
+        drop-shadow-blur: Theme.high-contrast ? 0 : 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000030;
+        FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.close();
+                    return accept;
+                }
+                return reject;
+            }
+            items := VerticalLayout {
+                padding: 4px;
+                spacing: 4px;
+                @children
+            }
         }
     }
 }
@@ -962,34 +1002,61 @@ component SendButton inherits Rectangle {
     property <string> next: "idle";
     // Send was pressed and its "Sent" is still to come.
     property <bool> asked;
-    // Half of a label change: the old words fade out, then the new ones in.
-    property <duration> half: 60ms;
-    property <float> ink: 1;
+    // Asymmetric swap: old words exit fast (60 / 80 ms), new state arrives smoothly (120 / 140 ms).
+    property <duration> fade-out: 60ms;
+    property <duration> fade-in: 120ms;
+    property <bool> fading-out;
+    property <float> ink: self.fading-out ? 0 : 1;
     animate ink {
-        duration: Theme.fade(root.half);
+        duration: Theme.fade(root.fading-out ? root.fade-out : root.fade-in);
         easing: cubic-bezier(0.23, 1, 0.32, 1);
     }
-    // The ring steps with each chunk; with less motion it jumps.
-    property <float> done: root.sending ? max(0, root.progress) / 100 : root.shown == "sending" ? 1 : 0;
+    property <float> icon-scale: self.fading-out && !Theme.reduce-motion && !Theme.via-keyboard ? 0.9 : 1;
+    animate icon-scale {
+        duration: Theme.move(root.fading-out ? root.fade-out : root.fade-in);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    // The ring steps with each chunk; when size is unknown (`progress < 0`) `ring-spin` turns an
+    // arc instead of showing an empty circle. With less motion it jumps.
+    property <float> done: root.sending ? (root.progress >= 0 ? max(0.06, root.progress / 100) : 0) : root.shown == "sending" ? 1 : 0;
     animate done {
         duration: Theme.move(150ms);
         easing: linear;
     }
 
     horizontal-stretch: 0;
-    min-width: max(116px * Theme.text-scale, button.min-width);
-    preferred-width: max(116px * Theme.text-scale, button.preferred-width);
+    property <length> steady-w: max(116px * Theme.text-scale, 24px + 16px * Theme.icon-scale + 8px + sending-word.preferred-width);
+    min-width: self.steady-w;
+    preferred-width: self.steady-w;
     min-height: button.min-height;
     preferred-height: button.preferred-height;
     forward-focus: button;
 
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        sending-word := Text {
+            accessible-role: none;
+            text: "Sending";
+            font-size: Theme.body;
+        }
+    }
+
     function go(phase: string) {
+        if phase == root.shown && !swap.running {
+            return;
+        }
         root.next = phase;
-        root.half = phase == "idle" && root.shown == "sent" ? 100ms : 60ms;
-        if Theme.fade(root.half) == 0ms {
+        root.fade-out = phase == "idle" && root.shown == "sent" ? 80ms : 60ms;
+        root.fade-in = phase == "idle" && root.shown == "sent" ? 140ms : 120ms;
+        if Theme.fade(root.fade-out) == 0ms {
+            swap.running = false;
+            root.fading-out = false;
             root.shown = phase;
         } else {
-            root.ink = 0;
+            root.fading-out = true;
+            swap.running = false;
             swap.running = true;
         }
     }
@@ -1001,6 +1068,7 @@ component SendButton inherits Rectangle {
             if root.shown == "sent" {
                 root.go("idle");
             }
+            slow.running = false;
             slow.running = true;
         } else {
             slow.running = false;
@@ -1016,6 +1084,7 @@ component SendButton inherits Rectangle {
         if root.save-state == "Sent" && !root.sending && root.asked {
             root.asked = false;
             if root.shown == "sending" {
+                hold.running = false;
                 hold.running = true;
             } else {
                 root.go("sent");
@@ -1024,6 +1093,7 @@ component SendButton inherits Rectangle {
     }
     changed shown => {
         if root.shown == "sent" {
+            linger.running = false;
             linger.running = true;
         }
     }
@@ -1045,7 +1115,9 @@ component SendButton inherits Rectangle {
         running: false;
         triggered => {
             self.running = false;
-            root.go("sent");
+            if !root.sending {
+                root.go("sent");
+            }
         }
     }
     // "Sent" stays 1.5 s, then the button says Send again.
@@ -1060,12 +1132,12 @@ component SendButton inherits Rectangle {
         }
     }
     swap := Timer {
-        interval: root.half;
+        interval: root.fade-out;
         running: false;
         triggered => {
             self.running = false;
             root.shown = root.next;
-            root.ink = 1;
+            root.fading-out = false;
         }
     }
 
@@ -1079,7 +1151,9 @@ component SendButton inherits Rectangle {
             : root.shown == "sent" ? "Sent to " + root.device-name : root.description;
         glyph: root.shown == "sent" ? Icons.check : Icons.send;
         ring: root.shown == "sending" ? root.done : -1;
+        ring-spin: root.shown == "sending" && root.sending && root.progress < 0;
         ink-opacity: root.ink;
+        ink-scale: root.icon-scale;
         primary: true;
         clicked => {
             if !root.sending {
@@ -1200,23 +1274,50 @@ export component EditorScreen inherits Rectangle {
             // The open editor: the Layout menu and what is saved on the left, the Device in the
             // middle of the bar, the views and Send on the right. When the sides don't fit beside
             // the Device, the views and Send move to a second line.
-            if root.ready: Rectangle {
+            if root.ready: bar := Rectangle {
                 property <length> gap: 12px;
                 property <length> pick-w: min(pick.preferred-width, self.width * 0.44);
                 property <length> side: (self.width - self.pick-w) / 2 - self.gap;
-                property <bool> one-line: left.preferred-width <= self.side && right.preferred-width <= self.side;
-                property <bool> centred: left.preferred-width <= self.side;
+                // Measure the widest left save-state and right preview label once so save-state
+                // changes and Preview/End preview never move the Device picker or flip one-line.
+                property <length> save-max-w: root.compact ? 4px + 14px * Theme.icon-scale : 4px + 14px * Theme.icon-scale + 6px + max(unsent-word.preferred-width, caution-word.preferred-width);
+                property <length> left-steady: layout-btn.preferred-width + 8px + self.save-max-w;
+                property <length> preview-w: root.compact ? max(32px, 18px + 16px * Theme.icon-scale) : max(96px, 24px + 16px * Theme.icon-scale + 8px + end-preview-word.preferred-width);
+                property <bool> one-line: self.left-steady <= self.side && right.preferred-width <= self.side;
+                property <bool> centred: self.left-steady <= self.side;
+                property <length> left-room: min(self.left-steady, max(layout-btn.preferred-width, self.width - self.pick-w - self.gap));
                 property <length> line-h: max(32px, left.preferred-height, pick.preferred-height, right.preferred-height);
                 height: self.one-line ? self.line-h : self.line-h * 2 + 8px;
+
+                Rectangle {
+                    visible: false;
+                    width: 0;
+                    height: 0;
+                    unsent-word := Text {
+                        accessible-role: none;
+                        text: "Unsent changes";
+                        font-size: Theme.body;
+                    }
+                    caution-word := Text {
+                        accessible-role: none;
+                        text: "Couldn't confirm";
+                        font-size: Theme.body;
+                    }
+                    end-preview-word := Text {
+                        accessible-role: none;
+                        text: "End preview";
+                        font-size: Theme.body;
+                    }
+                }
 
                 left := HorizontalLayout {
                     x: 0;
                     y: (parent.line-h - self.height) / 2;
-                    width: self.preferred-width;
+                    width: min(self.preferred-width, parent.centred ? parent.side : parent.left-room);
                     height: self.preferred-height;
                     spacing: 8px;
 
-                    ActionButton {
+                    layout-btn := ActionButton {
                         text: "Layout";
                         label: "Layout";
                         menu: true;
@@ -1261,14 +1362,16 @@ export component EditorScreen inherits Rectangle {
                             color: root.editor.save-caution ? Theme.caution : Theme.secondary-text;
                             font-size: Theme.body;
                             vertical-alignment: center;
+                            overflow: elide;
+                            min-width: 0;
                         }
                     }
                 }
 
                 pick := HorizontalLayout {
-                    width: parent.centred ? parent.pick-w : max(0px, min(parent.pick-w, parent.width - left.width - parent.gap));
+                    width: parent.centred ? parent.pick-w : max(0px, min(parent.pick-w, parent.width - parent.left-room - parent.gap));
                     height: self.preferred-height;
-                    x: parent.centred ? (parent.width - self.width) / 2 : left.width + parent.gap;
+                    x: parent.centred ? (parent.width - self.width) / 2 : parent.left-room + parent.gap;
                     y: (parent.line-h - self.height) / 2;
 
                     if root.devices.length > 1: ActionButton {
@@ -1321,6 +1424,8 @@ export component EditorScreen inherits Rectangle {
                     }
 
                     ActionButton {
+                        min-width: bar.preview-w;
+                        preferred-width: bar.preview-w;
                         text: root.compact ? "" : EditorTools.preview ? "End preview" : "Preview";
                         label: EditorTools.preview ? "End preview" : "Preview";
                         glyph: Icons.eye;
@@ -1542,8 +1647,17 @@ export component EditorScreen inherits Rectangle {
         height: root.height - header.height - 12px;
     }
 
+    if root.device-menu || root.layout-menu: TouchArea {
+        clicked => {
+            Theme.pointer();
+            root.device-menu = false;
+            root.layout-menu = false;
+        }
+    }
+
     if root.device-menu: MenuPanel {
         label: "Devices";
+        origin-x: self.width / 2;
         // Under the picker that opens it.
         x: max(16px, min(root.device-menu-x, root.width - self.width - 16px));
         y: header.height - 4px;
@@ -1566,6 +1680,7 @@ export component EditorScreen inherits Rectangle {
     property <length> layout-menu-y;
     if root.layout-menu: MenuPanel {
         label: "Layout";
+        origin-x: 40px;
         x: max(16px, min(root.layout-menu-x, root.width - self.width - 16px));
         y: root.layout-menu-y + 4px;
         width: min(root.width - 32px, 240px * Theme.text-scale);
