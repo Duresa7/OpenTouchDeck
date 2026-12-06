@@ -3,7 +3,7 @@
 //! Remove, Import and what Retry repeats. This module only maps its view to the `IconPacks`
 //! global and sends the page's callbacks back as operations.
 use super::{Screens, integrations::count, sync};
-use crate::{AppWindow, IconPackItem, IconPacks};
+use crate::{AppWindow, IconPackItem, IconPackMeta, IconPacks};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, error::Error as _, rc::Rc};
 use td_companion::icon_packs::{
@@ -19,6 +19,9 @@ pub(super) struct State {
     picker: RefCell<Picker>,
     curated: Rc<VecModel<IconPackItem>>,
     imported: Rc<VecModel<IconPackItem>>,
+    // The same packs' facts one by one, for the list's aligned columns and the page's rows.
+    curated_meta: Rc<VecModel<IconPackMeta>>,
+    imported_meta: Rc<VecModel<IconPackMeta>>,
 }
 
 impl State {
@@ -28,6 +31,8 @@ impl State {
             picker: RefCell::new(default_picker()),
             curated: Rc::default(),
             imported: Rc::default(),
+            curated_meta: Rc::default(),
+            imported_meta: Rc::default(),
         }
     }
 }
@@ -67,23 +72,52 @@ fn facts(pack: &PackInfo) -> String {
         count(u64::from(pack.icons)),
         if pack.icons == 1 { "icon" } else { "icons" }
     )];
-    let size = if pack.installed {
-        pack.size_bytes
-    } else {
-        pack.download_bytes
-    };
-    parts.extend(size.map(bytes));
+    parts.extend(size(pack).map(bytes));
     parts.extend(pack.version.as_ref().map(|v| format!("version {v}")));
     parts.join(" · ")
 }
 
-/// "By Someone · MIT", with the SPDX identifier when the title doesn't already say it.
-fn credit(pack: &PackInfo) -> String {
+/// The size on disk once installed, the download before.
+fn size(pack: &PackInfo) -> Option<u64> {
+    if pack.installed {
+        pack.size_bytes
+    } else {
+        pack.download_bytes
+    }
+}
+
+/// The licence's title, with the SPDX identifier when the title doesn't already say it.
+fn licence(pack: &PackInfo) -> String {
     let license = &pack.license;
-    let licence = match &license.spdx {
+    match &license.spdx {
         Some(spdx) if spdx != &license.title => format!("{} ({spdx})", license.title),
         _ => license.title.clone(),
-    };
+    }
+}
+
+/// A pack's facts one by one: "2,064 icons" and "8.3 MB" line up in the list's columns, with no
+/// version there; the page shows each on its own row.
+fn meta(pack: &PackInfo) -> IconPackMeta {
+    let number = count(u64::from(pack.icons));
+    IconPackMeta {
+        icons: format!(
+            "{number} {}",
+            if pack.icons == 1 { "icon" } else { "icons" }
+        )
+        .into(),
+        count: number.into(),
+        size: size(pack).map(bytes).unwrap_or_default().into(),
+        author: pack.author.name.trim().into(),
+        licence: licence(pack).into(),
+        version: pack.version.clone().unwrap_or_default().into(),
+        progress: 0.0,
+        samples: ModelRc::default(),
+    }
+}
+
+/// "By Someone · MIT", with the SPDX identifier when the title doesn't already say it.
+fn credit(pack: &PackInfo) -> String {
+    let licence = licence(pack);
     let author = pack.author.name.trim();
     if author.is_empty() {
         licence
@@ -170,8 +204,6 @@ fn problem(view: &IconPacksView) -> (String, String) {
     (text, detail)
 }
 
-/// Append the prefix if the name matches another pack's name or its name followed by its prefix.
-/// Prefixes are unique and contain no parentheses, so suffixed names can't collide.
 /// A curated pack's name as the Icons list shows it: the word "Icons" and a version number
 /// repeat nothing there. "Tabler Icons" → "Tabler", "Font Awesome 6 Brands" → "Font Awesome
 /// Brands". An imported pack keeps its own name.
@@ -196,12 +228,16 @@ fn short_name(pack: &PackInfo) -> String {
     }
 }
 
+/// The name a pack shows: its [`short_name`], with its prefix appended when that matches another
+/// pack's shown name, or that name followed by its prefix. Prefixes are unique and contain no
+/// parentheses, so suffixed names can't collide.
 fn shown_name<'a>(pack: &PackInfo, mut packs: impl Iterator<Item = &'a PackInfo>) -> String {
     let short = short_name(pack);
     let name = short.as_str();
     let suffix = name.strip_suffix(')').and_then(|s| s.rsplit_once(" ("));
     let shared = packs.any(|other| {
-        let other_name = other.name.trim();
+        let other_short = short_name(other);
+        let other_name = other_short.as_str();
         other.prefix != pack.prefix
             && (name.eq_ignore_ascii_case(other_name)
                 || suffix.is_some_and(|(base, prefix)| {
@@ -242,6 +278,8 @@ impl Screens {
         let page = ui.global::<IconPacks>();
         page.set_curated(ModelRc::from(self.icon_packs.curated.clone()));
         page.set_imported(ModelRc::from(self.icon_packs.imported.clone()));
+        page.set_curated_meta(ModelRc::from(self.icon_packs.curated_meta.clone()));
+        page.set_imported_meta(ModelRc::from(self.icon_packs.imported_meta.clone()));
         on!(self, page, on_set_enabled, |s, on: bool| {
             let session = s.icon_packs.session.clone();
             s.spawn(async move {
@@ -333,6 +371,28 @@ impl Screens {
         };
         sync(&self.icon_packs.curated, of(PackOrigin::Curated));
         sync(&self.icon_packs.imported, of(PackOrigin::Imported));
+        let meta_of = |origin: PackOrigin| -> Vec<IconPackMeta> {
+            view.packs
+                .iter()
+                .filter(|p| p.origin == origin)
+                .map(meta)
+                .collect()
+        };
+        sync(&self.icon_packs.curated_meta, meta_of(PackOrigin::Curated));
+        sync(
+            &self.icon_packs.imported_meta,
+            meta_of(PackOrigin::Imported),
+        );
+        // A removed import has no page left: leave it on the trail, as a removed Device's page is.
+        if view.loaded {
+            let moved = self.window.trail.borrow_mut().leave(|place| {
+                matches!(place.sub(), crate::nav::Sub::Pack(id)
+                    if !view.packs.iter().any(|p| p.prefix == id))
+            });
+            if moved.is_some() {
+                self.show_place(ui);
+            }
+        }
     }
 }
 
@@ -405,6 +465,22 @@ mod tests {
         mono.icons = 1;
         mono.version = None;
         assert_eq!(facts(&mono), "1 icon · 2 KB");
+    }
+
+    #[test]
+    fn the_list_columns_give_the_count_and_size_without_the_version() {
+        let mut mono = pack("mono", "Mono", false);
+        let m = meta(&mono);
+        assert_eq!(
+            (m.icons.as_str(), m.count.as_str(), m.size.as_str()),
+            ("2,064 icons", "2,064", "8.3 MB")
+        );
+        assert_eq!((m.author.as_str(), m.licence.as_str()), ("Someone", "MIT"));
+        assert_eq!(m.version, "1.0.0");
+        mono.installed = true;
+        mono.icons = 1;
+        assert_eq!(meta(&mono).icons, "1 icon");
+        assert_eq!(meta(&mono).size, "2 KB");
     }
 
     #[test]
@@ -492,27 +568,33 @@ mod tests {
 
     #[test]
     fn packs_that_share_a_name_are_told_apart_by_their_prefix() {
-        let mut yours = pack("yours", "My Icons", true);
+        // A curated "Line Icons" shows as "Line", so an imported "Line" shares its name.
+        let mut yours = pack("yours", "Line", true);
         yours.origin = PackOrigin::Imported;
+        let mut theirs = pack("theirs", "Line Icons", true);
+        theirs.origin = PackOrigin::Imported;
         let view = IconPacksView {
             packs: vec![
                 pack("mono", " Mono ", false),
-                pack("mine", " My Icons ", true),
+                pack("mine", " Line Icons ", true),
                 yours,
+                theirs,
             ],
             ..Default::default()
         };
         assert_eq!(item(&view, &view.packs[0]).name, "Mono");
-        assert_eq!(item(&view, &view.packs[1]).name, "My Icons (mine)");
-        assert_eq!(item(&view, &view.packs[2]).name, "My Icons (yours)");
+        assert_eq!(item(&view, &view.packs[1]).name, "Line (mine)");
+        assert_eq!(item(&view, &view.packs[2]).name, "Line (yours)");
+        // An imported pack keeps its whole name, which no other pack shows.
+        assert_eq!(item(&view, &view.packs[3]).name, "Line Icons");
     }
 
     #[test]
     fn the_summary_and_problems_use_the_disambiguated_names() {
         let mut view = IconPacksView {
             packs: vec![
-                pack("mine", "My Icons", true),
-                pack("yours", "My Icons", true),
+                pack("mine", "Line Icons", true),
+                pack("yours", "Line Icons", true),
             ],
             loaded: true,
             error: Some(Arc::new(Error::Pack(PackError::NotFound))),
@@ -524,9 +606,9 @@ mod tests {
         assert_eq!(
             (line(&view), install, problem(&view).0),
             (
-                "2 installed: My Icons (mine), My Icons (yours)".into(),
-                "My Icons (mine) wasn't installed. No Icon pack or icon with that name.".into(),
-                "My Icons (yours) wasn't removed. No Icon pack or icon with that name.".into(),
+                "2 installed: Line (mine), Line (yours)".into(),
+                "Line (mine) wasn't installed. No Icon pack or icon with that name.".into(),
+                "Line (yours) wasn't removed. No Icon pack or icon with that name.".into(),
             )
         );
     }

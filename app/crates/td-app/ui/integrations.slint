@@ -5,7 +5,7 @@
 import { Theme } from "theme.slint";
 import { ActionButton, Details, FocusOutline, Glyph, Hint, InfoBar, Link, MultiLineField, PageTitle, PasswordField, Severity, TableCell, TextField, ToggleSwitch } from "controls.slint";
 import { ScrollingPage } from "page.slint";
-import { CardTitle, PluginArt, PluginBack, PluginCard, PluginRowBlock, PluginStatus, Press, RowLine } from "integration-item.slint";
+import { CardTitle, LocalBareSwitch, PluginArt, PluginBack, PluginCard, PluginRowBlock, PluginStatus, Press, RowLine } from "integration-item.slint";
 import { IconPackItem, IconPackMeta, IconPacks, PackAction, PackPage } from "icon-packs.slint";
 import { Brandfetch, BrandfetchPage } from "brandfetch.slint";
 
@@ -376,10 +376,40 @@ component CategoryTab inherits Rectangle {
 component CategoryBar inherits Rectangle {
     property <[string]> ids: ["all", "audio", "system", "dev", "icons"];
     property <int> current: Catalogue.cat == "audio" ? 1 : Catalogue.cat == "system" ? 2 : Catalogue.cat == "dev" ? 3 : Catalogue.cat == "icons" ? 4 : 0;
+    // One line of pills while they fit; else All, Audio and System over Developer and Icons.
+    property <bool> wraps: self.width < measure.min-width;
+    property <length> gap: 4px;
     accessible-role: tab-list;
     accessible-label: "Categories";
     forward-focus: keys;
-    height: Theme.control-height;
+    height: self.wraps ? 2 * Theme.control-height + self.gap : Theme.control-height;
+
+    // The pills' words on one line, unseen and unheard: their width decides `wraps`.
+    // A zero-size box, so the row's width never becomes the bar's own minimum.
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        measure := HorizontalLayout {
+            spacing: root.gap;
+            for id in root.ids: HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                Text {
+                    accessible-role: none;
+                    text: Catalogue.cat-name(id);
+                    font-size: Theme.body;
+                }
+
+                Text {
+                    accessible-role: none;
+                    text: Catalogue.count(id, false);
+                    font-size: Theme.caption;
+                }
+            }
+        }
+    }
 
     keys := FocusScope {
         key-pressed(event) => {
@@ -403,16 +433,46 @@ component CategoryBar inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
+    if !root.wraps: HorizontalLayout {
         alignment: start;
-        spacing: 4px;
-        for id[index] in root.ids: CategoryTab {
+        spacing: root.gap;
+        for id in root.ids: CategoryTab {
             name: Catalogue.cat-name(id);
             count: Catalogue.count(id, false);
             selected: Catalogue.cat == id;
             focused: keys.has-focus && Catalogue.cat == id;
             chosen => {
                 Catalogue.cat = id;
+            }
+        }
+    }
+    if root.wraps: VerticalLayout {
+        spacing: root.gap;
+        HorizontalLayout {
+            alignment: start;
+            spacing: root.gap;
+            for id in ["all", "audio", "system"]: CategoryTab {
+                name: Catalogue.cat-name(id);
+                count: Catalogue.count(id, false);
+                selected: Catalogue.cat == id;
+                focused: keys.has-focus && Catalogue.cat == id;
+                chosen => {
+                    Catalogue.cat = id;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            spacing: root.gap;
+            for id in ["dev", "icons"]: CategoryTab {
+                name: Catalogue.cat-name(id);
+                count: Catalogue.count(id, false);
+                selected: Catalogue.cat == id;
+                focused: keys.has-focus && Catalogue.cat == id;
+                chosen => {
+                    Catalogue.cat = id;
+                }
             }
         }
     }
@@ -669,7 +729,8 @@ component IconsSection inherits VerticalLayout {
             if Brandfetch.enabled || !Brandfetch.loaded || Brandfetch.ready: PluginStatus {
                 tone: Brandfetch.tone == "bad" ? "bad" : Brandfetch.enabled ? "good" : "idle";
                 word: Brandfetch.tone == "bad" ? "Problem" : Brandfetch.enabled ? "On" : "Off";
-                label: "Brandfetch: " + self.word;
+                // A problem says what it is, as a plugin's row does.
+                label: "Brandfetch: " + self.word + (Brandfetch.tone == "bad" ? ". " + Brandfetch.line : "");
             }
             if !Brandfetch.enabled && Brandfetch.loaded && !Brandfetch.ready: ActionButton {
                 text: "Set up";
@@ -1063,6 +1124,7 @@ component Secret inherits VerticalLayout {
         first: true;
         label: root.secret.label;
         label-width: root.names;
+        info-about: root.secret.label;
         info: "Stored in " + Integrations.page.keychain + ", never in a file.";
         if !root.secret.typing: HorizontalLayout {
             spacing: 8px;
@@ -1413,7 +1475,7 @@ component Detail inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
-            ToggleSwitch {
+            LocalBareSwitch {
                 label: root.name + " on";
                 description: root.connected ? "Connected" : "";
                 checked: root.checked;

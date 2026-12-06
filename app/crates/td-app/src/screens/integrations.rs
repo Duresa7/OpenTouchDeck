@@ -108,6 +108,8 @@ impl Screens {
         page.set_secrets(ModelRc::from(self.models.secrets.clone()));
         page.set_deliveries(ModelRc::from(self.models.deliveries.clone()));
         page.set_accounts(ModelRc::from(self.models.accounts.clone()));
+        // The list's search: a row hides when its words don't hold what was typed.
+        page.on_search_misses(|words, query| !words.contains(query.trim()));
         on!(self, page, on_flip, |s, id: SharedString, on: bool| {
             let session = s.integrations.clone();
             s.spawn(async move {

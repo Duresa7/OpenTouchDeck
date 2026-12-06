@@ -473,3 +473,80 @@ export component PluginRowBlock inherits Rectangle {
 
     if !root.first: RowLine { }
 }
+
+// The switch beside a plugin's name: the track alone, as the name already says what it turns on
+// ("PC on"). The shared ToggleSwitch always adds the word On or Off; this is it without the word.
+export component LocalBareSwitch inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    accessible-role: switch;
+    accessible-label: self.label;
+    accessible-description: self.description;
+    accessible-checkable: true;
+    accessible-checked: self.checked;
+    accessible-enabled: self.enabled;
+    accessible-action-default => {
+        if self.enabled {
+            self.toggled(!self.checked);
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    width: 40px;
+    height: 32px;
+
+    track := Rectangle {
+        y: (parent.height - self.height) / 2;
+        width: 40px;
+        height: 20px;
+        border-radius: 10px;
+        border-width: root.checked && !Theme.high-contrast ? 0 : 1px;
+        border-color: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text) : Theme.secondary-text;
+        background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill) : Theme.high-contrast ? Theme.contrast.window : transparent;
+        Rectangle {
+            width: touch.pressed ? 17px : 12px;
+            height: 12px;
+            border-radius: 6px;
+            y: 4px;
+            x: root.checked ? parent.width - self.width - 4px : 4px;
+            background: root.checked ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text) : !root.enabled ? Theme.disabled-text : Theme.secondary-text;
+            animate x, width {
+                duration: Theme.move(150ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && root.enabled && !event.repeat {
+                root.toggled(!root.checked);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            Theme.pointer();
+            root.toggled(!root.checked);
+        }
+    }
+
+    if keys.has-focus: FocusOutline {
+        y: track.y;
+        height: track.height;
+        radius: 10px;
+    }
+}
