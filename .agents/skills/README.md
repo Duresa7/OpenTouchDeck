@@ -14,13 +14,21 @@ Each third-party skill keeps its upstream license in its own folder (`LICENSE` o
 
 | Set | Source | License | Version | Skills |
 | --- | --- | --- | --- | --- |
-| Matt Pocock's skills | [mattpocock/skills](https://github.com/mattpocock/skills) | MIT | Not recorded. `skills-lock.json` lists each skill's upstream path and content hash. | ask-matt, chief-of-staff, claude-handoff, code-review, codebase-design, diagnosing-bugs, domain-modeling, git-guardrails-claude-code, grill-me, grill-with-docs, grilling, handoff, implement, implement-spec, improve-codebase-architecture, loop-me, migrate-to-shoehorn, pr, prototype, research, retro, scaffold-exercises, setup-matt-pocock-skills, setup-pre-commit, setup-ts-deep-modules, tdd, teach, to-questionnaire, to-spec, to-tickets, triage, wait-what, wayfinder, wizard, writing-beats, writing-for-agents, writing-fragments, writing-shape |
-| Emil Kowalski's skills | [emilkowalski/skills](https://github.com/emilkowalski/skills) | MIT | Not recorded. `skills-lock.json` lists each skill's upstream path and content hash. | animate, animate-expo, animation-performance, animation-vocabulary, apple-design, ask-sonner, break-ui, emil-design-eng, find-animation-opportunities, improve-animations, mobile-native, pick-ui-library, review-animations, write-swift |
+| Matt Pocock's skills | [mattpocock/skills](https://github.com/mattpocock/skills) | MIT | `c31e169`. Changed here: see below. | ask-matt, chief-of-staff, claude-handoff, code-review, codebase-design, diagnosing-bugs, domain-modeling, git-guardrails-claude-code, grill-me, grill-with-docs, grilling, handoff, implement, implement-spec, improve-codebase-architecture, loop-me, migrate-to-shoehorn, perfect-docs, pr, prototype, research, retro, scaffold-exercises, setup-matt-pocock-skills, setup-pre-commit, setup-ts-deep-modules, software-factory, tdd, teach, to-questionnaire, to-spec, to-tickets, triage, wait-what, wayfinder, wizard, writing-beats, writing-for-agents, writing-fragments, writing-shape |
+| Emil Kowalski's skills | [emilkowalski/skills](https://github.com/emilkowalski/skills) | MIT | `f2a50de`. Changed here: see below. | animate, animate-expo, animation-performance, animation-vocabulary, apple-design, ask-emil, ask-sonner, break-ui, choreograph, emil-design-eng, find-animation-opportunities, fix-layout-shift, gestures, improve-animations, learn-taste, mobile-native, pick-ui-library, remove-animations, review-animations, write-swift |
 | tstack | [t3dotgg/tstack](https://github.com/t3dotgg/tstack) | MIT | `11e37a7` | babysit-pr, council, file-pr, full-send, full-stop, leaving-pr-comments, modernize, sol-loop, takeover |
 | pstack | [cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack) | MIT | Not recorded. Changed here: `disable-model-invocation` is removed so agents can load the skills on their own, and the unslop description says when to use it. | typescript-best-practices, unslop |
 | Anthropic skills | [anthropics/skills](https://github.com/anthropics/skills) | Apache-2.0 | Matches `2c5958e` | frontend-design |
 
 `pr` credits content from HumanLayer's `show-me` skill in `pr/CREDITS.md`.
+
+Changes from upstream in Matt Pocock's and Emil Kowalski's sets:
+
+- `disable-model-invocation: true` is removed, so agents can load these skills themselves as part of a larger task (as with pstack).
+- Emil Kowalski's `prototype` is left out, because its name clashes with Matt Pocock's `prototype`. `ask-emil` points to `/prototype`, which here is Matt Pocock's.
+- The stray `fix-layout-shift/Untitled` file is left out.
+
+`skills-lock.json` lists each skill's upstream path and its content hash, computed the way the `skills` CLI (1.10) does, over the upstream folder.
 
 ## Project skills
 
