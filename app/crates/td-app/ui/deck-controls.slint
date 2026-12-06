@@ -228,8 +228,10 @@ export component DeckControls inherits Rectangle {
             // count as a second, tap request.
             private property <bool> swiped;
             moved => {
+                // Mostly downward only, so a sideways drag across the tab never opens the controls.
                 if self.left-down && !self.swiped
                     && self.mouse-y - self.pressed-y >= root.handle-swipe
+                    && abs(self.mouse-x - self.pressed-x) < self.mouse-y - self.pressed-y
                 {
                     self.swiped = true;
                     root.controls-requested();

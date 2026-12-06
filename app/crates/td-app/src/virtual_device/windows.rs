@@ -1126,10 +1126,14 @@ impl Placement {
         let position = LogicalPosition::new(point.x, point.y);
         if step == TouchStep::CancelAndPress {
             // End the lost contact the way a posted interruption does, controls included,
-            // before the new contact presses.
+            // before the new contact presses. While the controls were open, the new press only
+            // dismisses them: forwarding it would let it fall through to the Tile underneath.
+            let controls_were_open = ui.get_controls_open();
             super::forward_touch(&ui, TouchStep::Cancel, position);
             self.close_controls(hwnd, true);
-            super::forward_touch(&ui, TouchStep::Press, position);
+            if !controls_were_open {
+                super::forward_touch(&ui, TouchStep::Press, position);
+            }
         } else {
             super::forward_touch(&ui, step, position);
         }

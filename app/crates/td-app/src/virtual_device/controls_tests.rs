@@ -686,6 +686,10 @@ fn a_downward_swipe_from_the_tab_opens_the_controls_once_and_a_tap_still_does() 
     // A drag sideways off the tab is neither a swipe down nor a tap.
     drag((x, top + 20.0), (x + 200.0, top + 20.0));
     assert_eq!(requested.get(), 3, "sideways drag");
+
+    // A mostly sideways drag that drifts down past the swipe distance still isn't a swipe down.
+    drag((x - 20.0, top + 10.0), (x + 180.0, top + 60.0));
+    assert_eq!(requested.get(), 3, "diagonal drag that is mostly sideways");
     assert_eq!(touch_downs.get(), 0, "nothing reaches the deck");
 }
 
