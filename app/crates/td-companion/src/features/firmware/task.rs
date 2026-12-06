@@ -5,7 +5,7 @@ use super::{FirmwareBuild, FirmwareError, FirmwareRequest, Operation, PickResult
 use crate::{
     api::{ApiError, ErrorBody},
     companion::{Change, Handle, RecvError},
-    devices::{DeviceId, DeviceSummary, FirmwareChannel},
+    devices::{DeviceId, DeviceSummary, FirmwareChannel, LinkState},
     jobs::{Job, JobError, JobState},
 };
 use parking_lot::Mutex;
@@ -629,6 +629,7 @@ impl FirmwareTask {
                         "No bundled Firmware of this build.",
                         &context,
                     );
+                    self.follow_outside_update().await;
                     return;
                 }
                 "bundled".to_owned()
@@ -640,11 +641,13 @@ impl FirmwareTask {
                 // The dialog closed without a file: back to what the task showed before.
                 Ok(PickResult { bundle: None }) => {
                     self.inner.view.send_replace(before);
+                    self.follow_outside_update().await;
                     return;
                 }
                 Err(error) => {
                     let body = error.body();
                     self.fail(&body.code, body.details.as_ref(), &body.message, &context);
+                    self.follow_outside_update().await;
                     return;
                 }
             },
@@ -670,7 +673,22 @@ impl FirmwareTask {
             Err(error) => {
                 let body = error.body();
                 self.fail(&body.code, body.details.as_ref(), &body.message, &context);
+                self.follow_outside_update().await;
             }
+        }
+    }
+
+    /// After releasing the view, check for an outside Job the screen saw while this task was busy.
+    async fn follow_outside_update(&self) {
+        let Target::Device(id) = &self.inner.target else {
+            return;
+        };
+        let Some(LinkState::Updating { job }) = self.inner.handle.devices().get(id).map(|d| d.link)
+        else {
+            return;
+        };
+        if let Some(job) = self.inner.handle.jobs().get(&job) {
+            self.attach(job).await;
         }
     }
 
@@ -767,7 +785,7 @@ mod tests {
         Job {
             id: "j".into(),
             kind: "firmware.update".into(),
-            scope: JobScope::Device("a".into()),
+            scope: JobScope::Device("mock0001".into()),
             state,
             progress,
             result: None,
