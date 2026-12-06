@@ -1,6 +1,7 @@
 //! The Device page's Bluetooth session, against mock Devices and without a window.
-use std::time::Duration;
+use std::{sync::mpsc, thread, time::Duration};
 use td_companion::{
+    checkpoints::Checkpoint,
     devices::{
         BluetoothCommand, BluetoothPairingWindow, BluetoothProblem, BluetoothSession,
         BluetoothStack, BluetoothView, Carrier,
@@ -145,6 +146,43 @@ async fn in_progress_view_identifies_the_command_and_its_target() {
     assert!(forgot);
     assert_eq!(busy.running, Some(BluetoothCommand::ForgetAll));
     assert_eq!(session.view().running, None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_held_bluetooth_write_leaves_the_runtime_free_to_show_progress() {
+    let td = TestCompanion::start().await;
+    let id = td.plug_radio_device(RADIO).await;
+    let deck = td.deck(RADIO);
+    let session = td.handle().bluetooth_session(&id);
+    assert!(session.load().await);
+    let mut view = session.subscribe();
+
+    let checkpoints = td.checkpoints().clone();
+    checkpoints.hold(Checkpoint::BeforeBluetoothWrite);
+    let (observed, release) = mpsc::channel();
+    // Release even when the only runtime thread is stuck inside the checkpoint.
+    let guard = thread::spawn(move || {
+        let observed = release.recv_timeout(Duration::from_secs(5)).is_ok();
+        checkpoints.release(Checkpoint::BeforeBluetoothWrite, false);
+        observed
+    });
+    let (enabled, (busy, enabled_before_release)) =
+        tokio::join!(session.set_enabled(true), async {
+            let busy = view.wait_for(|view| view.busy).await.unwrap().clone();
+            let writing = deck.ble_enabled();
+            let _ = observed.send(());
+            (busy, writing)
+        });
+    assert!(
+        guard.join().unwrap(),
+        "the runtime did not observe progress while the write was held"
+    );
+    assert_eq!(busy.running, Some(BluetoothCommand::SetEnabled(true)));
+    assert!(
+        !enabled_before_release,
+        "the write reached the Device before release"
+    );
+    assert!(enabled);
 }
 
 #[tokio::test]

@@ -312,11 +312,12 @@ impl Worker {
         let read = matches!(command, BluetoothCommand::Read);
         #[cfg(any(test, feature = "test-hooks"))]
         if !read {
-            let _ = self
-                .target
-                .operations
-                .checkpoints
-                .pass(crate::checkpoints::Checkpoint::BeforeBluetoothWrite);
+            let checkpoints = self.target.operations.checkpoints.clone();
+            // Let the runtime publish the busy view while the test holds the write.
+            let _ = tokio::task::spawn_blocking(move || {
+                checkpoints.pass(crate::checkpoints::Checkpoint::BeforeBluetoothWrite)
+            })
+            .await;
         }
         if read && !poll {
             self.read_retry = None;
