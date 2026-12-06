@@ -1,7 +1,7 @@
 use super::{
     Handle,
     control_state::{
-        CaptureLoss, Controls, PrimaryTouch, TouchPhase, can_take_foreground, overlaps,
+        CaptureLoss, Controls, PrimaryTouch, TouchPhase, TouchStep, can_take_foreground, overlaps,
         restore_focus,
     },
     floating::{Hit, floating_hit, minimum_size, place_on_screen},
@@ -424,7 +424,7 @@ impl MonitorWindow {
         let weak = Rc::downgrade(&placement);
         ui.window().on_winit_window_event(move |window, event| {
             if let (Some(placement), WinitEvent::Touch(touch)) = (weak.upgrade(), event) {
-                placement.touch(window, touch);
+                placement.touch(hwnd, window, touch);
                 EventResult::PreventDefault
             } else {
                 EventResult::Propagate
@@ -1072,7 +1072,7 @@ impl Placement {
         self.finish_interruption(hwnd, true);
     }
 
-    fn touch(&self, window: &slint::Window, touch: &Touch) {
+    fn touch(&self, hwnd: HWND, window: &slint::Window, touch: &Touch) {
         let point = touch
             .location
             .to_logical::<f32>(f64::from(window.scale_factor()));
@@ -1091,8 +1091,18 @@ impl Placement {
             WinitTouchPhase::Cancelled => TouchPhase::Cancelled,
         };
         let step = self.touch.borrow_mut().touch(touch.id, phase);
-        if let (Some(step), Some(ui)) = (step, self.ui.upgrade()) {
-            super::forward_touch(&ui, step, LogicalPosition::new(point.x, point.y));
+        let (Some(step), Some(ui)) = (step, self.ui.upgrade()) else {
+            return;
+        };
+        let position = LogicalPosition::new(point.x, point.y);
+        if step == TouchStep::CancelAndPress {
+            // End the lost contact the way a posted interruption does, controls included,
+            // before the new contact presses.
+            super::forward_touch(&ui, TouchStep::Cancel, position);
+            self.close_controls(hwnd, true);
+            super::forward_touch(&ui, TouchStep::Press, position);
+        } else {
+            super::forward_touch(&ui, step, position);
         }
     }
 
@@ -1118,8 +1128,10 @@ impl Placement {
 
     /// Runs behind the queued input, outside the message that reported the interruption.
     fn finish_interruption(&self, hwnd: HWND, cancel_all: bool) {
-        let touch = self.touch.borrow_mut().finish(cancel_all);
         let mouse = self.capture.borrow_mut().interrupted();
+        // The deck's touch contact is Slint's left-button grab, so losing mouse capture ends
+        // the contact too; otherwise its later moves and release would act on a dead press.
+        let touch = self.touch.borrow_mut().finish(cancel_all || mouse);
         if !touch && !mouse {
             return;
         }
@@ -1347,7 +1359,8 @@ unsafe extern "system" fn deck_proc(
                 .companion
                 .virtual_devices()
                 .report_floating_size(&placement.target.borrow(), None);
-            placement.cancel_press(hwnd);
+            // Cancel behind the queued input rather than inside the move loop's entry.
+            placement.post_interruption(hwnd, Interruption::All);
         }
         WM_EXITSIZEMOVE if placement.floating => placement.finish_drag(hwnd),
         WM_SIZE if placement.floating && placement.drag_origin.get().is_none() => {
