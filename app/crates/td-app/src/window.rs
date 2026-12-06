@@ -525,13 +525,15 @@ pub(crate) fn reveal(ui: &AppWindow) {
     }
 }
 
+/// Shows the window and reports it available. Off Windows, a minimised window becomes available
+/// only in the `focus` that follows, so call `focus` after this, as `reveal` does.
 pub(crate) fn show(ui: &AppWindow) -> bool {
     if let Err(error) = ui.show() {
         eprintln!("Open TouchDeck: could not show the window: {error}");
         return false;
     }
-    // Only Windows reports a restore from minimised (as a move, in `shown`), and it still fires
-    // here as before. Elsewhere a minimised window is available once `focus` restores it.
+    // Windows reports available here as before, and its restore also arrives as a move in
+    // `shown`. Elsewhere `focus` reports a minimised window available once it's restored.
     if cfg!(windows) || !ui.window().is_minimized() {
         now_available();
     }
