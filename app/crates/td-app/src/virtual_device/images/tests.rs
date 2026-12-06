@@ -54,6 +54,7 @@ fn page(assets: &[&str]) -> View {
             full_screen: false,
             bounce: 0,
         },
+        controls: 0,
         tiles: assets
             .iter()
             .map(|asset| TileView {

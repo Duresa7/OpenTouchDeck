@@ -194,7 +194,8 @@ impl Cached {
 #[derive(Default)]
 struct State {
     rows: Vec<Option<Source>>,
-    /// The Assets of the Page shown before the current one, so swiping back shows them at once.
+    /// The Assets of the last Page shown with a different set of Assets, so swiping back shows
+    /// them at once. A Page without Assets doesn't replace them.
     previous: HashSet<Source>,
     cache: HashMap<Source, Option<Cached>>,
     model: Rc<VecModel<Image>>,

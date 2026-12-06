@@ -58,7 +58,7 @@ pub(super) fn render(ui: &VirtualWindow, view: &View) {
         rows.extend(model.iter().filter(|tile| tile.departing));
     }
     match model.as_any().downcast_ref::<VecModel<DeckTile>>() {
-        Some(model) => update_rows(model, rows),
+        Some(model) => update_rows(model, rows, page_changed || layout_changed),
         None => ui.set_tiles(ModelRc::new(VecModel::from(rows))),
     }
     ui.set_page_index(page);
@@ -69,7 +69,10 @@ pub(super) fn render(ui: &VirtualWindow, view: &View) {
 /// Writes `rows` over the model in place. The repeater then keeps each Tile's element and
 /// changes only its properties, so a press animates its fill and a Page change builds no new
 /// elements for the rows it already has. Rows that don't change aren't touched at all.
-fn update_rows(model: &VecModel<DeckTile>, rows: Vec<DeckTile>) {
+///
+/// When `new_tiles` (the Page or Layout changed), an element still drawn pressed is built
+/// again instead: written in place, a different Tile would slide in fading out of the press.
+fn update_rows(model: &VecModel<DeckTile>, rows: Vec<DeckTile>, new_tiles: bool) {
     let count = rows.len();
     let mut added = Vec::new();
     for (index, mut row) in rows.into_iter().enumerate() {
@@ -81,7 +84,10 @@ fn update_rows(model: &VecModel<DeckTile>, rows: Vec<DeckTile>) {
         if old.lines.iter().eq(row.lines.iter()) {
             row.lines = old.lines.clone();
         }
-        if old != row {
+        if rebuilds(&old, &row, new_tiles) {
+            model.remove(index);
+            model.insert(index, row);
+        } else if old != row {
             model.set_row_data(index, row);
         }
     }
@@ -93,6 +99,11 @@ fn update_rows(model: &VecModel<DeckTile>, rows: Vec<DeckTile>) {
     {
         model.remove(last);
     }
+}
+
+/// Whether `row` replaces `old` with a new element rather than writing over it.
+fn rebuilds(old: &DeckTile, row: &DeckTile, new_tiles: bool) -> bool {
+    new_tiles && old.pressed && !row.pressed
 }
 
 fn deck_tile(view: &View, tile: &TileView) -> DeckTile {
@@ -302,6 +313,20 @@ mod tests {
         let row = after.row_data(0).unwrap();
         assert!(row.pressed);
         assert_eq!(row.modifier, 2);
+    }
+
+    #[test]
+    fn a_tap_that_changes_page_rebuilds_the_pressed_row_instead_of_fading_it() {
+        let (_, rows) = shown(vec![tile("Next", TileIcon::None)]);
+        let mut held = rows[0].clone();
+        held.pressed = true;
+        let released = rows[0].clone();
+        // The release and the Page jump arrive as one view: a new Tile, not pressed.
+        assert!(rebuilds(&held, &released, true));
+        // A release on the same Page keeps the element, so its fill animates back.
+        assert!(!rebuilds(&held, &released, false));
+        assert!(!rebuilds(&released, &released, true));
+        assert!(!rebuilds(&released, &held, true));
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub(crate) fn attach(window: &Window, name: &'static str) {
         eprintln!("TouchDeck frame trace unavailable for {name}: {error:?}");
         return;
     }
+    // Detached on purpose: the thread ends when the rendering notifier, and with it `tx`, is
+    // dropped along with the window.
     std::thread::spawn(move || {
         for (sequence, wall, elapsed) in rx {
             if let Ok(at) = wall.duration_since(UNIX_EPOCH) {
