@@ -181,6 +181,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     // cannot reenter it. A channel also preserves events during TrackPopupMenu's
     // nested message loop, which could consume private posted window messages.
     let forward = if msg == CALLBACK {
+        #[cfg(feature = "test-hooks")]
+        if native_probe() {
+            eprintln!("native probe tray callback {w:#x} {l:#x}");
+        }
         Some(Event::Callback(w, l))
     } else if msg == WM_HOTKEY && w == usize::from(HOTKEY_ID) {
         Some(Event::Hotkey(w, l))
@@ -235,13 +239,44 @@ unsafe fn load_icon() -> HICON {
     icon
 }
 
-unsafe fn add_icon(icon: &mut NOTIFYICONDATAW) {
-    icon.uFlags = NIF_GUID | NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
-    if unsafe { Shell_NotifyIconW(NIM_ADD, icon) } == 0 {
+/// Traces tray callbacks for the native Windows checks when `TOUCHDECK_NATIVE_PROBE` is set.
+#[cfg(feature = "test-hooks")]
+fn native_probe() -> bool {
+    static PROBING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROBING.get_or_init(|| std::env::var_os("TOUCHDECK_NATIVE_PROBE").is_some())
+}
+
+/// `NIF_GUID` while the icon is still identified by the app's GUID.
+fn identity_flags(icon: &NOTIFYICONDATAW) -> u32 {
+    let (id, app) = (&icon.guidItem, &TRAY_GUID);
+    let same =
+        (id.data1, id.data2, id.data3, id.data4) == (app.data1, app.data2, app.data3, app.data4);
+    if same { NIF_GUID } else { 0 }
+}
+
+fn add_icon(icon: &mut NOTIFYICONDATAW) {
+    icon.uFlags = identity_flags(icon) | NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    // SAFETY: The tray thread owns the window and icon and passes initialized icon data.
+    let mut added = unsafe { Shell_NotifyIconW(NIM_ADD, icon) } != 0;
+    if !added && icon.uFlags & NIF_GUID != 0 {
+        // Explorer associates the GUID with the original executable path. A build
+        // launched from a different path can still use its own HWND and icon ID.
+        icon.guidItem = GUID::default();
+        icon.uFlags &= !NIF_GUID;
+        // SAFETY: The same live notification data now identifies the icon by HWND and ID.
+        added = unsafe { Shell_NotifyIconW(NIM_ADD, icon) } != 0;
+        if added {
+            eprintln!(
+                "Explorer refused the tray GUID. Registered the tray icon with the window ID."
+            );
+        }
+    }
+    if !added {
         eprintln!("Could not add the tray icon.");
         return;
     }
     icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+    // SAFETY: The tray thread just added the icon and owns the initialized data.
     if unsafe { Shell_NotifyIconW(NIM_SETVERSION, icon) } == 0 {
         eprintln!("Could not set tray callback version 4.");
     }
@@ -264,8 +299,8 @@ fn show_menu(
             let id = NOTIFYICONIDENTIFIER {
                 cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
                 hWnd: icon.hWnd,
-                uID: 0,
-                guidItem: TRAY_GUID,
+                uID: icon.uID,
+                guidItem: icon.guidItem,
             };
             let mut rect = std::mem::zeroed();
             if Shell_NotifyIconGetRect(&id, &mut rect) >= 0 {
@@ -395,7 +430,7 @@ fn unregister_shortcut(hwnd: HWND) {
 }
 
 fn balloon(icon: &mut NOTIFYICONDATAW, message: &str) {
-    icon.uFlags = NIF_GUID | NIF_INFO;
+    icon.uFlags = identity_flags(icon) | NIF_INFO;
     icon.szInfo.fill(0);
     copy_wide(&mut icon.szInfo, message);
     copy_wide(&mut icon.szInfoTitle, "Open TouchDeck");
@@ -534,7 +569,7 @@ pub(super) fn start(actions: Actions, runtime: tokio::runtime::Handle) -> Tray {
                         if matches!(event, Event::Recreate) {
                             add_icon(&mut icon);
                         } else {
-                            icon.uFlags = NIF_GUID | NIF_ICON;
+                            icon.uFlags = identity_flags(&icon) | NIF_ICON;
                             Shell_NotifyIconW(NIM_MODIFY, &icon);
                         }
                     }
