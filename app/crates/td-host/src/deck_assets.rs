@@ -191,7 +191,8 @@ pub fn decode_stored_gif(bytes: &[u8], limits: GifLimits) -> Result<GifFrames, A
         .checked_mul(usize::from(height))
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or(byte_limit)?;
-    let mut canvas = Rgba8Image::new(width.into(), height.into());
+    // Made once a frame is known to fit the limits, so an oversized GIF allocates nothing.
+    let mut canvas = None;
     let mut frames = Vec::new();
     while let Some(frame) = reader.next().map_err(invalid)? {
         if frames.len() >= limits.max_frames {
@@ -202,6 +203,7 @@ pub fn decode_stored_gif(bytes: &[u8], limits: GifLimits) -> Result<GifFrames, A
         if frames.len() >= limits.max_decoded_bytes / frame_bytes {
             return Err(byte_limit);
         }
+        let canvas = canvas.get_or_insert_with(|| Rgba8Image::new(width.into(), height.into()));
         let delay_ms = u32::from(frame.delay_cs) * 10;
         if delay_ms < GIF_MIN_DELAY_MS {
             return Err(AssetError::GifDelayTooShort { delay_ms });
