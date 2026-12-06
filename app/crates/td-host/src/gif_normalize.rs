@@ -24,6 +24,10 @@ const STORED_FRAMES: usize = 300;
 /// `SOURCE_RGBA / 4` pixels in total. A retry may briefly hold one resized frame alongside them.
 const SOURCE_RGBA: usize = 64 << 20;
 const MAX_DELAY_CS: u32 = u16::MAX as u32;
+/// Byte-budget retries that resize the previous fit before fitting from the source again.
+/// Each Lanczos pass adds blur and a darker fringe at transparent edges, so a long chain
+/// towards the 32 px floor would look worse than one resize from the source.
+const MAX_CHAINED_SHRINKS: u8 = 2;
 const MIN_SIDE: u16 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,24 +195,28 @@ pub fn normalize_gif_until(
     let mut smallest = usize::MAX;
     let mut peak_bytes = 0;
     let mut fitted = Vec::<RgbaImage>::new();
+    let mut chained = 0;
     loop {
         stop.check()?;
         let pixels = usize::from(width) * usize::from(height) * timeline.len();
         if pixels <= limits.max_frame_pixels_total && pixels <= SOURCE_RGBA / 4 {
             let (w, h) = (u32::from(width), u32::from(height));
-            let can_shrink = fitted.first().is_some_and(|image| {
-                let (old_w, old_h) = image.dimensions();
-                // A changed aspect ratio needs a fresh crop. Contain with padding
-                // also needs a fresh fit to keep the transparent borders sharp.
-                // Reuse only downscaled fits so the retry reads fewer pixels.
-                old_w * h == old_h * w
-                    && (target.fit == Fit::Cover || source.width * h == source.height * w)
-                    && old_w <= source.width
-                    && old_h <= source.height
-            });
+            let can_shrink = chained < MAX_CHAINED_SHRINKS
+                && fitted.first().is_some_and(|image| {
+                    let (old_w, old_h) = image.dimensions();
+                    // A changed aspect ratio needs a fresh crop. Contain with padding
+                    // also needs a fresh fit to keep the transparent borders sharp.
+                    // Reuse only downscaled fits so the retry reads fewer pixels.
+                    old_w * h == old_h * w
+                        && (target.fit == Fit::Cover || source.width * h == source.height * w)
+                        && old_w <= source.width
+                        && old_h <= source.height
+                });
             if can_shrink {
                 shrink_fitted(&mut fitted, w, h, &stop, &mut peak_bytes)?;
+                chained += 1;
             } else {
+                chained = 0;
                 fitted.clear();
                 let size = (width, height, target.fit);
                 fitted = render(bytes, &source, &timeline, size, &stop, &mut peak_bytes)?;
