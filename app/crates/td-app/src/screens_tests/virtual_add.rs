@@ -285,30 +285,39 @@ fn adding_blank_sends_one_empty_page() {
 #[test]
 fn adding_a_copy_keeps_the_boards_pages_and_tiles() {
     let rig = start();
+    let deck = rig.ports.board("mock0001", BoardKind::Device);
+    // A relink can finish while the mock's previous USB worker still has reboot queued.
+    // Set up Portrait on a separate link and wait for the reboot before exposing the port.
+    let (session, _messages) = td_link::Session::open(
+        Box::new(deck.connect()),
+        td_link::SessionConfig {
+            ping_every: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let saved = session
+        .request(
+            &td_core::Request::SettingsPut(td_core::Settings {
+                orientation: Orientation::Portrait,
+                ..deck.settings()
+            }),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    assert!(saved.ok);
+    session.send_line("reboot").unwrap();
+    rig.until("the mock board to reboot into Portrait", |_| {
+        deck.reboots() == 1
+    });
+    drop(session);
+
     let board = rig.plug("mock0001", BoardKind::Device);
     let handle = rig.handle();
-    let LinkState::Connected {
-        since_ms: initial_link,
-        ..
-    } = handle.devices().get(&board).unwrap().link
-    else {
-        unreachable!("the board was connected by plug")
-    };
-    rig.open_device_settings("Mock Device mock0001");
-    rig.one("Portrait", AccessibleRole::RadioButton)
-        .invoke_accessible_default_action();
-    rig.until("the orientation confirmation", |r| r.has("Restart"));
-    rig.press("Restart");
-    rig.until("the board to reconnect after the Portrait restart", |r| {
-        let page = r.app.ui.get_device_page();
-        page.orientation == "portrait"
-            && page.editable
-            && r.deck("mock0001").settings().orientation == Orientation::Portrait
-            && handle.devices().get(&board).is_some_and(|d| {
-                matches!(d.link, LinkState::Connected { since_ms, .. } if since_ms != initial_link)
-            })
-    });
     let source = starting_layout(&rig, Orientation::Portrait, false);
+    let shown = deck.layout_state();
+    assert_eq!(shown.orientation, Orientation::Portrait);
+    assert_eq!(shown.name, source.name);
     // Copy discovery uses the reported Layout orientation. The push can finish before it changes.
     rig.until("the board to report its new Portrait Layout", |_| {
         handle
