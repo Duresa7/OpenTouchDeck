@@ -112,9 +112,12 @@ export component DeckControls inherits Rectangle {
     private property <bool> held;
     private property <float> progress: root.open ? 1 : 0;
     private property <float> hint-opacity: root.hint-visible && !root.open ? 1 : 0;
+    private property <bool> handle-active: root.show-handle && !root.floating;
 
     // Targets are at least 64 design px tall on the deck's `unit` scale, and stay comfortable to
     // click on a small floating window too.
+    private property <length> handle-w: 96 * root.unit;
+    private property <length> handle-h: 40 * root.unit;
     private property <length> button-h: max(28px, 64 * root.unit);
     private property <length> pad-v: max(4px, 12 * root.unit);
     private property <length> pad-h: max(6px, 16 * root.unit);
@@ -149,7 +152,7 @@ export component DeckControls inherits Rectangle {
     // First-open hint: non-interactive, sits over Tiles and fades in and out.
     if root.hint-visible || root.hint-opacity > 0: hint := Rectangle {
         x: (root.width - self.width) / 2;
-        y: max(6px, 12 * root.unit);
+        y: (root.handle-active ? root.handle-h : 0px) + max(6px, 12 * root.unit);
         width: min(root.width - 2 * max(8px, 16 * root.unit), hint-content.preferred-width);
         height: hint-content.preferred-height;
         border-radius: max(8px, 16 * root.unit);
@@ -167,7 +170,9 @@ export component DeckControls inherits Rectangle {
             Text {
                 accessible-role: text;
                 accessible-label: root.hint-visible && !root.open ? self.text : "";
-                text: "Swipe down from the top or right-click for options";
+                text: root.handle-active
+                    ? "Swipe down, tap the tab or right-click for options"
+                    : "Swipe down from the top or right-click for options";
                 font-family: DeckTheme.text-font;
                 font-size: max(11px, 20 * root.unit);
                 color: DeckTheme.ink;
@@ -178,38 +183,56 @@ export component DeckControls inherits Rectangle {
         }
     }
 
-    // Fallback touch handle: translucent 96×40 design px tab centred on the top edge.
-    if root.show-handle && !root.open: handle := Rectangle {
+    // Persistent top-edge pull tab: invisible 96×40 design px touch target with a quiet pill
+    // tucked into the title strip's top padding so it never crowds the Page title.
+    if root.handle-active && !root.open: handle := Rectangle {
         x: (root.width - self.width) / 2;
         y: 0px;
-        width: 96 * root.unit;
-        height: 40 * root.unit;
-        border-bottom-left-radius: 12 * root.unit;
-        border-bottom-right-radius: 12 * root.unit;
-        border-width: 1px;
-        border-color: #ffffff24;
-        background: handle-touch.pressed ? #202c40cc : #18203099;
+        width: root.handle-w;
+        height: root.handle-h;
+        background: transparent;
         accessible-role: button;
         accessible-label: "Show controls";
         accessible-action-default => {
             root.controls-requested();
         }
-        animate background {
-            duration: DeckTheme.anim-press;
-            easing: ease-out;
-        }
 
-        Rectangle {
+        handle-pill := Rectangle {
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: 44 * root.unit;
+            y: 8 * root.unit;
+            width: 36 * root.unit;
             height: 5 * root.unit;
-            border-radius: 2.5 * root.unit;
-            background: #ffffff80;
+            border-radius: self.height / 2;
+            background: handle-touch.pressed
+                ? #ffffffcc
+                : handle-touch.has-hover ? #ffffff99 : #ffffff73;
+            drop-shadow-blur: 4 * root.unit;
+            drop-shadow-color: #00000066;
             accessible-role: none;
+            animate background {
+                duration: DeckTheme.anim-press;
+                easing: ease-out;
+            }
         }
 
         handle-touch := TouchArea {
+            private property <bool> left-down;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.cancel {
+                    self.left-down = false;
+                } else if event.button == PointerEventButton.left {
+                    if event.kind == PointerEventKind.down {
+                        self.left-down = true;
+                    } else if event.kind == PointerEventKind.up {
+                        self.left-down = false;
+                    }
+                } else if event.button == PointerEventButton.right
+                    && event.kind == PointerEventKind.down
+                    && !self.left-down
+                {
+                    root.controls-requested();
+                }
+            }
             clicked => {
                 root.controls-requested();
             }

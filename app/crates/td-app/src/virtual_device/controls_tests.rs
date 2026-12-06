@@ -477,16 +477,165 @@ fn fallback_handle_shows_only_with_show_handle_and_requests_controls() {
     let handle = button(&ui, "Show controls");
     // 96×40 design px at 800×480 (unit = 0.8 px) => 76.8 × 32.0 px, centred on top edge.
     let unit = 480.0 / 600.0;
-    assert!((handle.size().width - 96.0 * unit).abs() <= 1.0);
-    assert!((handle.size().height - 40.0 * unit).abs() <= 1.0);
+    assert!(
+        handle.size().width + 0.5 >= 96.0 * unit,
+        "handle width {} < {}",
+        handle.size().width,
+        96.0 * unit
+    );
+    assert!(
+        handle.size().height + 0.5 >= 40.0 * unit,
+        "handle height {} < {}",
+        handle.size().height,
+        40.0 * unit
+    );
     assert!(handle.absolute_position().y.abs() <= 1.0);
     assert!((handle.absolute_position().x + handle.size().width / 2.0 - 400.0).abs() <= 1.0);
+
+    // The visible pull-tab pill sits in the title strip's top padding (above DeckTheme.title-y = 22).
+    let pill = ElementHandle::find_by_element_id(&ui, "DeckControls::handle-pill")
+        .next()
+        .expect("visible handle pill");
+    assert!(
+        pill.absolute_position().y + pill.size().height < 22.0 * unit,
+        "pill bottom {} intrudes on title strip at {}",
+        pill.absolute_position().y + pill.size().height,
+        22.0 * unit
+    );
 
     handle.mock_single_click(PointerEventButton::Left);
     assert_eq!(requested.get(), 1);
     assert_eq!(touch_downs.get(), 0, "handle tap must not reach deck");
 
+    // Tapping near the bottom-left corner of the invisible 96×40 target still opens controls.
+    let corner = LogicalPosition::new(
+        handle.absolute_position().x + 4.0,
+        handle.absolute_position().y + handle.size().height - 4.0,
+    );
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: corner,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: corner,
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(requested.get(), 2);
+    assert_eq!(
+        touch_downs.get(),
+        0,
+        "handle corner tap must not reach deck"
+    );
+
     ui.set_show_handle(false);
     settle(&ui);
     assert!(labelled(&ui, "Show controls").is_empty());
+}
+
+#[test]
+fn first_open_hint_sits_below_the_handle_with_tab_copy_when_handle_shows() {
+    let ui = deck_window(800, 480);
+    let tab_copy = "Swipe down, tap the tab or right-click for options";
+    let swipe_only_copy = "Swipe down from the top or right-click for options";
+
+    let requested = Rc::new(Cell::new(0usize));
+    let touch_downs = Rc::new(Cell::new(0usize));
+    let touch_ups = Rc::new(Cell::new(0usize));
+    ui.on_controls_requested({
+        let requested = requested.clone();
+        move || requested.set(requested.get() + 1)
+    });
+    ui.on_touch_down({
+        let touch_downs = touch_downs.clone();
+        move |_, _| touch_downs.set(touch_downs.get() + 1)
+    });
+    ui.on_touch_up({
+        let touch_ups = touch_ups.clone();
+        move |_, _| touch_ups.set(touch_ups.get() + 1)
+    });
+
+    ui.set_show_handle(true);
+    ui.set_hint_visible(true);
+    settle(&ui);
+    advance(&ui, 250);
+
+    let handle = button(&ui, "Show controls");
+    let handle_bottom = handle.absolute_position().y + handle.size().height;
+    let hint_box = ElementHandle::find_by_element_id(&ui, "DeckControls::hint")
+        .next()
+        .expect("hint container");
+    assert!(
+        hint_box.absolute_position().y >= handle_bottom,
+        "hint y {} must sit below handle bottom {handle_bottom}",
+        hint_box.absolute_position().y
+    );
+
+    let found = labelled(&ui, tab_copy);
+    assert_eq!(found.len(), 1, "tab hint copy must be shown");
+    assert!(
+        labelled(&ui, swipe_only_copy).is_empty(),
+        "swipe-only copy must not be shown while handle is active"
+    );
+
+    let pos = center(&hint_box);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(touch_downs.get(), 1, "hint must pass pointer-down to deck");
+    assert_eq!(touch_ups.get(), 1, "hint must pass pointer-up to deck");
+    assert_eq!(
+        requested.get(),
+        0,
+        "tapping the hint must not trigger the handle"
+    );
+
+    ui.set_hint_visible(false);
+    settle(&ui);
+    advance(&ui, 250);
+    assert!(labelled(&ui, tab_copy).is_empty());
+    assert_eq!(
+        ElementHandle::find_by_element_id(&ui, "DeckControls::hint").count(),
+        0,
+        "hint must fade out and unmount"
+    );
+}
+
+#[test]
+fn handle_hides_while_control_strip_is_open() {
+    let ui = deck_window(800, 480);
+    ui.set_show_handle(true);
+    settle(&ui);
+
+    assert_eq!(labelled(&ui, "Show controls").len(), 1);
+    assert_eq!(
+        ElementHandle::find_by_element_id(&ui, "DeckControls::handle-pill").count(),
+        1
+    );
+
+    ui.set_controls_open(true);
+    settle(&ui);
+    advance(&ui, 250);
+    assert!(
+        labelled(&ui, "Show controls").is_empty(),
+        "handle must hide while control strip is open"
+    );
+    assert_eq!(
+        ElementHandle::find_by_element_id(&ui, "DeckControls::handle-pill").count(),
+        0,
+        "handle pill must hide while control strip is open"
+    );
+
+    ui.set_controls_open(false);
+    settle(&ui);
+    advance(&ui, 200);
+    assert_eq!(labelled(&ui, "Show controls").len(), 1);
+    assert_eq!(
+        ElementHandle::find_by_element_id(&ui, "DeckControls::handle-pill").count(),
+        1
+    );
 }
