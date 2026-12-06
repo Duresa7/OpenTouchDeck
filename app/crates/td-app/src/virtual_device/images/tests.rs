@@ -40,6 +40,147 @@ fn gif(side: u16, delays: [u16; 2]) -> Vec<u8> {
     bytes
 }
 
+fn page(assets: &[&str]) -> View {
+    use td_core::{ModState, live::PixelRect};
+    use td_virtual::{IdleView, ModifierLook, Overlay, PageView, TileIcon, TileView};
+    View {
+        screen: ScreenSize { w: 800, h: 480 },
+        online: true,
+        page: PageView {
+            index: 0,
+            count: 3,
+            layout_generation: 0,
+            title: "Icons".into(),
+            full_screen: false,
+            bounce: 0,
+        },
+        tiles: assets
+            .iter()
+            .map(|asset| TileView {
+                rect: PixelRect {
+                    x: 0,
+                    y: 0,
+                    w: 100,
+                    h: 100,
+                },
+                label: (*asset).into(),
+                render: None,
+                live: Vec::new(),
+                asset: Some((*asset).into()),
+                gif: false,
+                name: (*asset).into(),
+                icon: TileIcon::None,
+                pressed: false,
+                modifier: ModifierLook::Off,
+                dim_when_offline: false,
+            })
+            .collect(),
+        modifiers: [ModState::Off; 4],
+        overlay: Overlay {
+            idle: IdleView::Active,
+            dim_percent: 0,
+        },
+    }
+}
+
+/// Shows `assets` as the current Page and decodes each into a still of `side` pixels square.
+fn show_decoded(state: &mut State, assets: &[&str], side: u32) {
+    state.set_rows(&page(assets));
+    for source in state.pending() {
+        state.cache(source, Some(Decoded::Still(Pixels::new(side, side))));
+    }
+}
+
+fn cached(state: &State, assets: &[&str]) -> usize {
+    assets
+        .iter()
+        .filter(|asset| {
+            state.cache.contains_key(&Source {
+                reference: (**asset).into(),
+                gif: false,
+            })
+        })
+        .count()
+}
+
+#[test]
+fn swiping_back_reuses_the_previous_pages_decoded_icons() {
+    let mut state = State::default();
+    show_decoded(&mut state, &["file:a", "file:b"], 64);
+    show_decoded(&mut state, &["file:c"], 64);
+    // A press re-renders the same Page; it must not forget the previous one.
+    state.set_rows(&page(&["file:c"]));
+    state.set_rows(&page(&["file:a", "file:b"]));
+    assert!(
+        state.pending().is_empty(),
+        "the previous Page decodes again"
+    );
+
+    // Two Pages back is beyond the cache.
+    show_decoded(&mut state, &["file:d"], 64);
+    show_decoded(&mut state, &["file:e"], 64);
+    assert_eq!(cached(&state, &["file:a", "file:b", "file:c"]), 0);
+    assert_eq!(cached(&state, &["file:d", "file:e"]), 2);
+}
+
+#[test]
+fn the_previous_page_keeps_only_what_fits_the_byte_cap() {
+    // Each icon decodes to 16 MiB; the cap holds two.
+    let side = 2048;
+    let mut state = State::default();
+    show_decoded(&mut state, &["file:a", "file:b"], side);
+    show_decoded(&mut state, &["file:c"], side);
+    assert_eq!(cached(&state, &["file:c"]), 1);
+    assert_eq!(cached(&state, &["file:a", "file:b"]), 1);
+    assert!(state.cached_bytes() <= CACHE_BYTES);
+
+    // The current Page stays whole even when it alone passes the cap.
+    show_decoded(&mut state, &["file:d", "file:e", "file:f"], side);
+    assert_eq!(cached(&state, &["file:d", "file:e", "file:f"]), 3);
+    assert_eq!(cached(&state, &["file:a", "file:b", "file:c"]), 0);
+}
+
+#[test]
+fn a_cached_gif_animates_again_after_swiping_back() {
+    crate::ui_tests::init();
+    let source = Source {
+        reference: "file:loop".into(),
+        gif: true,
+    };
+    let mut animated = page(&["file:loop"]);
+    animated.tiles[0].gif = true;
+    let state = Rc::new(RefCell::new(State::default()));
+    state.borrow_mut().set_rows(&animated);
+    let decoded = decode(&source, &gif(1, [10, 25]));
+    state.borrow_mut().cache(source.clone(), decoded);
+    paint_and_schedule(&state);
+    assert!(state.borrow().timer.running());
+
+    show_decoded(&mut state.borrow_mut(), &["file:c"], 64);
+    paint_and_schedule(&state);
+    assert!(
+        !state.borrow().timer.running(),
+        "a still Page needs no timer"
+    );
+
+    state.borrow_mut().set_rows(&animated);
+    assert!(state.borrow().pending().is_empty(), "the GIF decodes again");
+    paint_and_schedule(&state);
+    assert!(state.borrow().timer.running(), "the frame timer restarts");
+    let inner = state.borrow();
+    let Some(Some(Cached::Gif {
+        frames, started, ..
+    })) = inner.cache.get(&source)
+    else {
+        panic!("expected the cached GIF")
+    };
+    assert_eq!(
+        inner.paint(*started + Duration::from_millis(100)),
+        Some(Duration::from_millis(250))
+    );
+    assert_eq!(inner.model.row_data(0).as_ref(), Some(&frames[1]));
+}
+
 #[test]
 fn small_gif_decodes_while_large_gif_is_pending() {
     let runtime = tokio::runtime::Runtime::new().unwrap();

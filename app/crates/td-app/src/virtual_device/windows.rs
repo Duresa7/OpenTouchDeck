@@ -400,6 +400,8 @@ impl MonitorWindow {
         ui.set_floating(floating);
         ui.set_can_full_screen(target.can_full_screen());
         ui.set_show_handle(!floating && EDGE_FALLBACK.show_handle);
+        #[cfg(feature = "trace-frames")]
+        crate::frame_trace::attach(ui.window(), "deck");
         let window = ui.window().winit_window().await?;
         let bounds = if floating {
             let primary_scale = window
