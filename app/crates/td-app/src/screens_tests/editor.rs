@@ -625,7 +625,7 @@ fn quitting_saves_an_edit_queued_behind_a_device_read() {
 
     // A slow read holds the Worker's queue; a new Tile waits behind it.
     let checkpoints = rig.handle().checkpoints().clone();
-    checkpoints.hold(Checkpoint::BeforeEditorLoad);
+    let hold = checkpoints.hold(Checkpoint::BeforeEditorLoad);
     rig.app.ui.invoke_editor_read();
     rig.until("the held read", |_| {
         checkpoints.waiting(Checkpoint::BeforeEditorLoad)
@@ -636,7 +636,7 @@ fn quitting_saves_an_edit_queued_behind_a_device_read() {
     rig.press("Press a key");
     let view = worker(&rig).subscribe();
     // The event loop has ended; the read comes back while the window closes its editors.
-    checkpoints.release(Checkpoint::BeforeEditorLoad, false);
+    drop(hold);
     crate::close_editors(&rig.screens, rig.runtime.handle(), Duration::from_secs(10));
     // Before the Companion stops: the Session has dropped and its last save is on disk.
     assert!(view.has_changed().is_err(), "the editor has closed");
@@ -657,7 +657,7 @@ fn quitting_waits_for_an_editor_no_longer_than_its_limit() {
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
     let checkpoints = rig.handle().checkpoints().clone();
-    checkpoints.hold(Checkpoint::BeforeEditorLoad);
+    let hold = checkpoints.hold(Checkpoint::BeforeEditorLoad);
     rig.app.ui.invoke_editor_read();
     rig.until("the held read", |_| {
         checkpoints.waiting(Checkpoint::BeforeEditorLoad)
@@ -674,7 +674,7 @@ fn quitting_waits_for_an_editor_no_longer_than_its_limit() {
         waited >= Duration::from_millis(300) && waited < Duration::from_secs(3),
         "waited {waited:?}"
     );
-    checkpoints.release(Checkpoint::BeforeEditorLoad, false);
+    drop(hold);
 }
 
 #[test]

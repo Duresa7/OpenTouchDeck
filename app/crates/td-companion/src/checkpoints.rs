@@ -37,46 +37,113 @@ struct Point {
     once: bool,
 }
 
+#[derive(Default)]
+struct State {
+    points: HashMap<Checkpoint, Point>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Inner {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
 #[derive(Clone, Default)]
-pub struct Checkpoints(Arc<(Mutex<HashMap<Checkpoint, Point>>, Condvar)>);
+pub struct Checkpoints(Arc<Inner>);
+
+/// A held checkpoint that releases its waiters when dropped, including during unwind.
+#[must_use = "keep the guard until work should resume"]
+pub struct Hold {
+    checkpoints: Option<Checkpoints>,
+    at: Checkpoint,
+}
+
+impl Hold {
+    /// Resumes work, optionally failing its next step as if the Device request timed out.
+    pub fn release(mut self, fail: bool) {
+        if let Some(checkpoints) = self.checkpoints.take() {
+            checkpoints.release(self.at, fail);
+        }
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if let Some(checkpoints) = self.checkpoints.take() {
+            checkpoints.release(self.at, false);
+        }
+    }
+}
 
 impl Checkpoints {
-    /// Work that reaches `at` from now on waits there until `release`.
-    pub fn hold(&self, at: Checkpoint) {
-        self.0.0.lock().entry(at).or_default().held = true;
+    /// Work that reaches `at` waits while the guard is held.
+    pub fn hold(&self, at: Checkpoint) -> Hold {
+        self.hold_point(at, false)
     }
 
     /// Like `hold`, but only the next arrival waits; later work passes while it does.
-    pub fn hold_once(&self, at: Checkpoint) {
-        let mut points = self.0.0.lock();
-        let point = points.entry(at).or_default();
-        point.held = true;
-        point.once = true;
+    pub fn hold_once(&self, at: Checkpoint) -> Hold {
+        self.hold_point(at, true)
+    }
+
+    fn hold_point(&self, at: Checkpoint, once: bool) -> Hold {
+        let mut state = self.0.state.lock();
+        let checkpoints = (!state.closed).then(|| {
+            let point = state.points.entry(at).or_default();
+            assert!(!point.held, "{at:?} already held");
+            point.held = true;
+            point.once = once;
+            self.clone()
+        });
+        Hold { checkpoints, at }
     }
 
     /// Lets the work at `at` go on. With `fail`, its next step fails as a Device request that timed out would.
     pub fn release(&self, at: Checkpoint, fail: bool) {
-        let mut points = self.0.0.lock();
-        let point = points.entry(at).or_default();
+        let mut state = self.0.state.lock();
+        if state.closed {
+            return;
+        }
+        let point = state.points.entry(at).or_default();
         point.held = false;
         point.once = false;
         point.fail = fail;
-        self.0.1.notify_all();
+        self.0.changed.notify_all();
+    }
+
+    /// The owner calls this before joining workers, which may still hold clones.
+    pub(crate) fn close(&self) {
+        let mut state = self.0.state.lock();
+        state.closed = true;
+        state.points.clear();
+        self.0.changed.notify_all();
     }
 
     /// Whether work waits at `at` now.
     pub fn waiting(&self, at: Checkpoint) -> bool {
-        self.0.0.lock().get(&at).is_some_and(|point| point.waiting)
+        self.0
+            .state
+            .lock()
+            .points
+            .get(&at)
+            .is_some_and(|point| point.waiting)
     }
 
     pub(crate) fn pass(&self, at: Checkpoint) -> Result<(), ()> {
-        let mut points = self.0.0.lock();
-        let point = points.entry(at).or_default();
-        if point.held && point.once && point.waiting {
+        let mut state = self.0.state.lock();
+        if state
+            .points
+            .get(&at)
+            .is_some_and(|point| point.held && point.once && point.waiting)
+        {
             return Ok(());
         }
         loop {
-            let point = points.entry(at).or_default();
+            if state.closed {
+                return Ok(());
+            }
+            let point = state.points.entry(at).or_default();
             if !point.held {
                 point.waiting = false;
                 return if std::mem::take(&mut point.fail) {
@@ -86,7 +153,49 @@ impl Checkpoints {
                 };
             }
             point.waiting = true;
-            self.0.1.wait(&mut points);
+            self.0.changed.wait(&mut state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::InProcessCompanion;
+
+    #[tokio::test]
+    async fn shutdown_releases_a_waiter_even_while_it_owns_a_clone() {
+        let mut td = InProcessCompanion::start().await;
+        let points = td.checkpoints().clone();
+        let at = Checkpoint::BeforeEditorLoad;
+        let hold = points.hold(at);
+        let waiter = tokio::task::spawn_blocking({
+            let points = points.clone();
+            move || points.pass(at)
+        });
+        td.until(|_| points.waiting(at)).await;
+        td.shutdown().await;
+        let still_held = points
+            .0
+            .state
+            .lock()
+            .points
+            .get(&at)
+            .is_some_and(|point| point.held);
+        drop(hold);
+        assert!(!still_held, "shutdown left the worker held");
+        assert_eq!(waiter.await.unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn unwinding_releases_the_held_checkpoint() {
+        let points = Checkpoints::default();
+        let at = Checkpoint::BeforeEditorLoad;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _hold = points.hold(at);
+            panic!("fixture assertion failed");
+        }));
+        assert!(result.is_err());
+        assert!(!points.0.state.lock().points[&at].held);
     }
 }

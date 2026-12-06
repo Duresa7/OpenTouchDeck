@@ -613,7 +613,7 @@ fn publication_never_runs_backwards() {
         let session = IntegrationsSession::new(td.handle.clone());
         assert!(session.open("cliproxyapi").await);
         let points = td.checkpoints().clone();
-        points.hold_once(Checkpoint::IntegrationsPublish);
+        let hold = points.hold_once(Checkpoint::IntegrationsPublish);
         let first = std::thread::spawn({
             let session = session.clone();
             move || session.set_value("interval_s", text("111"))
@@ -632,7 +632,7 @@ fn publication_never_runs_backwards() {
             finished.recv_timeout(Duration::from_millis(500)).is_err(),
             "the newer change waits for the older one's view to be sent"
         );
-        points.release(Checkpoint::IntegrationsPublish, false);
+        drop(hold);
         first.join().unwrap();
         second.join().unwrap();
         assert_eq!(

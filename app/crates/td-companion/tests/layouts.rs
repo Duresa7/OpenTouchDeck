@@ -549,13 +549,13 @@ async fn a_push_publishes_only_checking_then_matches() {
     })
     .await;
     let mut events = td.events().await;
-    td.checkpoints().hold(Checkpoint::LayoutPut);
+    let hold = td.checkpoints().hold(Checkpoint::LayoutPut);
     let layout = Layout::parse(include_bytes!("../../../../schema/examples/media.json")).unwrap();
     let job = push(&td, &id, &layout).await;
     td.until(|td| td.checkpoints().waiting(Checkpoint::LayoutPut))
         .await;
     td.let_live_rounds_run(3).await;
-    td.checkpoints().release(Checkpoint::LayoutPut, false);
+    drop(hold);
     assert_eq!(td.wait(&job).await.state, JobState::Succeeded);
     assert_eq!(
         states_until_matches(&mut events, id.as_str()).await,
@@ -622,8 +622,8 @@ async fn a_round_during_an_orientation_change_leaves_no_stale_layout() {
     use td_companion::features::devices::{DevicePath, SettingsPatch};
     let td = TestCompanion::start().await;
     let (id, other) = matching_device_without_samples(&td).await;
-    td.checkpoints().hold(Checkpoint::BeforeOrientationPut);
-    td.checkpoints().hold(Checkpoint::AfterOrientationPut);
+    let before = td.checkpoints().hold(Checkpoint::BeforeOrientationPut);
+    let after = td.checkpoints().hold(Checkpoint::AfterOrientationPut);
     let patching =
         td.call::<SettingsPatch>(DevicePath { device: id.clone() }, NoQuery, to_portrait());
     let steering = async {
@@ -637,13 +637,11 @@ async fn a_round_during_an_orientation_change_leaves_no_stale_layout() {
         })
         .await;
         td.write_layout_unseen(&id, &other).await;
-        td.checkpoints()
-            .release(Checkpoint::BeforeOrientationPut, false);
+        drop(before);
         td.until(|td| td.checkpoints().waiting(Checkpoint::AfterOrientationPut))
             .await;
         let reported = differs_within(&td, &id, std::time::Duration::from_secs(2)).await;
-        td.checkpoints()
-            .release(Checkpoint::AfterOrientationPut, false);
+        drop(after);
         reported
     };
     let (patched, reported) = tokio::join!(patching, steering);
@@ -658,7 +656,7 @@ async fn an_orientation_change_that_fails_after_the_put_still_reads_the_layout_a
     use td_companion::features::devices::{DevicePath, SettingsPatch};
     let td = TestCompanion::start().await;
     let (id, other) = matching_device_without_samples(&td).await;
-    td.checkpoints().hold(Checkpoint::BeforeOrientationPut);
+    let before = td.checkpoints().hold(Checkpoint::BeforeOrientationPut);
     let patching =
         td.call::<SettingsPatch>(DevicePath { device: id.clone() }, NoQuery, to_portrait());
     let steering = async {
@@ -674,8 +672,7 @@ async fn an_orientation_change_that_fails_after_the_put_still_reads_the_layout_a
         td.write_layout_unseen(&id, &other).await;
         td.checkpoints()
             .release(Checkpoint::AfterOrientationPut, true);
-        td.checkpoints()
-            .release(Checkpoint::BeforeOrientationPut, false);
+        drop(before);
     };
     let (patched, ()) = tokio::join!(patching, steering);
     assert!(patched.is_err());

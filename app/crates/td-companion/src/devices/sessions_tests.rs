@@ -97,7 +97,7 @@ async fn a_pending_field_keeps_its_change_while_another_field_is_answered() {
     session.load().await;
     let old = session.view().saved.unwrap().name.unwrap();
     let checkpoints = td.handle.checkpoints.clone();
-    checkpoints.hold(Checkpoint::BeforeOrientationPut);
+    let hold = checkpoints.hold(Checkpoint::BeforeOrientationPut);
     session.choose_orientation(td_core::Orientation::Portrait);
     let orienting = tokio::spawn({
         let session = session.clone();
@@ -129,7 +129,7 @@ async fn a_pending_field_keeps_its_change_while_another_field_is_answered() {
             }
         }
     });
-    checkpoints.release(Checkpoint::BeforeOrientationPut, false);
+    drop(hold);
     assert!(renaming.await.unwrap());
     orienting.await.unwrap();
     stop.send(()).unwrap();

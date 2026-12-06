@@ -4,7 +4,7 @@
 use super::*;
 use crate::{BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost, screens::keyboard_view};
 use i_slint_backend_testing::AccessibleLiveness;
-use td_companion::checkpoints::{Checkpoint, Checkpoints};
+use td_companion::checkpoints::Checkpoint;
 use td_companion::devices::{
     BluetoothBond, BluetoothPairingWindow, BluetoothProblem, BluetoothStack, BluetoothView,
     DeviceSummary,
@@ -250,14 +250,6 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
 
 #[test]
 fn in_progress_labels_follow_toggle_forget_and_forget_all() {
-    struct HeldWrite<'a>(&'a Checkpoints);
-
-    impl Drop for HeldWrite<'_> {
-        fn drop(&mut self) {
-            self.0.release(Checkpoint::BeforeBluetoothWrite, false);
-        }
-    }
-
     let rig = Rig::start(960.0);
     let deck = rig.ports.board("mock0001", BoardKind::DeviceRadio);
     deck.add_ble_bond(PHONE, false, false);
@@ -265,10 +257,7 @@ fn in_progress_labels_follow_toggle_forget_and_forget_all() {
     radio_page(&rig);
     let handle = rig.handle();
     let checkpoints = handle.checkpoints();
-    let hold_write = || {
-        checkpoints.hold(Checkpoint::BeforeBluetoothWrite);
-        HeldWrite(checkpoints)
-    };
+    let hold_write = || checkpoints.hold(Checkpoint::BeforeBluetoothWrite);
 
     let write = hold_write();
     switch(&rig).invoke_accessible_default_action();

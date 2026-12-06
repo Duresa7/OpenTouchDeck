@@ -157,13 +157,12 @@ async fn a_held_bluetooth_write_leaves_the_runtime_free_to_show_progress() {
     assert!(session.load().await);
     let mut view = session.subscribe();
 
-    let checkpoints = td.checkpoints().clone();
-    checkpoints.hold(Checkpoint::BeforeBluetoothWrite);
+    let hold = td.checkpoints().hold(Checkpoint::BeforeBluetoothWrite);
     let (observed, release) = mpsc::channel();
     // Release even when the only runtime thread is stuck inside the checkpoint.
     let guard = thread::spawn(move || {
         let observed = release.recv_timeout(Duration::from_secs(5)).is_ok();
-        checkpoints.release(Checkpoint::BeforeBluetoothWrite, false);
+        drop(hold);
         observed
     });
     let (enabled, (busy, enabled_before_release)) =

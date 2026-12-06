@@ -373,15 +373,7 @@ fn a_change_sent_while_the_page_reloads_keeps_its_problem() {
     open(&rig);
     back(&rig);
     let points = rig.handle().checkpoints().clone();
-    points.hold_once(Checkpoint::BrandfetchOperation);
-    // Lets the held worker go if an assertion fails, so the Companion can still shut down.
-    struct Release(td_companion::checkpoints::Checkpoints);
-    impl Drop for Release {
-        fn drop(&mut self) {
-            self.0.release(Checkpoint::BrandfetchOperation, false);
-        }
-    }
-    let _release = Release(points.clone());
+    let hold = points.hold_once(Checkpoint::BrandfetchOperation);
     rig.press("Brandfetch");
     rig.until("the reload to wait", |_| {
         points.waiting(Checkpoint::BrandfetchOperation)
@@ -402,7 +394,7 @@ fn a_change_sent_while_the_page_reloads_keeps_its_problem() {
     );
     // A Save that got through anyway queues behind the reload, and its problem survives it.
     page(&rig).invoke_save_client_id("not a client id".into());
-    points.release(Checkpoint::BrandfetchOperation, false);
+    drop(hold);
     rig.until("the problem, with nothing busy", |r| {
         !page(r).get_busy() && page(r).get_client_id_notice().contains("client ID")
     });
