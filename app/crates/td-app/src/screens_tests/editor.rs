@@ -1274,3 +1274,53 @@ fn the_editor_enables_gif_actions_on_a_gif_capable_device() {
     );
     assert!(!rig.has(REASON));
 }
+
+/// A two-frame red then blue GIF, 200 ms a frame.
+fn two_frame_gif() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut bytes, 16, 16, &[255, 0, 0, 0, 0, 255]).unwrap();
+        encoder.set_repeat(gif::Repeat::Infinite).unwrap();
+        for index in [0u8, 1] {
+            encoder
+                .write_frame(&gif::Frame {
+                    width: 16,
+                    height: 16,
+                    delay: 20,
+                    buffer: std::borrow::Cow::Owned(vec![index; 256]),
+                    ..gif::Frame::default()
+                })
+                .unwrap();
+        }
+    }
+    bytes
+}
+
+#[test]
+fn a_gif_tile_plays_its_prepared_gif_on_the_canvas() {
+    let rig = Rig::start(960.0);
+    rig.ports
+        .board("mock0001", BoardKind::Device)
+        .set_gif_capabilities(true);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+
+    worker(&rig).dispatch(Command::AddGif {
+        file: "dot.gif".into(),
+        bytes: two_frame_gif(),
+        target: td_companion::editor::AddTarget::Cell { row: 0, col: 0 },
+    });
+    rig.until("the GIF preview on the canvas", |r| {
+        tiles(r)
+            .first()
+            .is_some_and(|tile| tile.has_icon && tile.icon.size().width > 0)
+    });
+    let first = tiles(&rig)[0].clone();
+    // The preview replaces "GIF ready"; the Tile's name still says what it is.
+    assert_eq!(first.gif_status, "");
+    rig.until("the next GIF frame on the canvas", |r| {
+        tiles(r)
+            .first()
+            .is_some_and(|tile| tile.has_icon && tile.icon != first.icon)
+    });
+}

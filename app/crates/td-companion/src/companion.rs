@@ -305,6 +305,14 @@ impl Handle {
     pub fn icon_packs(&self) -> crate::icon_packs::Service {
         crate::icon_packs::Service(self.clone())
     }
+    /// Blocking. The bytes of a prepared `sha256:` GIF Asset in this PC's Asset store, for the
+    /// editor's preview. `None` when this PC doesn't hold it, as for a Layout read from a Device.
+    pub fn prepared_gif(&self, asset: &str) -> Option<Vec<u8>> {
+        let id = asset.strip_prefix("sha256:")?;
+        self.assets
+            .get(id)
+            .filter(|bytes| td_host::gif_normalize::inspect_normalized(bytes).is_ok())
+    }
     pub fn icon_picker(&self) -> crate::icon_picker::IconPickerSession {
         crate::icon_picker::IconPickerSession::new(self.clone())
     }
