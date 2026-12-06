@@ -1,5 +1,5 @@
 use super::*;
-use slint::platform::PointerEventButton;
+use slint::{Model, platform::PointerEventButton};
 use std::sync::Arc;
 use td_companion::devices::{VirtualDisplayState, VirtualMonitor};
 use td_core::{AppSettings, Layout, Orientation, app_dirs::Dirs, settings::VirtualDisplay};
@@ -69,6 +69,9 @@ fn on_monitor(rig: &Rig, bounds: RectPx) -> VirtualMonitor {
 
 /// Opens the Monitor list and returns the choice labelled `label`.
 fn display_choice(rig: &Rig, label: &str) -> ElementHandle {
+    rig.until(&format!("the Monitor model to offer {label:?}"), |r| {
+        offers(r, label)
+    });
     rig.one("Monitor", AccessibleRole::Combobox)
         .invoke_accessible_expand_action();
     settle(&rig.app);
@@ -77,7 +80,6 @@ fn display_choice(rig: &Rig, label: &str) -> ElementHandle {
 
 /// Whether the Monitor list offers `label`.
 fn offers(rig: &Rig, label: &str) -> bool {
-    use slint::Model;
     rig.app
         .ui
         .get_device_displays()
@@ -86,12 +88,19 @@ fn offers(rig: &Rig, label: &str) -> bool {
 }
 
 fn choose_display(rig: &Rig, label: &str) {
-    rig.until(label, |r| offers(r, label));
     display_choice(rig, label).mock_single_click(PointerEventButton::Left);
     settle(&rig.app);
 }
 
 fn select(rig: &Rig, label: &str, value: &str) {
+    rig.until(&format!("the {label} model to offer {value:?}"), |r| {
+        let choices = match label {
+            "Start after idle" => r.app.ui.get_after_choices(),
+            "Screen off after" => r.app.ui.get_sleep_choices(),
+            _ => panic!("unknown Virtual Device setting {label:?}"),
+        };
+        choices.iter().any(|choice| choice == value)
+    });
     rig.one(label, AccessibleRole::Combobox)
         .invoke_accessible_expand_action();
     settle(&rig.app);
@@ -361,7 +370,6 @@ fn an_unplugged_monitor_says_why() {
         monitor(SECOND, 1280),
         monitor("Third", 2560),
     ]));
-    rig.until("the newly connected monitor", |r| offers(r, "Third"));
     display_choice(&rig, "Third");
 }
 

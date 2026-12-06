@@ -1,10 +1,14 @@
 use super::*;
 use serde_json::json;
+use slint::Model;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use td_companion::{devices::VirtualDisplayState, jobs::JobState};
+use td_companion::{
+    devices::{LayoutSource, VirtualDisplayState},
+    jobs::JobState,
+};
 use td_core::{Layout, Orientation, settings::VirtualDisplay};
 use td_host::{
     monitors::{
@@ -91,6 +95,14 @@ fn one_per_pc_shown(rig: &Rig) -> bool {
 }
 
 fn choose(rig: &Rig, field: &str, label: &str) {
+    rig.until(&format!("the {field} model to offer {label:?}"), |r| {
+        let choices = match field {
+            "Monitor" => r.app.ui.get_add_displays(),
+            "Layout" => r.app.ui.get_add_layouts(),
+            _ => panic!("unknown Add Virtual Device field {field:?}"),
+        };
+        choices.iter().any(|choice| choice.label == label)
+    });
     open_choices(rig, field, &format!("the {field} choices"));
     rig.until(&format!("the choice {label:?}"), |r| r.has(label));
     rig.one(label, AccessibleRole::ListItem)
@@ -274,23 +286,39 @@ fn adding_blank_sends_one_empty_page() {
 fn adding_a_copy_keeps_the_boards_pages_and_tiles() {
     let rig = start();
     let board = rig.plug("mock0001", BoardKind::Device);
+    let handle = rig.handle();
+    let LinkState::Connected {
+        since_ms: initial_link,
+        ..
+    } = handle.devices().get(&board).unwrap().link
+    else {
+        unreachable!("the board was connected by plug")
+    };
     rig.open_device_settings("Mock Device mock0001");
     rig.one("Portrait", AccessibleRole::RadioButton)
         .invoke_accessible_default_action();
     rig.until("the orientation confirmation", |r| r.has("Restart"));
     rig.press("Restart");
-    let handle = rig.handle();
-    // The board's own setting flips first; wait until it has relinked after the restart.
-    rig.until("the board in Portrait", |r| {
+    rig.until("the board to reconnect after the Portrait restart", |r| {
         let page = r.app.ui.get_device_page();
         page.orientation == "portrait"
             && page.editable
             && r.deck("mock0001").settings().orientation == Orientation::Portrait
             && handle.devices().get(&board).is_some_and(|d| {
-                matches!(d.link, td_companion::devices::LinkState::Connected { .. })
+                matches!(d.link, LinkState::Connected { since_ms, .. } if since_ms != initial_link)
             })
     });
     let source = starting_layout(&rig, Orientation::Portrait, false);
+    // Copy discovery uses the reported Layout orientation. The push can finish before it changes.
+    rig.until("the board to report its new Portrait Layout", |_| {
+        handle
+            .devices()
+            .get(&board)
+            .and_then(|device| device.layout)
+            .is_some_and(|layout| {
+                layout.orientation == Orientation::Portrait && layout.name == source.name
+            })
+    });
     rig.go(Page::Devices, "");
     open_form(&rig);
     choose(&rig, "Layout", "Copy of Mock Device mock0001");
@@ -307,6 +335,34 @@ fn adding_a_copy_keeps_the_boards_pages_and_tiles() {
         .layout;
     assert_eq!(copy.orientation, Orientation::Landscape);
     assert_eq!(copy.pages, source.pages);
+}
+
+#[test]
+fn an_open_layout_list_offers_a_boards_layout_when_it_arrives() {
+    let rig = start();
+    let board = rig.plug("mock0001", BoardKind::Device);
+    let handle = rig.handle();
+    rig.until("the board's built-in Layout", |_| {
+        handle
+            .devices()
+            .get(&board)
+            .and_then(|device| device.layout)
+            .is_some_and(|layout| layout.source == LayoutSource::Builtin)
+    });
+    rig.until("the Add Virtual Device entry", |r| r.has(ADD));
+    rig.press(ADD);
+    let templates = rig.app.ui.get_add_layouts();
+    open_choices(&rig, "Layout", "the Layout choices");
+    // The initial lookup publishes a new model even when it finds no board copies.
+    rig.until("the initial copy lookup to finish", |r| {
+        r.app.ui.get_add_layouts() != templates
+    });
+    assert!(!rig.has("Copy of Mock Device mock0001"));
+
+    starting_layout(&rig, Orientation::Landscape, false);
+    rig.until("the choice \"Copy of Mock Device mock0001\"", |r| {
+        r.has("Layout options") && r.has("Copy of Mock Device mock0001")
+    });
 }
 
 #[test]

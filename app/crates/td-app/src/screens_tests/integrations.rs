@@ -1,6 +1,7 @@
 use super::*;
-use crate::Integrations;
+use crate::{IconPacks, Integrations};
 use serde_json::json;
+use slint::Model;
 use std::io::{BufRead, BufReader, Read, Write};
 
 const KEY: &str = "fixture-private-value";
@@ -178,7 +179,9 @@ fn the_plugins_tab_lists_every_plugin_by_category_and_opens_their_pages() {
     rig.one("Plugins", AccessibleRole::Tab)
         .invoke_accessible_default_action();
     assert_eq!(rig.app.ui.get_page(), Page::Plugins);
-    rig.until("the list", |r| r.has("CLIProxyAPI"));
+    rig.until("the plugin list and the curated icon packs", |r| {
+        r.has("CLIProxyAPI") && r.app.ui.global::<IconPacks>().get_curated().row_count() > 0
+    });
 
     // The five plugins by category, then the icon sources. Each row opens its page.
     assert_eq!(list_count(&rig, "Audio"), Some(2));

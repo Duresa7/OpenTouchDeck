@@ -5,7 +5,7 @@ use slint::{ModelRc, SharedString, VecModel};
 use std::{collections::BTreeMap, rc::Rc, time::Duration};
 use td_companion::{
     companion::{Change, Handle, RecvError},
-    devices::{Carrier, DeviceId, DeviceSummary, VirtualDeviceError, name_problem},
+    devices::{Carrier, DeviceId, DeviceSummary, LayoutSource, VirtualDeviceError, name_problem},
     editor::NewLayout,
     jobs::JobState,
 };
@@ -138,12 +138,23 @@ struct OpenForm {
     from: Place,
     monitors: Option<Monitors>,
     monitor_read: Option<Receiver<Monitors>>,
+    copy_sources: Vec<CopySource>,
     copies: Vec<CopyLayout>,
     copy_read: Option<Receiver<Vec<CopyLayout>>>,
     adding: Option<Receiver<AddResult>>,
 }
 
+/// The part of a Device summary that can change whether a Layout is available to copy.
+#[derive(Clone, PartialEq, Eq)]
+struct CopySource {
+    id: DeviceId,
+    name: String,
+    orientation: Orientation,
+    kind: LayoutSource,
+}
+
 struct CopyLayout {
+    id: DeviceId,
     choice: Choice,
     layout: Layout,
 }
@@ -227,24 +238,18 @@ impl Screens {
             layout: STARTER.into(),
             ..Default::default()
         });
-        let (send, recv) = oneshot::channel();
         state.open = Some(OpenForm {
             from: self.here(),
             monitors: None,
             monitor_read: Some(self.read_virtual_add_monitors()),
+            copy_sources: vec![],
             copies: vec![],
-            copy_read: Some(recv),
+            copy_read: None,
             adding: None,
         });
         state.notice = None;
         drop(state);
         ui.set_adding_virtual(true);
-
-        let handle = self.handle.clone();
-        self.spawn(async move {
-            let _ = send.send(copy_layouts(&handle).await);
-            wake();
-        });
     }
 
     fn edit_virtual_add(&self, edit: impl FnOnce(&mut VirtualForm)) {
@@ -368,10 +373,7 @@ impl Screens {
             ui.set_virtual_form(form);
             open.monitors = Some(monitors);
         }
-        if let Some(copies) = receive(&mut open.copy_read) {
-            open.copies = copies.unwrap_or_default();
-            show_layout_choices(ui, &open.copies);
-        }
+        self.refresh_copy_choices(ui, open, devices);
         let result = receive(&mut open.adding);
         let external_add = exists && open.adding.is_none() && result.is_none();
         drop(state);
@@ -383,6 +385,48 @@ impl Screens {
                 ui,
                 result.unwrap_or_else(|error| AddResult::Failed(error.to_string())),
             );
+        }
+    }
+
+    fn refresh_copy_choices(&self, ui: &AppWindow, open: &mut OpenForm, devices: &[DeviceSummary]) {
+        let sources: Vec<_> = devices
+            .iter()
+            .filter(|device| device.carrier != Some(Carrier::Virtual))
+            .filter_map(|device| {
+                let layout = device.layout.as_ref()?;
+                Some(CopySource {
+                    id: device.id.clone(),
+                    name: shown_name(device),
+                    orientation: layout.orientation,
+                    kind: layout.source,
+                })
+            })
+            .collect();
+        if sources != open.copy_sources {
+            // A board can report its Layout after the form opens. Retry sources without a
+            // copy, and keep copies already offered so a selection keeps the same Layout.
+            open.copy_sources = sources;
+            let missing: Vec<_> = open
+                .copy_sources
+                .iter()
+                .filter(|source| !open.copies.iter().any(|copy| copy.id == source.id))
+                .cloned()
+                .collect();
+            open.copy_read = None;
+            if !missing.is_empty() {
+                let (send, recv) = oneshot::channel();
+                open.copy_read = Some(recv);
+                let handle = self.handle.clone();
+                self.spawn(async move {
+                    let _ = send.send(copy_layouts(&handle, missing).await);
+                    wake();
+                });
+            }
+        }
+        if let Some(Ok(copies)) = receive(&mut open.copy_read) {
+            open.copies.extend(copies);
+            open.copies.sort_by(|a, b| a.id.cmp(&b.id));
+            show_layout_choices(ui, &open.copies);
         }
     }
 
@@ -451,22 +495,24 @@ fn show_layout_choices(ui: &AppWindow, copies: &[CopyLayout]) {
     ui.set_add_layouts(ModelRc::new(VecModel::from(choices)));
 }
 
-async fn copy_layouts(handle: &Handle) -> Vec<CopyLayout> {
-    let mut devices = handle.devices().summaries();
-    devices.sort_by(|a, b| a.id.cmp(&b.id));
+async fn copy_layouts(handle: &Handle, sources: Vec<CopySource>) -> Vec<CopyLayout> {
     let layouts = handle.layout_operations();
     let mut copies = Vec::new();
-    for device in devices {
-        if let Some(orientation) = device.orientation
-            && device.carrier != Some(Carrier::Virtual)
-            && let Ok(copy) = layouts.last_seen(device.id.to_string(), orientation).await
-        {
+    for CopySource {
+        id,
+        name,
+        orientation,
+        ..
+    } in sources
+    {
+        if let Ok(copy) = layouts.last_seen(id.to_string(), orientation).await {
             copies.push(CopyLayout {
                 choice: choice(
-                    &format!("copy:{}", device.id),
-                    &format!("Copy of {}", shown_name(&device)),
+                    &format!("copy:{id}"),
+                    &format!("Copy of {name}"),
                     "Its Pages and Tiles, fitted to this screen.",
                 ),
+                id,
                 layout: copy.layout,
             });
         }
