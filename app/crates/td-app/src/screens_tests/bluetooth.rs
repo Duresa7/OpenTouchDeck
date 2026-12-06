@@ -4,6 +4,7 @@
 use super::*;
 use crate::{BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost, screens::keyboard_view};
 use i_slint_backend_testing::AccessibleLiveness;
+use td_companion::checkpoints::Checkpoint;
 use td_companion::devices::{
     BluetoothBond, BluetoothPairingWindow, BluetoothProblem, BluetoothStack, BluetoothView,
     DeviceSummary,
@@ -142,7 +143,7 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
 
     // Adding: the window counts down, and the code shows only on the Device.
     let status = announcement(&rig, "");
-    rig.press_when_enabled(ADD);
+    rig.press(ADD);
     rig.until("the window", |r| keyboard(r).adding);
     adding_group(&rig);
     let open = keyboard(&rig);
@@ -190,7 +191,7 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
     // Forget asks first, and Cancel keeps the host.
     let forget_phone = format!("Forget {PHONE}");
     let question = format!("Forget {PHONE}?");
-    rig.press_when_enabled(&forget_phone);
+    rig.press(&forget_phone);
     rig.until("the question", |r| r.has(&question));
     rig.press("Cancel");
     rig.until("the question to go", |r| !r.has(&question));
@@ -210,8 +211,15 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
     assert_eq!(keyboard(&rig).adding_status, "");
     assert_eq!(status.accessible_label().as_deref(), Some(""));
 
+    // A new visit clears the previous Forget hint before testing Forget All.
+    rig.go(Page::Settings, "");
+    rig.open_device_settings(DEVICE);
+    rig.device_tab("Wireless");
+    rig.until("one host and no Forget hint", |r| {
+        hosts(r) == Some(1) && keyboard(r).forgot.is_empty()
+    });
     // Forget all asks too.
-    rig.press_when_enabled("Forget all computers and phones");
+    rig.press("Forget all computers and phones");
     rig.until("the question", |r| {
         r.has("Forget every computer and phone?")
     });
@@ -226,12 +234,19 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
             .iter()
             .any(|r| r["m"] == "ble.forget" && r.get("address").is_none())
     );
-    rig.press_when_enabled("Forget all computers and phones");
+    rig.press("Forget all computers and phones");
     rig.until("the question again", |r| {
         r.has("Forget every computer and phone?")
     });
     rig.press("Forget all computers and phones");
-    rig.until("no hosts", |r| keyboard(r).count == "0 of 4");
+    rig.until(
+        "no hosts, a closed confirmation and the new Forget hint",
+        |r| {
+            keyboard(r).count == "0 of 4"
+                && !r.has("Forget every computer and phone?")
+                && !keyboard(r).forgot.is_empty()
+        },
+    );
     assert_eq!(hosts(&rig), None);
     assert!(deck.ble_bonds().is_empty());
     assert!(!rig.has("Forget every computer and phone?"));
@@ -254,8 +269,11 @@ fn in_progress_labels_follow_toggle_forget_and_forget_all() {
     deck.add_ble_bond(PHONE, false, false);
     deck.add_ble_bond(LAPTOP, false, false);
     radio_page(&rig);
-    deck.delay_replies(Duration::from_millis(400));
+    let handle = rig.handle();
+    let checkpoints = handle.checkpoints();
+    let hold_write = || checkpoints.hold(Checkpoint::BeforeBluetoothWrite);
 
+    let write = hold_write();
     switch(&rig).invoke_accessible_default_action();
     rig.until("Turning on…", |r| keyboard(r).status == "Turning on…");
     assert_eq!(
@@ -263,12 +281,14 @@ fn in_progress_labels_follow_toggle_forget_and_forget_all() {
         Some("Turning on…")
     );
     assert_eq!(switch(&rig).accessible_enabled(), Some(false));
+    drop(write);
     rig.until("the keyboard on", |r| keyboard(r).status.starts_with("On."));
 
-    rig.press_when_enabled(&format!("Forget {PHONE}"));
+    rig.press(&format!("Forget {PHONE}"));
     rig.until("the Forget question", |r| {
         r.has(&format!("Forget {PHONE}?"))
     });
+    let write = hold_write();
     rig.press("Forget");
     let forgetting = format!("Forgetting {PHONE}…");
     rig.until("Forgetting the phone…", |r| r.has(&forgetting));
@@ -278,12 +298,14 @@ fn in_progress_labels_follow_toggle_forget_and_forget_all() {
         Some(false)
     );
     assert!(rig.has(&format!("Forget {LAPTOP}")));
+    drop(write);
     rig.until("the phone forgotten", |r| hosts(r) == Some(1));
 
-    rig.press_when_enabled("Forget all computers and phones");
+    rig.press("Forget all computers and phones");
     rig.until("the Forget all question", |r| {
         r.has("Forget every computer and phone?")
     });
+    let write = hold_write();
     rig.press("Forget all computers and phones");
     rig.until("Forgetting all…", |r| r.has("Forgetting…"));
     assert!(rig.has("Forget every computer and phone?"));
@@ -297,16 +319,19 @@ fn in_progress_labels_follow_toggle_forget_and_forget_all() {
             .accessible_enabled(),
         Some(false)
     );
+    drop(write);
     rig.until("the confirmation closed after forgetting all", |r| {
         !r.has("Forget every computer and phone?") && hosts(r).is_none()
     });
 
+    let write = hold_write();
     switch(&rig).invoke_accessible_default_action();
     rig.until("Turning off…", |r| keyboard(r).status == "Turning off…");
     assert_eq!(
         switch(&rig).accessible_description().as_deref(),
         Some("Turning off…")
     );
+    drop(write);
     rig.until("the keyboard off", |r| {
         keyboard(r).status.starts_with("Off.")
     });
@@ -318,7 +343,7 @@ fn stopping_add_announces_and_keeps_focus_on_add() {
     radio_page(&rig);
     turn_on(&rig);
     let status = announcement(&rig, "");
-    rig.press_when_enabled(ADD);
+    rig.press(ADD);
     rig.until("the window", |r| {
         keyboard(r).adding && keyboard(r).switch_enabled
     });
@@ -349,15 +374,15 @@ fn forget_all_and_turn_off_clear_the_last_adding_announcement() {
     turn_on(&rig);
 
     let stop_adding = || {
-        rig.press_when_enabled(ADD);
+        rig.press(ADD);
         rig.until("the window", |r| keyboard(r).adding);
-        rig.press_when_enabled("Stop adding");
+        rig.press("Stop adding");
         rig.until("the window closed", |r| !keyboard(r).adding);
         announcement(&rig, "Stopped adding.");
     };
 
     stop_adding();
-    rig.press_when_enabled("Forget all computers and phones");
+    rig.press("Forget all computers and phones");
     rig.until("the Forget all question", |r| {
         r.has("Forget every computer and phone?")
     });
@@ -395,7 +420,7 @@ fn only_the_open_adding_window_has_an_accessible_group() {
     );
     assert!(!rig.has("Adding a computer or phone"));
 
-    rig.press_when_enabled(ADD);
+    rig.press(ADD);
     rig.until("the adding window", |r| keyboard(r).adding);
     adding_group(&rig);
 }
@@ -437,12 +462,12 @@ fn leaving_settings_stops_polling_and_returning_reads_fresh() {
     deck.add_ble_bond(LAPTOP, false, false);
     radio_page(&rig);
     turn_on(&rig);
-    rig.press_when_enabled(ADD);
+    rig.press(ADD);
     let before = reads(&deck);
     rig.until("pairing-window polling", |r| {
         keyboard(r).adding && reads(&deck) > before
     });
-    rig.press_when_enabled("Forget all computers and phones");
+    rig.press("Forget all computers and phones");
     assert!(rig.has("Forget every computer and phone?"));
 
     let session_view = rig

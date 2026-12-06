@@ -1,7 +1,13 @@
 use super::{Screens, connected, needs_firmware_text, shown_name, sync, wake};
 use crate::{AppWindow, DeviceEntry, DevicePage, PairedApp, PcSettings, home, prefs::Appearance};
 use slint::SharedString;
-use std::{rc::Rc, sync::Arc};
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 use td_companion::{
     devices::{
         Carrier, DeviceId, DeviceSummary, Forgetting, LinkState, NoticeKind, PairingsSession,
@@ -11,6 +17,7 @@ use td_companion::{
     features::firmware::{JobView, NOT_BUNDLED_TEXT, Source, Target, build_choice},
 };
 use td_core::{Orientation, settings::AppSettings};
+use tokio::sync::oneshot::{self, error::TryRecvError};
 
 /// Asks the person for a folder. Blocking; it runs off the UI thread.
 pub(crate) type FolderPicker = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
@@ -31,6 +38,18 @@ pub(super) enum UpdateChecks {
 
 /// Under the name of a board whose Firmware can't store one.
 pub(super) const PC_NAME_HINT: &str = "Kept on this PC.";
+
+pub(super) struct SettingsLoad {
+    link: u64,
+    done: oneshot::Receiver<()>,
+    /// Whether Pairings are read after the load. Opening the page again during the load asks
+    /// for them, until the load has decided.
+    pairings: Arc<AtomicU8>,
+}
+
+const PAIRINGS_SKIP: u8 = 0;
+const PAIRINGS_READ: u8 = 1;
+const PAIRINGS_DECIDED: u8 = 2;
 
 const START_READ_PROBLEM: &str =
     "Couldn't read Start at sign-in. Restart Open TouchDeck, then retry.";
@@ -247,17 +266,64 @@ impl Screens {
 
     pub(super) fn open_device(&self, id: &str) {
         if let Some(device) = self.device(id) {
-            let settings = self.settings(&device.id);
-            let pairings =
-                (device.carrier != Some(Carrier::Virtual)).then(|| self.pairings(&device.id));
-            self.spawn(async move {
-                settings.load().await;
-                if let Some(pairings) = pairings {
-                    pairings.load().await;
-                }
-            });
+            self.load_settings(&device, true);
         }
         self.refresh();
+    }
+
+    fn load_settings(&self, device: &DeviceSummary, reopened: bool) {
+        let LinkState::Connected { since_ms: link, .. } = device.link else {
+            return;
+        };
+        let read_pairings = reopened && device.carrier != Some(Carrier::Virtual);
+        let mut loads = self.settings_loads.borrow_mut();
+        if let Some(load) = loads.get_mut(&device.id) {
+            if matches!(load.done.try_recv(), Err(TryRecvError::Empty)) {
+                if !read_pairings {
+                    return;
+                }
+                // Ask the running load to read Pairings next, unless it already decided.
+                match load.pairings.compare_exchange(
+                    PAIRINGS_SKIP,
+                    PAIRINGS_READ,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) | Err(PAIRINGS_READ) => return,
+                    Err(_) => {}
+                }
+            } else if !reopened && load.link == link {
+                return;
+            }
+        }
+        let session = self.settings(&device.id);
+        let pairings_session =
+            (device.carrier != Some(Carrier::Virtual)).then(|| self.pairings(&device.id));
+        let pairings = Arc::new(AtomicU8::new(if read_pairings {
+            PAIRINGS_READ
+        } else {
+            PAIRINGS_SKIP
+        }));
+        // Reserve the load before the next UI refresh, even if the runtime hasn't polled it yet.
+        let (finished, done) = oneshot::channel();
+        loads.insert(
+            device.id.clone(),
+            SettingsLoad {
+                link,
+                done,
+                pairings: pairings.clone(),
+            },
+        );
+        self.spawn(async move {
+            session.load().await;
+            let _ = finished.send(());
+            wake();
+            if let Some(session) = pairings_session
+                && pairings.swap(PAIRINGS_DECIDED, Ordering::AcqRel) == PAIRINGS_READ
+            {
+                session.load().await;
+            }
+        });
     }
 
     fn photo(&self, change: PhotoFramePatch) {
@@ -308,14 +374,9 @@ impl Screens {
         // A Device that came back gets its settings and Pairings read again.
         for device in devices {
             let live = connected(device);
-            let was = self.live.borrow_mut().insert(device.id.clone(), live);
             let opened = ui.get_settings_device() == device.id.as_str();
             if opened && live {
-                // Read when the page opened before its first read, or when the Device returns.
-                let session = self.settings(&device.id);
-                if was == Some(false) || session.view().load == td_companion::devices::Load::Idle {
-                    self.spawn(async move { session.load().await });
-                }
+                self.load_settings(device, false);
                 if offers_pairings(device) {
                     let pairings = self.pairings(&device.id);
                     if pairings.view().load == td_companion::devices::Load::Idle {

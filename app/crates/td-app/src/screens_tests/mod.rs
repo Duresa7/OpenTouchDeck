@@ -19,6 +19,8 @@ use td_companion::{
     features::firmware::ConsentAnswer,
 };
 
+const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 struct Rig {
     runtime: tokio::runtime::Runtime,
     companion: Option<Companion>,
@@ -45,7 +47,7 @@ impl Rig {
         configure: impl FnOnce(&mut Config),
         prepare: impl FnOnce(&td_companion::companion::Handle),
     ) -> Self {
-        Self::launch(width, None, configure, prepare)
+        Self::launch(width, None, configure, prepare, None)
     }
 
     /// As [`Rig::start`], opening `page` (a `TOUCHDECK_MOCK_PAGE` name) before the window connects.
@@ -54,7 +56,7 @@ impl Rig {
         page: Option<&str>,
         prepare: impl FnOnce(&td_companion::companion::Handle),
     ) -> Self {
-        Self::launch(width, page, |_| {}, prepare)
+        Self::launch(width, page, |_| {}, prepare, None)
     }
 
     /// As [`Rig::start`], offering `curated` as the Icon pack list, downloaded through `fetcher`
@@ -76,6 +78,7 @@ impl Rig {
         page: Option<&str>,
         configure: impl FnOnce(&mut Config),
         prepare: impl FnOnce(&td_companion::companion::Handle),
+        screens_runtime: Option<&tokio::runtime::Handle>,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -105,7 +108,7 @@ impl Rig {
         }
         app.ui.window().set_size(LogicalSize::new(width, 2000.0));
         app.ui.show().unwrap();
-        let screens = app.connect(&handle, runtime.handle());
+        let screens = app.connect(&handle, screens_runtime.unwrap_or_else(|| runtime.handle()));
         Self {
             runtime,
             companion: Some(companion),
@@ -124,7 +127,7 @@ impl Rig {
     /// because some conditions change without a view update (an operation's end, a file, the
     /// Companion's state), and its deadline is generous for a loaded CI runner.
     fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + TEST_TIMEOUT;
         loop {
             self.screens.refresh();
             settle(&self.app);
@@ -171,22 +174,27 @@ impl Rig {
         found.into_iter().next().unwrap()
     }
 
-    /// Presses a button once it takes input: right after an operation ends, it can still be disabled.
+    /// Presses a button once it is present and takes input.
     fn press(&self, label: &str) {
-        let mut button = self.one(label, AccessibleRole::Button);
-        if button.accessible_enabled() == Some(false) {
-            self.until(&format!("{label:?} to be enabled"), |r| {
-                r.one(label, AccessibleRole::Button)
-                    .accessible_enabled()
-                    .unwrap_or(true)
+        let enabled = || {
+            let mut buttons = self
+                .labelled(label)
+                .into_iter()
+                .filter(|e| e.accessible_role() == Some(AccessibleRole::Button));
+            let button = buttons.next();
+            assert!(
+                buttons.next().is_none(),
+                "multiple Buttons labelled {label:?}"
+            );
+            button.filter(|e| e.accessible_enabled() != Some(false))
+        };
+        let button = enabled().unwrap_or_else(|| {
+            self.until(&format!("{label:?} to be present and enabled"), |_| {
+                enabled().is_some()
             });
-            button = self.one(label, AccessibleRole::Button);
-        }
+            enabled().unwrap()
+        });
         button.invoke_accessible_default_action();
-    }
-
-    fn press_when_enabled(&self, label: &str) {
-        self.press(label);
     }
 
     fn text_containing(&self, needle: &str) -> bool {
@@ -201,11 +209,17 @@ impl Rig {
             .is_empty()
     }
 
+    fn focus_and_type(&self, label: &str, text: &str) {
+        let field = self.one(label, AccessibleRole::TextInput);
+        // Focusing runs Slint's pending value changes. Do it before typing so a
+        // newly rendered value from the previous action cannot replace this input.
+        field.mock_single_click(slint::platform::PointerEventButton::Left);
+        field.set_accessible_value(text);
+    }
+
     /// Types into a text field and presses Enter, as a person would.
     fn type_and_enter(&self, label: &str, text: &str) {
-        let field = self.one(label, AccessibleRole::TextInput);
-        field.set_accessible_value(text);
-        field.mock_single_click(slint::platform::PointerEventButton::Left);
+        self.focus_and_type(label, text);
         let window = self.app.ui.window();
         window.dispatch_event(WindowEvent::KeyPressed {
             text: Key::Return.into(),
@@ -243,6 +257,30 @@ fn settle(app: &App) {
     app.ui.window().dispatch_event(WindowEvent::PointerMoved {
         position: slint::LogicalPosition::new(-1.0, -1.0),
     });
+}
+
+async fn wait_for_monitor(
+    mut displays: tokio::sync::watch::Receiver<td_companion::devices::VirtualDisplayState>,
+    matches_target: impl Fn(&td_companion::devices::VirtualMonitor) -> bool,
+) -> td_companion::devices::VirtualMonitor {
+    use td_companion::devices::VirtualDisplayState::OnMonitor;
+    let target = tokio::time::timeout(
+        TEST_TIMEOUT,
+        displays.wait_for(|state| matches!(state, OnMonitor(target) if matches_target(target))),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .map(|state| match &*state {
+        OnMonitor(target) => target.clone(),
+        _ => unreachable!(),
+    });
+    target.unwrap_or_else(|| {
+        panic!(
+            "the fixture display did not appear; last state: {:?}",
+            *displays.borrow()
+        )
+    })
 }
 
 mod bluetooth;

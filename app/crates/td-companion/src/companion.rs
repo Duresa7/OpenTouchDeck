@@ -356,6 +356,8 @@ impl Handle {
     }
     fn stop_workers(&self) {
         if !self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            #[cfg(any(test, feature = "test-hooks"))]
+            self.checkpoints.close();
             self.actions.stop();
             self.devices.stop();
             self.live.stop();

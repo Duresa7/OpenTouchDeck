@@ -74,7 +74,6 @@ fn mock_page_opens_the_requested_radio_device() {
 #[test]
 fn a_virtual_device_appears_in_home_and_settings_without_a_display() {
     use std::sync::Arc;
-    use td_companion::devices::VirtualDisplayState;
     use td_host::{
         monitors::{Monitor, MonitorId, MonitorSnapshot, Orientation, RectPx},
         testing::FakeMonitorSource,
@@ -121,24 +120,57 @@ fn a_virtual_device_appears_in_home_and_settings_without_a_display() {
         "Virtual Device · No display"
     );
     assert!(!rig.text_containing("Firmware"));
-    let mut displays = devices.observe_display();
-    let target = rig.runtime.block_on(async {
-        let display = tokio::time::timeout(
-            Duration::from_secs(5),
-            displays.wait_for(|state| matches!(state, VirtualDisplayState::OnMonitor(_))),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        match &*display {
-            VirtualDisplayState::OnMonitor(target) => target.clone(),
-            _ => unreachable!(),
-        }
-    });
+    let target = rig
+        .runtime
+        .block_on(wait_for_monitor(devices.observe_display(), |_| true));
     let _deck = devices.display_ready(&target).unwrap();
     rig.until("the display to connect", |r| {
         r.app.ui.get_device_page().status == "Connected · Virtual Device"
     });
+}
+
+#[test]
+fn refreshing_device_settings_before_their_first_read_queues_one_load() {
+    // Keep screen tasks queued until navigation and repeated refreshes have run.
+    let screen_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let rig = Rig::launch(960.0, None, |_| {}, |_| {}, Some(screen_runtime.handle()));
+    let id = rig.plug("mock0001", BoardKind::Device);
+    let handle = rig.handle();
+    let session = handle.device_operations().settings_session(&id);
+    let mut views = session.subscribe();
+    let deck = rig.deck("mock0001");
+    let reads = || {
+        deck.received()
+            .iter()
+            .filter(|request| request["m"] == "settings.get")
+            .count()
+    };
+    let before = reads();
+
+    rig.go(Page::Settings, "device:mock0001");
+    assert_eq!(session.view().load, td_companion::devices::Load::Idle);
+    let queued = screen_runtime.metrics().num_alive_tasks();
+    rig.screens.refresh();
+    rig.screens.refresh();
+    assert_eq!(
+        screen_runtime.metrics().num_alive_tasks(),
+        queued,
+        "refresh queued another Settings load"
+    );
+
+    screen_runtime.block_on(async {
+        tokio::time::timeout(TEST_TIMEOUT, views.wait_for(|view| view.editable()))
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    rig.until("editable Device Settings", |r| {
+        r.app.ui.get_device_page().editable
+    });
+    assert_eq!(reads(), before + 1);
 }
 
 #[test]
@@ -162,7 +194,10 @@ fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
     assert!(rig.text_containing("Remove tabs, line breaks and other special characters."));
 
     rig.type_and_enter("Name", "Desk left");
-    rig.until("Saved", |r| r.app.ui.get_device_page().notice == "Saved");
+    rig.until("Saved and the new Device name", |r| {
+        let page = r.app.ui.get_device_page();
+        page.notice == "Saved" && page.name == "Desk left" && page.name_value == "Desk left"
+    });
     assert_eq!(rig.app.ui.get_device_page().name, "Desk left");
     // The save shows as "Saved" in the Name row, not as a bar, and fades after a moment.
     rig.until("the row's Saved mark", |r| r.has("Saved"));
@@ -173,8 +208,10 @@ fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
         !r.has("Saved")
     });
 
-    // The Device stops answering: the change rolls back, and the notice says why.
-    rig.deck("mock0001").delay_replies(Duration::from_secs(3));
+    // This write gets no answer. Keep heartbeats working so the rollback is for the
+    // missing write, even if a heartbeat gets to the Device ahead of it.
+    let deck = rig.deck("mock0001");
+    deck.drop_next_name_set();
     rig.type_and_enter("Name", "Too slow");
     rig.until("the failure", |r| {
         r.app.ui.get_device_page().notice_kind == "error"
@@ -185,6 +222,12 @@ fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
         "Couldn't save to Desk left. Check that it's plugged in, then retry."
     );
     assert!(!page.notice_detail.is_empty(), "Details");
+    assert!(
+        deck.received()
+            .iter()
+            .any(|request| { request["m"] == "v2.name.set" && request["name"] == "Too slow" })
+    );
+    assert_eq!(deck.device_name(), "Desk left");
     assert_eq!(page.name_value, "Desk left");
     assert_eq!(
         rig.one("Name", AccessibleRole::TextInput)
@@ -235,8 +278,18 @@ fn a_board_whose_firmware_cannot_keep_a_name_keeps_it_on_this_pc() {
 #[test]
 fn an_orientation_asks_first_then_restarts_the_device() {
     let rig = Rig::start(960.0);
-    rig.plug("mock0001", BoardKind::Device);
+    let id = rig.plug("mock0001", BoardKind::Device);
     rig.open_device_settings("Mock Device mock0001");
+    let handle = rig.handle();
+    let LinkState::Connected {
+        since_ms: initial_link,
+        ..
+    } = handle.devices().get(&id).unwrap().link
+    else {
+        panic!("the Device was connected by plug");
+    };
+    let deck = rig.deck("mock0001");
+    let initial_reboots = deck.reboots();
     let question = "Restart Mock Device mock0001 to switch to Portrait?";
 
     rig.one("Portrait", AccessibleRole::RadioButton)
@@ -257,9 +310,13 @@ fn an_orientation_asks_first_then_restarts_the_device() {
     rig.press("Restart");
     rig.until("the restart and the new orientation", |r| {
         let page = r.app.ui.get_device_page();
-        page.orientation == "portrait"
+        deck.reboots() == initial_reboots + 1
+            && handle.devices().get(&id).is_some_and(|device| {
+                matches!(device.link, LinkState::Connected { since_ms, .. } if since_ms != initial_link)
+            })
+            && page.orientation == "portrait"
             && page.editable
-            && r.deck("mock0001").settings().orientation == td_core::Orientation::Portrait
+            && deck.settings().orientation == td_core::Orientation::Portrait
     });
 }
 

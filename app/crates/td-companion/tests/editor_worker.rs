@@ -174,24 +174,13 @@ async fn a_conflict_publishes_and_resolves() {
     assert_eq!(shown.save_state, SaveState::Saved);
 }
 
-/// A failed assertion releases the held send, so the test fails instead of hanging.
-struct ReleaseOnPanic(td_companion::checkpoints::Checkpoints, Checkpoint);
-impl Drop for ReleaseOnPanic {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            self.0.release(self.1, true);
-        }
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_held_at_a_checkpoint_leaves_edits_live_then_its_receipt_lands() {
     let (td, worker) = worker().await;
     let mut view = worker.subscribe();
     worker.dispatch(Command::NewLayout(NewLayout::Starter));
     after(&mut view, 1).await;
-    td.checkpoints().hold(Checkpoint::BeforeEditorReadback);
-    let _release = ReleaseOnPanic(td.checkpoints().clone(), Checkpoint::BeforeEditorReadback);
+    let hold = td.checkpoints().hold(Checkpoint::BeforeEditorReadback);
     worker.dispatch(Command::Send);
     td.until(|td| td.checkpoints().waiting(Checkpoint::BeforeEditorReadback))
         .await;
@@ -208,8 +197,7 @@ async fn a_send_held_at_a_checkpoint_leaves_edits_live_then_its_receipt_lands() 
     let pages = shown.layout.unwrap().pages;
     assert_eq!(pages[0].tiles[0].tile.label, "Newer");
 
-    td.checkpoints()
-        .release(Checkpoint::BeforeEditorReadback, false);
+    drop(hold);
     let shown = after(&mut view, 3).await;
     let outcome = shown.outcome.unwrap();
     assert_eq!(outcome.command, CommandKind::Send);
@@ -341,8 +329,7 @@ async fn an_edit_queued_behind_a_load_is_saved_when_the_companion_stops() {
     assert_eq!(after(&mut view, 3).await.save_state, SaveState::Saved);
 
     // A slow Device read holds the queue; a rename waits behind it.
-    td.checkpoints().hold(Checkpoint::BeforeEditorLoad);
-    let _release = ReleaseOnPanic(td.checkpoints().clone(), Checkpoint::BeforeEditorLoad);
+    let hold = td.checkpoints().hold(Checkpoint::BeforeEditorLoad);
     worker.dispatch(Command::Load);
     td.until(|td| td.checkpoints().waiting(Checkpoint::BeforeEditorLoad))
         .await;
@@ -353,8 +340,7 @@ async fn an_edit_queued_behind_a_load_is_saved_when_the_companion_stops() {
     worker.dispatch(Command::Load);
     // Quit from the tray while the read is still out.
     td.handle().request_shutdown();
-    td.checkpoints()
-        .release(Checkpoint::BeforeEditorLoad, false);
+    drop(hold);
     tokio::time::timeout(Duration::from_secs(10), worker.close())
         .await
         .expect("close returns once the Session has dropped");

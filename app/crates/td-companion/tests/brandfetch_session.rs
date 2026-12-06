@@ -10,17 +10,6 @@ use td_core::app_dirs::Dirs;
 
 const KEY: &str = "fixture-private-brandfetch-value";
 
-struct ReleaseCheckpoint<'a> {
-    points: &'a td_companion::checkpoints::Checkpoints,
-    at: td_companion::checkpoints::Checkpoint,
-}
-
-impl Drop for ReleaseCheckpoint<'_> {
-    fn drop(&mut self) {
-        self.points.release(self.at, false);
-    }
-}
-
 #[test]
 fn brandfetch_view_preserves_its_public_fields() {
     let view = BrandfetchView {
@@ -415,8 +404,7 @@ async fn a_key_test_discards_its_result_after_an_http_key_change() {
     let at = Checkpoint::BeforeBrandfetchKeyRequest;
     for replace in [true, false] {
         session.save_key(ApiKey::from(KEY)).await.unwrap();
-        points.hold_once(at);
-        let release = ReleaseCheckpoint { points, at };
+        let release = points.hold_once(at);
         let testing = tokio::spawn({
             let session = session.clone();
             async move { session.test_key().await }
@@ -461,8 +449,7 @@ async fn an_http_key_test_reports_conflict_when_the_key_is_forgotten() {
     td.brandfetch().save_key(ApiKey::from(KEY)).unwrap();
     let points = td.checkpoints();
     let at = Checkpoint::BeforeBrandfetchKeyRequest;
-    points.hold_once(at);
-    let release = ReleaseCheckpoint { points, at };
+    let release = points.hold_once(at);
     let request = td.request::<KeyTest>((), NoQuery, &());
     let testing = tokio::spawn(request.send());
     td.until(|_| points.waiting(at)).await;
@@ -491,8 +478,7 @@ async fn key_write_readback_reflects_a_later_http_delete() {
     );
     let points = td.checkpoints();
     let at = Checkpoint::AfterBrandfetchKeyWrite;
-    points.hold_once(at);
-    let release = ReleaseCheckpoint { points, at };
+    let release = points.hold_once(at);
     let save = tokio::spawn({
         let session = session.clone();
         async move { session.save_key(ApiKey::from(KEY)).await }
@@ -520,8 +506,7 @@ async fn outcomes_are_published_in_the_order_the_operations_ran() {
     let (session, _) = session_in(&td, &folder);
     let points = td.checkpoints();
     let at = Checkpoint::BrandfetchOperation;
-    points.hold_once(at);
-    let release = ReleaseCheckpoint { points, at };
+    let release = points.hold_once(at);
     let load = tokio::spawn({
         let session = session.clone();
         async move { session.load().await }

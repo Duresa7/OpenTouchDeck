@@ -653,6 +653,7 @@ impl TestCompanion {
 }
 impl Drop for TestCompanion {
     fn drop(&mut self) {
+        self.ctx.checkpoints.close();
         self.ctx.devices.stop();
         self.task.abort();
     }

@@ -18,8 +18,8 @@ use td_core::{
     layout::{Page, Tile},
 };
 pub use worker::{
-    Command, CommandKind, ConflictView, Done, EditorView, Failure, LayoutView, OpenState, Outcome,
-    PageView, TileView, Worker,
+    ActionField, Command, CommandKind, ConflictView, Done, EditorView, Failure, LayoutView,
+    OpenState, Outcome, PageView, TileView, Worker,
 };
 
 #[derive(Debug, thiserror::Error)]

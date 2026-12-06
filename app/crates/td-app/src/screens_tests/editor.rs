@@ -12,7 +12,7 @@ use td_companion::{
 use td_core::{
     Orientation,
     editing::{Edit, EditError, Problem},
-    layout::{Action, Tile},
+    layout::{Action, ActionSink, Modifier, Tile},
     live::{ScreenSize, cell_rect},
 };
 
@@ -642,7 +642,7 @@ fn quitting_saves_an_edit_queued_behind_a_device_read() {
 
     // A slow read holds the Worker's queue; a new Tile waits behind it.
     let checkpoints = rig.handle().checkpoints().clone();
-    checkpoints.hold(Checkpoint::BeforeEditorLoad);
+    let hold = checkpoints.hold(Checkpoint::BeforeEditorLoad);
     rig.app.ui.invoke_editor_read();
     rig.until("the held read", |_| {
         checkpoints.waiting(Checkpoint::BeforeEditorLoad)
@@ -653,7 +653,7 @@ fn quitting_saves_an_edit_queued_behind_a_device_read() {
     rig.press("Press a key");
     let view = worker(&rig).subscribe();
     // The event loop has ended; the read comes back while the window closes its editors.
-    checkpoints.release(Checkpoint::BeforeEditorLoad, false);
+    drop(hold);
     crate::close_editors(&rig.screens, rig.runtime.handle(), Duration::from_secs(10));
     // Before the Companion stops: the Session has dropped and its last save is on disk.
     assert!(view.has_changed().is_err(), "the editor has closed");
@@ -674,7 +674,7 @@ fn quitting_waits_for_an_editor_no_longer_than_its_limit() {
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
     let checkpoints = rig.handle().checkpoints().clone();
-    checkpoints.hold(Checkpoint::BeforeEditorLoad);
+    let hold = checkpoints.hold(Checkpoint::BeforeEditorLoad);
     rig.app.ui.invoke_editor_read();
     rig.until("the held read", |_| {
         checkpoints.waiting(Checkpoint::BeforeEditorLoad)
@@ -691,7 +691,7 @@ fn quitting_waits_for_an_editor_no_longer_than_its_limit() {
         waited >= Duration::from_millis(300) && waited < Duration::from_secs(3),
         "waited {waited:?}"
     );
-    checkpoints.release(Checkpoint::BeforeEditorLoad, false);
+    drop(hold);
 }
 
 #[test]
@@ -848,7 +848,53 @@ fn page_toolbar_edits_the_page_grid_layout_and_orientation() {
 }
 
 #[test]
+fn a_toolbar_edit_composes_with_a_newer_worker_action() {
+    let rig = Rig::start(800.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+    add_at(&rig, 0, 0, "Press a key");
+    let worker = worker(&rig);
+    let tools = rig.app.ui.global::<EditorTools>();
+    let tile = tools.get_state().tile;
+    let mut view = worker.subscribe();
+    tools.invoke_edit("usage".into(), "4".into());
+    // Wait for the worker without refreshing Slint, so the next edit sees the old view.
+    rig.runtime.block_on(async {
+        tokio::time::timeout(
+            TEST_TIMEOUT,
+            view.wait_for(|view| {
+                matches!(
+                    view.layout.as_ref().unwrap().pages[0].tiles[0].tile.action,
+                    Action::Key { usage: 4, .. }
+                )
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    });
+    tools.invoke_edit("mods".into(), "ctrl, shift".into());
+    rig.until("the modifiers", |_| {
+        worker.view().layout.is_some_and(|layout| {
+            matches!(
+                &layout.pages[0].tiles[0].tile.action, Action::Key { mods, .. } if mods.len() == 2
+            )
+        })
+    });
+    let view = worker.view();
+    let tile_view = &view.layout.as_ref().unwrap().pages[0].tiles[0].tile;
+    assert_eq!(tile_view.id, tile.as_str());
+    assert!(
+        matches!(tile_view.action, Action::Key { usage: 4, .. }),
+        "{:?}",
+        tile_view.action
+    );
+}
+
+#[test]
 fn tile_toolbar_edits_label_action_sink_geometry_duplicate_and_remove() {
+    use slint::Model;
+
     let rig = Rig::start(800.0);
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
@@ -858,19 +904,36 @@ fn tile_toolbar_edits_label_action_sink_geometry_duplicate_and_remove() {
     rig.until("the Label", |r| tools(r).label == "Mute");
     // Adding a Press a key Tile opened its page in the picker.
     rig.type_and_enter("Key usage", "4");
-    rig.until("the key usage", |r| {
-        matches!(
-            worker(r).view().layout.unwrap().pages[0].tiles[0]
-                .tile
-                .action,
-            Action::Key { usage: 4, .. }
-        )
+    rig.until("the rendered key usage", |r| {
+        r.app
+            .ui
+            .global::<EditorTools>()
+            .get_fields()
+            .iter()
+            .any(|field| field.key == "usage" && field.value == "4")
     });
     rig.type_and_enter("Modifiers", "ctrl, shift");
-    rig.until("the modifiers", |r| matches!(worker(r).view().layout.unwrap().pages[0].tiles[0].tile.action, Action::Key { ref mods, .. } if mods.len() == 2));
+    rig.until("the rendered modifiers", |r| {
+        r.app
+            .ui
+            .global::<EditorTools>()
+            .get_fields()
+            .iter()
+            .any(|field| field.key == "mods" && field.value == "ctrl, shift")
+    });
     rig.one("Type over Bluetooth", AccessibleRole::Switch)
         .invoke_accessible_default_action();
     rig.until("the Bluetooth sink", |r| tools(r).bluetooth);
+    assert_eq!(
+        worker(&rig).view().layout.unwrap().pages[0].tiles[0]
+            .tile
+            .action,
+        Action::Key {
+            usage: 4,
+            mods: vec![Modifier::Ctrl, Modifier::Shift],
+            sink: Some(ActionSink::Bluetooth),
+        }
+    );
     rig.press("Close");
     rig.press("More");
     rig.type_and_enter("Column", "2");

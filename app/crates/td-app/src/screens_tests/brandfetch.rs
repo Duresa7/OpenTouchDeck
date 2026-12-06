@@ -166,7 +166,7 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
 
     // One that isn't a client ID is refused under its field, and the saved one stays.
     type_in(&rig, "Client ID", "not a client id");
-    rig.press_when_enabled("Save keys");
+    rig.press("Save keys");
     rig.until("the problem", |r| {
         r.text_containing("That doesn't look like a client ID.")
     });
@@ -184,14 +184,14 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
         ""
     );
     assert_no_key(&rig);
-    rig.press_when_enabled("Save keys");
+    rig.press("Save keys");
     rig.until("the key to save", |r| {
         status(r).1 && r.has("API key: Saved") && !key_field(r)
     });
     assert_eq!(page(&rig).get_key_notice(), "");
     assert_no_key(&rig);
 
-    rig.press_when_enabled("Refresh logos");
+    rig.press("Refresh logos");
     assert_eq!(
         rig.one("Refresh logos", AccessibleRole::Button)
             .accessible_enabled(),
@@ -202,7 +202,7 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
         r.has("No logos to refresh.")
     });
     // Test key asks the recorded Brand API, through the session's worker.
-    rig.press_when_enabled("Test key");
+    rig.press("Test key");
     rig.until("the test result", |r| {
         page(r).get_result() == "Brandfetch accepted the key."
     });
@@ -224,7 +224,7 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
 
     // Replace shows an empty field; keeping the saved one puts "Saved" back. The switch's
     // operation publishes its view before the page takes input again, so wait for Replace.
-    rig.press_when_enabled("Replace the API key");
+    rig.press("Replace the API key");
     rig.until("the key field", |r| {
         key_field(r) && !r.has("API key: Saved")
     });
@@ -239,17 +239,17 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
 
     // A replacement that isn't a key is refused and stays in its field. Keeping the saved one
     // then drops that draft and its problem, and the saved key stays.
-    rig.press_when_enabled("Replace the API key");
+    rig.press("Replace the API key");
     rig.until("the key field", key_field);
     type_in(&rig, "API key", "not a key");
-    rig.press_when_enabled("Save keys");
+    rig.press("Save keys");
     rig.until("the problem", |r| {
         page(r)
             .get_key_notice()
             .contains("doesn't look like an API key")
     });
     assert!(key_field(&rig), "the draft stays to be corrected");
-    rig.press_when_enabled("Keep the saved API key");
+    rig.press("Keep the saved API key");
     rig.until("Saved", |r| {
         r.has("API key: Saved") && page(r).get_key_notice().is_empty()
     });
@@ -271,7 +271,7 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
     assert_eq!(page(&rig).get_line(), "Finish setup");
     assert!(switched_on(&rig), "forgetting the key keeps the switch");
 
-    rig.press_when_enabled("Forget the client ID");
+    rig.press("Forget the client ID");
     rig.until("the question", |r| r.has("Forget the client ID?"));
     rig.press("Forget");
     rig.until("the client ID to go", |r| {
@@ -333,7 +333,7 @@ fn a_change_made_elsewhere_shows_when_the_page_opens() {
     assert_no_key(&rig);
 
     // A test result belongs to the key it tested: reopening keeps it while that key stays...
-    rig.press_when_enabled("Test key");
+    rig.press("Test key");
     rig.until("the result", |r| {
         page(r).get_result() == "Brandfetch accepted the key."
     });
@@ -346,7 +346,7 @@ fn a_change_made_elsewhere_shows_when_the_page_opens() {
     reopen(&rig);
     assert!(rig.has("API key: Saved"));
     assert_eq!(page(&rig).get_result(), "");
-    rig.press_when_enabled("Test key");
+    rig.press("Test key");
     rig.until("the result", |r| !page(r).get_result().is_empty());
     brandfetch.forget_key().unwrap();
     reopen(&rig);
@@ -364,15 +364,7 @@ fn a_change_sent_while_the_page_reloads_keeps_its_problem() {
     open(&rig);
     back(&rig);
     let points = rig.handle().checkpoints().clone();
-    points.hold_once(Checkpoint::BrandfetchOperation);
-    // Lets the held worker go if an assertion fails, so the Companion can still shut down.
-    struct Release(td_companion::checkpoints::Checkpoints);
-    impl Drop for Release {
-        fn drop(&mut self) {
-            self.0.release(Checkpoint::BrandfetchOperation, false);
-        }
-    }
-    let _release = Release(points.clone());
+    let hold = points.hold_once(Checkpoint::BrandfetchOperation);
     press_tile(&rig, "Brandfetch");
     rig.until("the reload to wait", |_| {
         points.waiting(Checkpoint::BrandfetchOperation)
@@ -393,7 +385,7 @@ fn a_change_sent_while_the_page_reloads_keeps_its_problem() {
     );
     // A Save that got through anyway queues behind the reload, and its problem survives it.
     page(&rig).invoke_save_client_id("not a client id".into());
-    points.release(Checkpoint::BrandfetchOperation, false);
+    drop(hold);
     rig.until("the problem, with nothing busy", |r| {
         !page(r).get_busy() && page(r).get_client_id_notice().contains("client ID")
     });
@@ -426,11 +418,11 @@ fn a_replacement_stored_before_a_failed_read_leaves_no_draft() {
             .unwrap();
     });
     open(&rig);
-    rig.press_when_enabled("Replace the API key");
+    rig.press("Replace the API key");
     rig.until("the key field", key_field);
     damage_settings(&rig);
     type_in(&rig, "API key", KEY);
-    rig.press_when_enabled("Save keys");
+    rig.press("Save keys");
     rig.until("Saved, with the read problem", |r| {
         r.has("API key: Saved") && !key_field(r) && !page(r).get_page_notice().is_empty()
     });
@@ -531,21 +523,21 @@ fn at_the_largest_text_size_the_page_fits_the_narrowest_window() {
     );
     open(&rig);
     rig.until("Saved", |r| r.has("API key: Saved"));
-    rig.press_when_enabled("Test key");
+    rig.press("Test key");
     rig.until("the result", |r| {
         page(r).get_result() == "Brandfetch accepted the key."
     });
     super::integrations::fits(&rig, "Brandfetch");
 
-    rig.press_when_enabled("Forget the API key");
+    rig.press("Forget the API key");
     rig.until("the question", |r| r.has("Forget the API key?"));
     super::integrations::fits(&rig, "Brandfetch forgetting its key");
     rig.press("Cancel");
 
-    rig.press_when_enabled("Replace the API key");
+    rig.press("Replace the API key");
     rig.until("the key field", key_field);
     type_in(&rig, "Client ID", "not a client id");
-    rig.press_when_enabled("Save keys");
+    rig.press("Save keys");
     rig.until("the problem", |r| {
         !page(r).get_client_id_notice().is_empty()
     });

@@ -319,13 +319,21 @@ async fn without_bundled_firmware_only_a_file_can_update() {
         view.view.text(),
         "This copy of Open TouchDeck doesn't include Firmware. Install from a file instead."
     );
+    assert!(!view.view.in_progress());
     task.start_from(Source::Bundled, Some(FirmwareChannel::Radio))
         .await;
+    let view = task.view();
+    assert!(
+        matches!(&view.view, JobView::Failed { code, .. } if code == "firmware.not_bundled"),
+        "{view:?}"
+    );
     assert_eq!(
-        task.view().view.text(),
+        view.view.text(),
         "This copy of Open TouchDeck doesn't include the radio build."
     );
+    assert!(!view.view.in_progress());
     assert_eq!(updates(&td, "mock0001"), 0);
+    assert!(td.handle.jobs().list().is_empty());
 
     // A New board can't be installed either, and says why.
     let board = td.plug_board("mock0009", BoardKind::Silent).await;
@@ -338,6 +346,39 @@ async fn without_bundled_firmware_only_a_file_can_update() {
 
     task.start_from(Source::File, None).await;
     assert_eq!(task.view().view.text(), "Updated to test-only");
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_disappeared_new_board_releases_the_install_task_without_starting_a_job() {
+    let mut td = InProcessCompanion::start().await;
+    let board = td.plug_board("mock0009", BoardKind::Silent).await;
+    let task = FirmwareTask::new(td.handle.clone(), Target::NewBoard(board.id.clone()));
+    td.unplug("mock0009").await;
+    td.until(|td| {
+        !td.handle
+            .devices()
+            .new_boards()
+            .iter()
+            .any(|candidate| candidate.id == board.id)
+    })
+    .await;
+    let deck = td.deck("mock0009");
+    let requests = deck.received();
+
+    task.start_from(Source::Bundled, None).await;
+    let view = task.view();
+    assert!(
+        matches!(&view.view, JobView::Failed { code, .. } if code == "new_board.not_found"),
+        "{view:?}"
+    );
+    assert_eq!(
+        view.view.text(),
+        "Couldn't install Firmware. Unplug the board, plug it back in, then retry."
+    );
+    assert!(!view.view.in_progress());
+    assert!(td.handle.jobs().list().is_empty());
+    assert_eq!(deck.received(), requests);
     td.shutdown().await;
 }
 

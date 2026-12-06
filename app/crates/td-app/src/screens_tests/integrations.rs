@@ -1,6 +1,7 @@
 use super::*;
-use crate::Integrations;
+use crate::{IconPacks, Integrations};
 use serde_json::json;
+use slint::Model;
 use std::io::{BufRead, BufReader, Read, Write};
 
 const KEY: &str = "fixture-private-value";
@@ -159,9 +160,7 @@ fn key(rig: &Rig, key: Key, control: bool) {
 
 /// Types into a many-line field and commits it with Ctrl+Enter, as its description says.
 fn type_and_commit(rig: &Rig, label: &str, text: &str) {
-    let field = rig.one(label, AccessibleRole::TextInput);
-    field.set_accessible_value(text);
-    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    rig.focus_and_type(label, text);
     key(rig, Key::Return, true);
 }
 
@@ -308,7 +307,10 @@ fn the_plugins_tab_lists_every_plugin_by_category_and_opens_their_pages() {
     rig.one("Plugins", AccessibleRole::Tab)
         .invoke_accessible_default_action();
     assert_eq!(rig.app.ui.get_page(), Page::Plugins);
-    rig.until("the list", |r| has_tile(r, "CLIProxyAPI"));
+    rig.until("the plugin list and the curated icon packs", |r| {
+        has_tile(r, "CLIProxyAPI")
+            && slint::Model::row_count(&r.app.ui.global::<crate::IconPacks>().get_curated()) > 0
+    });
 
     // The five plugins by category, then the icon sources. Each tile opens its page and says
     // its state in its name.
@@ -531,7 +533,15 @@ fn custom_sets_up_switches_and_is_removed() {
     );
 
     back(&rig);
-    rig.until("On", |r| row_says(r, "Custom", "On"));
+    // The fixture's unreachable HTTP source can change the badge while Custom stays enabled.
+    rig.until("the Custom row to show it is enabled", |r| {
+        r.app
+            .ui
+            .global::<Integrations>()
+            .get_rows()
+            .iter()
+            .any(|row| row.id == "custom" && row.checked && !row.locked)
+    });
     open_plugin(&rig, "Custom", "custom");
     flip(&rig, "Custom on");
     wait_for_switch(&rig, "custom", "Custom on", false);
@@ -702,6 +712,9 @@ fn at_the_largest_text_size_integrations_fit_the_narrowest_window() {
         .unwrap();
     integrations.set_enabled("cliproxyapi", true).unwrap();
     open_list(&rig);
+    rig.until("the curated Icon packs", |r| {
+        r.app.ui.global::<IconPacks>().get_curated().row_count() > 0
+    });
     fits(&rig, "Plugins");
 
     // A page with every kind of row: settings, a saved key with its question, checks and an
@@ -727,8 +740,12 @@ fn at_the_largest_text_size_integrations_fit_the_narrowest_window() {
     back(&rig);
 
     press_tile(&rig, "Brandfetch");
-    rig.until("the page", |r| {
-        page_id(r) == "brandfetch" && r.has("Brandfetch on")
+    rig.until("the Keys and logos cards", |r| {
+        page_id(r) == "brandfetch"
+            && r.app.ui.global::<crate::Brandfetch>().get_loaded()
+            && r.has("Brandfetch on")
+            && r.has("Keys")
+            && r.has("No Brandfetch logos yet")
     });
     fits(&rig, "Brandfetch");
     back(&rig);
