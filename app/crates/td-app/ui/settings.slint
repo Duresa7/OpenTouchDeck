@@ -539,8 +539,10 @@ export component SettingsPage inherits ScrollingPage {
         if !root.stacked-cards: HorizontalLayout {
             spacing: Theme.space-3;
 
+            // Equal halves whatever their content, in line with the Devices page cards.
             GeneralCard {
                 horizontal-stretch: 1;
+                width: (parent.width - Theme.space-3) / 2;
                 pc: root.pc;
                 version: root.version;
                 set-start(on) => {
@@ -556,6 +558,7 @@ export component SettingsPage inherits ScrollingPage {
 
             DevicesCard {
                 horizontal-stretch: 1;
+                width: (parent.width - Theme.space-3) / 2;
                 devices: root.devices;
                 virtual-add: root.virtual-add;
                 has-new-board: root.has-new-board;

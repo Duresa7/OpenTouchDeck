@@ -1561,7 +1561,9 @@ component Detail inherits VerticalLayout {
         }
     }
 
-    if root.ready && (Integrations.page.has-refresh || Integrations.accounts.length > 0): PluginCard {
+    // Accounts carry Check now in their header. Without accounts, only a plugin that is on and
+    // set up shows it; PC checks on its own, and "Turn on … to check" says what the switch shows.
+    if root.ready && (Integrations.accounts.length > 0 || (Integrations.page.has-refresh && Integrations.page.refresh-usable && Integrations.page.id != "this_pc")): PluginCard {
         HorizontalLayout {
             spacing: 12px;
             CardTitle {
