@@ -322,10 +322,16 @@ async fn without_bundled_firmware_only_a_file_can_update() {
     assert!(!view.view.in_progress());
     task.start_from(Source::Bundled, Some(FirmwareChannel::Radio))
         .await;
+    let view = task.view();
+    assert!(
+        matches!(&view.view, JobView::Failed { code, .. } if code == "firmware.not_bundled"),
+        "{view:?}"
+    );
     assert_eq!(
-        task.view().view.text(),
+        view.view.text(),
         "This copy of Open TouchDeck doesn't include the radio build."
     );
+    assert!(!view.view.in_progress());
     assert_eq!(updates(&td, "mock0001"), 0);
     assert!(td.handle.jobs().list().is_empty());
 
