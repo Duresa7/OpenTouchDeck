@@ -2732,7 +2732,11 @@ struct MockWriter {
 
 impl Write for MockWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf == b"reboot\n"
+        // A Restart line, whichever line ending the carrier writes.
+        let line = buf
+            .strip_suffix(b"\n")
+            .map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+        if line == Some(b"reboot".as_slice())
             && let Some((deck, generation)) = &self.link
         {
             let mut state = deck.state();
