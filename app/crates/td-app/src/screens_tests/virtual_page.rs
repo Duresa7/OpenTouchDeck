@@ -67,10 +67,28 @@ fn on_monitor(rig: &Rig, bounds: RectPx) -> VirtualMonitor {
     })
 }
 
+/// Opens the Monitor list and returns the choice labelled `label`.
+fn display_choice(rig: &Rig, label: &str) -> ElementHandle {
+    rig.one("Monitor", AccessibleRole::Combobox)
+        .invoke_accessible_expand_action();
+    settle(&rig.app);
+    rig.one(label, AccessibleRole::ListItem)
+}
+
+/// Whether the Monitor list offers `label`.
+fn offers(rig: &Rig, label: &str) -> bool {
+    use slint::Model;
+    rig.app
+        .ui
+        .get_device_displays()
+        .iter()
+        .any(|choice| choice.label == label)
+}
+
 fn choose_display(rig: &Rig, label: &str) {
-    rig.until(label, |r| r.has(label));
-    rig.one(label, AccessibleRole::RadioButton)
-        .invoke_accessible_default_action();
+    rig.until(label, |r| offers(r, label));
+    display_choice(rig, label).mock_single_click(PointerEventButton::Left);
+    settle(&rig.app);
 }
 
 fn select(rig: &Rig, label: &str, value: &str) {
@@ -85,27 +103,54 @@ fn select(rig: &Rig, label: &str, value: &str) {
 fn a_virtual_device_page_has_no_board_controls() {
     let (rig, _, _, _) = virtual_rig(960.0);
     rig.open_device_settings(NAME);
-    for label in [
-        "Firmware…",
-        "Update from a file…",
+    let tabs: Vec<_> = rig
+        .app
+        .ui
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Tab)
+        .find_all()
+        .into_iter()
+        .filter_map(|tab| tab.accessible_label())
+        .map(|label| label.to_string())
+        .filter(|label| ["General", "Screen", "Wireless", "Firmware"].contains(&label.as_str()))
+        .collect();
+    assert_eq!(tabs, ["General", "Screen"]);
+    let board_only = [
+        "Choose a Firmware file",
         "Restart Desk deck",
-        "Paired apps",
+        "Paired over Wi-Fi",
         "Bluetooth keyboard",
-        "Keyboard hosts",
+        "Paired over Bluetooth",
         "Orientation",
-        "Name",
-    ] {
-        assert!(!rig.has(label), "unexpected {label}");
+    ];
+    for tab in ["General", "Screen"] {
+        rig.device_tab(tab);
+        for label in board_only {
+            assert!(!rig.has(label), "unexpected {label} in {tab}");
+        }
+        assert!(!rig.text_containing("Firmware"), "{tab}");
     }
-    assert!(!rig.text_containing("Firmware"));
+    rig.device_tab("General");
     assert!(rig.text_containing("Key Tiles can't type into apps running as administrator."));
+    // It keeps the name it was added with.
+    assert_eq!(
+        rig.one("Name", AccessibleRole::TextInput)
+            .accessible_enabled(),
+        Some(false)
+    );
     for (label, role) in [
-        ("Shows on", AccessibleRole::RadioGroup),
-        ("Brightness", AccessibleRole::Combobox),
-        ("Photo frame", AccessibleRole::Switch),
-        ("Start after", AccessibleRole::Combobox),
-        ("Go dark after", AccessibleRole::Combobox),
+        ("Monitor", AccessibleRole::Combobox),
         ("Remove Virtual Device", AccessibleRole::Button),
+    ] {
+        rig.one(label, role);
+    }
+    rig.device_tab("Screen");
+    for (label, role) in [
+        ("Brightness", AccessibleRole::Slider),
+        ("Screensaver", AccessibleRole::RadioGroup),
+        ("Start after idle", AccessibleRole::Combobox),
+        ("Screen off after", AccessibleRole::Combobox),
     ] {
         rig.one(label, role);
     }
@@ -119,19 +164,22 @@ fn a_board_page_keeps_its_controls() {
         .add_net_pairing([0x21; 16], "Laptop");
     rig.plug("mock0002", BoardKind::DeviceRadio);
     rig.open_device_settings("Mock Device mock0002");
+    assert!(rig.has("Orientation"));
+    assert!(!rig.has("Monitor"));
+    assert!(!rig.has("Remove Virtual Device"));
+    rig.device_tab("Wireless");
     rig.until("the board's Wireless controls", |r| {
-        r.has("Paired apps") && r.has("Bluetooth keyboard")
+        r.has("Paired over Wi-Fi") && r.has("Bluetooth keyboard")
     });
-    for label in [
-        "Update from a file…",
-        "Restart Mock Device mock0002",
-        "Orientation",
-    ] {
+    rig.device_tab("Firmware");
+    for label in ["Choose a Firmware file", "Restart Mock Device mock0002"] {
         assert!(rig.has(label), "missing {label}");
     }
-    for label in ["Shows on", "Brightness", "Remove Virtual Device"] {
-        assert!(!rig.has(label), "unexpected {label}");
-    }
+    rig.device_tab("Screen");
+    assert!(
+        !rig.has("Brightness"),
+        "the mock Firmware can't set brightness"
+    );
 }
 
 #[test]
@@ -195,18 +243,30 @@ fn changing_to_a_floating_window_and_back() {
 fn changing_brightness_reaches_the_device() {
     let (rig, _, _, deck) = virtual_rig(960.0);
     rig.open_device_settings(NAME);
-    select(&rig, "Brightness", "50%");
+    rig.device_tab("Screen");
+    let brightness = |r: &Rig| {
+        r.one("Brightness", AccessibleRole::Slider)
+            .accessible_value()
+            .unwrap_or_default()
+            .to_string()
+    };
+    // The arrow keys step the slider down, one choice at a time.
+    for _ in 0..10 {
+        let before = brightness(&rig);
+        if before == "50%" {
+            break;
+        }
+        rig.one("Brightness", AccessibleRole::Slider)
+            .invoke_accessible_decrement_action();
+        rig.until("the next brightness", |r| brightness(r) != before);
+    }
     rig.until("brightness to reach the Device", |_| {
         deck.view().overlay.dim_percent == 50
     });
-    rig.press("Settings");
+    rig.go(Page::Settings, "");
     rig.open_device_settings(NAME);
-    rig.until("the saved brightness", |r| {
-        r.one("Brightness", AccessibleRole::Combobox)
-            .accessible_value()
-            .as_deref()
-            == Some("50%")
-    });
+    rig.device_tab("Screen");
+    rig.until("the saved brightness", |r| brightness(r) == "50%");
 }
 
 #[test]
@@ -214,12 +274,13 @@ fn start_after_sets_both_idle_timeouts() {
     let (rig, _, id, _) = virtual_rig(960.0);
     let handle = rig.handle();
     rig.open_device_settings(NAME);
+    rig.device_tab("Screen");
     assert_eq!(
-        rig.one("Photo frame", AccessibleRole::Switch)
+        rig.one("Clock", AccessibleRole::RadioButton)
             .accessible_checked(),
-        Some(false)
+        Some(true)
     );
-    select(&rig, "Start after", "5 min");
+    select(&rig, "Start after idle", "5 min");
     rig.until("both idle timeouts", |_| {
         let settings = rig
             .runtime
@@ -237,8 +298,9 @@ fn go_dark_after_is_saved() {
     let (rig, _, _, _) = virtual_rig(960.0);
     let handle = rig.handle();
     rig.open_device_settings(NAME);
-    select(&rig, "Go dark after", "15 min");
-    rig.until("Go dark after to be saved", |_| {
+    rig.device_tab("Screen");
+    select(&rig, "Screen off after", "15 min");
+    rig.until("Screen off after to be saved", |_| {
         handle.virtual_devices().get().unwrap().idle.sleep_after_s == 900
     });
     let dirs = Dirs {
@@ -258,12 +320,13 @@ fn the_photo_frame_folder_is_chosen() {
         move || Ok(Some(path.clone()))
     }));
     rig.open_device_settings(NAME);
-    rig.one("Photo frame", AccessibleRole::Switch)
+    rig.device_tab("Screen");
+    rig.one("Photos", AccessibleRole::RadioButton)
         .invoke_accessible_default_action();
     rig.until("the photo frame on", |r| {
         r.app.ui.get_device_page().photo_on
     });
-    rig.press("Choose folder");
+    rig.press("Choose photo folder");
     rig.until("the folder", |r| {
         r.app.ui.get_device_page().folder == path.as_str()
     });
@@ -276,33 +339,30 @@ fn an_unplugged_monitor_says_why() {
     source.set_snapshot(MonitorSnapshot(vec![monitor(SECOND, 1280)]));
     rig.until("the disconnected monitor", |r| {
         r.text_containing("Its monitor isn't connected")
-            && r.labelled(DESK)
-                .iter()
-                .any(|choice| choice.accessible_description().as_deref() == Some("Not connected"))
+            && r.app.ui.get_device_page().display == "missing"
     });
-    let choice = rig.one(DESK, AccessibleRole::RadioButton);
-    assert_eq!(choice.accessible_checked(), Some(true));
+    assert_ne!(
+        rig.one("Monitor", AccessibleRole::Combobox)
+            .accessible_enabled(),
+        Some(false)
+    );
+    let choice = display_choice(&rig, DESK);
+    assert_eq!(choice.accessible_item_selected(), Some(true));
     assert_eq!(
         choice.accessible_description().as_deref(),
         Some("Not connected")
     );
-    assert_ne!(
-        rig.one("Shows on", AccessibleRole::RadioGroup)
-            .accessible_enabled(),
+    assert_eq!(
+        display_choice(&rig, SECOND).accessible_item_selected(),
         Some(false)
     );
-    assert_eq!(
-        rig.one(SECOND, AccessibleRole::RadioButton)
-            .accessible_enabled(),
-        Some(true)
-    );
-    assert_eq!(rig.app.ui.get_device_page().display, "missing");
 
     source.set_snapshot(MonitorSnapshot(vec![
         monitor(SECOND, 1280),
         monitor("Third", 2560),
     ]));
-    rig.until("the newly connected monitor", |r| r.has("Third"));
+    rig.until("the newly connected monitor", |r| offers(r, "Third"));
+    display_choice(&rig, "Third");
 }
 
 #[test]
@@ -374,19 +434,29 @@ fn at_the_largest_text_size_the_virtual_device_page_fits() {
         },
     );
     rig.open_device_settings(NAME);
-    rig.until("the display choices", |r| r.has("Floating window"));
+    rig.until("the display choices", |r| offers(r, "Floating window"));
     let mut page = rig.app.ui.get_device_page();
     page.photo_on = true;
+    page.screensaver = "photos".into();
     page.offline =
-        "Its monitor isn't connected. Plug it in again, or choose another under Shows on.".into();
+        "Its monitor isn't connected. Plug it in again, or choose another under Monitor.".into();
     page.notice = "Couldn't save to Desk deck. Check that it's plugged in, then retry.".into();
     page.notice_kind = "error".into();
     page.notice_detail = "The display changed.".into();
     rig.app.ui.set_device_page(page.clone());
     settle(&rig.app);
-    assert!(rig.has("Choose folder"));
     assert!(rig.has("Remove Virtual Device"));
-    assert_fits(&rig, 500.0, "Virtual Device settings");
+    assert_fits(&rig, 500.0, "Virtual Device settings, General");
+    rig.device_tab("Screen");
+    assert!(rig.has("Choose photo folder"));
+    assert_fits(&rig, 500.0, "Virtual Device settings, Screen, Photos");
+    page.screensaver = "clock".into();
+    page.photo_on = false;
+    rig.app.ui.set_device_page(page.clone());
+    settle(&rig.app);
+    assert!(rig.has("Clock face"));
+    assert_fits(&rig, 500.0, "Virtual Device settings, Screen, Clock");
+    rig.device_tab("General");
 
     rig.app.ui.set_confirming_remove(true);
     page.removing = true;

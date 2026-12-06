@@ -241,7 +241,7 @@ pub(crate) fn keyboard_view(
     if view.problem == Some(BluetoothProblem::NeedsFirmware) {
         return BluetoothKeyboardView {
             shown: true,
-            needs: format!("{} See Firmware, below.", needs_firmware_text(name)).into(),
+            needs: format!("{} See the Firmware tab.", needs_firmware_text(name)).into(),
             ..BluetoothKeyboardView::default()
         };
     }
@@ -434,7 +434,7 @@ mod tests {
         );
         assert_eq!(
             view.needs,
-            "Desk's Firmware can't change this yet. See Firmware, below."
+            "Desk's Firmware can't change this yet. See the Firmware tab."
         );
         assert!(!view.switch_enabled);
     }

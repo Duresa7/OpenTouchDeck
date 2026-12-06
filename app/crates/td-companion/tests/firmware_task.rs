@@ -245,7 +245,7 @@ async fn without_bundled_firmware_only_a_file_can_update() {
     );
     assert_eq!(
         view.view.text(),
-        "This copy of Open TouchDeck doesn't include Firmware. Update from a file instead."
+        "This copy of Open TouchDeck doesn't include Firmware. Install from a file instead."
     );
     task.start_from(Source::Bundled, Some(FirmwareChannel::Radio))
         .await;

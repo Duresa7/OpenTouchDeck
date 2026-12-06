@@ -1,5 +1,57 @@
 use super::*;
 
+impl Rig {
+    /// Opens the Device page's `name` tab (General, Screen, Wireless or Firmware), as a click on it
+    /// would.
+    pub(super) fn device_tab(&self, name: &str) {
+        let shown = |r: &Self| {
+            r.labelled(name)
+                .iter()
+                .any(|e| e.accessible_role() == Some(AccessibleRole::Tab))
+        };
+        // Waiting refreshes the window from the Companion, which would redraw a page a test drew
+        // itself: wait only when the tab isn't there yet.
+        if !shown(self) {
+            self.until(&format!("the {name} tab"), shown);
+        }
+        self.one(name, AccessibleRole::Tab)
+            .invoke_accessible_default_action();
+        settle(&self.app);
+        assert_eq!(self.app.ui.get_device_tab(), name.to_lowercase());
+    }
+
+    /// Shows the Device page for `id` with no Device behind it, so a test can draw its own
+    /// `DevicePage`.
+    pub(super) fn show_device_page(&self, id: &str) {
+        self.app.ui.set_page(Page::Settings);
+        self.app.ui.set_settings_device(id.into());
+        self.app.ui.set_sub(format!("device:{id}").into());
+        settle(&self.app);
+    }
+}
+
+/// The settings half of `at_the_largest_text_size_setup_and_settings_fit_the_narrowest_window`:
+/// every tab of the radio Device's page, with the photo rows on, then the Settings tab, fit
+/// `width`. Expects `mock0001` plugged in with a Wi-Fi pairing named Laptop.
+pub(super) fn device_settings_fit(rig: &Rig, width: f32) {
+    rig.open_device_settings("Mock Device mock0001");
+    assert_fits(rig, width, "Device settings, General");
+    rig.device_tab("Wireless");
+    rig.until("the paired computers", |r| r.has("Forget Laptop"));
+    assert_fits(rig, width, "Device settings, Wireless");
+    rig.device_tab("Screen");
+    // With photos on, its Start after idle and Photo folder rows show too.
+    rig.one("Photos", AccessibleRole::RadioButton)
+        .invoke_accessible_default_action();
+    rig.until("the photo rows", |r| r.has("Choose photo folder"));
+    assert_fits(rig, width, "Device settings, Screen");
+    rig.device_tab("Firmware");
+    assert_fits(rig, width, "Device settings, Firmware");
+    rig.go(Page::Settings, "");
+    rig.until("the Settings tab", |r| r.app.ui.get_sub().is_empty());
+    assert_fits(rig, width, "Settings");
+}
+
 #[test]
 fn mock_page_opens_the_requested_radio_device() {
     let rig = Rig::start(960.0);
@@ -10,9 +62,13 @@ fn mock_page_opens_the_requested_radio_device() {
     rig.plug("mock0002", BoardKind::DeviceRadio);
 
     rig.app.open_page("device:mock0002");
-    assert_eq!(rig.app.ui.get_page(), Page::Settings);
+    assert_eq!(rig.app.ui.get_page(), Page::Devices);
+    assert_eq!(rig.app.ui.get_sub(), "device:mock0002");
     assert_eq!(rig.app.ui.get_settings_device(), "mock0002");
-    rig.until("the radio Device's paired apps", |r| r.has("Forget Laptop"));
+    rig.device_tab("Wireless");
+    rig.until("the radio Device's paired computers", |r| {
+        r.has("Forget Laptop")
+    });
 }
 
 #[test]
@@ -48,9 +104,10 @@ fn a_virtual_device_appears_in_home_and_settings_without_a_display() {
     crate::home::show(&rig.app.ui, &handle.snapshot().devices);
     settle(&rig.app);
     let card = rig.one("Desk display", AccessibleRole::ListItem);
+    // The card's line: its state, then its carrier.
     assert_eq!(
         card.accessible_description().unwrap(),
-        "Virtual Device · No display"
+        "No display · Virtual"
     );
 
     rig.go(Page::Settings, "");
@@ -165,17 +222,20 @@ fn pairings_retry_cancel_and_reconcile() {
     deck.add_net_pairing([0x42; 16], "Studio PC");
     rig.plug("mock0001", BoardKind::DeviceRadio);
     rig.open_device_settings("Mock Device mock0001");
-    rig.until("the paired apps", |r| {
+    rig.device_tab("Wireless");
+    rig.until("the paired computers", |r| {
         r.app.ui.get_device_page().pairings_count == "2 of 4"
     });
-    let list = rig.one("Paired apps", AccessibleRole::List);
+    let list = rig.one("Paired over Wi-Fi", AccessibleRole::List);
     assert_eq!(list.accessible_item_count(), Some(2));
 
     // Forget all asks first, and Cancel keeps everything.
-    rig.press("Forget all");
-    rig.until("the question", |r| r.has("Forget every paired app?"));
+    rig.press("Forget all Wi-Fi computers");
+    rig.until("the question", |r| r.has("Forget every paired computer?"));
     rig.press("Cancel");
-    rig.until("the question to go", |r| !r.has("Forget every paired app?"));
+    rig.until("the question to go", |r| {
+        !r.has("Forget every paired computer?")
+    });
     assert_eq!(deck.net_pairings().len(), 2);
 
     // The answer to a forget is lost: one quiet read settles it.
@@ -209,8 +269,9 @@ fn a_device_without_pairings_has_no_wireless_group() {
     rig.plug("mock0001", BoardKind::Device);
     rig.open_device_settings("Mock Device mock0001");
     assert!(!rig.app.ui.get_device_page().pairings_shown);
-    assert!(!rig.has("Paired apps"));
-    assert!(rig.has("Photo frame"));
+    assert!(!rig.has("Paired over Wi-Fi"));
+    rig.device_tab("Screen");
+    rig.one("Screensaver", AccessibleRole::RadioGroup);
 }
 
 #[test]
@@ -222,13 +283,14 @@ fn the_photo_frame_switch_and_folder_reach_the_device() {
     rig.screens
         .set_picker(std::sync::Arc::new(move || Ok(Some(path.clone()))));
     rig.open_device_settings("Mock Device mock0001");
-    rig.one("Photo frame", AccessibleRole::Switch)
+    rig.device_tab("Screen");
+    rig.one("Photos", AccessibleRole::RadioButton)
         .invoke_accessible_default_action();
     rig.until("the photo frame on", |r| {
         r.app.ui.get_device_page().photo_on
     });
     assert!(rig.deck("mock0001").idle_settings().enabled);
-    rig.press("Choose folder");
+    rig.press("Choose photo folder");
     let expected = folder.path().to_str().unwrap().to_owned();
     rig.until("the folder", move |r| {
         r.app.ui.get_device_page().folder == expected.as_str()
@@ -238,15 +300,15 @@ fn the_photo_frame_switch_and_folder_reach_the_device() {
 #[test]
 fn pc_settings_keep_the_update_switch_and_appearance() {
     let rig = Rig::start(960.0);
-    rig.go(Page::Settings, "");
-    rig.until("the switches", |r| r.has("Check for updates"));
-    let updates = rig.one("Check for updates", AccessibleRole::Switch);
+    // Check automatically sits in About, beside Check now.
+    const UPDATES: &str = "Check for updates automatically";
+    rig.go(Page::Settings, "about");
+    rig.until("the update switch", |r| r.has(UPDATES));
+    let updates = rig.one(UPDATES, AccessibleRole::Switch);
     assert_eq!(updates.accessible_checked(), Some(true));
     updates.invoke_accessible_default_action();
     rig.until("the switch off", |r| {
-        r.one("Check for updates", AccessibleRole::Switch)
-            .accessible_checked()
-            == Some(false)
+        r.one(UPDATES, AccessibleRole::Switch).accessible_checked() == Some(false)
     });
     let dirs = td_core::app_dirs::Dirs {
         config: rig.dir.path().join("config"),
@@ -257,6 +319,8 @@ fn pc_settings_keep_the_update_switch_and_appearance() {
             .automatic_update_checks
     );
 
+    rig.go(Page::Settings, "");
+    rig.until("the Settings tab", |r| r.has("Start at sign-in"));
     let start = rig.one("Start at sign-in", AccessibleRole::Switch);
     rig.until("Start at sign-in read", |r| {
         r.one("Start at sign-in", AccessibleRole::Switch)
@@ -328,8 +392,7 @@ fn at_the_largest_text_size_every_device_settings_state_fits() {
             ..Default::default()
         },
     );
-    rig.go(Page::Settings, "");
-    rig.app.ui.set_settings_device("mock0001".into());
+    rig.show_device_page("mock0001");
     rig.app
         .ui
         .set_paired_apps(slint::ModelRc::new(slint::VecModel::from(vec![
@@ -403,9 +466,23 @@ fn at_the_largest_text_size_every_device_settings_state_fits() {
         ..Default::default()
     }
     };
+    for tab in ["General", "Screen"] {
+        rig.app.ui.set_device_page(page("idle"));
+        rig.device_tab(tab);
+        assert_fits(&rig, 500.0, &format!("Device settings, {tab}"));
+    }
     for confirming in [false, true] {
         rig.app.ui.set_confirming_forget_all(confirming);
         rig.app.ui.set_confirming_build(confirming);
+        rig.app.ui.set_device_page(page("idle"));
+        rig.device_tab("Wireless");
+        assert_eq!(rig.has("Forget every paired computer?"), confirming);
+        assert_fits(
+            &rig,
+            500.0,
+            &format!("Device settings, Wireless, forget all {confirming}"),
+        );
+        rig.device_tab("Firmware");
         for firmware in [
             "idle",
             "choosing",
@@ -418,20 +495,42 @@ fn at_the_largest_text_size_every_device_settings_state_fits() {
             rig.app.ui.set_device_page(page(firmware));
             settle(&rig.app);
             assert_eq!(
-                rig.has("Update"),
+                rig.has("Update Firmware"),
                 firmware == "idle",
                 "Update, Firmware {firmware}"
             );
-            assert!(rig.has("Update from a file…"));
+            assert!(rig.has("Choose a Firmware file"));
             assert_eq!(rig.has("Cancel the update"), firmware == "waiting");
             assert_eq!(rig.has("Switch Desk back to the normal build?"), confirming);
             assert_fits(
                 &rig,
                 500.0,
-                &format!(
-                    "Device settings, Firmware {firmware}, forget all and build switch {confirming}"
-                ),
+                &format!("Device settings, Firmware {firmware}, build switch {confirming}"),
             );
         }
     }
+}
+
+/// The settings half of `at_the_largest_text_size_setup_and_settings_fit_the_narrowest_window`,
+/// on its own: every tab of a radio Device's page, and the Settings tab, at 2.25×.
+#[test]
+fn at_the_largest_text_size_every_device_tab_and_settings_fit_the_narrowest_window() {
+    let rig = Rig::start(500.0);
+    // Tall enough for the whole page: the search skips what is outside the window.
+    rig.app
+        .ui
+        .window()
+        .set_size(LogicalSize::new(500.0, 12000.0));
+    look::apply(
+        &rig.app.ui,
+        &look::Look {
+            text_scale: 2.25,
+            ..Default::default()
+        },
+    );
+    rig.ports
+        .board("mock0001", BoardKind::DeviceRadio)
+        .add_net_pairing([0x21; 16], "Laptop");
+    rig.plug("mock0001", BoardKind::DeviceRadio);
+    device_settings_fit(&rig, 500.0);
 }

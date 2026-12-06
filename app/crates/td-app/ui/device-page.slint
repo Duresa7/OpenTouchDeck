@@ -340,33 +340,58 @@ component LocalFontSegmented inherits Rectangle {
     callback chose(string);
     property <bool> moving;
 
+    // At the largest text sizes three font names side by side are wider than a narrow window,
+    // so the options stack, as the Face thumbnails form a grid.
+    property <bool> stacked: Theme.stack-rows;
+
     accessible-role: radio-group;
     accessible-label: self.label;
     accessible-enabled: self.enabled;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    min-height: row.min-height;
-    min-width: row.min-width;
+    min-height: options.min-height;
+    min-width: options.min-width;
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: self.enabled ? Theme.stroke-strong : Theme.high-contrast ? Theme.contrast.gray-text : Theme.stroke;
     background: Theme.control;
 
-    row := HorizontalLayout {
+    options := VerticalLayout {
         padding: 3px;
-        spacing: 2px;
-        for font[idx] in root.fonts: LocalFontSegment {
-            text: font.label;
-            checked: font.key == root.value;
-            enabled: root.enabled;
-            moving <=> root.moving;
-            chosen => {
-                root.chose(font.key);
+        if root.stacked: VerticalLayout {
+            spacing: 2px;
+            for font[idx] in root.fonts: LocalFontSegment {
+                text: font.label;
+                checked: font.key == root.value;
+                enabled: root.enabled;
+                moving <=> root.moving;
+                chosen => {
+                    root.chose(font.key);
+                }
+                move(step) => {
+                    if root.enabled && root.fonts.length > 0 {
+                        root.moving = true;
+                        root.chose(root.fonts[mod(idx + step + root.fonts.length, root.fonts.length)].key);
+                    }
+                }
             }
-            move(step) => {
-                if root.enabled && root.fonts.length > 0 {
-                    root.moving = true;
-                    root.chose(root.fonts[mod(idx + step + root.fonts.length, root.fonts.length)].key);
+        }
+
+        if !root.stacked: HorizontalLayout {
+            spacing: 2px;
+            for font[idx] in root.fonts: LocalFontSegment {
+                text: font.label;
+                checked: font.key == root.value;
+                enabled: root.enabled;
+                moving <=> root.moving;
+                chosen => {
+                    root.chose(font.key);
+                }
+                move(step) => {
+                    if root.enabled && root.fonts.length > 0 {
+                        root.moving = true;
+                        root.chose(root.fonts[mod(idx + step + root.fonts.length, root.fonts.length)].key);
+                    }
                 }
             }
         }
@@ -1223,28 +1248,6 @@ component AddKeyboardHost inherits Rectangle {
                     text: root.view.adding-hint;
                 }
 
-                HorizontalLayout {
-                    alignment: end;
-                    padding-top: Theme.space-1;
-                    ActionButton {
-                        property <bool> adding: root.adding;
-                        text: "Stop adding";
-                        enabled: root.view.switch-enabled;
-                        init => {
-                            if self.adding {
-                                self.focus();
-                            }
-                        }
-                        changed adding => {
-                            if self.adding {
-                                self.focus();
-                            }
-                        }
-                        clicked => {
-                            BluetoothKeyboard.stop-adding();
-                        }
-                    }
-                }
             }
         }
     }
@@ -2692,11 +2695,18 @@ export component DeviceSettingsContent inherits VerticalLayout {
                 vertical-alignment: center;
             }
 
-            // Add button with accessible name "Add a computer or phone", matching button column width.
+            // One button adds and stops adding, so keyboard focus stays on it while the window
+            // opens and closes. Its accessible name says what it adds.
             ActionButton {
+                property <bool> adding: BluetoothKeyboard.view.adding;
                 min-width: root.wireless-btn-w;
-                text: BluetoothKeyboard.view.adding ? "Stop" : "Add";
-                label: BluetoothKeyboard.view.adding ? "Stop adding" : "Add a computer or phone";
+                text: self.adding ? "Stop adding" : "Add";
+                label: self.adding ? "Stop adding" : "Add a computer or phone over Bluetooth";
+                changed adding => {
+                    if self.adding {
+                        self.focus();
+                    }
+                }
                 enabled: !root.bt-disabled && (BluetoothKeyboard.view.adding ? BluetoothKeyboard.view.switch-enabled : (BluetoothKeyboard.view.can-add && BluetoothKeyboard.view.add-enabled));
                 description: BluetoothKeyboard.view.adding ? "" : BluetoothKeyboard.view.full;
                 clicked => {

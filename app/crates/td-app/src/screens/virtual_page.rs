@@ -501,10 +501,13 @@ impl Screens {
             virtual_device: true,
             id: device.id.as_str().into(),
             name: name.as_str().into(),
+            // The Virtual Device keeps the name it was added with: it has no rename yet.
+            name_value: name.as_str().into(),
+            name_disabled: true,
             status: home::status(&device.link, device.carrier).0.into(),
             offline: match display {
                 VirtualDisplayState::Unavailable(VirtualDisplayUnavailable::MonitorDisconnected) =>
-                    "Its monitor isn't connected. Plug it in again, or choose another under Shows on.",
+                    "Its monitor isn't connected. Plug it in again, or choose another under Monitor.",
                 VirtualDisplayState::Unavailable(VirtualDisplayUnavailable::DiscoveryFailed) =>
                     "Couldn't read this PC's monitors. Restart Open TouchDeck, then retry.",
                 _ => "",
