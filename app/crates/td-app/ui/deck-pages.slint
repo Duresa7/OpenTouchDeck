@@ -7,6 +7,8 @@ export component DeckPageStrip inherits Rectangle {
     in property <bool> touch-pressed;
     in property <int> bounce;
     in property <length> unit;
+    // Reduce motion: a Page change shows the new Page at once and an edge swipe doesn't bounce.
+    in property <bool> reduce-motion;
     callback slide-finished();
 
     private property <int> previous: -1;
@@ -22,7 +24,7 @@ export component DeckPageStrip inherits Rectangle {
             return;
         }
         bounce-return.stop();
-        if root.previous >= 0 && root.page >= 0 {
+        if root.previous >= 0 && root.page >= 0 && !root.reduce-motion {
             // Rebase the current position on the new Page's rest position.
             let distance = root.page - root.previous;
             let start = root.offset + distance;
@@ -53,7 +55,7 @@ export component DeckPageStrip inherits Rectangle {
     }
 
     changed bounce => {
-        if root.bounce != 0 {
+        if root.bounce != 0 && !root.reduce-motion {
             root.settle();
             root.travel-time = bounce-return.interval;
             root.offset = (root.bounce < 0 ? -48 : 48) * root.unit / max(1px, root.width);
@@ -134,6 +136,7 @@ export component DeckPager {
     in property <int> count;
     in property <int> current;
     in property <length> unit;
+    in property <bool> reduce-motion;
     accessible-role: none;
 
     property <length> dot: DeckTheme.dot-size * root.unit;
@@ -149,7 +152,7 @@ export component DeckPager {
         border-radius: root.dot / 2;
         background: index == root.current ? DeckTheme.accent : DeckTheme.pager-idle;
         animate x, width, background {
-            duration: DeckTheme.anim-dot;
+            duration: root.reduce-motion ? 0ms : DeckTheme.anim-dot;
             easing: ease-out;
         }
     }

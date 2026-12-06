@@ -409,6 +409,36 @@ mod tests {
     }
 
     #[test]
+    fn with_reduce_motion_a_page_change_shows_the_new_page_at_once() {
+        let (ui, _) = shown(vec![tile("Old page", TileIcon::None)]);
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(800.0, 450.0));
+        ui.set_reduce_motion(true);
+        mock_elapsed_time(Duration::ZERO);
+        let strip = ElementHandle::find_by_element_id(&ui, "DeckPageStrip::strip")
+            .next()
+            .unwrap();
+
+        let mut next = view(vec![tile("New page", TileIcon::None)]);
+        next.page.index = 4;
+        next.page.count = 5;
+        render(&ui, &next);
+        mock_elapsed_time(Duration::ZERO);
+        assert_eq!(strip.absolute_position().x, 0.0, "no slide");
+        assert_eq!(
+            ui.get_tiles().row_count(),
+            1,
+            "the old Page is gone at once"
+        );
+
+        // An edge swipe doesn't bounce the strip either.
+        next.page.bounce = 1;
+        render(&ui, &next);
+        mock_elapsed_time(Duration::from_millis(50));
+        assert_eq!(strip.absolute_position().x, 0.0, "no bounce");
+    }
+
+    #[test]
     fn a_new_layout_snaps_to_page_zero_and_drops_departing_tiles() {
         let (ui, _) = shown(vec![tile("First layout", TileIcon::None)]);
         ui.show().unwrap();
