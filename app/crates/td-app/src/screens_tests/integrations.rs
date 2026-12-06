@@ -382,7 +382,15 @@ fn custom_sets_up_switches_and_is_removed() {
     );
 
     back(&rig);
-    rig.until("On", |r| row_says(r, "Custom", "On"));
+    // The fixture's unreachable HTTP source can change the badge while Custom stays enabled.
+    rig.until("the Custom row to show it is enabled", |r| {
+        r.app
+            .ui
+            .global::<Integrations>()
+            .get_rows()
+            .iter()
+            .any(|row| row.id == "custom" && row.checked && !row.locked)
+    });
     open_plugin(&rig, "Custom", "custom");
     flip(&rig, "Custom on");
     wait_for_switch(&rig, "custom", "Custom on", false);
