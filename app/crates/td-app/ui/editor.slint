@@ -1017,7 +1017,7 @@ export component EditorScreen inherits Rectangle {
                 }
 
                 if root.devices.length > 1: ActionButton {
-                    text: root.editor.device-name + " ▾";
+                    text: root.editor.device-name;
                     label: "Device";
                     description: root.editor.device-name;
                     changed has-focus => {
@@ -1039,7 +1039,7 @@ export component EditorScreen inherits Rectangle {
                 }
 
                 if root.wide-header && root.ready: ActionButton {
-                    text: "Layout ▾";
+                    text: "Layout";
                     label: "Layout";
                     changed has-focus => {
                         EditorFocus.report("layout", self.has-focus);
@@ -1089,7 +1089,7 @@ export component EditorScreen inherits Rectangle {
                 spacing: 8px;
                 alignment: stretch;
                 ActionButton {
-                    text: "Layout ▾";
+                    text: "Layout";
                     label: "Layout";
                     changed has-focus => {
                         EditorFocus.report("layout", self.has-focus);
@@ -1263,7 +1263,7 @@ export component EditorScreen inherits Rectangle {
         // No Layout to show yet: say why and what to do.
         if !root.ready: VerticalLayout {
             vertical-stretch: 1;
-            padding: 24px;
+            padding: Theme.page-margin;
             spacing: 12px;
             alignment: start;
             SectionTitle {

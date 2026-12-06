@@ -735,6 +735,9 @@ component IconsSection inherits VerticalLayout {
             if !Brandfetch.enabled && Brandfetch.loaded && !Brandfetch.ready: ActionButton {
                 text: "Set up";
                 label: "Set up Brandfetch";
+                // The same width as the Install buttons below it, so the edges line up.
+                compact: true;
+                width: max(80px * Theme.text-scale, self.preferred-width);
                 clicked => {
                     root.open("plugin:brandfetch");
                 }

@@ -1779,8 +1779,9 @@ component Segment inherits Rectangle {
     border-radius: 3px;
     // A greyed control keeps its choice, drawn dim, so it shows what comes back.
     background: !self.checked ? transparent : self.enabled ? Theme.segment-on : Theme.high-contrast ? transparent : Theme.hover;
-    border-width: self.checked && !self.enabled && Theme.high-contrast ? 1px : 0;
-    border-color: Theme.contrast.gray-text;
+    // In light the chosen segment is white on a near-white track, so an edge carries it.
+    border-width: self.checked && (Theme.high-contrast ? !self.enabled : !Theme.dark) ? 1px : 0;
+    border-color: Theme.high-contrast ? Theme.contrast.gray-text : Theme.stroke-strong;
     drop-shadow-blur: self.checked && self.enabled && !Theme.dark && !Theme.high-contrast ? 2px : 0;
     drop-shadow-offset-y: self.checked && self.enabled && !Theme.dark && !Theme.high-contrast ? 1px : 0;
     drop-shadow-color: #0000001f;
