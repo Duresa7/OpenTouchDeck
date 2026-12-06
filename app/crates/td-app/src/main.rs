@@ -276,6 +276,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 tokio::select! {
                     _ = work.stopping() => break,
+                    _ = work.updates().check_requested() => {}
                     _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
                 }
             }

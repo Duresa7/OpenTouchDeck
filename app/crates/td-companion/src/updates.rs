@@ -15,6 +15,8 @@ pub enum Status {
         message: String,
     },
     Installing,
+    /// About's Check now is running.
+    Checking,
 }
 
 #[derive(Default)]
@@ -26,6 +28,9 @@ struct State {
 pub struct Updates {
     state: Arc<Mutex<State>>,
     status: tokio::sync::watch::Sender<Status>,
+    // About's Check now: the next poll checks at once, and the poll loop wakes for it.
+    forced: Arc<std::sync::atomic::AtomicBool>,
+    wake: Arc<tokio::sync::Notify>,
 }
 
 impl Default for Updates {
@@ -33,6 +38,8 @@ impl Default for Updates {
         Self {
             state: Arc::default(),
             status: tokio::sync::watch::channel(Status::Idle).0,
+            forced: Arc::default(),
+            wake: Arc::default(),
         }
     }
 }
@@ -46,6 +53,21 @@ impl Updates {
         self.status.subscribe()
     }
 
+    /// About's Check now: shows Checking and wakes the poll loop, which checks at once.
+    pub fn request_check(&self) {
+        if matches!(self.snapshot(), Status::Installing | Status::Checking) {
+            return;
+        }
+        self.forced.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.status.send_replace(Status::Checking);
+        self.wake.notify_one();
+    }
+
+    /// Resolves when Check now is pressed.
+    pub async fn check_requested(&self) {
+        self.wake.notified().await;
+    }
+
     /// Blocking worker operation. Load the preference anew before each poll.
     pub fn poll<H: HttpClient, C: Clock>(
         &self,
@@ -57,6 +79,9 @@ impl Updates {
             return;
         }
         let result = match td_core::settings::AppSettings::load(dirs) {
+            Ok(_) if self.forced.swap(false, std::sync::atomic::Ordering::SeqCst) => {
+                updater.check_now(cancelled)
+            }
             Ok(settings) => updater.poll(&settings, cancelled),
             Err(error) => Some(UpdateResult::Failed(td_updater::Failure::Io(error))),
         };
