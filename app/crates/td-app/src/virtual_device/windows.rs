@@ -39,13 +39,17 @@ use tokio::sync::{mpsc, watch};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{
-        Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
+        Dwm::{
+            DWMWA_CLOAKED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmGetWindowAttribute,
+            DwmSetWindowAttribute,
+        },
         Gdi::{
             GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
             MONITORINFO, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
         },
     },
     UI::{
+        Input::KeyboardAndMouse::{IsWindowEnabled, SetActiveWindow},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
@@ -287,6 +291,10 @@ async fn perform_action(
             }
             if main_window::show(&ui) {
                 main_window::focus(&ui);
+            }
+            if let Some(current) = current {
+                current.placement.close_controls(current.hwnd, true);
+                release_foreground(current.hwnd, HWND::default());
             }
         }
     }
@@ -1044,15 +1052,7 @@ impl Placement {
             ui.set_controls_open(false);
         }
         if restore {
-            // SAFETY: IsWindow accepts a stale or null HWND and validates it before use.
-            // SetForegroundWindow can still fail if the saved HWND disappears or focus changes.
-            unsafe {
-                if let Some(saved) = restore_focus(hwnd, GetForegroundWindow(), saved, |saved| {
-                    IsWindow(Some(*saved)).as_bool()
-                }) {
-                    let _ = SetForegroundWindow(saved);
-                }
-            }
+            release_foreground(hwnd, saved);
         }
     }
 
@@ -1163,6 +1163,56 @@ impl Placement {
         self.drag_origin.set(None);
         self.report_size(hwnd, true);
     }
+}
+
+fn release_foreground(deck: HWND, saved: HWND) {
+    // SAFETY: Win32 validates borrowed HWNDs. The deck belongs to this UI thread, and
+    // null or stale candidates can be rejected without invalidating the deck.
+    unsafe {
+        let released = restore_focus(
+            deck,
+            (!saved.is_invalid()).then_some(saved),
+            || GetForegroundWindow(),
+            |candidate| {
+                IsWindow(Some(candidate)).as_bool() && SetForegroundWindow(candidate).as_bool()
+            },
+            || next_foreground_window(deck),
+            || GetShellWindow(),
+        );
+        if !released && GetForegroundWindow() == deck {
+            let _ = SetActiveWindow(HWND::default());
+        }
+    }
+}
+
+fn next_foreground_window(deck: HWND) -> Option<HWND> {
+    let mut current = deck;
+    // SAFETY: GetWindow walks top-level z-order starting at the live deck.
+    // DWM writes a u32 cloak mask to a buffer of the corresponding type and size.
+    unsafe {
+        while let Ok(candidate) = GetWindow(current, GW_HWNDNEXT) {
+            current = candidate;
+            let mut cloak = 0u32;
+            let cloaked = DwmGetWindowAttribute(
+                candidate,
+                DWMWA_CLOAKED,
+                (&raw mut cloak).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+            .is_ok()
+                && cloak != 0;
+            let ex_style = GetWindowLongW(candidate, GWL_EXSTYLE).cast_unsigned();
+            if can_take_foreground(
+                IsWindowVisible(candidate).as_bool() && !IsIconic(candidate).as_bool(),
+                IsWindowEnabled(candidate).as_bool(),
+                ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0,
+                cloaked,
+            ) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn update_ex_style(hwnd: HWND, controls_open: bool) {
