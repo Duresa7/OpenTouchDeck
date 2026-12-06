@@ -2,7 +2,8 @@
 // Brandfetch session (td-app `screens/brandfetch.rs`).
 import { Theme } from "theme.slint";
 import { ActionButton, EndButtons, Hint, InfoBar, Link, PasswordField, Severity, TextField } from "controls.slint";
-import { CardTitle, LocalBareSwitch, PluginArt, PluginBack, PluginCard, PluginInfoTip, PluginRowBlock, PluginStatus, RowLine, StatusText } from "integration-item.slint";
+import { CardTitle, LocalBareSwitch, PluginBack, PluginCard, PluginInfoTip, PluginRowBlock, PluginStatus, RowLine, StatusText } from "integration-item.slint";
+import { TileArt } from "plugin-tiles.slint";
 
 export global Brandfetch {
     // The line under its name in the list, and its tone (ok, bad, wait or ""). It says when the
@@ -128,7 +129,7 @@ export component BrandfetchPage inherits VerticalLayout {
     in property <string> back-label: "Plugins";
     callback back();
     property <bool> editable: Brandfetch.loaded && !Brandfetch.busy;
-    property <length> art: 56px * Theme.icon-scale;
+    property <length> art: 72px * Theme.icon-scale;
     // The head line by measured fit: the art, the name and the switch, 16 px apart, while they
     // fit; else the switch goes under the name. "Not set up" joins them only when it fits too.
     property <length> head: self.art + 16px + title.preferred-width + 16px + 40px * Theme.icon-scale;
@@ -182,15 +183,16 @@ export component BrandfetchPage inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
-            PluginArt {
-                id: "brandfetch";
+            TileArt {
+                key: "brandfetch";
+                mark: "brandfetch";
                 box: root.art;
             }
         }
 
         VerticalLayout {
             alignment: center;
-            horizontal-stretch: 1;
+            horizontal-stretch: root.switch-beside ? 0 : 1;
             title := Text {
                 accessible-role: AccessibleRole.text;
                 accessible-label: self.text;
@@ -272,6 +274,10 @@ export component BrandfetchPage inherits VerticalLayout {
                     Brandfetch.flip(on);
                 }
             }
+        }
+        // The switch stays by the name; the rest of the line is left empty.
+        if root.switch-beside: Rectangle {
+            horizontal-stretch: 1;
         }
     }
 

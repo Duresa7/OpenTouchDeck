@@ -5,8 +5,9 @@
 import { Theme } from "theme.slint";
 import { ActionButton, Details, EndButtons, FocusOutline, Glyph, Hint, InfoBar, Link, MultiLineField, PageTitle, PasswordField, Severity, TableCell, TextField, ToggleSwitch } from "controls.slint";
 import { ScrollingPage } from "page.slint";
-import { CardTitle, LocalBareSwitch, PluginArt, PluginBack, PluginCard, PluginRowBlock, PluginStatus, Press, RowLine } from "integration-item.slint";
-import { IconPackItem, IconPackMeta, IconPacks, PackAction, PackPage } from "icon-packs.slint";
+import { CardTitle, LocalBareSwitch, PluginBack, PluginCard, PluginRowBlock, PluginStatus, Press, RowLine } from "integration-item.slint";
+import { IconPackItem, IconPackMeta, IconPacks, PackPage } from "icon-packs.slint";
+import { PluginTile, ShowAll, TileArt, TileNav } from "plugin-tiles.slint";
 import { Brandfetch, BrandfetchPage } from "brandfetch.slint";
 import { ActionGlyph } from "action-glyphs.slint";
 
@@ -175,6 +176,16 @@ global Catalogue {
     }
     public pure function pack-words(pack: IconPackItem) -> string {
         return IconPacks.short-name(pack.name) + " " + pack.name + " icons icon pack";
+    }
+    // A tile's state in words, for its accessible name and its tooltip.
+    public pure function state-of(row: IntegrationRow) -> string {
+        return row.tone == "bad" ? "Problem: needs attention" : row.tone == "wait" ? "Waiting" : !row.checked ? "Off" : row.id == "cliproxyapi" ? "Connected" : "On";
+    }
+    public pure function pack-state(pack: IconPackItem) -> string {
+        return pack.installing ? "Installing" : pack.installed ? "Installed" : "Not installed";
+    }
+    public pure function pack-badge(pack: IconPackItem) -> string {
+        return pack.installing ? "busy" : pack.installed ? "installed" : "get";
     }
     public pure function brandfetch-shown(filtered: bool) -> bool {
         return !filtered || !self.hides("Brandfetch brand logos icons");
@@ -479,224 +490,103 @@ component CategoryBar inherits Rectangle {
     }
 }
 
-// Where a row sits in its card: `slot` counts the rows shown before it. Two columns pair the
-// shown rows, so hiding one never leaves a hole.
+// The grid every section shares: how many columns, each cell's width and each row's height.
+// Cells keep their width; the grid adds columns up to its cap and then stops.
 struct Grid {
-    // Two columns fit.
-    two: bool,
-    // One column's width, and the card's inner width.
-    column: length,
-    inner: length,
+    cols: int,
+    // How many tiles a section shows on the All tab: one row, or four when a row holds fewer.
+    first: int,
+    cell: length,
+    gap: length,
     row: length,
 }
 
-// One plugin or pack in a card: its mark, name, a short line or two number columns, and what
-// @children put at its end. The row opens its page; a button at its end stays its own.
-component StoreRow inherits Rectangle {
-    in property <Grid> grid;
-    in property <int> slot;
-    // The rows its card shows.
+// A section's name, with "Show all (N) ›" at its right on the All tab when it holds more than one
+// row of tiles.
+component SectionHead inherits HorizontalLayout {
+    in property <string> cat;
     in property <int> count;
-    in property <string> art;
-    in property <[image]> samples;
-    in property <bool> mono;
-    in property <string> name;
-    in property <string> desc;
-    // "2,064 icons" and "8.3 MB", each in its own right-aligned column.
-    in property <string> icons;
-    in property <string> size;
-    // Both in one string, when the columns aren't known.
-    in property <string> facts;
-    callback open();
-    property <int> columns: self.grid.two && self.count > 1 ? 2 : 1;
-    property <bool> stacked: Theme.stack-rows;
-    property <string> second: self.desc != "" ? self.desc : self.icons != "" ? self.icons + "   " + self.size : self.facts;
-
-    accessible-role: list-item;
-    x: 16px + mod(self.slot, self.columns) * (self.grid.column + 33px);
-    y: floor(self.slot / self.columns) * self.grid.row;
-    width: self.columns == 2 ? self.grid.column : self.grid.inner;
-    height: self.grid.row;
-
-    if root.slot >= root.columns: RowLine { }
-
-    hit := Press {
-        x: -8px;
-        y: 4px;
-        width: root.width + 16px;
-        height: root.height - 8px;
-        label: root.name;
-        description: root.second;
-        border-radius: Theme.radius;
-        background: self.has-hover || self.pressed ? Theme.hover : transparent;
-        border-width: Theme.high-contrast && self.has-hover ? 2px : 0;
-        border-color: Theme.text;
-        animate background { duration: Theme.fade(120ms); }
-        clicked => {
-            root.open();
-        }
+    in property <bool> more;
+    spacing: 16px;
+    Text {
+        horizontal-stretch: 1;
+        accessible-role: AccessibleRole.text;
+        accessible-label: self.text;
+        text: Catalogue.cat-name(root.cat);
+        font-size: Theme.body-large;
+        font-weight: Theme.semibold;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
     }
 
-    HorizontalLayout {
-        spacing: 12px;
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            PluginArt {
-                id: root.art;
-                samples: root.samples;
-                mono: root.mono;
-            }
-        }
-
-        if !root.stacked: Text {
-            horizontal-stretch: 0;
-            accessible-role: none;
-            text: root.name;
-            font-size: Theme.body;
-            font-weight: Theme.semibold;
-            color: Theme.text;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if !root.stacked: Text {
-            horizontal-stretch: 1;
-            accessible-role: none;
-            text: root.desc;
-            font-size: Theme.caption;
-            color: Theme.secondary-text;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if !root.stacked && root.icons != "": Text {
-            horizontal-stretch: 0;
-            min-width: 72px * Theme.text-scale;
-            accessible-role: none;
-            text: root.icons;
-            font-size: Theme.caption;
-            color: Theme.secondary-text;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-        }
-        if !root.stacked && root.icons != "": Text {
-            horizontal-stretch: 0;
-            min-width: 52px * Theme.text-scale;
-            accessible-role: none;
-            text: root.size;
-            font-size: Theme.caption;
-            color: Theme.secondary-text;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-        }
-        if !root.stacked && root.icons == "" && root.facts != "": Text {
-            horizontal-stretch: 0;
-            max-width: root.width * 0.45;
-            accessible-role: none;
-            text: root.facts;
-            font-size: Theme.caption;
-            color: Theme.secondary-text;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if root.stacked: VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            Text {
-                accessible-role: none;
-                text: root.name;
-                font-size: Theme.body;
-                font-weight: Theme.semibold;
-                color: Theme.text;
-                overflow: elide;
-            }
-
-            if root.second != "": Text {
-                accessible-role: none;
-                text: root.second;
-                font-size: Theme.caption;
-                color: Theme.secondary-text;
-                overflow: elide;
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            min-width: root.stacked ? 0 : 88px * Theme.text-scale;
-            HorizontalLayout {
-                alignment: end;
-                @children
-            }
+    if root.more: ShowAll {
+        section: Catalogue.cat-name(root.cat);
+        count: root.count;
+        clicked => {
+            Catalogue.cat = root.cat;
         }
     }
 }
 
-// The card of a category. Its rows place themselves by their slot.
-component StoreCard inherits Rectangle {
+// The tiles of one section. Each tile places itself by its slot; on the All tab only the first
+// row shows.
+component TileGrid inherits Rectangle {
     in property <Grid> grid;
-    in property <int> count;
     in property <string> title;
-    property <int> columns: self.grid.two && self.count > 1 ? 2 : 1;
+    in property <int> shown;
     accessible-role: list;
     accessible-label: self.title;
-    accessible-item-count: self.count;
-    height: ceil(self.count / self.columns) * self.grid.row;
-    border-radius: Theme.radius-card;
-    border-width: 1px;
-    border-color: Theme.stroke;
-    background: Theme.surface;
-
-    if root.columns == 2: Rectangle {
-        x: 16px + root.grid.column + 16px;
-        y: 8px;
-        width: 1px;
-        height: parent.height - 16px;
-        background: Theme.line;
-    }
-
+    accessible-item-count: self.shown;
+    width: self.grid.cols * self.grid.cell + (self.grid.cols - 1) * self.grid.gap;
+    height: ceil(self.shown / self.grid.cols) * (self.grid.row + 4px) - 4px;
     @children
-}
-
-// A category's name over its card. One chosen category says its name in the bar already.
-component Heading inherits Text {
-    accessible-role: AccessibleRole.text;
-    accessible-label: self.text;
-    font-size: Theme.body;
-    font-weight: Theme.semibold;
-    color: Theme.text;
 }
 
 // Audio, System or Developer: the plugins of one category.
 component PluginSection inherits VerticalLayout {
     in property <string> cat;
+    in property <int> section;
     in property <Grid> grid;
     callback open(IntegrationRow);
+    callback step(int, int, int, int);
     property <int> count: Catalogue.count(self.cat, true);
-    spacing: 8px;
-    if Catalogue.cat == "all": Heading {
-        text: Catalogue.cat-name(root.cat);
+    property <int> shown: Catalogue.cat == "all" ? min(self.count, self.grid.first) : self.count;
+    spacing: 4px;
+    if Catalogue.cat == "all": SectionHead {
+        cat: root.cat;
+        count: root.count;
+        more: root.count > root.grid.first;
     }
 
-    StoreCard {
-        grid: root.grid;
-        count: root.count;
-        title: Catalogue.cat-name(root.cat);
-        for row[index] in Integrations.rows: Rectangle {
-            if Catalogue.cat-of(row.id) == root.cat && !Catalogue.hides(Catalogue.row-words(row)): StoreRow {
-                property <string> word: row.tone == "bad" ? "Problem" : row.tone == "wait" ? "Waiting" : !row.checked ? "Off" : row.id == "cliproxyapi" ? "Connected" : "On";
-                grid: root.grid;
-                slot: Catalogue.rows-before(root.cat, index, true);
-                count: root.count;
-                art: Catalogue.nav-of(row.id);
-                name: Catalogue.name-of(row);
-                desc: Catalogue.desc-of(row);
-                open => {
-                    root.open(row);
-                }
-                PluginStatus {
-                    tone: row.tone == "bad" ? "bad" : row.tone == "wait" ? "wait" : row.checked ? "good" : "idle";
-                    word: parent.word;
-                    label: Catalogue.name-of(row) + ": " + parent.word + (row.tone == "bad" || row.tone == "wait" ? ". " + row.line : "");
+    HorizontalLayout {
+        alignment: start;
+        TileGrid {
+            grid: root.grid;
+            title: Catalogue.cat-name(root.cat);
+            shown: root.shown;
+            for row[index] in Integrations.rows: Rectangle {
+                property <int> slot: Catalogue.rows-before(root.cat, index, true);
+                if Catalogue.cat-of(row.id) == root.cat && !Catalogue.hides(Catalogue.row-words(row)) && self.slot < root.shown: PluginTile {
+                    x: mod(parent.slot, root.grid.cols) * (root.grid.cell + root.grid.gap);
+                    y: floor(parent.slot / root.grid.cols) * (root.grid.row + 4px);
+                    width: root.grid.cell;
+                    height: root.grid.row;
+                    key: Catalogue.nav-of(row.id);
+                    mark: Catalogue.nav-of(row.id);
+                    name: Catalogue.name-of(row);
+                    state: Catalogue.state-of(row);
+                    detail: row.tone == "bad" || row.tone == "wait" ? row.line : "";
+                    badge: row.tone == "bad" ? "bad" : row.tone == "wait" ? "wait" : row.checked ? "good" : "idle";
+                    attention: row.tone == "bad";
+                    section: root.section;
+                    slot: parent.slot;
+                    open => {
+                        root.open(row);
+                    }
+                    step(dx, dy) => {
+                        root.step(root.section, parent.slot, dx, dy);
+                    }
                 }
             }
         }
@@ -706,85 +596,96 @@ component PluginSection inherits VerticalLayout {
 // Icons: Brandfetch, then every Icon pack.
 component IconsSection inherits VerticalLayout {
     in property <Grid> grid;
+    in property <int> section;
     callback open(string);
+    callback step(int, int, int, int);
     property <int> count: Catalogue.count("icons", true);
+    property <int> shown: Catalogue.cat == "all" ? min(self.count, self.grid.first) : self.count;
     property <int> lead: Catalogue.brandfetch-shown(true) ? 1 : 0;
     property <int> curated: Catalogue.packs-before(true, 24, true);
-    spacing: 8px;
-    if Catalogue.cat == "all": Heading {
-        text: "Icons";
+    property <string> brandfetch-state: Brandfetch.tone == "bad" ? "Problem: needs attention"
+        : Brandfetch.enabled ? "On"
+        : Brandfetch.loaded && !Brandfetch.ready ? "Not set up" : "Off";
+    spacing: 4px;
+    if Catalogue.cat == "all" && root.count > 0: SectionHead {
+        cat: "icons";
+        count: root.count;
+        more: root.count > root.grid.first;
     }
 
-    if root.count > 0: StoreCard {
-        grid: root.grid;
-        count: root.count;
-        title: "Icons";
-        if Catalogue.brandfetch-shown(true): StoreRow {
+    if root.count > 0: HorizontalLayout {
+        alignment: start;
+        TileGrid {
             grid: root.grid;
-            slot: 0;
-            count: root.count;
-            art: "brandfetch";
-            name: "Brandfetch";
-            desc: "Brand logos";
-            open => {
-                root.open("plugin:brandfetch");
-            }
-            if Brandfetch.enabled || !Brandfetch.loaded || Brandfetch.ready: PluginStatus {
-                tone: Brandfetch.tone == "bad" ? "bad" : Brandfetch.enabled ? "good" : "idle";
-                word: Brandfetch.tone == "bad" ? "Problem" : Brandfetch.enabled ? "On" : "Off";
-                // A problem says what it is, as a plugin's row does.
-                label: "Brandfetch: " + self.word + (Brandfetch.tone == "bad" ? ". " + Brandfetch.line : "");
-            }
-            if !Brandfetch.enabled && Brandfetch.loaded && !Brandfetch.ready: ActionButton {
-                text: "Set up";
-                label: "Set up Brandfetch";
-                // The same width as the Install buttons below it, so the edges line up.
-                compact: true;
-                width: max(80px * Theme.text-scale, self.preferred-width);
-                clicked => {
+            title: "Icons";
+            shown: root.shown;
+            if Catalogue.brandfetch-shown(true): PluginTile {
+                x: 0;
+                y: 0;
+                width: root.grid.cell;
+                height: root.grid.row;
+                key: "brandfetch";
+                mark: "brandfetch";
+                name: "Brandfetch";
+                state: root.brandfetch-state;
+                detail: Brandfetch.tone == "bad" ? Brandfetch.line : "";
+                badge: Brandfetch.tone == "bad" ? "bad" : Brandfetch.enabled ? "good" : Brandfetch.loaded && !Brandfetch.ready ? "wait" : "idle";
+                attention: Brandfetch.tone == "bad";
+                section: root.section;
+                slot: 0;
+                open => {
                     root.open("plugin:brandfetch");
                 }
-            }
-        }
-        for pack[index] in IconPacks.curated: Rectangle {
-            if !Catalogue.hides(Catalogue.pack-words(pack)): StoreRow {
-                grid: root.grid;
-                slot: root.lead + Catalogue.packs-before(true, index, true);
-                count: root.count;
-                art: "pack";
-                samples: IconPacks.curated-meta[index].samples;
-                mono: IconPacks.curated-meta[index].mono;
-                name: IconPacks.short-name(pack.name);
-                icons: IconPacks.curated-meta[index].icons;
-                size: IconPacks.curated-meta[index].size;
-                facts: pack.facts;
-                open => {
-                    root.open("pack:" + pack.prefix);
-                }
-                PackAction {
-                    pack: pack;
-                    meta: IconPacks.curated-meta[index];
+                step(dx, dy) => {
+                    root.step(root.section, 0, dx, dy);
                 }
             }
-        }
-        for pack[index] in IconPacks.imported: Rectangle {
-            if !Catalogue.hides(Catalogue.pack-words(pack)): StoreRow {
-                grid: root.grid;
-                slot: root.lead + root.curated + Catalogue.packs-before(false, index, true);
-                count: root.count;
-                art: "pack";
-                samples: IconPacks.imported-meta[index].samples;
-                mono: IconPacks.imported-meta[index].mono;
-                name: IconPacks.short-name(pack.name);
-                icons: IconPacks.imported-meta[index].icons;
-                size: IconPacks.imported-meta[index].size;
-                facts: pack.facts;
-                open => {
-                    root.open("pack:" + pack.prefix);
+            for pack[index] in IconPacks.curated: Rectangle {
+                property <int> slot: root.lead + Catalogue.packs-before(true, index, true);
+                if !Catalogue.hides(Catalogue.pack-words(pack)) && self.slot < root.shown: PluginTile {
+                    x: mod(parent.slot, root.grid.cols) * (root.grid.cell + root.grid.gap);
+                    y: floor(parent.slot / root.grid.cols) * (root.grid.row + 4px);
+                    width: root.grid.cell;
+                    height: root.grid.row;
+                    key: "pack:" + pack.prefix;
+                    mark: "pack";
+                    samples: IconPacks.curated-meta[index].samples;
+                    mono: IconPacks.curated-meta[index].mono;
+                    name: IconPacks.short-name(pack.name);
+                    state: Catalogue.pack-state(pack);
+                    badge: Catalogue.pack-badge(pack);
+                    section: root.section;
+                    slot: parent.slot;
+                    open => {
+                        root.open("pack:" + pack.prefix);
+                    }
+                    step(dx, dy) => {
+                        root.step(root.section, parent.slot, dx, dy);
+                    }
                 }
-                PackAction {
-                    pack: pack;
-                    meta: IconPacks.imported-meta[index];
+            }
+            for pack[index] in IconPacks.imported: Rectangle {
+                property <int> slot: root.lead + root.curated + Catalogue.packs-before(false, index, true);
+                if !Catalogue.hides(Catalogue.pack-words(pack)) && self.slot < root.shown: PluginTile {
+                    x: mod(parent.slot, root.grid.cols) * (root.grid.cell + root.grid.gap);
+                    y: floor(parent.slot / root.grid.cols) * (root.grid.row + 4px);
+                    width: root.grid.cell;
+                    height: root.grid.row;
+                    key: "pack:" + pack.prefix;
+                    mark: "pack";
+                    samples: IconPacks.imported-meta[index].samples;
+                    mono: IconPacks.imported-meta[index].mono;
+                    name: IconPacks.short-name(pack.name);
+                    state: Catalogue.pack-state(pack);
+                    badge: Catalogue.pack-badge(pack);
+                    section: root.section;
+                    slot: parent.slot;
+                    open => {
+                        root.open("pack:" + pack.prefix);
+                    }
+                    step(dx, dy) => {
+                        root.step(root.section, parent.slot, dx, dy);
+                    }
                 }
             }
         }
@@ -809,6 +710,7 @@ component IconsSection inherits VerticalLayout {
     // Your own Iconify file becomes a pack in this list.
     if Catalogue.query == "": HorizontalLayout {
         alignment: start;
+        padding-top: 8px;
         Link {
             text: IconPacks.importing ? "Importing…" : "Import an Icon pack file";
             label: "Import an Icon pack file";
@@ -820,9 +722,13 @@ component IconsSection inherits VerticalLayout {
     }
 }
 
-// The list: a title with the search, the category bar, then one card per category.
+// The list: the title, the categories with the search, then one section of tiles per category.
+// The arrow keys move between tiles, across sections too.
 component Store inherits VerticalLayout {
     in property <length> avail;
+    // The width the content takes: the grid's own width once it has a few columns, so the search
+    // and "Show all" end where the tiles end.
+    out property <length> fit: self.grid.cols >= 4 ? max(self.grid-width, min(self.avail, 520px * Theme.text-scale)) : self.avail;
     callback open(string);
     callback open-plugin(IntegrationRow);
     init => {
@@ -830,30 +736,98 @@ component Store inherits VerticalLayout {
             IconPacks.load();
         }
     }
-    property <length> inner: self.avail - 32px;
-    property <bool> two: !Theme.stack-rows && (self.inner - 33px) / 2 >= 420px * Theme.text-scale;
+    // The grid's width: never past 1160 px of content (more with large text), and at most nine
+    // columns of about 122 px. Past it the page leaves the rest of the window empty.
+    property <length> list: min(self.avail, 1160px * max(1, Theme.text-scale));
+    property <int> cols: max(1, min(9, floor((self.list + 8px) / (120px * Theme.text-scale + 8px))));
     property <Grid> grid: {
-        two: self.two,
-        column: (self.inner - 33px) / 2,
-        inner: self.inner,
-        row: Theme.stack-rows ? max(Theme.row-height, Theme.body * 1.43 + Theme.caption * 1.34 + 16px) : Theme.row-height,
+        cols: self.cols,
+        first: max(self.cols, 4),
+        cell: min((self.list - (self.cols - 1) * 8px) / self.cols, 136px * Theme.text-scale),
+        gap: 8px,
+        row: 12px + 56px * Theme.icon-scale + 8px + 2 * Theme.body * 1.4 + 8px,
     };
-    // The search sits beside the title while both fit.
-    // The search sits beside the title while both fit, at any text size.
-    property <bool> wide: self.avail >= 520px * Theme.text-scale;
-    spacing: 16px;
+    property <length> grid-width: self.grid.cols * self.grid.cell + (self.grid.cols - 1) * 8px;
+    // The search sits beside the categories while both fit.
+    property <bool> wide: self.fit >= 700px * Theme.text-scale;
+    spacing: 24px;
+
+    pure function cat-at(section: int) -> string {
+        return section == 0 ? "audio" : section == 1 ? "system" : section == 2 ? "dev" : "icons";
+    }
+    // How many tiles a section shows now: none when its category is hidden.
+    pure function shown(section: int) -> int {
+        if section < 0 || section > 3 || (Catalogue.cat != "all" && Catalogue.cat != self.cat-at(section)) {
+            return 0;
+        }
+        return Catalogue.cat == "all" ? min(Catalogue.count(self.cat-at(section), true), self.grid.first) : Catalogue.count(self.cat-at(section), true);
+    }
+    // The nearest section after (`by` 1) or before (-1) that shows a tile, or -1.
+    pure function neighbour(section: int, by: int) -> int {
+        return self.shown(section + by) > 0 ? section + by
+            : self.shown(section + 2 * by) > 0 ? section + 2 * by
+            : self.shown(section + 3 * by) > 0 ? section + 3 * by : -1;
+    }
+    // Moves the focus one tile across or down, from tile `slot` of `section`.
+    function step(section: int, slot: int, dx: int, dy: int) {
+        let cols = self.grid.cols;
+        let count = self.shown(section);
+        let column = mod(slot, cols);
+        if dx > 0 {
+            if slot + 1 < count {
+                TileNav.aim(section, slot + 1);
+            } else if self.neighbour(section, 1) >= 0 {
+                TileNav.aim(self.neighbour(section, 1), 0);
+            }
+        } else if dx < 0 {
+            if slot > 0 {
+                TileNav.aim(section, slot - 1);
+            } else if self.neighbour(section, -1) >= 0 {
+                TileNav.aim(self.neighbour(section, -1), self.shown(self.neighbour(section, -1)) - 1);
+            }
+        } else if dy > 0 {
+            if slot + cols < count {
+                TileNav.aim(section, slot + cols);
+            } else if floor(slot / cols) < floor((count - 1) / cols) {
+                // The row below is short: its last tile.
+                TileNav.aim(section, count - 1);
+            } else if self.neighbour(section, 1) >= 0 {
+                TileNav.aim(self.neighbour(section, 1), min(column, self.shown(self.neighbour(section, 1)) - 1));
+            }
+        } else if dy < 0 {
+            if slot >= cols {
+                TileNav.aim(section, slot - cols);
+            } else if self.neighbour(section, -1) >= 0 {
+                let above = self.neighbour(section, -1);
+                let last = self.shown(above) - 1;
+                TileNav.aim(above, min(floor(last / cols) * cols + column, last));
+            }
+        }
+    }
 
     VerticalLayout {
-        spacing: 8px;
+        spacing: 12px;
+        PageTitle {
+            text: "Plugins";
+        }
+
+        if !root.wide: SearchField {
+            edited(text) => {
+                Catalogue.typed = text;
+                Catalogue.query = text.to-lowercase();
+            }
+        }
+
         HorizontalLayout {
             spacing: 16px;
-            PageTitle {
+            // Its pills wrap to a second line rather than widen the page.
+            CategoryBar {
                 horizontal-stretch: 1;
-                text: "Plugins";
+                min-width: 0;
             }
 
             if root.wide: VerticalLayout {
-                alignment: center;
+                alignment: start;
                 horizontal-stretch: 0;
                 SearchField {
                     width: 280px;
@@ -864,15 +838,6 @@ component Store inherits VerticalLayout {
                 }
             }
         }
-
-        if !root.wide: SearchField {
-            edited(text) => {
-                Catalogue.typed = text;
-                Catalogue.query = text.to-lowercase();
-            }
-        }
-
-        CategoryBar { }
     }
 
     if Integrations.notice != "": InfoBar {
@@ -881,42 +846,59 @@ component Store inherits VerticalLayout {
         details: Integrations.notice-detail;
     }
 
-    if (Catalogue.cat == "all" || Catalogue.cat == "audio") && Catalogue.count("audio", true) > 0: PluginSection {
-        cat: "audio";
-        grid: root.grid;
-        open(row) => {
-            root.open-plugin(row);
+    VerticalLayout {
+        spacing: 28px;
+        if (Catalogue.cat == "all" || Catalogue.cat == "audio") && Catalogue.count("audio", true) > 0: PluginSection {
+            cat: "audio";
+            section: 0;
+            grid: root.grid;
+            open(row) => {
+                root.open-plugin(row);
+            }
+            step(section, slot, dx, dy) => {
+                root.step(section, slot, dx, dy);
+            }
         }
-    }
-    if (Catalogue.cat == "all" || Catalogue.cat == "system") && Catalogue.count("system", true) > 0: PluginSection {
-        cat: "system";
-        grid: root.grid;
-        open(row) => {
-            root.open-plugin(row);
+        if (Catalogue.cat == "all" || Catalogue.cat == "system") && Catalogue.count("system", true) > 0: PluginSection {
+            cat: "system";
+            section: 1;
+            grid: root.grid;
+            open(row) => {
+                root.open-plugin(row);
+            }
+            step(section, slot, dx, dy) => {
+                root.step(section, slot, dx, dy);
+            }
         }
-    }
-    if (Catalogue.cat == "all" || Catalogue.cat == "dev") && Catalogue.count("dev", true) > 0: PluginSection {
-        cat: "dev";
-        grid: root.grid;
-        open(row) => {
-            root.open-plugin(row);
+        if (Catalogue.cat == "all" || Catalogue.cat == "dev") && Catalogue.count("dev", true) > 0: PluginSection {
+            cat: "dev";
+            section: 2;
+            grid: root.grid;
+            open(row) => {
+                root.open-plugin(row);
+            }
+            step(section, slot, dx, dy) => {
+                root.step(section, slot, dx, dy);
+            }
         }
-    }
+        if (Catalogue.cat == "all" || Catalogue.cat == "icons") && (Catalogue.count("icons", true) > 0 || Catalogue.query == ""): IconsSection {
+            section: 3;
+            grid: root.grid;
+            open(sub) => {
+                root.open(sub);
+            }
+            step(section, slot, dx, dy) => {
+                root.step(section, slot, dx, dy);
+            }
+        }
 
-    if (Catalogue.cat == "all" || Catalogue.cat == "icons") && (Catalogue.count("icons", true) > 0 || Catalogue.query == ""): IconsSection {
-        grid: root.grid;
-        open(sub) => {
-            root.open(sub);
+        if Catalogue.count(Catalogue.cat, true) == 0: Text {
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            text: "No match";
+            font-size: Theme.body;
+            color: Theme.secondary-text;
         }
-    }
-
-    if Catalogue.count(Catalogue.cat, true) == 0: Text {
-        accessible-role: AccessibleRole.text;
-        accessible-label: self.text;
-        text: "No match";
-        font-size: Theme.body;
-        color: Theme.secondary-text;
-        horizontal-alignment: center;
     }
 }
 
@@ -1347,7 +1329,7 @@ component Detail inherits VerticalLayout {
     property <string> name: Catalogue.name-of(self.plugin);
     property <string> tone: self.live && Integrations.page.tone != "" ? Integrations.page.tone : self.plugin.tone;
     property <bool> checked: self.live ? Integrations.page.checked : self.plugin.checked;
-    property <length> art: 56px * Theme.icon-scale;
+    property <length> art: 72px * Theme.icon-scale;
     property <length> names: 148px * Theme.text-scale;
     // The head line by measured fit: the art, the name and the switch, 16 px apart, while they
     // fit; else the switch goes under the name. "Connected" joins them only when it fits too.
@@ -1396,15 +1378,16 @@ component Detail inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
-            PluginArt {
-                id: Catalogue.nav-of(root.plugin.id);
+            TileArt {
+                key: Catalogue.nav-of(root.plugin.id);
+                mark: Catalogue.nav-of(root.plugin.id);
                 box: root.art;
             }
         }
 
         VerticalLayout {
             alignment: center;
-            horizontal-stretch: 1;
+            horizontal-stretch: root.switch-beside ? 0 : 1;
             // A name too long for the row wraps rather than losing its end.
             title := Text {
                 accessible-role: AccessibleRole.text;
@@ -1507,6 +1490,10 @@ component Detail inherits VerticalLayout {
                     Integrations.flip(root.plugin.id, on);
                 }
             }
+        }
+        // The switch stays by the name; the rest of the line is left empty.
+        if root.switch-beside: Rectangle {
+            horizontal-stretch: 1;
         }
     }
 
@@ -1730,7 +1717,7 @@ export component IntegrationsPage inherits ScrollingPage {
     }
     property <string> view: self.sub;
     // The room a page has between the margins, and the reading column of a plugin's page.
-    property <length> avail: self.width - 2 * Theme.page-margin;
+    property <length> avail: min(self.width - 2 * Theme.page-margin, Theme.wide-column);
     property <length> column: min(self.avail, Theme.column);
     title: "Plugins";
 
@@ -1743,13 +1730,22 @@ export component IntegrationsPage inherits ScrollingPage {
 
     // One layout for every page the tab can show, so the ones not shown take no room.
     VerticalLayout {
-        if root.view == "": Store {
-            avail: root.avail;
-            open(sub) => {
-                root.show(sub);
+        // The list keeps to its grid's width, on the page's left edge.
+        if root.view == "": HorizontalLayout {
+            store := Store {
+                max-width: self.fit;
+                horizontal-stretch: 1;
+                avail: root.avail;
+                open(sub) => {
+                    root.show(sub);
+                }
+                open-plugin(row) => {
+                    root.show("plugin:" + Catalogue.nav-of(row.id));
+                }
             }
-            open-plugin(row) => {
-                root.show("plugin:" + Catalogue.nav-of(row.id));
+
+            Rectangle {
+                horizontal-stretch: 0;
             }
         }
 

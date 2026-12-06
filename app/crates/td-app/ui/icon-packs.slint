@@ -3,7 +3,8 @@
 // are all the Icon packs work touches.
 import { Theme } from "theme.slint";
 import { ActionButton, Glyph, InfoBar, Link, Severity, ToggleSwitch } from "controls.slint";
-import { CardTitle, PluginArt, PluginBack, PluginCard, PluginRowBlock, Press, RowLine } from "integration-item.slint";
+import { CardTitle, PluginBack, PluginRowBlock, Press } from "integration-item.slint";
+import { TileArt } from "plugin-tiles.slint";
 
 // One pack.
 export struct IconPackItem {
@@ -42,6 +43,8 @@ export struct IconPackMeta {
     samples: [image],
     // Its icons are one colour, drawn in the theme's text colour rather than their own.
     mono: bool,
+    // One line on its page under the name: what the pack is for.
+    blurb: string,
 }
 
 export global IconPacks {
@@ -237,38 +240,118 @@ export component PackAction inherits HorizontalLayout {
     }
 }
 
-// The switch every pack's page carries: whether the icon picker searches installed packs.
-component PickerSwitch inherits PluginRowBlock {
-    label: "Icon picker";
-    first: true;
-    ToggleSwitch {
-        label: "Search Icon packs in the icon picker";
-        description: "Turning this off keeps them installed.";
-        checked: IconPacks.on;
-        enabled: IconPacks.known && !IconPacks.busy;
-        toggled(on) => {
-            IconPacks.set-enabled(on);
+// The switch every pack's page carries: whether the icon picker searches installed packs. It
+// keeps to its own width rather than spanning the page.
+component PickerSwitch inherits HorizontalLayout {
+    PluginRowBlock {
+        max-width: 420px * Theme.text-scale;
+        horizontal-stretch: 1;
+        label: "Icon picker";
+        first: true;
+        ToggleSwitch {
+            label: "Search Icon packs in the icon picker";
+            description: "Turning this off keeps them installed.";
+            checked: IconPacks.on;
+            enabled: IconPacks.known && !IconPacks.busy;
+            toggled(on) => {
+                IconPacks.set-enabled(on);
+            }
+        }
+    }
+
+    Rectangle {
+        horizontal-stretch: 0;
+    }
+}
+
+// One fact in the strip: a caption over its value. A screen reader hears "Size: 8.3 MB".
+component Fact inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> stacked;
+    // The licence's page, which turns the value into a link.
+    in property <string> url;
+    in property <string> link-label;
+    callback open-url(string);
+    min-width: 120px * Theme.text-scale;
+    padding-left: self.stacked ? 16px : 20px;
+    padding-right: self.stacked ? 16px : 20px;
+    padding-top: self.stacked ? 8px : 0;
+    padding-bottom: self.stacked ? 8px : 0;
+    spacing: 2px;
+    Text {
+        accessible-role: none;
+        text: root.label;
+        font-size: Theme.caption;
+        color: Theme.secondary-text;
+    }
+
+    if root.url == "": Text {
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.label + ": " + root.value;
+        text: root.value;
+        font-size: Theme.body-large;
+        font-weight: Theme.semibold;
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+    if root.url != "": HorizontalLayout {
+        alignment: start;
+        Press {
+            label: root.link-label;
+            description: root.url;
+            min-width: link.preferred-width;
+            min-height: link.preferred-height;
+            clicked => {
+                root.open-url(root.url);
+            }
+            link := HorizontalLayout {
+                spacing: 4px;
+                Text {
+                    accessible-role: none;
+                    text: root.value;
+                    font-size: Theme.body-large;
+                    font-weight: Theme.semibold;
+                    color: Theme.high-contrast ? Theme.contrast.hotlight : Theme.accent;
+                    vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Path {
+                        width: 12px * Theme.icon-scale;
+                        height: self.width;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M15 3h6v6 M10 14 21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
+                        fill: transparent;
+                        stroke: Theme.high-contrast ? Theme.contrast.hotlight : Theme.accent;
+                        stroke-width: self.width * 2 / 24;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                    }
+                }
+            }
         }
     }
 }
 
-// One fact of a pack: "Size" and "8.3 MB".
-component Fact inherits PluginRowBlock {
-    in property <string> value;
-    accessible-role: AccessibleRole.text;
-    accessible-label: self.label + ": " + self.value;
-    Text {
-        accessible-role: none;
-        text: root.value;
-        font-size: Theme.caption;
-        color: Theme.secondary-text;
-        horizontal-alignment: root.stacked ? left : right;
-        vertical-alignment: center;
-        wrap: word-wrap;
-    }
+// The line between two facts: upright in a row, flat in a stack.
+component FactLine inherits Rectangle {
+    in property <bool> stacked;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    min-width: self.stacked ? 0 : 1px;
+    max-width: self.stacked ? 100000px : 1px;
+    min-height: self.stacked ? 1px : 0;
+    max-height: self.stacked ? 1px : 100000px;
+    background: Theme.line;
 }
 
-// A pack's page: what it is, Install or Remove, its facts and its sample icons.
+// A pack's page: its art and name with Install or Installed and Remove beside the name, its facts
+// (Licence, Icons, Size) in a strip as wide as they are, then a preview of its icons.
 export component PackPage inherits VerticalLayout {
     in property <IconPackItem> pack;
     in property <IconPackMeta> meta;
@@ -279,95 +362,116 @@ export component PackPage inherits VerticalLayout {
     callback back();
     property <string> name: IconPacks.short-name(self.pack.name);
     property <bool> has-meta: self.meta.icons != "" || self.meta.count != "" || self.meta.size != "";
-    property <length> art: 56px * Theme.icon-scale;
-    // The header's buttons sit beside the name while there is room.
+    property <length> art: 72px * Theme.icon-scale;
     // The room the page has, from whoever lays it out.
     in property <length> avail: 760px;
+    // The buttons sit beside the name while there is room.
     property <bool> wide: !Theme.stack-rows && self.avail >= 440px;
-    spacing: 12px;
+    // The facts stand side by side while they fit, else one above the other.
+    property <bool> stacked: Theme.stack-rows || self.avail < 480px;
+    property <string> blurb: self.meta.blurb != "" ? self.meta.blurb : self.imported ? "An Icon pack from a file" : "Icon pack";
+    property <string> licence: self.meta.licence != "" ? self.meta.licence : self.pack.licence-url != "" ? "Read it" : "";
+    property <string> icons: self.has-meta ? (self.meta.count != "" ? self.meta.count : self.meta.icons) : self.pack.facts;
+    property <string> byline: self.has-meta ? self.meta.author : self.pack.credit;
+    spacing: 16px;
 
-    PluginBack {
-        label: root.back-label;
-        clicked => {
-            root.back();
-        }
-    }
-
-    HorizontalLayout {
-        spacing: 16px;
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            PluginArt {
-                id: "pack";
-                box: root.art;
-                samples: root.meta.samples;
-                mono: root.meta.mono;
+    VerticalLayout {
+        spacing: 12px;
+        PluginBack {
+            label: root.back-label;
+            clicked => {
+                root.back();
             }
         }
 
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            Text {
-                accessible-role: AccessibleRole.text;
-                accessible-label: self.text;
-                text: root.name;
-                font-size: Theme.subtitle;
-                font-weight: Theme.semibold;
-                color: Theme.text;
-                overflow: elide;
-            }
-
-            Text {
-                accessible-role: none;
-                text: "Icon pack";
-                font-size: Theme.caption;
-                color: Theme.secondary-text;
-            }
-        }
-
-        if root.wide: side := HorizontalLayout {
-            horizontal-stretch: 0;
-            spacing: 12px;
+        HorizontalLayout {
+            spacing: 20px;
             VerticalLayout {
                 alignment: center;
-                PackAction {
-                    pack: root.pack;
-                    meta: root.meta;
-                    primary: true;
+                horizontal-stretch: 0;
+                TileArt {
+                    key: "pack:" + root.pack.prefix;
+                    mark: "pack";
+                    box: root.art;
+                    samples: root.meta.samples;
+                    mono: root.meta.mono;
                 }
             }
 
-            if root.pack.installed && !root.pack.installing: VerticalLayout {
+            VerticalLayout {
                 alignment: center;
-                ActionButton {
-                    text: "Remove";
-                    label: "Remove " + root.name;
-                    enabled: !IconPacks.busy;
-                    clicked => {
-                        IconPacks.remove(root.pack.prefix);
+                horizontal-stretch: 1;
+                spacing: 2px;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 16px;
+                    // A name longer than the line wraps, and a word longer than the line ends in
+                    // an ellipsis rather than widening the page.
+                    Text {
+                        min-width: 0;
+                        horizontal-stretch: 1;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                        text: root.name;
+                        font-size: Theme.title;
+                        font-weight: Theme.semibold;
+                        font-family: Theme.display-font;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+
+                    if root.wide: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        PackAction {
+                            pack: root.pack;
+                            meta: root.meta;
+                            primary: true;
+                        }
+                    }
+                    if root.wide && root.pack.installed && !root.pack.installing: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ActionButton {
+                            text: "Remove";
+                            label: "Remove " + root.name;
+                            enabled: !IconPacks.busy;
+                            clicked => {
+                                IconPacks.remove(root.pack.prefix);
+                            }
+                        }
                     }
                 }
+
+                Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                    text: root.blurb;
+                    font-size: Theme.body;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                }
             }
         }
-    }
 
-    if !root.wide: HorizontalLayout {
-        alignment: start;
-        spacing: 12px;
-        PackAction {
-            pack: root.pack;
-            meta: root.meta;
-            primary: true;
-        }
+        if !root.wide: HorizontalLayout {
+            alignment: start;
+            spacing: 12px;
+            PackAction {
+                pack: root.pack;
+                meta: root.meta;
+                primary: true;
+            }
 
-        if root.pack.installed && !root.pack.installing: ActionButton {
-            text: "Remove";
-            label: "Remove " + root.name;
-            enabled: !IconPacks.busy;
-            clicked => {
-                IconPacks.remove(root.pack.prefix);
+            if root.pack.installed && !root.pack.installing: ActionButton {
+                text: "Remove";
+                label: "Remove " + root.name;
+                enabled: !IconPacks.busy;
+                clicked => {
+                    IconPacks.remove(root.pack.prefix);
+                }
             }
         }
     }
@@ -388,83 +492,131 @@ export component PackPage inherits VerticalLayout {
         }
     }
 
-    PluginCard {
-        if root.has-meta: Fact {
-            first: true;
-            label: "Icons";
-            value: root.meta.count != "" ? root.meta.count : root.meta.icons;
-        }
-        if root.has-meta && root.meta.size != "": Fact {
-            label: "Size";
-            value: root.meta.size;
-        }
-        if root.has-meta && root.meta.author != "": Fact {
-            label: "Author";
-            value: root.meta.author;
-        }
-        if !root.has-meta: Fact {
-            first: true;
-            label: "Icons";
-            value: root.pack.facts;
-        }
-        if !root.has-meta && root.pack.credit != "": Fact {
-            label: "Author";
-            value: root.pack.credit;
-        }
-        if root.pack.licence-url != "" || root.meta.licence != "": PluginRowBlock {
-            label: "Licence";
-            if root.pack.licence-url != "": Link {
-                text: root.meta.licence != "" ? root.meta.licence : "Read it";
-                label: root.name + " licence";
-                url: root.pack.licence-url;
-                open(url) => {
-                    IconPacks.open-url(url);
+    // The facts: a strip that hugs its three cells, on the page's left edge.
+    HorizontalLayout {
+        alignment: start;
+        Rectangle {
+            horizontal-stretch: root.stacked ? 1 : 0;
+            border-radius: Theme.radius-card;
+            border-width: 1px;
+            border-color: Theme.stroke;
+            background: Theme.surface;
+            accessible-role: list;
+            accessible-label: "Facts";
+            min-width: strip.min-width;
+            preferred-width: strip.preferred-width;
+            min-height: strip.min-height;
+            preferred-height: strip.preferred-height;
+            strip := VerticalLayout {
+                if !root.stacked: HorizontalLayout {
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    if root.licence != "": Fact {
+                        label: "Licence";
+                        value: root.licence;
+                        url: root.pack.licence-url;
+                        link-label: root.name + " licence";
+                        open-url(url) => {
+                            IconPacks.open-url(url);
+                        }
+                    }
+                    if root.licence != "" && root.icons != "": FactLine { }
+                    if root.icons != "": Fact {
+                        label: "Icons";
+                        value: root.icons;
+                    }
+                    if root.meta.size != "": FactLine { }
+                    if root.meta.size != "": Fact {
+                        label: "Size";
+                        value: root.meta.size;
+                    }
+            }
+            if root.stacked: VerticalLayout {
+                if root.licence != "": Fact {
+                    stacked: true;
+                    label: "Licence";
+                    value: root.licence;
+                    url: root.pack.licence-url;
+                    link-label: root.name + " licence";
+                    open-url(url) => {
+                        IconPacks.open-url(url);
+                    }
+                }
+                if root.licence != "" && root.icons != "": FactLine {
+                    stacked: true;
+                }
+                if root.icons != "": Fact {
+                    stacked: true;
+                    label: "Icons";
+                    value: root.icons;
+                }
+                if root.meta.size != "": FactLine {
+                    stacked: true;
+                }
+                if root.meta.size != "": Fact {
+                    stacked: true;
+                    label: "Size";
+                    value: root.meta.size;
                 }
             }
-            if root.pack.licence-url == "": Text {
-                accessible-role: AccessibleRole.text;
-                accessible-label: "Licence: " + self.text;
-                text: root.meta.licence;
-                font-size: Theme.caption;
-                color: Theme.secondary-text;
-                vertical-alignment: center;
-            }
-        }
-        if root.meta.version != "": Fact {
-            label: "Version";
-            value: root.meta.version;
-        }
-        // What the licence asks of whoever shows the icons.
-        if root.pack.notes != "" || root.imported: Rectangle {
-            min-height: notes.preferred-height + 16px;
-            RowLine { }
-
-            notes := Text {
-                y: 8px;
-                width: parent.width;
-                accessible-role: AccessibleRole.text;
-                accessible-label: self.text;
-                text: root.pack.notes != "" ? root.pack.notes : "An imported pack follows the licence of the file you supplied.";
-                font-size: Theme.caption;
-                color: Theme.secondary-text;
-                wrap: word-wrap;
             }
         }
     }
 
-    if root.meta.samples.length > 0: PluginCard {
+    // Who made it, which version, and what its licence asks of whoever shows the icons.
+    if root.byline != "" || root.meta.version != "" || root.pack.notes != "" || root.imported: VerticalLayout {
+        spacing: 4px;
+        if root.byline != "" || root.meta.version != "": HorizontalLayout {
+            alignment: start;
+            spacing: 4px;
+            if root.byline != "": Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: root.has-meta ? "Author: " + root.byline : root.byline;
+                text: root.has-meta ? "By " + root.byline : root.byline;
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+            }
+            if root.byline != "" && root.meta.version != "": Text {
+                accessible-role: none;
+                text: "·";
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+            }
+            if root.meta.version != "": Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Version: " + root.meta.version;
+                text: "Version " + root.meta.version;
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+            }
+        }
+        if root.pack.notes != "" || root.imported: Text {
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            text: root.pack.notes != "" ? root.pack.notes : "An imported pack follows the licence of the file you supplied.";
+            font-size: Theme.caption;
+            color: Theme.secondary-text;
+            wrap: word-wrap;
+        }
+    }
+
+    if root.meta.samples.length > 0: VerticalLayout {
+        spacing: 8px;
         CardTitle {
-            text: "Samples";
+            text: "Preview";
         }
 
-        // Squares of 56 px that fill each line and wrap to the next.
+        // Squares of 40 px that fill each line and wrap to the next.
         samples := Rectangle {
-            property <length> cell: 56px * Theme.icon-scale;
+            property <length> cell: 40px * Theme.icon-scale;
             property <int> per-line: max(1, floor((self.width + 8px) / (self.cell + 8px)));
-            height: ceil(root.meta.samples.length / self.per-line) * (self.cell + 8px) + 4px;
+            accessible-role: list;
+            accessible-label: "Preview";
+            accessible-item-count: root.meta.samples.length;
+            height: ceil(root.meta.samples.length / self.per-line) * (self.cell + 8px) - 8px;
             for sample[index] in root.meta.samples: Rectangle {
                 x: mod(index, samples.per-line) * (samples.cell + 8px);
-                y: 4px + floor(index / samples.per-line) * (samples.cell + 8px);
+                y: floor(index / samples.per-line) * (samples.cell + 8px);
                 width: samples.cell;
                 height: samples.cell;
                 border-radius: Theme.radius;
@@ -472,8 +624,8 @@ export component PackPage inherits VerticalLayout {
                 border-width: Theme.high-contrast ? 1px : 0;
                 border-color: Theme.stroke;
                 Image {
-                    width: 28px * Theme.icon-scale;
-                    height: 28px * Theme.icon-scale;
+                    width: 20px * Theme.icon-scale;
+                    height: 20px * Theme.icon-scale;
                     source: sample;
                     image-fit: contain;
                     colorize: root.meta.mono ? Theme.text : transparent;
@@ -482,7 +634,5 @@ export component PackPage inherits VerticalLayout {
         }
     }
 
-    PluginCard {
-        PickerSwitch { }
-    }
+    PickerSwitch { }
 }

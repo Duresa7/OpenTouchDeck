@@ -52,27 +52,68 @@ fn checked(rig: &Rig, name: &str) -> bool {
         .unwrap()
 }
 
-/// The Plugins list, with its rows read.
+/// The tiles of the Plugins grid named `name`: buttons labelled with the name and then the state
+/// in words ("Media, On", "Mono, Not installed").
+pub(super) fn tiles(rig: &Rig, name: &str) -> Vec<ElementHandle> {
+    let prefix = format!("{name}, ");
+    rig.app
+        .ui
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Button)
+        .find_all()
+        .into_iter()
+        .filter(|e| {
+            e.accessible_label().is_some_and(|label| {
+                label
+                    .strip_prefix(prefix.as_str())
+                    .is_some_and(|state| !state.contains(", "))
+            })
+        })
+        .collect()
+}
+
+pub(super) fn has_tile(rig: &Rig, name: &str) -> bool {
+    !tiles(rig, name).is_empty()
+}
+
+/// The one tile named `name`.
+pub(super) fn tile(rig: &Rig, name: &str) -> ElementHandle {
+    let found = tiles(rig, name);
+    assert_eq!(found.len(), 1, "tiles named {name:?}");
+    found.into_iter().next().unwrap()
+}
+
+/// What the tile says of its state: "On", "Problem: needs attention", "Installed".
+pub(super) fn tile_state(rig: &Rig, name: &str) -> String {
+    let label = tile(rig, name).accessible_label().unwrap();
+    label[name.len() + 2..].to_owned()
+}
+
+/// Opens the tile's page, as Enter or a click does.
+pub(super) fn press_tile(rig: &Rig, name: &str) {
+    tile(rig, name).invoke_accessible_default_action();
+}
+
+/// The Plugins list, with its tiles read.
 fn open_list(rig: &Rig) {
     rig.go(Page::Plugins, "");
     rig.until("the Plugins list", |r| {
-        r.has("CLIProxyAPI") && r.has("Custom")
+        has_tile(r, "CLIProxyAPI") && has_tile(r, "Custom")
     });
 }
 
-/// A plugin's page, opened from its row in the list.
+/// A plugin's page, opened from its tile in the list.
 fn open_plugin(rig: &Rig, name: &str, id: &str) {
-    rig.press(name);
+    press_tile(rig, name);
     rig.until(&format!("{name}'s page"), |r| {
         page_id(r) == id && r.has(&format!("{name} on"))
     });
 }
 
-/// The row's status word, as a screen reader hears it: "CLIProxyAPI: Off".
+/// The tile's state, as a screen reader hears it in its name: "CLIProxyAPI, Off".
 fn row_says(rig: &Rig, name: &str, word: &str) -> bool {
-    rig.labelled(&format!("{name}: {word}"))
-        .iter()
-        .any(|e| e.accessible_role() == Some(AccessibleRole::Text))
+    has_tile(rig, name) && tile_state(rig, name) == word
 }
 
 /// A row's ⓘ: what it says, as a screen reader reads its description.
@@ -127,8 +168,8 @@ fn type_and_commit(rig: &Rig, label: &str, text: &str) {
 #[test]
 fn mock_startup_opens_the_requested_integrations_page() {
     for (requested, id, label) in [
-        ("integrations", "", "CLIProxyAPI"),
-        ("plugins", "", "CLIProxyAPI"),
+        ("integrations", "", "CLIProxyAPI, Off"),
+        ("plugins", "", "CLIProxyAPI, Off"),
         ("integration:cliproxyapi", "cliproxyapi", "Management key"),
         ("plugin:cliproxy", "cliproxyapi", "Management key"),
         ("plugin:pc", "this_pc", "PC on"),
@@ -153,12 +194,101 @@ fn save(rig: &Rig, label: &str) {
 fn back(rig: &Rig) {
     rig.press("Back to Plugins");
     rig.until("the list", |r| {
-        page_id(r).is_empty() && r.has("CLIProxyAPI")
+        page_id(r).is_empty() && has_tile(r, "CLIProxyAPI")
     });
 }
 
 fn list_count(rig: &Rig, title: &str) -> Option<usize> {
     rig.one(title, AccessibleRole::List).accessible_item_count()
+}
+
+/// The count a category's tab gives: "Icons, 8".
+fn tab_count(rig: &Rig, name: &str) -> usize {
+    let prefix = format!("{name}, ");
+    rig.app
+        .ui
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Tab)
+        .find_all()
+        .into_iter()
+        .find_map(|tab| {
+            tab.accessible_label()
+                .and_then(|label| label.strip_prefix(prefix.as_str())?.parse().ok())
+        })
+        .unwrap_or_else(|| panic!("no {name} tab"))
+}
+
+#[test]
+fn show_all_opens_the_category_that_holds_more_than_one_row() {
+    // Four columns fit, and the Icons hold Brandfetch and every curated pack.
+    let rig = Rig::start(600.0);
+    open_list(&rig);
+    rig.until("the packs", |r| tab_count(r, "Icons") > 4);
+    let icons = tab_count(&rig, "Icons");
+    let shown = list_count(&rig, "Icons").unwrap();
+    assert!(shown < icons, "the All tab shows one row of {icons} Icons");
+    // The plugins' sections fit in a row, so they offer no Show all.
+    assert!(!rig.has("Show all Audio, 2"));
+
+    rig.press(&format!("Show all Icons, {icons}"));
+    rig.until("the Icons tab", |r| {
+        r.one(&format!("Icons, {icons}"), AccessibleRole::Tab)
+            .accessible_item_selected()
+            == Some(true)
+    });
+    assert_eq!(list_count(&rig, "Icons"), Some(icons));
+    assert!(!has_tile(&rig, "Media"));
+    // A pack's tile opens its page.
+    let tile_of_pack = rig
+        .app
+        .ui
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Button)
+        .find_all()
+        .into_iter()
+        .find(|e| {
+            e.accessible_label()
+                .is_some_and(|l| l.ends_with(", Not installed") || l.ends_with(", Installed"))
+        })
+        .expect("a pack's tile");
+    tile_of_pack.invoke_accessible_default_action();
+    rig.until("a pack's page", |r| r.app.ui.get_sub().starts_with("pack:"));
+}
+
+#[test]
+fn the_arrow_keys_move_between_tiles_across_sections() {
+    let rig = Rig::start(960.0);
+    open_list(&rig);
+    // Tab from the search reaches the first tile, Media; the arrows go from there, and Enter
+    // opens the tile they reach.
+    let from_media = |keys: &[Key], sub: &str| {
+        rig.one("Search plugins", AccessibleRole::TextInput)
+            .mock_single_click(slint::platform::PointerEventButton::Left);
+        key(&rig, Key::Tab, false);
+        for &k in keys {
+            key(&rig, k, false);
+        }
+        key(&rig, Key::Return, false);
+        rig.until(sub, |r| r.app.ui.get_sub() == sub);
+        back(&rig);
+    };
+    from_media(&[], "plugin:media");
+    from_media(&[Key::RightArrow], "plugin:volume");
+    // Left at the first tile stays there.
+    from_media(&[Key::LeftArrow], "plugin:media");
+    // Down goes to the next section, in the same column or its last tile.
+    from_media(&[Key::DownArrow], "plugin:pc");
+    from_media(&[Key::RightArrow, Key::DownArrow], "plugin:pc");
+    from_media(
+        &[Key::DownArrow, Key::DownArrow, Key::RightArrow],
+        "plugin:custom",
+    );
+    // Right past a section's last tile goes on to the next section's first.
+    from_media(&[Key::RightArrow, Key::RightArrow], "plugin:pc");
+    // Up comes back.
+    from_media(&[Key::DownArrow, Key::DownArrow, Key::UpArrow], "plugin:pc");
 }
 
 #[test]
@@ -178,9 +308,10 @@ fn the_plugins_tab_lists_every_plugin_by_category_and_opens_their_pages() {
     rig.one("Plugins", AccessibleRole::Tab)
         .invoke_accessible_default_action();
     assert_eq!(rig.app.ui.get_page(), Page::Plugins);
-    rig.until("the list", |r| r.has("CLIProxyAPI"));
+    rig.until("the list", |r| has_tile(r, "CLIProxyAPI"));
 
-    // The five plugins by category, then the icon sources. Each row opens its page.
+    // The five plugins by category, then the icon sources. Each tile opens its page and says
+    // its state in its name.
     assert_eq!(list_count(&rig, "Audio"), Some(2));
     assert_eq!(list_count(&rig, "System"), Some(1));
     assert_eq!(list_count(&rig, "Developer"), Some(2));
@@ -192,29 +323,50 @@ fn the_plugins_tab_lists_every_plugin_by_category_and_opens_their_pages() {
         "Custom",
         "Brandfetch",
     ] {
-        rig.one(name, AccessibleRole::Button);
+        let state = tile_state(&rig, name);
+        assert!(
+            [
+                "On",
+                "Off",
+                "Connected",
+                "Waiting",
+                "Not set up",
+                "Problem: needs attention"
+            ]
+            .contains(&state.as_str()),
+            "{name} says {state:?}"
+        );
     }
-    assert!(row_says(&rig, "CLIProxyAPI", "Off"));
-    let icons = list_count(&rig, "Icons").unwrap();
+    assert_eq!(
+        tile(&rig, "CLIProxyAPI").accessible_label().unwrap(),
+        "CLIProxyAPI, Off"
+    );
+    let icons = tab_count(&rig, "Icons");
     assert!(icons >= 1, "Brandfetch leads the Icons");
 
-    // A category shows its own card alone, and its tab counts its rows.
+    // A category shows its own tiles alone, and its tab counts them.
     rig.one("Developer, 2", AccessibleRole::Tab)
         .invoke_accessible_default_action();
-    rig.until("only Developer", |r| !r.has("Media") && r.has("Custom"));
+    rig.until("only Developer", |r| {
+        !has_tile(r, "Media") && has_tile(r, "Custom")
+    });
     assert!(rig.labelled("Audio").is_empty());
     rig.one(&format!("All, {}", 5 + icons), AccessibleRole::Tab)
         .invoke_accessible_default_action();
-    rig.until("every category", |r| r.has("Media"));
+    rig.until("every category", |r| has_tile(r, "Media"));
 
-    // The search hides the rows it doesn't name.
+    // The search hides the tiles it doesn't name.
     rig.one("Search plugins", AccessibleRole::TextInput)
         .set_accessible_value("VOL");
-    rig.until("the search", |r| r.has("Volume") && !r.has("Media"));
-    assert!(!rig.has("CLIProxyAPI"));
+    rig.until("the search", |r| {
+        has_tile(r, "Volume") && !has_tile(r, "Media")
+    });
+    assert!(!has_tile(&rig, "CLIProxyAPI"));
     rig.one("Search plugins", AccessibleRole::TextInput)
         .set_accessible_value("");
-    rig.until("every row", |r| r.has("Media") && r.has("CLIProxyAPI"));
+    rig.until("every tile", |r| {
+        has_tile(r, "Media") && has_tile(r, "CLIProxyAPI")
+    });
 
     // Their pages are places of their own, and the way back leads to the list.
     open_plugin(&rig, "CLIProxyAPI", "cliproxyapi");
@@ -222,7 +374,7 @@ fn the_plugins_tab_lists_every_plugin_by_category_and_opens_their_pages() {
     // The Tiles it adds to the picker.
     assert_eq!(list_count(&rig, "Tiles"), Some(4));
     back(&rig);
-    rig.press("Brandfetch");
+    press_tile(&rig, "Brandfetch");
     rig.until("the Brandfetch page", |r| page_id(r) == "brandfetch");
     assert_eq!(rig.app.ui.get_sub(), "plugin:brandfetch");
     back(&rig);
@@ -574,7 +726,7 @@ fn at_the_largest_text_size_integrations_fit_the_narrowest_window() {
     fits(&rig, "Custom");
     back(&rig);
 
-    rig.press("Brandfetch");
+    press_tile(&rig, "Brandfetch");
     rig.until("the page", |r| {
         page_id(r) == "brandfetch" && r.has("Brandfetch on")
     });

@@ -113,8 +113,21 @@ fn licence(pack: &PackInfo) -> String {
     }
 }
 
-/// A pack's facts one by one: "2,064 icons" and "8.3 MB" line up in the list's columns, with no
-/// version there; the page shows each on its own row.
+/// One line under a curated pack's name on its page: what it is for. An imported pack has none.
+fn blurb(prefix: &str) -> &'static str {
+    match prefix {
+        "logos" => "Logos of software and services",
+        "devicon" => "Programming languages and tools",
+        "skill-icons" => "Icons for languages and developer tools",
+        "fa6-brands" => "The brand set of Font Awesome Free",
+        "mdi" => "Material Design Icons, made by its community",
+        "tabler" => "Outline icons on a 24 px grid",
+        "lucide" => "Clean, consistent outline icons",
+        _ => "",
+    }
+}
+
+/// A pack's facts one by one, for its page: "2,064" icons, "8.3 MB", the licence's short title.
 fn meta(pack: &PackInfo, samples: ModelRc<Image>) -> IconPackMeta {
     let number = count(u64::from(pack.icons));
     IconPackMeta {
@@ -126,11 +139,17 @@ fn meta(pack: &PackInfo, samples: ModelRc<Image>) -> IconPackMeta {
         count: number.into(),
         size: size(pack).map(bytes).unwrap_or_default().into(),
         author: pack.author.name.trim().into(),
-        licence: licence(pack).into(),
+        licence: pack.license.title.clone().into(),
         version: pack.version.clone().unwrap_or_default().into(),
         progress: 0.0,
         mono: !pack.palette,
         samples,
+        blurb: if pack.origin == PackOrigin::Curated {
+            blurb(&pack.prefix)
+        } else {
+            ""
+        }
+        .into(),
     }
 }
 

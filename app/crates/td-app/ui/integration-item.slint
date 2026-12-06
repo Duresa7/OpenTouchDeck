@@ -1,7 +1,7 @@
 // The pieces every Integrations page shares: one row with its switch, the status words with their
 // coloured box, and the way back to the list.
 import { Theme } from "theme.slint";
-import { ActionButton, BackButton, FocusOutline, InfoTip, Link, PluginGlyph, ToggleSwitch } from "controls.slint";
+import { ActionButton, BackButton, FocusOutline, InfoTip, Link, ToggleSwitch } from "controls.slint";
 import { Focus } from "page.slint";
 
 // The status words with a box in front: green works, red doesn't, amber is on its way or waits
@@ -217,54 +217,8 @@ export component BackToIntegrations inherits HorizontalLayout {
 
 // ---------------------------------------------------------------------------------------------
 // 2.0 Plugins: the pieces the store, a plugin's page and an Icon pack's page share, on top of
-// the shared controls (BackButton, InfoTip, Glyph, PluginGlyph).
+// the shared controls (BackButton, InfoTip, Glyph). Their coloured art is in plugin-tiles.slint.
 // ---------------------------------------------------------------------------------------------
-
-// The square a plugin's mark sits in: 32 px in a list row, 56 px on its page. `id` is media,
-// volume, pc, cliproxy, custom, brandfetch or pack. The shared PluginGlyph draws the mark; a pack
-// shows up to four of its own icons once it has them.
-export component PluginArt inherits Rectangle {
-    in property <string> id;
-    in property <length> box: Theme.control-height;
-    in property <[image]> samples;
-    // The samples are one colour: they take the theme's text colour, legible in every theme.
-    in property <bool> mono;
-    property <length> mark: self.box * 0.62;
-    property <length> cell: (self.mark - 3px * Theme.icon-scale) / 2;
-    accessible-role: none;
-    horizontal-stretch: 0;
-    vertical-stretch: 0;
-    width: self.box;
-    height: self.box;
-
-    if root.id != "pack" || root.samples.length == 0: PluginGlyph {
-        id: root.id;
-        size: root.box;
-        border-radius: root.box >= 48px ? Theme.radius-card : Theme.radius;
-    }
-
-    // The pack's own icons take the stand-in's place.
-    if root.id == "pack" && root.samples.length > 0: Rectangle {
-        border-radius: root.box >= 48px ? Theme.radius-card : Theme.radius;
-        background: Theme.art;
-        border-width: Theme.high-contrast ? 1px : 0;
-        border-color: Theme.stroke;
-        Rectangle {
-            width: root.mark;
-            height: root.mark;
-            for sample[index] in root.samples: Image {
-                visible: index < 4;
-                x: mod(index, 2) * (root.cell + 3px * Theme.icon-scale);
-                y: floor(index / 2) * (root.cell + 3px * Theme.icon-scale);
-                width: root.cell;
-                height: root.cell;
-                source: sample;
-                image-fit: contain;
-                colorize: root.mono ? Theme.text : transparent;
-            }
-        }
-    }
-}
 
 // A dot and one word: On, Off, Connected. A filled dot works, a hollow one is off; in a contrast
 // theme the word carries the state. `tone` is good, bad, wait or idle.

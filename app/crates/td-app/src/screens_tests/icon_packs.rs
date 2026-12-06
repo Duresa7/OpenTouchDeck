@@ -1,6 +1,7 @@
-//! Icon packs end to end against a fake pack registry: each pack's row in the Plugins list
-//! installs it with its steps, its own page removes it and carries the stored switch, a failed
+//! Icon packs end to end against a fake pack registry: each pack's tile in the Plugins list opens
+//! its page, which installs it with its steps, removes it and carries the stored switch; a failed
 //! install offers Retry, and Import from a file goes through the test's own file dialog.
+use super::integrations::{has_tile, press_tile, tile, tile_state};
 use super::*;
 use crate::IconPacks;
 use std::sync::{
@@ -108,7 +109,7 @@ fn disabled(rig: &Rig, label: &str) -> bool {
 const IMPORT: &str = "Import an Icon pack file";
 const SWITCH: &str = "Search Icon packs in the icon picker";
 
-/// The Icons list's rows: Brandfetch, then every pack.
+/// The Icons section's tiles: Brandfetch, then every pack.
 fn icon_rows(rig: &Rig) -> Option<usize> {
     rig.one("Icons", AccessibleRole::List)
         .accessible_item_count()
@@ -118,13 +119,13 @@ fn icon_rows(rig: &Rig) -> Option<usize> {
 fn open_list(rig: &Rig) {
     rig.go(Page::Plugins, "");
     rig.until("the packs in the list", |r| {
-        r.has("Mono") && r.has(IMPORT) && !disabled(r, IMPORT)
+        has_tile(r, "Mono") && r.has(IMPORT) && !disabled(r, IMPORT)
     });
 }
 
-/// A pack's own page, opened from its row in the list.
+/// A pack's own page, opened from its tile in the list.
 fn open_pack(rig: &Rig, name: &str, prefix: &str) {
-    rig.press(name);
+    press_tile(rig, name);
     rig.until("the pack's page", |r| {
         r.app.ui.get_sub() == format!("pack:{prefix}").as_str() && r.has(SWITCH)
     });
@@ -165,15 +166,12 @@ fn a_pack_downloads_with_its_steps_and_is_removed_through_the_page() {
     );
     open_list(&rig);
     assert!(line(&rig).starts_with("None installed."));
-    // Brandfetch, then the one pack, whose row gives its facts.
+    // Brandfetch, then the one pack. Its tile says only its state; its page gives the facts.
     assert_eq!(icon_rows(&rig), Some(2));
-    assert_eq!(
-        rig.one("Mono", AccessibleRole::Button)
-            .accessible_description()
-            .unwrap(),
-        "2 icons   1000 B",
-        "the count and the size, in their columns"
-    );
+    assert_eq!(tile_state(&rig, "Mono"), "Not installed");
+    open_pack(&rig, "Mono", "mono");
+    assert!(rig.has("Icons: 2"), "the count, on the page");
+    assert!(rig.has("Size: 1000 B"), "the size, on the page");
 
     rig.press("Install Mono");
     rig.until("the download step", |r| {
@@ -187,12 +185,17 @@ fn a_pack_downloads_with_its_steps_and_is_removed_through_the_page() {
         !rig.has("Install Mono"),
         "the step takes the button's place"
     );
-    assert!(disabled(&rig, IMPORT), "one operation at a time");
+    assert!(
+        rig.app.ui.global::<IconPacks>().get_busy(),
+        "one operation at a time"
+    );
 
     release.send(()).unwrap();
     rig.until("Installed", |r| r.has("Mono: Installed"));
     assert_eq!(installed(&rig), ["mono"]);
     assert_eq!(line(&rig), "1 installed: Mono");
+    back_to_list(&rig);
+    assert_eq!(tile_state(&rig, "Mono"), "Installed");
 
     // Its page names what it is and removes it.
     open_pack(&rig, "Mono", "mono");
@@ -207,7 +210,7 @@ fn a_pack_downloads_with_its_steps_and_is_removed_through_the_page() {
     assert!(installed(&rig).is_empty());
     assert!(line(&rig).starts_with("None installed."));
     back_to_list(&rig);
-    assert!(rig.has("Install Mono"));
+    assert_eq!(tile_state(&rig, "Mono"), "Not installed");
 }
 
 #[test]
@@ -291,7 +294,9 @@ fn a_failed_download_shows_the_problem_and_retry_installs_it() {
     assert!(rig.text_containing("Mono wasn't installed."));
     broken.store(false, Ordering::SeqCst);
     rig.press("Retry");
-    rig.until("the pack to install", |r| r.has("Mono: Installed"));
+    rig.until("the pack to install", |r| {
+        tile_state(r, "Mono") == "Installed"
+    });
     assert!(!rig.has("Retry"));
     assert!(!rig.text_containing("wasn't installed"));
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
@@ -384,7 +389,9 @@ fn import_reads_the_file_the_person_chooses() {
         .set_pack_picker(Arc::new(move || Ok(Some(mine.clone()))));
     rig.press_when_enabled(IMPORT);
     // An imported pack keeps its whole name.
-    rig.until("the imported pack", |r| r.has("My Icons: Installed"));
+    rig.until("the imported pack", |r| {
+        has_tile(r, "My Icons") && tile_state(r, "My Icons") == "Installed"
+    });
     assert_eq!(icon_rows(&rig), Some(3));
     assert!(!rig.text_containing("usable Iconify JSON"));
     assert_eq!(installed(&rig), ["mine"]);
@@ -395,17 +402,19 @@ fn import_reads_the_file_the_person_chooses() {
         .set_pack_picker(Arc::new(move || Ok(Some(yours.clone()))));
     rig.press_when_enabled(IMPORT);
     rig.until("both packs", |r| {
-        r.has("My Icons (mine): Installed") && r.has("My Icons (yours): Installed")
+        has_tile(r, "My Icons (mine)") && has_tile(r, "My Icons (yours)")
     });
-    assert!(!rig.has("My Icons: Installed"));
+    assert_eq!(tile_state(&rig, "My Icons (mine)"), "Installed");
+    assert_eq!(tile_state(&rig, "My Icons (yours)"), "Installed");
+    assert!(!has_tile(&rig, "My Icons"));
     let third = named("third", "My Icons (mine)");
     rig.screens
         .set_pack_picker(Arc::new(move || Ok(Some(third.clone()))));
     rig.press_when_enabled(IMPORT);
     rig.until("all three imports", |r| icon_rows(r) == Some(5));
-    rig.one("My Icons (mine)", AccessibleRole::Button);
-    rig.one("My Icons (yours)", AccessibleRole::Button);
-    rig.one("My Icons (mine) (third)", AccessibleRole::Button);
+    tile(&rig, "My Icons (mine)");
+    tile(&rig, "My Icons (yours)");
+    tile(&rig, "My Icons (mine) (third)");
 
     // Its page removes the one it names.
     open_pack(&rig, "My Icons (mine)", "mine");
@@ -416,9 +425,11 @@ fn import_reads_the_file_the_person_chooses() {
     rig.until("the other two packs to remain", |r| icon_rows(r) == Some(4));
     // With no clash left, each shows its own name again: the third is "My Icons (mine)".
     rig.until("their own names", |r| {
-        r.has("My Icons") && !r.has("My Icons (yours)") && !r.has("My Icons (mine) (third)")
+        has_tile(r, "My Icons")
+            && !has_tile(r, "My Icons (yours)")
+            && !has_tile(r, "My Icons (mine) (third)")
     });
-    rig.one("My Icons (mine)", AccessibleRole::Button);
+    tile(&rig, "My Icons (mine)");
 }
 
 #[test]
@@ -434,9 +445,10 @@ fn an_uninstalled_pack_does_not_disambiguate_the_integrations_summary() {
     });
     assert_eq!(line(&rig), "1 installed: Mono");
 
-    // The rows tell the two apart.
-    rig.until("both rows", |r| r.has("Install Mono (mono)"));
-    rig.one("Mono (mine): Installed", AccessibleRole::Text);
+    // The tiles tell the two apart.
+    rig.until("both tiles", |r| has_tile(r, "Mono (mono)"));
+    assert_eq!(tile_state(&rig, "Mono (mono)"), "Not installed");
+    assert_eq!(tile_state(&rig, "Mono (mine)"), "Installed");
 }
 
 #[test]
@@ -490,7 +502,7 @@ fn at_the_largest_text_size_a_long_pack_name_stays_inside_its_row() {
     );
     let name = "Pictogrammers Materialdesigniconscommunityextended";
     rig.go(Page::Plugins, "");
-    rig.until("the pack's row", |r| r.has(name));
+    rig.until("the pack's tile", |r| has_tile(r, name));
     super::integrations::fits(&rig, "Plugins, long name");
     open_pack(&rig, name, "mono");
     super::integrations::fits(&rig, "Icon pack, long name");
@@ -533,9 +545,10 @@ fn an_installed_pack_shows_its_own_sample_icons() {
     assert_eq!(
         samples(&rig).map(|(_, sizes)| sizes),
         Some(vec![]),
-        "nothing to draw before the install: the row keeps the stand-in"
+        "nothing to draw before the install: the tile keeps the stand-in"
     );
 
+    open_pack(&rig, "Mono", "mono");
     rig.press("Install Mono");
     rig.until("the pack's own icon", |r| {
         samples(r).is_some_and(|(_, sizes)| !sizes.is_empty())
@@ -546,7 +559,6 @@ fn an_installed_pack_shows_its_own_sample_icons() {
         "one drawn sample, inked in the theme's colour"
     );
 
-    open_pack(&rig, "Mono", "mono");
     rig.press_when_enabled("Remove Mono");
     rig.until("the samples to go with the pack", |r| {
         r.has("Install Mono") && samples(r).is_some_and(|(_, sizes)| sizes.is_empty())

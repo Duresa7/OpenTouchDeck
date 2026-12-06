@@ -1,5 +1,6 @@
 //! Brandfetch logos' page, headless, against the in-process Companion in mock mode: the key lives
 //! in memory and Test key gets a recorded answer, so nothing reaches Brandfetch.
+use super::integrations::{has_tile, press_tile, tile};
 use super::*;
 use crate::{Brandfetch, Integrations};
 use std::cell::RefCell;
@@ -33,7 +34,7 @@ fn switched_on(rig: &Rig) -> bool {
 
 fn open_list(rig: &Rig) {
     rig.go(Page::Plugins, "");
-    rig.until("the Plugins list", |r| r.has("Brandfetch"));
+    rig.until("the Plugins list", |r| has_tile(r, "Brandfetch"));
 }
 
 const SWITCH: &str = "Brandfetch on";
@@ -43,9 +44,9 @@ fn open(rig: &Rig) {
     open_page(rig);
 }
 
-/// Opens the page from its row in the list.
+/// Opens the page from its tile in the list.
 fn open_page(rig: &Rig) {
-    rig.press("Brandfetch");
+    press_tile(rig, "Brandfetch");
     // Opening reads the settings again; the fields take input once that's done.
     rig.until("the page with its settings read", |r| {
         page_id(r) == "brandfetch" && page(r).get_loaded() && !page(r).get_busy() && r.has("Keys")
@@ -63,24 +64,14 @@ fn flip(rig: &Rig) {
 
 fn back(rig: &Rig) {
     rig.press("Back to Plugins");
-    rig.until("the list", |r| page_id(r).is_empty() && r.has("Brandfetch"));
+    rig.until("the list", |r| {
+        page_id(r).is_empty() && has_tile(r, "Brandfetch")
+    });
 }
 
-/// The row's status in the list, as a screen reader hears it.
+/// The tile's name and state in the list, as a screen reader hears it: "Brandfetch, Off".
 fn row_status(rig: &Rig) -> String {
-    rig.app
-        .ui
-        .root_element()
-        .query_descendants()
-        .match_predicate(|e| {
-            e.accessible_role() == Some(AccessibleRole::Text)
-                && e.accessible_label()
-                    .is_some_and(|l| l.starts_with("Brandfetch: "))
-        })
-        .find_first()
-        .and_then(|e| e.accessible_label())
-        .unwrap_or_default()
-        .into()
+    tile(rig, "Brandfetch").accessible_label().unwrap().into()
 }
 
 fn type_in(rig: &Rig, label: &str, text: &str) {
@@ -306,9 +297,9 @@ fn set_up_in_the_list_opens_its_page_and_on_before_setup_waits() {
     let rig = Rig::start(960.0);
     open_list(&rig);
     rig.until("the settings to be read", |r| page(r).get_loaded());
-    // Without its keys the row offers setup instead of a status.
-    assert_eq!(row_status(&rig), "");
-    rig.press("Set up Brandfetch");
+    // Without its keys the tile says it isn't set up, and opens the page that sets it up.
+    assert_eq!(row_status(&rig), "Brandfetch, Not set up");
+    press_tile(&rig, "Brandfetch");
     rig.until("its page", |r| {
         page_id(r) == "brandfetch" && r.has("Keys") && !page(r).get_busy()
     });
@@ -382,7 +373,7 @@ fn a_change_sent_while_the_page_reloads_keeps_its_problem() {
         }
     }
     let _release = Release(points.clone());
-    rig.press("Brandfetch");
+    press_tile(&rig, "Brandfetch");
     rig.until("the reload to wait", |_| {
         points.waiting(Checkpoint::BrandfetchOperation)
     });
@@ -469,7 +460,7 @@ fn a_switch_that_cannot_be_written_says_so_in_the_list_and_on_the_page() {
     rig.until("the settings to be read", |r| {
         page(r).get_loaded() && page(r).get_ready()
     });
-    assert_eq!(row_status(&rig), "Brandfetch: Off");
+    assert_eq!(row_status(&rig), "Brandfetch, Off");
     open_page(&rig);
     damage_settings(&rig);
     flip(&rig);
@@ -487,7 +478,11 @@ fn a_switch_that_cannot_be_written_says_so_in_the_list_and_on_the_page() {
     );
 
     back(&rig);
-    assert_eq!(row_status(&rig), format!("Brandfetch: Problem. {line}"));
+    assert_eq!(row_status(&rig), "Brandfetch, Problem: needs attention");
+    assert_eq!(
+        tile(&rig, "Brandfetch").accessible_description().unwrap(),
+        line
+    );
     open_page(&rig);
     assert_eq!(page(&rig).get_switch_notice(), line);
     assert!(rig.text_containing(&line));
@@ -509,7 +504,7 @@ fn a_switch_that_cannot_be_written_says_so_in_the_list_and_on_the_page() {
     assert_eq!(page(&rig).get_page_notice(), "");
     back(&rig);
     assert_ne!(page(&rig).get_tone(), "bad");
-    assert_eq!(row_status(&rig), "Brandfetch: On");
+    assert_eq!(row_status(&rig), "Brandfetch, On");
     assert!(!rig.text_containing(&line));
     assert_no_key(&rig);
 }
