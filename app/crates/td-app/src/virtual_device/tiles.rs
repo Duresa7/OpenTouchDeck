@@ -185,6 +185,7 @@ mod tests {
             overlay: Overlay {
                 idle: IdleView::Active,
                 dim_percent: 0,
+                clock: Default::default(),
             },
         }
     }

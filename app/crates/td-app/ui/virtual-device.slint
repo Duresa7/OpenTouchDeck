@@ -1,5 +1,5 @@
 import { DeckControls } from "deck-controls.slint";
-import { DeckOverlays } from "deck-overlays.slint";
+import { DeckOverlays, ClockSettings, ClockMoment } from "deck-overlays.slint";
 import { DeckTheme } from "deck-theme.slint";
 import { DeckTile, DeckTileView } from "deck-tile.slint";
 import { DeckTitle, DeckPager, DeckPageStrip } from "deck-pages.slint";
@@ -27,6 +27,9 @@ export component VirtualWindow inherits Window {
     in property <[DeckTile]> tiles;
     in property <[image]> tile-images;
     in property <string> clock-text;
+    in property <ClockSettings> clock-settings;
+    in property <ClockMoment> clock-moment;
+    in property <bool> reduce-motion;
     in property <image> idle-photo;
     in property <float> idle-photo-width;
     in property <float> idle-photo-height;
@@ -127,6 +130,9 @@ export component VirtualWindow inherits Window {
         width: parent.width;
         height: parent.height;
         clock-text: root.clock-text;
+        clock-settings: root.clock-settings;
+        clock-moment: root.clock-moment;
+        reduce-motion: root.reduce-motion;
         photo: root.idle-photo;
         photo-width: root.idle-photo-width;
         photo-height: root.idle-photo-height;

@@ -103,13 +103,19 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
         static PHOTO: RefCell<Option<(Arc<Photo>, Image)>> = const { RefCell::new(None) };
     }
 
+    thread_local! {
+        // The system's clock conventions, read once per thread.
+        static LOCALE: td_virtual::ClockLocale = td_virtual::system_clock_locale();
+    }
+
     let (clock, photo) = match &view.overlay.idle {
         IdleView::Clock(time) => {
-            let text = time.map_or_else(
-                || "--:--".into(),
-                |time| format!("{:02}:{:02}", time.hour, time.minute),
-            );
-            (text, Image::default())
+            let (text, settings, moment) = LOCALE.with(|locale| {
+                crate::screens::virtual_page::clock::overlay(&view.overlay.clock, *time, *locale)
+            });
+            ui.set_clock_settings(settings);
+            ui.set_clock_moment(moment);
+            (text.to_string(), Image::default())
         }
         IdleView::Photo(photo) => (
             String::new(),
@@ -302,6 +308,7 @@ mod tests {
                 overlay: Overlay {
                     idle: IdleView::Photo(photo),
                     dim_percent: 0,
+                    clock: Default::default(),
                 },
             },
         );

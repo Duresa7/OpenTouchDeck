@@ -1,5 +1,5 @@
 use super::{Screens, connected, shown_name, sync, virtual_add::display_choices, wake};
-use crate::{AppWindow, Choice, DevicePage, Page, home};
+use crate::{AppWindow, Choice, DevicePage, home};
 use parking_lot::Mutex;
 use slint::{ModelRc, SharedString, VecModel};
 use std::{
@@ -18,6 +18,7 @@ use td_core::settings::{Shortcut, ShortcutError, VirtualDeviceSettings, VirtualD
 use td_host::monitors::MonitorSnapshot;
 use tokio::sync::{mpsc, watch};
 
+pub(crate) mod clock;
 mod shortcut;
 
 const BRIGHTNESS: [u8; 10] = [100, 90, 80, 70, 60, 50, 40, 30, 20, 10];
@@ -100,6 +101,7 @@ enum Request {
 enum Change {
     Display(VirtualDisplay),
     Sleep(u32),
+    Clock(td_core::settings::ClockSettings),
     Remove,
 }
 
@@ -229,6 +231,14 @@ impl Screens {
                 s.change_virtual(&device, Change::Sleep(value));
             }
         });
+        on!(
+            self,
+            ui,
+            on_set_virtual_clock,
+            |s, value: crate::ClockSettings| {
+                s.set_virtual_clock(&value);
+            }
+        );
         on!(self, ui, on_remove_virtual, |s| {
             if let Some(device) = s.selected_virtual() {
                 {
@@ -369,7 +379,7 @@ impl Screens {
             ui.set_shortcut_error(shortcut.error.into());
             ui.set_shortcut_recording(
                 shortcut.recording
-                    && ui.get_page() == Page::Settings
+                    && ui.get_sub().starts_with("device:")
                     && !state.shortcut_abandoned.get(),
             );
         } else {
@@ -429,6 +439,10 @@ impl Screens {
         sync(&state.displays, choices);
 
         let settings = self.settings(&device.id).view();
+        ui.set_virtual_clock(clock::to_ui(
+            &saved.as_ref().map(|s| s.clock).unwrap_or_default(),
+            td_virtual::system_clock_locale(),
+        ));
         let saved_idle = saved.map(|s| s.idle).unwrap_or_default();
         let shown = settings.shown.as_ref();
         let frame = shown.and_then(|s| s.photo_frame.as_ref());
@@ -544,6 +558,7 @@ fn perform(handle: &Handle, data: &Mutex<Data>, request: Request) {
             (result, refresh)
         }
         Change::Sleep(seconds) => (devices.set_sleep_after(id.as_str(), seconds), false),
+        Change::Clock(clock) => (devices.set_clock(id.as_str(), clock), false),
         Change::Remove => {
             let result = match devices.remove(id.as_str()) {
                 Err(error @ VirtualDeviceError::LayoutCleanup(_)) => {

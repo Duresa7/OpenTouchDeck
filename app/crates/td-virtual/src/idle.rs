@@ -35,6 +35,8 @@ pub struct Overlay {
     pub idle: IdleView,
     /// Opacity in percent, capped at 90 so zero brightness is distinct from sleep.
     pub dim_percent: u8,
+    /// How the screensaver clock is drawn: face, font, colour, 12/24-hour, date and seconds.
+    pub clock: ClockSettings,
 }
 
 /// The screen content above the Tiles, before dimming.
@@ -140,6 +142,7 @@ impl Idle {
         Overlay {
             idle,
             dim_percent: (100 - self.deck.settings().brightness.min(100)).min(90),
+            clock: self.clock,
         }
     }
 
