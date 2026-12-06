@@ -4,6 +4,7 @@
 use super::*;
 use crate::{BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost, screens::keyboard_view};
 use i_slint_backend_testing::AccessibleLiveness;
+use td_companion::checkpoints::{Checkpoint, Checkpoints};
 use td_companion::devices::{
     BluetoothBond, BluetoothPairingWindow, BluetoothProblem, BluetoothStack, BluetoothView,
     DeviceSummary,
@@ -249,13 +250,27 @@ fn the_keyboard_turns_on_adds_a_host_and_forgets_after_asking() {
 
 #[test]
 fn in_progress_labels_follow_toggle_forget_and_forget_all() {
+    struct HeldWrite<'a>(&'a Checkpoints);
+
+    impl Drop for HeldWrite<'_> {
+        fn drop(&mut self) {
+            self.0.release(Checkpoint::BeforeBluetoothWrite, false);
+        }
+    }
+
     let rig = Rig::start(960.0);
     let deck = rig.ports.board("mock0001", BoardKind::DeviceRadio);
     deck.add_ble_bond(PHONE, false, false);
     deck.add_ble_bond(LAPTOP, false, false);
     radio_page(&rig);
-    deck.delay_replies(Duration::from_millis(400));
+    let handle = rig.handle();
+    let checkpoints = handle.checkpoints();
+    let hold_write = || {
+        checkpoints.hold(Checkpoint::BeforeBluetoothWrite);
+        HeldWrite(checkpoints)
+    };
 
+    let write = hold_write();
     switch(&rig).invoke_accessible_default_action();
     rig.until("Turning on…", |r| keyboard(r).status == "Turning on…");
     assert_eq!(
@@ -263,12 +278,14 @@ fn in_progress_labels_follow_toggle_forget_and_forget_all() {
         Some("Turning on…")
     );
     assert_eq!(switch(&rig).accessible_enabled(), Some(false));
+    drop(write);
     rig.until("the keyboard on", |r| keyboard(r).status.starts_with("On."));
 
     rig.press_when_enabled(&format!("Forget {PHONE}"));
     rig.until("the Forget question", |r| {
         r.has(&format!("Forget {PHONE}?"))
     });
+    let write = hold_write();
     rig.press("Forget");
     let forgetting = format!("Forgetting {PHONE}…");
     rig.until("Forgetting the phone…", |r| r.has(&forgetting));
@@ -278,12 +295,14 @@ fn in_progress_labels_follow_toggle_forget_and_forget_all() {
         Some(false)
     );
     assert!(rig.has(&format!("Forget {LAPTOP}")));
+    drop(write);
     rig.until("the phone forgotten", |r| hosts(r) == Some(1));
 
     rig.press_when_enabled("Forget all computers and phones");
     rig.until("the Forget all question", |r| {
         r.has("Forget every computer and phone?")
     });
+    let write = hold_write();
     rig.press("Forget all computers and phones");
     rig.until("Forgetting all…", |r| r.has("Forgetting…"));
     assert!(rig.has("Forget every computer and phone?"));
@@ -297,16 +316,19 @@ fn in_progress_labels_follow_toggle_forget_and_forget_all() {
             .accessible_enabled(),
         Some(false)
     );
+    drop(write);
     rig.until("the confirmation closed after forgetting all", |r| {
         !r.has("Forget every computer and phone?") && hosts(r).is_none()
     });
 
+    let write = hold_write();
     switch(&rig).invoke_accessible_default_action();
     rig.until("Turning off…", |r| keyboard(r).status == "Turning off…");
     assert_eq!(
         switch(&rig).accessible_description().as_deref(),
         Some("Turning off…")
     );
+    drop(write);
     rig.until("the keyboard off", |r| {
         keyboard(r).status.starts_with("Off.")
     });

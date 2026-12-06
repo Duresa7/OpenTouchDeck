@@ -310,6 +310,14 @@ impl Worker {
         }
 
         let read = matches!(command, BluetoothCommand::Read);
+        #[cfg(any(test, feature = "test-hooks"))]
+        if !read {
+            let _ = self
+                .target
+                .operations
+                .checkpoints
+                .pass(crate::checkpoints::Checkpoint::BeforeBluetoothWrite);
+        }
         if read && !poll {
             self.read_retry = None;
         }

@@ -16,6 +16,8 @@ pub enum Checkpoint {
     BeforeOrientationPut,
     /// An orientation change sent `SettingsPut` and has more steps to run.
     AfterOrientationPut,
+    /// A Bluetooth keyboard write is shown as busy and is about to reach the Device.
+    BeforeBluetoothWrite,
     /// The Integrations session rendered a view and has not yet sent it to the window.
     IntegrationsPublish,
     /// A Brandfetch session operation holds the operation gate and hasn't published busy yet.
