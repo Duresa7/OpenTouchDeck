@@ -62,6 +62,7 @@ async fn hiding_keeps_the_window_and_link_and_resets_when_the_device_is_replaced
     devices.remove(&config.id).unwrap();
     assert!(hidden.has_changed().unwrap());
     assert!(!*hidden.borrow_and_update());
+    assert!(display.borrow().target().is_none());
     assert!(matches!(
         devices.set_hidden(true),
         Err(VirtualDeviceError::NotConfigured)
@@ -73,11 +74,43 @@ async fn hiding_keeps_the_window_and_link_and_resets_when_the_device_is_replaced
     assert!(!hidden.has_changed().unwrap());
     let replacement = devices.add("Desk again", VirtualDisplay::Floating).unwrap();
     assert!(!*hidden.borrow_and_update());
+    assert!(matches!(
+        devices.set_hidden_for(&config.id, true),
+        Err(VirtualDeviceError::NotConfigured)
+    ));
+    assert!(!*hidden.borrow_and_update());
     assert!(!floating_target(devices).await.can_full_screen());
     assert!(matches!(
         devices.full_screen(&replacement.id),
         Err(VirtualDeviceError::NoRememberedMonitor)
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn main_window_cover_is_temporary_and_show_clears_it() {
+    let companion = TestCompanion::start_with_monitors(primary(1920, 1080)).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let config = devices.add("Desk", VirtualDisplay::Primary).unwrap();
+    let target = target(devices).await;
+    let hidden = devices.observe_hidden();
+
+    devices.cover_by_main_window(&target.device_id);
+    assert!(*hidden.borrow());
+    assert!(!devices.get().unwrap().hidden);
+    devices.clear_main_window_cover();
+    assert!(!*hidden.borrow());
+
+    devices.cover_by_main_window(&target.device_id);
+    devices.toggle_hidden().unwrap();
+    assert!(!*hidden.borrow());
+    assert!(!devices.get().unwrap().hidden);
+
+    devices.set_hidden(true).unwrap();
+    devices.clear_main_window_cover();
+    assert!(*hidden.borrow());
+    devices.set_hidden_for(&config.id, false).unwrap();
+    assert!(!*hidden.borrow());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -52,13 +52,32 @@ impl<T> Controls<T> {
     }
 }
 
-pub(super) fn restore_focus<T: Eq>(
+/// Gives the foreground back if the deck still holds it: to the saved window, else the next
+/// window below the deck, else the shell. True once the deck no longer holds it.
+pub(super) fn restore_focus<T: Copy + Eq>(
     deck: T,
-    foreground: T,
-    saved: T,
-    is_window: impl FnOnce(&T) -> bool,
-) -> Option<T> {
-    (deck == foreground && deck != saved && is_window(&saved)).then_some(saved)
+    saved: Option<T>,
+    foreground: impl Fn() -> T,
+    mut activate: impl FnMut(T) -> bool,
+    next: impl FnOnce() -> Option<T>,
+    shell: impl FnOnce() -> T,
+) -> bool {
+    if deck != foreground() {
+        return true;
+    }
+    if saved.is_some_and(|saved| saved != deck && activate(saved)) || deck != foreground() {
+        return true;
+    }
+    if next().is_some_and(&mut activate) || deck != foreground() {
+        return true;
+    }
+    activate(shell()) || deck != foreground()
+}
+
+/// Whether a top-level window can take the foreground the deck gives up.
+/// `tool` covers tool windows and windows that never activate.
+pub(super) fn can_take_foreground(visible: bool, enabled: bool, tool: bool, cloaked: bool) -> bool {
+    visible && enabled && !tool && !cloaked
 }
 
 #[derive(Default)]
@@ -87,6 +106,93 @@ impl CaptureLoss {
 
     pub(super) fn interrupted(&mut self) -> bool {
         std::mem::take(&mut self.pending)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TouchPhase {
+    Started,
+    Moved,
+    Ended,
+    Cancelled,
+}
+
+/// What the deck's pointer does for one touch event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TouchStep {
+    Press,
+    Move,
+    Release,
+    /// Ends the press without a release, so it can't click a Tile.
+    Cancel,
+    /// A new contact arrived before the interrupted one's posted cancel ran.
+    CancelAndPress,
+}
+
+#[derive(Clone, Copy)]
+struct Contact {
+    id: u64,
+    interrupted: bool,
+}
+
+/// Forwards one touch contact as the deck's pointer and ignores other fingers.
+///
+/// The deck owns the contact rather than Slint, so a contact that Windows interrupts can
+/// end without a release and the next contact starts a clean press.
+#[derive(Default)]
+pub(super) struct PrimaryTouch {
+    contact: Option<Contact>,
+    cancelling: bool,
+}
+
+impl PrimaryTouch {
+    pub(super) fn touch(&mut self, id: u64, phase: TouchPhase) -> Option<TouchStep> {
+        if self.cancelling {
+            return None;
+        }
+        let active = self
+            .contact
+            .is_some_and(|contact| contact.id == id && !contact.interrupted);
+        let step = match phase {
+            TouchPhase::Started => match self.contact {
+                None => TouchStep::Press,
+                Some(contact) if contact.interrupted => TouchStep::CancelAndPress,
+                Some(_) => return None,
+            },
+            TouchPhase::Moved if active => return Some(TouchStep::Move),
+            TouchPhase::Ended if active => TouchStep::Release,
+            TouchPhase::Cancelled if active => TouchStep::Cancel,
+            TouchPhase::Moved | TouchPhase::Ended | TouchPhase::Cancelled => return None,
+        };
+        self.contact = (phase == TouchPhase::Started).then_some(Contact {
+            id,
+            interrupted: false,
+        });
+        Some(step)
+    }
+
+    /// Marks one contact, or with `None` all touch, as interrupted until `finish` runs.
+    /// True when the caller must post a check to finish it.
+    pub(super) fn interrupt(&mut self, id: Option<u64>) -> bool {
+        match (id, &mut self.contact) {
+            (None, _) => !std::mem::replace(&mut self.cancelling, true),
+            (Some(id), Some(contact)) if contact.id == id && !contact.interrupted => {
+                contact.interrupted = true;
+                true
+            }
+            (Some(_), _) => false,
+        }
+    }
+
+    /// Ends what `interrupt` marked, or the contact regardless with `all`.
+    /// True when the deck's press must be cancelled.
+    pub(super) fn finish(&mut self, all: bool) -> bool {
+        let all = std::mem::take(&mut self.cancelling) || all;
+        let interrupted = self
+            .contact
+            .take_if(|contact| all || contact.interrupted)
+            .is_some();
+        all || interrupted
     }
 }
 
@@ -129,11 +235,105 @@ mod tests {
     }
 
     #[test]
-    fn focus_returns_only_when_the_deck_still_owns_it_and_the_saved_window_survives() {
-        assert_eq!(restore_focus(1, 1, 2, |_| true), Some(2));
-        assert_eq!(restore_focus(1, 1, 2, |_| false), None);
-        assert_eq!(restore_focus(1, 3, 2, |_| true), None);
-        assert_eq!(restore_focus(1, 1, 1, |_| true), None);
+    fn focus_falls_back_only_while_the_deck_still_owns_it() {
+        let check = |foreground, saved, succeeds, next, expected: &[i32]| {
+            let now = std::cell::Cell::new(foreground);
+            let mut attempts = Vec::new();
+            restore_focus(
+                1,
+                saved,
+                || now.get(),
+                |window| {
+                    attempts.push(window);
+                    if Some(window) == succeeds {
+                        now.set(window);
+                    }
+                    Some(window) == succeeds
+                },
+                || next,
+                || 4,
+            );
+            assert_eq!(attempts, expected);
+        };
+        check(1, Some(2), Some(2), Some(3), &[2]);
+        check(1, Some(2), Some(3), Some(3), &[2, 3]);
+        check(1, Some(2), None, Some(3), &[2, 3, 4]);
+        check(1, None, None, Some(3), &[3, 4]);
+        check(1, None, None, None, &[4]);
+        check(5, Some(2), Some(2), Some(3), &[]);
+    }
+
+    #[test]
+    fn foreground_fallback_skips_hidden_disabled_tool_and_cloaked_windows() {
+        let candidates = [
+            (false, true, false, false),
+            (true, false, false, false),
+            (true, true, true, false),
+            (true, true, false, true),
+            (true, true, false, false),
+        ];
+        assert_eq!(
+            candidates
+                .into_iter()
+                .position(|(visible, enabled, tool, cloaked)| {
+                    can_take_foreground(visible, enabled, tool, cloaked)
+                }),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn an_interrupted_contact_ends_without_a_release_and_the_next_contact_presses() {
+        use TouchPhase::*;
+        let mut touch = PrimaryTouch::default();
+        assert_eq!(touch.touch(7, Started), Some(TouchStep::Press));
+        assert_eq!(touch.touch(8, Started), None, "a second finger is ignored");
+        assert_eq!(touch.touch(7, Moved), Some(TouchStep::Move));
+        assert!(touch.interrupt(Some(7)));
+        assert!(!touch.interrupt(Some(7)), "one posted check per contact");
+        assert_eq!(touch.touch(7, Moved), None);
+        assert_eq!(
+            touch.touch(7, Ended),
+            None,
+            "no release after the interruption"
+        );
+        assert!(touch.finish(false));
+        assert!(!touch.finish(false));
+        assert_eq!(touch.touch(7, Ended), None);
+        assert_eq!(touch.touch(7, Started), Some(TouchStep::Press));
+        assert_eq!(touch.touch(7, Ended), Some(TouchStep::Release));
+    }
+
+    #[test]
+    fn a_contact_that_starts_before_the_posted_cancel_cancels_first() {
+        use TouchPhase::*;
+        let mut touch = PrimaryTouch::default();
+        touch.touch(1, Started);
+        assert!(touch.interrupt(Some(1)));
+        assert_eq!(touch.touch(2, Started), Some(TouchStep::CancelAndPress));
+        assert!(
+            !touch.finish(false),
+            "the late check leaves the new contact alone"
+        );
+        assert_eq!(touch.touch(2, Ended), Some(TouchStep::Release));
+    }
+
+    #[test]
+    fn cancel_mode_drops_touch_until_finished_and_other_ids_do_not_interrupt() {
+        use TouchPhase::*;
+        let mut touch = PrimaryTouch::default();
+        touch.touch(3, Started);
+        assert!(!touch.interrupt(Some(4)));
+        assert!(touch.interrupt(None));
+        assert!(!touch.interrupt(None));
+        assert_eq!(touch.touch(3, Ended), None);
+        assert_eq!(touch.touch(5, Started), None);
+        assert!(touch.finish(false));
+        assert_eq!(touch.touch(5, Ended), None);
+        assert_eq!(touch.touch(3, Cancelled), None);
+        assert_eq!(touch.touch(6, Started), Some(TouchStep::Press));
+        assert_eq!(touch.touch(6, Cancelled), Some(TouchStep::Cancel));
+        assert!(touch.finish(true), "hiding cancels even without a contact");
     }
 
     #[test]

@@ -459,9 +459,7 @@ fn shortcut_row_shows_text_error_records_modifiers_cancels_and_resets() {
                     next.recording = true;
                     next.error.clear();
                 }
-                ShortcutAction::Cancel
-                | ShortcutAction::Reset
-                | ShortcutAction::Recorded { .. } => {
+                ShortcutAction::Cancel | ShortcutAction::Reset | ShortcutAction::Recorded(_) => {
                     next.recording = false;
                 }
             }
@@ -522,13 +520,9 @@ fn shortcut_row_shows_text_error_records_modifiers_cancels_and_resets() {
     }
     assert_eq!(
         *actions.borrow(),
-        [ShortcutAction::Recorded {
-            key: "k".into(),
-            ctrl: true,
-            alt: true,
-            shift: true,
-            meta: false,
-        }]
+        [ShortcutAction::Recorded(
+            td_core::settings::Shortcut::from_key_event("k", true, true, true, false)
+        )]
     );
     rig.until("recording to end", |r| !r.app.ui.get_shortcut_recording());
 
@@ -549,6 +543,21 @@ fn shortcut_row_shows_text_error_records_modifiers_cancels_and_resets() {
     rig.until("recording to cancel", |r| {
         !r.app.ui.get_shortcut_recording()
     });
+
+    // Leaving the page cancels and asks the tray to resume the saved shortcut.
+    rig.press("Change");
+    rig.until("recording before leaving Settings", |r| {
+        r.app.ui.get_shortcut_recording()
+    });
+    actions.borrow_mut().clear();
+    rig.app.ui.set_page(Page::About);
+    rig.until("recording to cancel after navigation", |r| {
+        !r.app.ui.get_shortcut_recording()
+    });
+    assert_eq!(*actions.borrow(), [ShortcutAction::Cancel]);
+    rig.app.ui.set_page(Page::Settings);
+    rig.until("the shortcut row to return", |r| r.has("Change"));
+    assert!(!rig.app.ui.get_shortcut_recording());
 
     // Reset to default raises shortcut-reset.
     actions.borrow_mut().clear();

@@ -316,22 +316,22 @@ fn below_band_equal_axes_and_a_lift_without_a_move_do_not_request_controls() {
     put_layout_with_strips(&session, false);
     assert_eq!(page_event(&incoming), "desk");
 
-    deck.pointer_down(200, 40);
-    deck.pointer_move(200, 160);
-    deck.pointer_up(200, 160);
+    deck.pointer_down(200, 48);
+    deck.pointer_move(200, 168);
+    deck.pointer_up(200, 168);
     assert_eq!(deck.view().controls, 0);
 
-    deck.pointer_down(200, 39);
-    deck.pointer_up(200, 159);
+    deck.pointer_down(200, 47);
+    deck.pointer_up(200, 167);
     assert_eq!(deck.view().controls, 0);
 
-    deck.pointer_down(200, 39);
-    deck.pointer_move(205, 60);
-    deck.pointer_move(320, 159);
+    deck.pointer_down(200, 47);
+    deck.pointer_move(205, 68);
+    deck.pointer_move(320, 167);
     assert_eq!(deck.view().controls, 0);
-    deck.pointer_move(319, 159);
+    deck.pointer_move(319, 167);
     assert_eq!(deck.view().controls, 1);
-    deck.pointer_up(319, 159);
+    deck.pointer_up(319, 167);
 }
 
 #[test]

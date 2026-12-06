@@ -3,10 +3,28 @@ use td_companion::{
     companion::Handle,
     devices::{ShortcutStatus, VirtualDevices},
 };
-use td_core::settings::Shortcut;
+use td_core::settings::{Shortcut, ShortcutError};
 use tokio::sync::{mpsc, watch};
 
 const IN_USE: &str = "Shortcut in use by another app";
+
+pub(super) fn record_key(
+    text: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+) -> Result<Shortcut, ShortcutError> {
+    #[cfg(windows)]
+    return Shortcut::from_key_event_with_layout(text, ctrl, alt, shift, meta, |key| {
+        let key = u16::try_from(u32::from(key)).ok()?;
+        // SAFETY: VkKeyScanW reads the layout of this UI thread and takes a UTF-16 code unit.
+        let result = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW(key) };
+        (result != -1).then(|| result.to_le_bytes()[0])
+    });
+    #[cfg(not(windows))]
+    Shortcut::from_key_event(text, ctrl, alt, shift, meta)
+}
 
 #[derive(Default, PartialEq, Eq)]
 enum Recording {
@@ -52,18 +70,11 @@ impl Row {
         }
     }
 
-    fn recorded(
-        &mut self,
-        key: &str,
-        ctrl: bool,
-        alt: bool,
-        shift: bool,
-        meta: bool,
-    ) -> Option<Shortcut> {
+    fn recorded(&mut self, result: Result<Shortcut, ShortcutError>) -> Option<Shortcut> {
         if self.recording != Recording::Active {
             return None;
         }
-        match Shortcut::from_key_event(key, ctrl, alt, shift, meta) {
+        match result {
             Ok(shortcut) => Some(shortcut),
             Err(error) => {
                 self.error = error.to_string();
@@ -85,7 +96,8 @@ impl Drop for ResumeOnDrop<'_> {
 pub(super) async fn run(
     handle: Handle,
     view: watch::Sender<ShortcutView>,
-    mut requests: mpsc::Receiver<ShortcutAction>,
+    mut requests: mpsc::Receiver<(u64, ShortcutAction)>,
+    mut cancelled: watch::Receiver<u64>,
 ) {
     let devices = handle.virtual_devices();
     let _resume = ResumeOnDrop(devices);
@@ -103,13 +115,25 @@ pub(super) async fn run(
         });
 
         tokio::select! {
+            biased;
+            changed = cancelled.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                devices.resume_shortcut();
+                row.reset();
+            }
             updated = status.changed() => {
                 if updated.is_err() {
                     return;
                 }
             }
             request = requests.recv() => {
-                let Some(request) = request else { return };
+                let Some((generation, request)) = request else { return };
+                // A page change can abandon a Change that is still in the bounded queue.
+                if generation != *cancelled.borrow() {
+                    continue;
+                }
                 let shortcut = match request {
                     ShortcutAction::Change => {
                         if row.recording == Recording::Idle {
@@ -124,8 +148,8 @@ pub(super) async fn run(
                         continue;
                     }
                     ShortcutAction::Reset => None,
-                    ShortcutAction::Recorded { key, ctrl, alt, shift, meta } => {
-                        let Some(shortcut) = row.recorded(&key, ctrl, alt, shift, meta) else {
+                    ShortcutAction::Recorded(result) => {
+                        let Some(shortcut) = row.recorded(result) else {
                             continue;
                         };
                         Some(shortcut)
@@ -165,9 +189,10 @@ mod tests {
         );
         row.start();
         assert!(!row.publish(shortcut, ShortcutStatus::Registered).recording);
-        assert!(row.recorded("d", true, true, true, false).is_none());
+        let recorded = Shortcut::from_key_event("d", true, true, true, false);
+        assert!(row.recorded(recorded).is_none());
         assert!(row.publish(shortcut, ShortcutStatus::Suspended).recording);
-        assert_eq!(row.recorded("d", true, true, true, false), Some(shortcut));
+        assert_eq!(row.recorded(recorded), Some(shortcut));
     }
 
     #[test]
@@ -176,7 +201,7 @@ mod tests {
         let shortcut = Shortcut::default();
         row.start();
         row.publish(shortcut, ShortcutStatus::Suspended);
-        assert!(row.recorded("d", false, false, true, false).is_none());
+        assert!(row.recorded(Err(ShortcutError::MissingModifier)).is_none());
         let view = row.publish(shortcut, ShortcutStatus::Suspended);
         assert!(view.recording);
         assert_eq!(view.error, "Add Ctrl, Alt or Win");

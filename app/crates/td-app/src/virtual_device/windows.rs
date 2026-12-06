@@ -1,16 +1,20 @@
 use super::{
     Handle,
-    control_state::{CaptureLoss, Controls, overlaps, restore_focus},
+    control_state::{
+        CaptureLoss, Controls, PrimaryTouch, TouchPhase, can_take_foreground, overlaps,
+        restore_focus,
+    },
     floating::{Hit, floating_hit, minimum_size, place_on_screen},
     images::Images,
     render,
 };
 use crate::{AppWindow, Opener, VirtualWindow, window as main_window};
 use slint::{
-    ComponentHandle, PhysicalSize,
+    ComponentHandle, LogicalPosition, PhysicalSize,
     winit_030::{
-        WinitWindowAccessor,
+        EventResult, WinitWindowAccessor,
         winit::{
+            event::{Touch, TouchPhase as WinitTouchPhase, WindowEvent as WinitEvent},
             platform::windows::WindowAttributesExtWindows,
             raw_window_handle::{HasWindowHandle, RawWindowHandle},
             window::{WindowAttributes, WindowLevel},
@@ -31,17 +35,24 @@ use td_companion::{
 use td_core::settings::FloatingBounds;
 use td_host::monitors::RectPx;
 use td_virtual::Deck;
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    task::{JoinError, JoinSet},
+};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{
-        Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
+        Dwm::{
+            DWMWA_CLOAKED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmGetWindowAttribute,
+            DwmSetWindowAttribute,
+        },
         Gdi::{
             GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
             MONITORINFO, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
         },
     },
     UI::{
+        Input::KeyboardAndMouse::{IsWindowEnabled, SetActiveWindow},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
@@ -56,14 +67,34 @@ struct EdgeFallback {
     show_handle: bool,
 }
 
+// The band starts at the physical edge, and the touch handle ships for when Windows keeps
+// a swipe that starts there for its own edge gesture.
 const EDGE_FALLBACK: EdgeFallback = EdgeFallback {
-    // Windows can reserve the physical monitor edge for its own touch gesture.
-    offset: 8,
-    show_handle: false,
+    offset: 0,
+    show_handle: true,
 };
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(8);
 const HINT_TIMEOUT: Duration = Duration::from_secs(4);
 const TABLET_DISABLE_PRESSANDHOLD: usize = 1;
+
+/// Prints a trace line for the native Windows checks, in mock builds with
+/// `TOUCHDECK_NATIVE_PROBE` set. Release builds compile it out.
+macro_rules! probe {
+    ($($arg:tt)*) => {
+        #[cfg(feature = "mock")]
+        {
+            if probing() {
+                eprintln!($($arg)*);
+            }
+        }
+    };
+}
+
+#[cfg(feature = "mock")]
+fn probing() -> bool {
+    static PROBING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROBING.get_or_init(|| std::env::var_os("TOUCHDECK_NATIVE_PROBE").is_some())
+}
 
 pub(crate) fn creating() -> bool {
     CREATING.get().is_some()
@@ -91,6 +122,7 @@ pub(super) async fn run(
     let mut visibility = hidden.clone();
     let hint_shown = Rc::new(Cell::new(false));
     let mut window: Option<MonitorWindow> = None;
+    let mut display_work = JoinSet::new();
 
     loop {
         let display = displays.borrow_and_update().clone();
@@ -110,6 +142,7 @@ pub(super) async fn run(
                         &displays,
                         WindowOptions {
                             hidden: hidden.clone(),
+                            displays: displays.clone(),
                             hint_shown: hint_shown.clone(),
                             opener: opener.clone(),
                             actions: actions.clone(),
@@ -146,43 +179,29 @@ pub(super) async fn run(
         while let Some(current) = window.as_mut() {
             tokio::select! {
                 biased;
-                updated = visibility.changed() => {
-                    if updated.is_err() {
-                        return Ok(());
-                    }
-                    current.placement.refresh_visibility(current.hwnd);
-                }
-                Some((target, bounds)) = current.saves.recv() => {
-                    let handle = companion.clone();
-                    match runtime
-                        .spawn_blocking(move || {
-                            handle
-                                .virtual_devices()
-                                .save_floating_bounds(&target, bounds)
-                        })
-                        .await
-                    {
-                        Ok(Ok(_)) | Ok(Err(VirtualDeviceError::NotConfigured)) => {}
-                        Ok(Err(error)) => {
-                            eprintln!(
-                                "Open TouchDeck: couldn't save the floating window bounds: {error}"
-                            );
-                        }
-                        Err(error) => {
-                            eprintln!(
-                                "Open TouchDeck: couldn't save the floating window bounds: {error}"
-                            );
-                        }
-                    }
-                }
                 changed = displays.changed() => {
                     if changed.is_err() {
                         return Ok(());
                     }
                     break;
                 }
-                Some(action) = requests.recv() => {
-                    perform_action(&companion, &runtime, Some(current), action).await;
+                updated = visibility.changed() => {
+                    if updated.is_err() {
+                        return Ok(());
+                    }
+                    current.placement.refresh_visibility(current.hwnd);
+                }
+                Some((target, bounds)) = current.saves.recv(), if display_work.is_empty() => {
+                    let handle = companion.clone();
+                    display_work.spawn_blocking_on(move || {
+                        handle.virtual_devices().save_floating_bounds(&target, bounds)
+                    }, &runtime);
+                }
+                Some(result) = display_work.join_next(), if !display_work.is_empty() => {
+                    report_change(result);
+                }
+                Some(action) = requests.recv(), if display_work.is_empty() => {
+                    perform_action(&companion, &runtime, Some(current), action, &mut display_work);
                 }
                 updated = current.views.changed() => {
                     if updated.is_err() {
@@ -203,8 +222,11 @@ pub(super) async fn run(
                         }
                         break;
                     }
-                    Some(action) = requests.recv() => {
-                        perform_action(&companion, &runtime, None, action).await;
+                    Some(result) = display_work.join_next(), if !display_work.is_empty() => {
+                        report_change(result);
+                    }
+                    Some(action) = requests.recv(), if display_work.is_empty() => {
+                        perform_action(&companion, &runtime, None, action, &mut display_work);
                     }
                 }
             }
@@ -230,15 +252,29 @@ pub(super) fn send_action(sender: &mpsc::Sender<WindowAction>, action: WindowAct
     }
 }
 
-async fn perform_action(
+fn perform_action(
     companion: &Handle,
     runtime: &tokio::runtime::Handle,
     current: Option<&MonitorWindow>,
     action: WindowAction,
+    changes: &mut JoinSet<Result<(), VirtualDeviceError>>,
 ) {
     match action {
         WindowAction::Change(id, action) => {
-            change_display(companion, runtime, id, action).await;
+            let handle = companion.clone();
+            // JoinSet owns pending work. Once started, the blocking settings change runs
+            // to completion under the Companion's configuration lock.
+            changes.spawn_blocking_on(
+                move || {
+                    let devices = handle.virtual_devices();
+                    match action {
+                        DisplayAction::Float => devices.float(id.as_str()).map(|_| ()),
+                        DisplayAction::FullScreen => devices.full_screen(id.as_str()).map(|_| ()),
+                        DisplayAction::Hide => devices.set_hidden_for(id.as_str(), true),
+                    }
+                },
+                runtime,
+            );
         }
         WindowAction::OpenApp(weak) => {
             let Some(ui) = weak.upgrade() else {
@@ -251,42 +287,26 @@ async fn perform_action(
                 && !current.placement.hidden()
                 && bounds.is_some_and(|bounds| overlaps(bounds, current.target.bounds_px()))
             {
+                companion
+                    .virtual_devices()
+                    .cover_by_main_window(&current.target.device_id);
                 current.placement.close_controls(current.hwnd, false);
-                change_display(
-                    companion,
-                    runtime,
-                    current.target.device_id.clone(),
-                    DisplayAction::Hide,
-                )
-                .await;
                 current.placement.refresh_visibility(current.hwnd);
             }
             if main_window::show(&ui) {
                 main_window::focus(&ui);
             }
+            if let Some(current) = current {
+                current.placement.close_controls(current.hwnd, true);
+                release_foreground(current.hwnd, HWND::default());
+            }
         }
     }
 }
 
-async fn change_display(
-    companion: &Handle,
-    runtime: &tokio::runtime::Handle,
-    id: td_companion::devices::DeviceId,
-    action: DisplayAction,
-) {
-    let handle = companion.clone();
-    match runtime
-        .spawn_blocking(move || {
-            let devices = handle.virtual_devices();
-            match action {
-                DisplayAction::Float => devices.float(id.as_str()).map(|_| ()),
-                DisplayAction::FullScreen => devices.full_screen(id.as_str()).map(|_| ()),
-                DisplayAction::Hide => devices.set_hidden(true),
-            }
-        })
-        .await
-    {
-        Ok(Ok(())) => {}
+fn report_change(result: Result<Result<(), VirtualDeviceError>, JoinError>) {
+    match result {
+        Ok(Ok(()) | Err(VirtualDeviceError::NotConfigured)) => {}
         Ok(Err(error)) => eprintln!("Open TouchDeck: couldn't change the Virtual Device: {error}"),
         Err(error) => eprintln!("Open TouchDeck: Virtual Device action failed: {error}"),
     }
@@ -314,6 +334,7 @@ fn restored_app_bounds(ui: &AppWindow) -> Option<RectPx> {
 
 struct WindowOptions {
     hidden: watch::Receiver<bool>,
+    displays: watch::Receiver<VirtualDisplayState>,
     hint_shown: Rc<Cell<bool>>,
     opener: Opener,
     actions: mpsc::Sender<WindowAction>,
@@ -390,14 +411,25 @@ impl MonitorWindow {
             reported_size: Cell::new(None),
             save,
             hidden: options.hidden,
+            displays: options.displays,
             linked: Cell::new(false),
             hint_shown: options.hint_shown,
             hint_timer: slint::Timer::default(),
             controls: RefCell::default(),
             controls_timer: slint::Timer::default(),
             capture: RefCell::default(),
+            touch: RefCell::default(),
         });
         subclass(hwnd, &placement)?;
+        let weak = Rc::downgrade(&placement);
+        ui.window().on_winit_window_event(move |window, event| {
+            if let (Some(placement), WinitEvent::Touch(touch)) = (weak.upgrade(), event) {
+                placement.touch(window, touch);
+                EventResult::PreventDefault
+            } else {
+                EventResult::Propagate
+            }
+        });
         pin(hwnd, bounds, SWP_FRAMECHANGED)?;
         let size = if floating {
             let (w, h) = client_size(hwnd)?;
@@ -405,34 +437,37 @@ impl MonitorWindow {
         } else {
             None
         };
-        let deck = link_window(companion, runtime, target, size).await??;
-        let current = displays
-            .borrow()
-            .target()
-            .filter(|current| current.same_session(target))
-            .cloned()
-            .ok_or(VirtualDeviceError::DisplayChanged)?;
-        let bounds = if floating {
-            bounds
-        } else {
-            window_bounds(current.bounds_px())
-        };
-        placement.bounds.set(bounds);
-        placement.reported_size.set(size);
-        pin(hwnd, bounds, SET_WINDOW_POS_FLAGS::default())?;
-        ui.set_can_full_screen(current.can_full_screen());
-        bind_input(&ui, &deck, &placement, hwnd);
-        bind_controls(&ui, &placement, hwnd, options.actions, options.opener);
-        if floating {
-            placement.report_size(hwnd, false);
-        }
-        let mut views = deck.subscribe_view();
-        let images = Images::new(&ui, deck, runtime.clone())?;
-        let first = views.borrow_and_update().clone();
-        render(&ui, &first);
-        images.update(&first);
-        placement.linked.set(true);
-        placement.sync_visibility(hwnd)?;
+        let link = link_window(companion, runtime, target, size).await?;
+        let (current, views, images, view_stamp) = finish_link(link, |deck| {
+            let current = displays
+                .borrow()
+                .target()
+                .filter(|current| current.same_session(target))
+                .cloned()
+                .ok_or(VirtualDeviceError::DisplayChanged)?;
+            let bounds = if floating {
+                bounds
+            } else {
+                window_bounds(current.bounds_px())
+            };
+            placement.bounds.set(bounds);
+            placement.reported_size.set(size);
+            pin(hwnd, bounds, SET_WINDOW_POS_FLAGS::default())?;
+            ui.set_can_full_screen(current.can_full_screen());
+            bind_input(&ui, &deck, &placement, hwnd);
+            bind_controls(&ui, &placement, hwnd, options.actions, options.opener);
+            if floating {
+                placement.report_size(hwnd, false);
+            }
+            let mut views = deck.subscribe_view();
+            let images = Images::new(&ui, deck, runtime.clone())?;
+            let first = views.borrow_and_update().clone();
+            render(&ui, &first);
+            images.update(&first);
+            placement.linked.set(true);
+            placement.sync_visibility(hwnd)?;
+            Ok((current, views, images, ViewStamp::from(first.as_ref())))
+        })?;
         #[cfg(feature = "mock")]
         let snapshots = super::snapshot::watch(&ui);
         Ok(Self {
@@ -443,7 +478,7 @@ impl MonitorWindow {
             views,
             saves,
             images,
-            view_stamp: ViewStamp::from(first.as_ref()),
+            view_stamp,
             #[cfg(feature = "mock")]
             _snapshots: snapshots,
         })
@@ -466,9 +501,9 @@ impl MonitorWindow {
         runtime: &tokio::runtime::Handle,
         target: &VirtualMonitor,
     ) -> Result<(), Box<dyn Error>> {
-        self.placement.sync_visibility(self.hwnd)?;
         self.ui.set_can_full_screen(target.can_full_screen());
         self.placement.target.replace(target.clone());
+        self.placement.sync_visibility(self.hwnd)?;
         if self.target.floating_monitors() != target.floating_monitors()
             && self.placement.drag_origin.get().is_none()
         {
@@ -576,6 +611,21 @@ async fn link_window(
             }
         })
         .await
+}
+
+fn finish_link<T>(
+    link: Result<Deck, VirtualDeviceError>,
+    ready: impl FnOnce(Deck) -> Result<T, Box<dyn Error>>,
+) -> Result<T, Box<dyn Error>> {
+    ready(link?)
+}
+
+fn show_if_visible(ui: &VirtualWindow, hidden: bool) -> Result<bool, slint::PlatformError> {
+    if hidden || ui.window().is_visible() {
+        return Ok(false);
+    }
+    ui.show()?;
+    Ok(true)
 }
 
 fn bind_input(ui: &VirtualWindow, deck: &Deck, placement: &Rc<Placement>, hwnd: HWND) {
@@ -688,8 +738,7 @@ fn bind_controls(
     ui.on_hide_chosen(move || change(DisplayAction::Hide));
     let weak = Rc::downgrade(placement);
     ui.on_open_app_chosen(move || {
-        if let Some(placement) = weak.upgrade() {
-            placement.close_controls(hwnd, false);
+        if weak.upgrade().is_some() {
             opener.open();
         }
     });
@@ -708,12 +757,40 @@ struct Placement {
     reported_size: Cell<Option<(u32, u32)>>,
     save: mpsc::UnboundedSender<(VirtualMonitor, FloatingBounds)>,
     hidden: watch::Receiver<bool>,
+    displays: watch::Receiver<VirtualDisplayState>,
     linked: Cell<bool>,
     hint_shown: Rc<Cell<bool>>,
     hint_timer: slint::Timer,
     controls: RefCell<Controls<HWND>>,
     controls_timer: slint::Timer,
     capture: RefCell<CaptureLoss>,
+    touch: RefCell<PrimaryTouch>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Interruption {
+    Mouse,
+    All,
+    Contact(u64),
+}
+
+fn interruption(message: u32, wparam: WPARAM, capture_changed_away: bool) -> Option<Interruption> {
+    match message {
+        WM_CANCELMODE => Some(Interruption::All),
+        WM_CAPTURECHANGED if capture_changed_away => Some(Interruption::Mouse),
+        WM_POINTERCAPTURECHANGED => Some(Interruption::Contact(pointer_id(wparam))),
+        WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP
+            if (wparam.0 >> 16) & POINTER_MESSAGE_FLAG_CANCELED as usize != 0 =>
+        {
+            Some(Interruption::Contact(pointer_id(wparam)))
+        }
+        _ => None,
+    }
+}
+
+/// The pointer ID in the low word, which winit also reports as the touch ID.
+fn pointer_id(wparam: WPARAM) -> u64 {
+    u16::try_from(wparam.0 & usize::from(u16::MAX)).map_or(0, u64::from)
 }
 
 fn register_message(name: windows::core::PCWSTR) -> windows::core::Result<u32> {
@@ -909,6 +986,11 @@ fn hit_test(hwnd: HWND, ui: &slint::Weak<VirtualWindow>, coords: LPARAM) -> Opti
 impl Placement {
     fn hidden(&self) -> bool {
         *self.hidden.borrow()
+            || !self
+                .displays
+                .borrow()
+                .target()
+                .is_some_and(|target| target.same_session(&self.target.borrow()))
     }
 
     fn refresh_visibility(&self, hwnd: HWND) {
@@ -921,25 +1003,24 @@ impl Placement {
         let Some(ui) = self.ui.upgrade().filter(|_| self.linked.get()) else {
             return Ok(());
         };
-        if self.hidden() {
+        let hidden = self.hidden();
+        if hidden {
             self.cancel_press(hwnd);
             self.hint_timer.stop();
             ui.set_hint_visible(false);
             if ui.window().is_visible() {
                 ui.hide()?;
             }
-        } else if !ui.window().is_visible() {
-            ui.show()?;
-            if !self.floating && !self.hint_shown.replace(true) {
-                ui.set_hint_visible(true);
-                let weak = self.ui.clone();
-                self.hint_timer
-                    .start(slint::TimerMode::SingleShot, HINT_TIMEOUT, move || {
-                        if let Some(ui) = weak.upgrade() {
-                            ui.set_hint_visible(false);
-                        }
-                    });
-            }
+        }
+        if show_if_visible(&ui, hidden)? && !self.floating && !self.hint_shown.replace(true) {
+            ui.set_hint_visible(true);
+            let weak = self.ui.clone();
+            self.hint_timer
+                .start(slint::TimerMode::SingleShot, HINT_TIMEOUT, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_hint_visible(false);
+                    }
+                });
         }
         Ok(())
     }
@@ -983,22 +1064,67 @@ impl Placement {
             ui.set_controls_open(false);
         }
         if restore {
-            // SAFETY: IsWindow accepts a stale or null HWND and validates it before use.
-            // SetForegroundWindow can still fail if the saved HWND disappears or focus changes.
-            unsafe {
-                if let Some(saved) = restore_focus(hwnd, GetForegroundWindow(), saved, |saved| {
-                    IsWindow(Some(*saved)).as_bool()
-                }) {
-                    let _ = SetForegroundWindow(saved);
-                }
-            }
+            release_foreground(hwnd, saved);
         }
     }
 
     fn cancel_press(&self, hwnd: HWND) {
+        self.finish_interruption(hwnd, true);
+    }
+
+    fn touch(&self, window: &slint::Window, touch: &Touch) {
+        let point = touch
+            .location
+            .to_logical::<f32>(f64::from(window.scale_factor()));
+        probe!(
+            "native probe winit touch {:?} {} {:.0},{:.0}",
+            touch.phase,
+            touch.id,
+            point.x,
+            point.y
+        );
+        let phase = match touch.phase {
+            WinitTouchPhase::Started if !self.linked.get() => return,
+            WinitTouchPhase::Started => TouchPhase::Started,
+            WinitTouchPhase::Moved => TouchPhase::Moved,
+            WinitTouchPhase::Ended => TouchPhase::Ended,
+            WinitTouchPhase::Cancelled => TouchPhase::Cancelled,
+        };
+        let step = self.touch.borrow_mut().touch(touch.id, phase);
+        if let (Some(step), Some(ui)) = (step, self.ui.upgrade()) {
+            super::forward_touch(&ui, step, LogicalPosition::new(point.x, point.y));
+        }
+    }
+
+    fn post_interruption(self: &Rc<Self>, hwnd: HWND, kind: Interruption) {
+        let pending = match kind {
+            Interruption::All => self.touch.borrow_mut().interrupt(None),
+            Interruption::Mouse => self.capture.borrow_mut().lost(),
+            Interruption::Contact(id) => self.touch.borrow_mut().interrupt(Some(id)),
+        };
+        // SAFETY: The live deck HWND receives this registered message without any pointers.
+        if pending
+            && unsafe { PostMessageW(Some(hwnd), self.capture_message, WPARAM(0), LPARAM(0)) }
+                .is_err()
+        {
+            let weak = Rc::downgrade(self);
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(placement) = weak.upgrade() {
+                    placement.finish_interruption(hwnd, false);
+                }
+            });
+        }
+    }
+
+    /// Runs behind the queued input, outside the message that reported the interruption.
+    fn finish_interruption(&self, hwnd: HWND, cancel_all: bool) {
+        let touch = self.touch.borrow_mut().finish(cancel_all);
+        let mouse = self.capture.borrow_mut().interrupted();
+        if !touch && !mouse {
+            return;
+        }
         if let Some(ui) = self.ui.upgrade() {
-            super::cancel_pointer_grab(&ui);
-            ui.invoke_touch_cancel();
+            super::cancel_press(&ui);
         }
         self.close_controls(hwnd, true);
     }
@@ -1051,6 +1177,56 @@ impl Placement {
     }
 }
 
+fn release_foreground(deck: HWND, saved: HWND) {
+    // SAFETY: Win32 validates borrowed HWNDs. The deck belongs to this UI thread, and
+    // null or stale candidates can be rejected without invalidating the deck.
+    unsafe {
+        let released = restore_focus(
+            deck,
+            (!saved.is_invalid()).then_some(saved),
+            || GetForegroundWindow(),
+            |candidate| {
+                IsWindow(Some(candidate)).as_bool() && SetForegroundWindow(candidate).as_bool()
+            },
+            || next_foreground_window(deck),
+            || GetShellWindow(),
+        );
+        if !released && GetForegroundWindow() == deck {
+            let _ = SetActiveWindow(HWND::default());
+        }
+    }
+}
+
+fn next_foreground_window(deck: HWND) -> Option<HWND> {
+    let mut current = deck;
+    // SAFETY: GetWindow walks top-level z-order starting at the live deck.
+    // DWM writes a u32 cloak mask to a buffer of the corresponding type and size.
+    unsafe {
+        while let Ok(candidate) = GetWindow(current, GW_HWNDNEXT) {
+            current = candidate;
+            let mut cloak = 0u32;
+            let cloaked = DwmGetWindowAttribute(
+                candidate,
+                DWMWA_CLOAKED,
+                (&raw mut cloak).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+            .is_ok()
+                && cloak != 0;
+            let ex_style = GetWindowLongW(candidate, GWL_EXSTYLE).cast_unsigned();
+            if can_take_foreground(
+                IsWindowVisible(candidate).as_bool() && !IsIconic(candidate).as_bool(),
+                IsWindowEnabled(candidate).as_bool(),
+                ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0,
+                cloaked,
+            ) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 fn update_ex_style(hwnd: HWND, controls_open: bool) {
     // SAFETY: hwnd is the live deck window owned by this UI thread.
     unsafe {
@@ -1086,6 +1262,22 @@ unsafe extern "system" fn deck_proc(
         Rc::increment_strong_count(data);
         Rc::from_raw(data)
     };
+    #[cfg(feature = "mock")]
+    {
+        if matches!(
+            message,
+            WM_POINTERDOWN | WM_POINTERUP | WM_POINTERCAPTURECHANGED | WM_CANCELMODE
+        ) {
+            probe!("native probe deck msg {message:#x} {:#x}", wparam.0);
+        }
+    }
+    if let Some(kind) = interruption(message, wparam, lparam.0 != hwnd.0 as isize) {
+        let is_contact = matches!(kind, Interruption::Contact(_));
+        placement.post_interruption(hwnd, kind);
+        if is_contact {
+            return LRESULT(0);
+        }
+    }
     match message {
         WM_MOUSEACTIVATE if !placement.controls.borrow().is_open() => {
             return LRESULT(MA_NOACTIVATE as isize);
@@ -1107,12 +1299,6 @@ unsafe extern "system" fn deck_proc(
             }
             return LRESULT(0);
         }
-        WM_CANCELMODE => placement.cancel_press(hwnd),
-        WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP
-            if (wparam.0 >> 16) & POINTER_MESSAGE_FLAG_CANCELED as usize != 0 =>
-        {
-            placement.cancel_press(hwnd);
-        }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP | WM_POINTERUP => {
             let was_releasing = placement.capture.borrow_mut().begin_release();
             // SAFETY: forward the live message. winit synchronously releases capture before
@@ -1121,25 +1307,8 @@ unsafe extern "system" fn deck_proc(
             placement.capture.borrow_mut().end_release(was_releasing);
             return result;
         }
-        WM_CAPTURECHANGED if lparam.0 != hwnd.0 as isize => {
-            let pending = placement.capture.borrow_mut().lost();
-            if pending {
-                // SAFETY: Post a check behind the queued input, with no pointer payload.
-                if unsafe {
-                    PostMessageW(Some(hwnd), placement.capture_message, WPARAM(0), LPARAM(0))
-                }
-                .is_err()
-                {
-                    placement.capture.borrow_mut().interrupted();
-                    placement.cancel_press(hwnd);
-                }
-            }
-        }
         message if message == placement.capture_message => {
-            let interrupted = placement.capture.borrow_mut().interrupted();
-            if interrupted {
-                placement.cancel_press(hwnd);
-            }
+            placement.finish_interruption(hwnd, false);
             return LRESULT(0);
         }
         // Keep all of the thick frame inside the client, including the resize strips.
@@ -1256,6 +1425,65 @@ unsafe extern "system" fn deck_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_pointer_messages_identify_the_contact_and_regular_releases_do_not() {
+        let id = WPARAM(27);
+        let cancelled = WPARAM(id.0 | ((POINTER_MESSAGE_FLAG_CANCELED as usize) << 16));
+        assert_eq!(
+            interruption(WM_POINTERCAPTURECHANGED, id, true),
+            Some(Interruption::Contact(27))
+        );
+        assert_eq!(
+            interruption(WM_CANCELMODE, WPARAM(0), false),
+            Some(Interruption::All)
+        );
+        assert_eq!(
+            interruption(WM_CAPTURECHANGED, WPARAM(0), true),
+            Some(Interruption::Mouse)
+        );
+        assert_eq!(interruption(WM_CAPTURECHANGED, WPARAM(0), false), None);
+        for message in [WM_POINTERDOWN, WM_POINTERUPDATE, WM_POINTERUP] {
+            assert_eq!(
+                interruption(message, cancelled, false),
+                Some(Interruption::Contact(27))
+            );
+            assert_eq!(interruption(message, id, false), None);
+        }
+    }
+
+    #[test]
+    fn a_failed_link_keeps_the_deck_window_hidden() {
+        crate::ui_tests::init();
+        let ui = VirtualWindow::new().unwrap();
+        let result = finish_link(Err(VirtualDeviceError::Stopping), |_| {
+            Ok(show_if_visible(&ui, false)?)
+        });
+        assert!(matches!(
+            result.unwrap_err().downcast_ref(),
+            Some(VirtualDeviceError::Stopping)
+        ));
+        assert!(!ui.window().is_visible());
+    }
+
+    #[test]
+    fn a_deck_hidden_at_startup_stays_hidden_after_the_link_is_ready() {
+        crate::ui_tests::init();
+        let ui = VirtualWindow::new().unwrap();
+        let deck = Deck::open(
+            "020000000001".into(),
+            "Desk".into(),
+            td_core::live::ScreenSize { w: 800, h: 480 },
+            None,
+        )
+        .unwrap()
+        .0;
+        let shown = finish_link(Ok(deck), |_| Ok(show_if_visible(&ui, true)?)).unwrap();
+        assert!(!shown);
+        assert!(!ui.window().is_visible());
+        assert!(show_if_visible(&ui, false).unwrap());
+        assert!(ui.window().is_visible());
+    }
 
     #[test]
     fn repin_uses_a_registered_window_message() {

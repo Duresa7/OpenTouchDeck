@@ -46,6 +46,22 @@ fn the_default_and_recorded_shortcuts_format_and_map_to_win32() {
 }
 
 #[test]
+fn shifted_text_records_the_key_selected_by_the_keyboard_layout() {
+    for (text, vk, label) in [("!", b'1', "Ctrl+Shift+1"), ("&", b'7', "Ctrl+Shift+7")] {
+        let shortcut =
+            Shortcut::from_key_event_with_layout(text, true, false, true, false, |key| {
+                assert_eq!(Some(key), text.chars().next());
+                Some(vk)
+            })
+            .unwrap();
+        assert_eq!(shortcut.to_string(), label);
+        assert_eq!(shortcut.win32_parts(), (u32::from(vk), 0x4006));
+        let stored = serde_json::to_string(&shortcut).unwrap();
+        assert_eq!(serde_json::from_str::<Shortcut>(&stored).unwrap(), shortcut);
+    }
+}
+
+#[test]
 fn ordinary_keys_need_a_global_modifier_and_modifier_presses_are_refused() {
     for (key, shift) in [("A", false), ("A", true), ("\u{f70f}", true)] {
         let error = Shortcut::from_key_event(key, false, false, shift, false).unwrap_err();
