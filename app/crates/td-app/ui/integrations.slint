@@ -8,6 +8,7 @@ import { ScrollingPage } from "page.slint";
 import { CardTitle, LocalBareSwitch, PluginArt, PluginBack, PluginCard, PluginRowBlock, PluginStatus, Press, RowLine } from "integration-item.slint";
 import { IconPackItem, IconPackMeta, IconPacks, PackAction, PackPage } from "icon-packs.slint";
 import { Brandfetch, BrandfetchPage } from "brandfetch.slint";
+import { ActionGlyph } from "action-glyphs.slint";
 
 // One Integration in the list.
 export struct IntegrationRow {
@@ -838,7 +839,8 @@ component Store inherits VerticalLayout {
         row: Theme.stack-rows ? max(Theme.row-height, Theme.body * 1.43 + Theme.caption * 1.34 + 16px) : Theme.row-height,
     };
     // The search sits beside the title while both fit.
-    property <bool> wide: !Theme.stack-rows && self.avail >= 520px;
+    // The search sits beside the title while both fit, at any text size.
+    property <bool> wide: self.avail >= 520px * Theme.text-scale;
     spacing: 16px;
 
     VerticalLayout {
@@ -1343,11 +1345,17 @@ component Detail inherits VerticalLayout {
     property <bool> ready: self.live && Integrations.page.load == "ready";
     property <bool> editable: self.ready && !Integrations.page.saving && !Integrations.page.switch-locked;
     property <string> name: Catalogue.name-of(self.plugin);
-    property <string> tone: self.live ? Integrations.page.tone : self.plugin.tone;
+    property <string> tone: self.live && Integrations.page.tone != "" ? Integrations.page.tone : self.plugin.tone;
     property <bool> checked: self.live ? Integrations.page.checked : self.plugin.checked;
     property <length> art: 56px * Theme.icon-scale;
     property <length> names: 148px * Theme.text-scale;
-    property <bool> wide: !Theme.stack-rows && self.avail >= 440px;
+    // The head line by measured fit: the art, the name and the switch, 16 px apart, while they
+    // fit; else the switch goes under the name. "Connected" joins them only when it fits too.
+    property <length> head: self.art + 16px + title.preferred-width + 16px + 40px * Theme.icon-scale;
+    property <bool> switch-beside: self.avail >= self.head;
+    property <bool> wide: self.switch-beside && self.avail >= self.head + 16px + connected-word.preferred-width;
+    // The Accounts table needs a wide column; the cards below it reflow on their own.
+    property <bool> table: self.avail >= 620px && self.avail >= 440px * Theme.text-scale;
     // The Tiles it adds to the picker.
     property <[string]> tiles: self.live && Integrations.tiles.length > 0 ? Integrations.tiles
         : self.plugin.id == "media" ? ["Now playing"]
@@ -1355,6 +1363,23 @@ component Detail inherits VerticalLayout {
         : self.plugin.id == "this_pc" ? ["CPU use", "Memory use", "GPU use", "Disk activity", "Download speed", "Upload speed"]
         : self.plugin.id == "cliproxyapi" ? ["5-hour limit", "7-day limit", "Account status", "Requests"]
         : [];
+    // The Tile picker's action for a Tile's name, so the list shows the picker's icon; "" draws
+    // the plugin's own.
+    pure function tile-action(name: string) -> string {
+        return name == "Now playing" ? "media:now-playing"
+            : name == "Volume slider" ? "volume:slider"
+            : name == "CPU use" ? "this_pc:cpu"
+            : name == "Memory use" ? "this_pc:memory"
+            : name == "GPU use" ? "this_pc:gpu"
+            : name == "Disk activity" ? "this_pc:disk"
+            : name == "Download speed" ? "this_pc:download"
+            : name == "Upload speed" ? "this_pc:upload"
+            : name == "5-hour limit" ? "cliproxyapi:limit5"
+            : name == "7-day limit" ? "cliproxyapi:limit7"
+            : name == "Account status" ? "cliproxyapi:status"
+            : name == "Requests" ? "cliproxyapi:requests"
+            : "";
+    }
     // "Connected" says what the switch can't. On and Off would only repeat it.
     property <bool> connected: self.plugin.id == "cliproxyapi" && self.checked && (self.tone == "ok" || (!self.live && self.tone == ""));
     spacing: 12px;
@@ -1380,14 +1405,56 @@ component Detail inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            Text {
+            // A name too long for the row wraps rather than losing its end.
+            title := Text {
                 accessible-role: AccessibleRole.text;
                 accessible-label: self.text;
                 text: root.name;
                 font-size: Theme.subtitle;
                 font-weight: Theme.semibold;
                 color: Theme.text;
-                overflow: elide;
+                wrap: word-wrap;
+
+                // The words the page's fitted rows may show, unseen and unheard: "Connected" as its
+                // status draws it, and the Status card's header. A zero-size box outside every
+                // layout, so they never set a size.
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: 0;
+                    height: 0;
+                    visible: false;
+                    connected-word := HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 8px * Theme.icon-scale;
+                        }
+
+                        Text {
+                            accessible-role: none;
+                            text: "Connected";
+                            font-size: Theme.caption;
+                        }
+                    }
+
+                    refresh-word := Text {
+                        accessible-role: none;
+                        text: Integrations.page.refresh-line;
+                        font-size: Theme.caption;
+                    }
+
+                    check-word := Text {
+                        accessible-role: none;
+                        text: "Check now";
+                        font-size: Theme.body;
+                    }
+
+                    checking-word := Text {
+                        accessible-role: none;
+                        text: "Checking…";
+                        font-size: Theme.body;
+                    }
+                }
             }
 
             if Catalogue.desc-of(root.plugin) != "": Text {
@@ -1396,6 +1463,27 @@ component Detail inherits VerticalLayout {
                 font-size: Theme.caption;
                 color: Theme.secondary-text;
                 overflow: elide;
+            }
+
+            // No room beside the name: the switch, and "Connected" with it, start under it.
+            if !root.switch-beside: HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+                padding-top: 4px;
+                LocalBareSwitch {
+                    label: root.name + " on";
+                    description: root.connected ? "Connected" : "";
+                    checked: root.checked;
+                    enabled: !(root.live ? Integrations.page.switch-locked : root.plugin.locked);
+                    toggled(on) => {
+                        Integrations.flip(root.plugin.id, on);
+                    }
+                }
+
+                if root.connected: PluginStatus {
+                    tone: "good";
+                    word: "Connected";
+                }
             }
         }
 
@@ -1407,7 +1495,7 @@ component Detail inherits VerticalLayout {
                 word: "Connected";
             }
         }
-        VerticalLayout {
+        if root.switch-beside: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
             LocalBareSwitch {
@@ -1422,13 +1510,14 @@ component Detail inherits VerticalLayout {
         }
     }
 
-    if !root.wide && root.connected: PluginStatus {
+    if root.switch-beside && !root.wide && root.connected: PluginStatus {
         tone: "good";
         word: "Connected";
     }
 
     // What is wrong, or what it waits for, in the Companion's words.
-    if root.live && Integrations.page.header != "" && (root.tone == "bad" || root.tone == "wait"): HorizontalLayout {
+    // The list's state shows at once; the Companion's words follow when the page has loaded.
+    if root.tone == "bad" || root.tone == "wait": HorizontalLayout {
         spacing: 8px;
         PluginStatus {
             horizontal-stretch: 0;
@@ -1438,7 +1527,7 @@ component Detail inherits VerticalLayout {
 
         Small {
             horizontal-stretch: 1;
-            text: Integrations.page.header;
+            text: root.live ? Integrations.page.header : "";
             color: root.tone == "bad" ? Theme.critical : Theme.secondary-text;
         }
     }
@@ -1508,16 +1597,22 @@ component Detail inherits VerticalLayout {
 
     // Accounts carry Check now in their header. Without accounts, only a plugin that is on and
     // set up shows it; PC checks on its own, and "Turn on … to check" says what the switch shows.
-    if root.ready && (Integrations.accounts.length > 0 || (Integrations.page.has-refresh && Integrations.page.refresh-usable && Integrations.page.id != "this_pc")): PluginCard {
+    if root.ready && (Integrations.accounts.length > 0 || (Integrations.page.has-refresh && Integrations.page.refresh-usable && Integrations.page.id != "this_pc")): status-card := PluginCard {
+        // The header by measured fit: the title, when it last checked and Check now on one line
+        // while they fit, 12 px apart; else the last two go under the title, Check now on the right.
+        property <bool> head-fits: root.avail - 32px >= card-title.preferred-width
+            + (Integrations.page.refresh-line != "" ? 12px + refresh-word.preferred-width : 0px)
+            + (Integrations.page.has-refresh ? 12px + max(96px, max(check-word.preferred-width, checking-word.preferred-width) + 24px) : 0px);
+
         HorizontalLayout {
             spacing: 12px;
-            CardTitle {
+            card-title := CardTitle {
                 horizontal-stretch: 1;
                 text: Integrations.accounts.length > 0 ? "Accounts" : "Status";
                 count: Integrations.accounts.length > 0 ? Integrations.accounts.length : "";
             }
 
-            if root.wide && Integrations.page.refresh-line != "": Text {
+            if status-card.head-fits && Integrations.page.refresh-line != "": Text {
                 horizontal-stretch: 0;
                 accessible-role: AccessibleRole.text;
                 accessible-label: self.text;
@@ -1526,7 +1621,7 @@ component Detail inherits VerticalLayout {
                 color: Theme.secondary-text;
                 vertical-alignment: center;
             }
-            if root.wide && Integrations.page.has-refresh: VerticalLayout {
+            if status-card.head-fits && Integrations.page.has-refresh: VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 0;
                 ActionButton {
@@ -1539,11 +1634,12 @@ component Detail inherits VerticalLayout {
             }
         }
 
-        if !root.wide && Integrations.page.refresh-line != "": Small {
+        if !status-card.head-fits && Integrations.page.refresh-line != "": Small {
             text: Integrations.page.refresh-line;
             color: Theme.secondary-text;
         }
-        if !root.wide && Integrations.page.has-refresh: VerticalLayout {
+        if !status-card.head-fits && Integrations.page.has-refresh: HorizontalLayout {
+            alignment: end;
             padding-top: 8px;
             padding-bottom: 8px;
             ActionButton {
@@ -1559,10 +1655,10 @@ component Detail inherits VerticalLayout {
             padding-bottom: 4px;
             Outcome { }
         }
-        if Integrations.accounts.length > 0 && root.wide && root.avail >= 620px: AccountsTable {
+        if Integrations.accounts.length > 0 && root.table: AccountsTable {
             inner: root.avail - 32px;
         }
-        if Integrations.accounts.length > 0 && !(root.wide && root.avail >= 620px): AccountsBlocks { }
+        if Integrations.accounts.length > 0 && !root.table: AccountsBlocks { }
     }
 
     if root.tiles.length > 0: PluginCard {
@@ -1570,7 +1666,8 @@ component Detail inherits VerticalLayout {
             text: "Tiles";
         }
 
-        // A plain list in columns: these are names, not buttons.
+        // A plain list in columns, each name after the picker's icon for it: these are names, not
+        // buttons.
         tiles := Rectangle {
             property <length> inner: root.avail - 32px;
             property <int> columns: max(1, min(4, floor(self.inner / (176px * Theme.text-scale))));
@@ -1579,18 +1676,33 @@ component Detail inherits VerticalLayout {
             accessible-label: "Tiles";
             accessible-item-count: root.tiles.length;
             height: ceil(root.tiles.length / self.columns) * self.line + 4px;
-            for name[index] in root.tiles: Text {
+            for name[index] in root.tiles: Rectangle {
                 x: mod(index, tiles.columns) * (tiles.inner / tiles.columns);
                 y: floor(index / tiles.columns) * tiles.line;
                 width: tiles.inner / tiles.columns - 12px;
                 height: tiles.line;
                 accessible-role: list-item;
                 accessible-label: name;
-                text: name;
-                font-size: Theme.body;
-                color: Theme.secondary-text;
-                vertical-alignment: center;
-                overflow: elide;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ActionGlyph {
+                            id: root.tile-action(name);
+                            source: root.plugin.id;
+                        }
+                    }
+
+                    Text {
+                        accessible-role: none;
+                        text: name;
+                        font-size: Theme.body;
+                        color: Theme.secondary-text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
             }
         }
     }

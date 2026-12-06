@@ -739,14 +739,14 @@ fn tab_goes_header_filmstrip_canvas_and_a_folded_filmstrip_leaves_the_order() {
     let app = editor(dir.path(), 960.0, false);
     assert_eq!(
         tab_stops(&app),
-        ["fold", "layout", "send", "filmstrip", "canvas", "toolbar"]
+        ["layout", "fold", "send", "filmstrip", "canvas", "toolbar"]
     );
 
     let dir = tempfile::tempdir().unwrap();
     let app = editor(dir.path(), 960.0, true);
     assert_eq!(
         tab_stops(&app),
-        ["fold", "layout", "send", "canvas", "toolbar"]
+        ["layout", "fold", "send", "canvas", "toolbar"]
     );
     assert!(labelled(&app.ui, "Pages").is_empty(), "nor in the tree");
     with_role(&app.ui, "Show Pages", AccessibleRole::Button);

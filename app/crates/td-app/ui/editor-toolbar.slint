@@ -5,7 +5,7 @@ import { ActionButton, TextField, Body, Hint, ToggleSwitch } from "controls.slin
 import { Focus } from "page.slint";
 import { InfoTip } from "info-tip.slint";
 import { IconPicker, IconResults } from "editor-icon-picker.slint";
-import { ActionGlyph } from "action-glyphs.slint";
+import { ActionGlyph, Icons } from "action-glyphs.slint";
 
 // Keyboard tests read the focused editor area, including the toolbar.
 export global EditorFocus {
@@ -41,6 +41,8 @@ export struct PickerPage {
 export struct ToolbarState {
     context: string, page: string, layout: string, rows: int, cols: int, usage: bool,
     selected: bool, tile: string, label: string, action: string,
+    // The action's picker id and source, for its icon.
+    action-id: string, action-source: string,
     row: int, col: int, row-span: int, col-span: int,
     full-screen: bool, portrait: bool, gif-support: GifSupport,
     icon-applicable: bool, has-icon: bool, icon-image: image,
@@ -115,6 +117,7 @@ export global EditorTools {
 
 component ToolButton inherits ActionButton {
     compact: true;
+    quiet: true;
     changed has-focus => { EditorFocus.report("toolbar", self.has-focus); }
 }
 component ToolField inherits TextField {
@@ -206,26 +209,24 @@ export component EditorToolbar inherits Rectangle {
         rows := VerticalLayout {
             padding: 8px;
             spacing: 6px;
+            // The name, what the Tile does and how it looks, then what changes the Page; Add Tile and
+            // More at the end. Icons carry the words, as in the prototype.
             HorizontalLayout {
-                spacing: 6px;
-                if !root.tiny: Text {
-                    text: EditorTools.state.selected ? "TILE" : "PAGE";
-                    color: Theme.secondary-text;
-                    font-size: Theme.body;
-                    vertical-alignment: center;
-                }
+                spacing: 4px;
                 if !EditorTools.state.selected: ToolField {
                     label: "Page name";
                     value: EditorTools.state.page;
                     min-width: 60px;
-                    horizontal-stretch: 1;
+                    preferred-width: 200px * min(1.6, Theme.text-scale);
+                    horizontal-stretch: root.tiny ? 1 : 0;
                     accepted(value) => { EditorTools.edit("page", value); }
                 }
                 if EditorTools.state.selected: ToolField {
                     label: "Label";
                     value: EditorTools.state.label;
                     min-width: 60px;
-                    horizontal-stretch: 1;
+                    preferred-width: 200px * min(1.6, Theme.text-scale);
+                    horizontal-stretch: root.tiny ? 1 : 0;
                     invalid: EditorTools.state.problem != "";
                     description: EditorTools.state.problem;
                     // The Tile renames as you type; the canvas follows each edit.
@@ -233,71 +234,100 @@ export component EditorToolbar inherits Rectangle {
                     accepted(value) => { EditorTools.edit("label", value); }
                 }
                 // The Tile's action, beside its Label, so the name and what it does read together.
-                if EditorTools.state.selected && !root.compact: Text {
-                    text: EditorTools.state.action;
-                    font-size: Theme.caption;
-                    color: Theme.secondary-text;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    max-width: 160px * Theme.text-scale;
-                }
-                if EditorTools.state.selected && !root.compact: Rectangle {
-                    width: 1px;
-                    background: Theme.stroke-strong;
-                }
-                if !root.tiny: HorizontalLayout {
+                if EditorTools.state.selected && !root.compact: HorizontalLayout {
+                    padding-left: 8px;
                     spacing: 6px;
-                    if !EditorTools.state.selected && !EditorTools.state.usage: ToolButton {
-                        text: EditorTools.state.rows + " × " + EditorTools.state.cols;
-                        label: "Rows and columns";
-                        enabled: !EditorTools.state.usage;
-                        clicked => { EditorTools.toggle("grid"); }
-                    }
-                    if EditorTools.state.selected: ToolButton {
-                        text: "Action";
-                        description: EditorTools.state.action;
-                        clicked => {
-                            if EditorTools.picker == "action" { EditorTools.close-picker(); }
-                            else { EditorTools.popup = ""; EditorTools.open-action(); }
+                    VerticalLayout {
+                        alignment: center;
+                        ActionGlyph {
+                            id: EditorTools.state.action-id;
+                            source: EditorTools.state.action-source;
+                            size: 14px * Theme.icon-scale;
                         }
                     }
-                    if EditorTools.state.selected: ToolButton {
-                        text: "Style";
-                        clicked => { EditorTools.toggle("look"); }
+                    Text {
+                        text: EditorTools.state.action;
+                        font-size: Theme.caption;
+                        color: Theme.secondary-text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        max-width: 160px * Theme.text-scale;
                     }
                 }
-                if !EditorTools.state.selected && !root.compact: HorizontalLayout {
-                    spacing: 6px;
-                    ToolButton {
-                        text: EditorTools.state.portrait ? "Portrait" : "Landscape";
-                        label: "Orientation";
-                        clicked => { EditorTools.edit("orientation", EditorTools.state.portrait ? "landscape" : "portrait"); }
-                    }
-                    ToolButton {
-                        text: EditorTools.preview ? "End preview" : "Preview";
-                        clicked => { EditorTools.preview = !EditorTools.preview; }
+                if !root.tiny: Rectangle {
+                    width: 9px;
+                    Rectangle {
+                        width: 1px;
+                        height: parent.height - 12px;
+                        background: Theme.stroke-strong;
                     }
                 }
-                if !root.tiny: HorizontalLayout {
-                    spacing: 6px;
-                    if !EditorTools.state.selected && !EditorTools.state.usage: ToolButton {
-                        text: "Add Tile";
-                        enabled: EditorTools.state.can-add;
-                        clicked => { EditorTools.open-picker(-1, -1); }
+                if !root.tiny && !EditorTools.state.selected && !EditorTools.state.usage: ToolButton {
+                    text: EditorTools.state.rows + " × " + EditorTools.state.cols;
+                    label: "Rows and columns";
+                    glyph: Icons.grid;
+                    clicked => { EditorTools.toggle("grid"); }
+                }
+                if !root.compact && !EditorTools.state.selected: ToolButton {
+                    text: EditorTools.state.portrait ? "Portrait" : "Landscape";
+                    label: "Orientation";
+                    glyph: Icons.rotate;
+                    clicked => { EditorTools.edit("orientation", EditorTools.state.portrait ? "landscape" : "portrait"); }
+                }
+                if !root.tiny && EditorTools.state.selected: ToolButton {
+                    text: "Action";
+                    description: EditorTools.state.action;
+                    glyph: Icons.zap;
+                    clicked => {
+                        if EditorTools.picker == "action" { EditorTools.close-picker(); }
+                        else { EditorTools.popup = ""; EditorTools.open-action(); }
                     }
-                    if EditorTools.state.selected && !root.compact: ToolButton {
-                        text: "Copy";
-                        label: "Duplicate";
-                        clicked => { EditorTools.edit("duplicate", ""); }
+                }
+                if !root.compact && EditorTools.state.selected: ToolButton {
+                    text: "Icon";
+                    label: "Choose icon";
+                    glyph: Icons.image;
+                    clicked => {
+                        if EditorTools.popup == "icon" { EditorTools.close(); }
+                        else { EditorTools.popup = "icon"; IconPicker.choose-source("builtin"); }
                     }
-                    if EditorTools.state.selected && !root.compact: ToolButton {
-                        text: "×";
-                        label: "Remove Tile";
-                        clicked => { EditorTools.edit("remove", ""); }
+                }
+                if !root.tiny && EditorTools.state.selected: ToolButton {
+                    text: "Style";
+                    glyph: Icons.droplet;
+                    clicked => { EditorTools.toggle("look"); }
+                }
+                if !root.compact && EditorTools.state.selected: Rectangle {
+                    width: 9px;
+                    Rectangle {
+                        width: 1px;
+                        height: parent.height - 12px;
+                        background: Theme.stroke-strong;
                     }
+                }
+                if !root.compact && EditorTools.state.selected: ToolButton {
+                    text: "Duplicate";
+                    glyph: Icons.copy;
+                    clicked => { EditorTools.edit("duplicate", ""); }
+                }
+                if !root.compact && EditorTools.state.selected: ToolButton {
+                    text: "Remove";
+                    label: "Remove Tile";
+                    glyph: Icons.trash;
+                    clicked => { EditorTools.edit("remove", ""); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if !EditorTools.state.usage: ToolButton {
+                    text: "Add Tile";
+                    glyph: Icons.plus;
+                    quiet: false;
+                    enabled: EditorTools.state.can-add;
+                    clicked => { EditorTools.open-picker(-1, -1); }
                 }
                 ToolButton {
-                    text: "More";
+                    text: "";
+                    label: "More";
+                    glyph: Icons.more;
                     clicked => { EditorTools.toggle("more"); }
                 }
                 // The picker has its own Done while it is open.
@@ -419,8 +449,7 @@ export component EditorPopover inherits Rectangle {
                         ToggleSwitch { label: "Full screen"; checked: EditorTools.state.full-screen; toggled(on) => { EditorTools.edit("full-screen", on ? "true" : "false"); } }
                         ToolButton { text: "Rows and columns"; enabled: !EditorTools.state.usage; clicked => { EditorTools.toggle("grid"); } }
                         ToolButton { text: "Orientation"; description: EditorTools.state.portrait ? "Portrait" : "Landscape"; clicked => { EditorTools.edit("orientation", EditorTools.state.portrait ? "landscape" : "portrait"); } }
-                        ToolButton { text: EditorTools.preview ? "End preview" : "Preview"; clicked => { EditorTools.preview = !EditorTools.preview; EditorTools.popup = ""; } }
-                        ToolButton { text: "Add Tile"; enabled: EditorTools.state.can-add; clicked => { EditorTools.open-picker(-1, -1); } }
+                        // Preview sits in the top bar and Add Tile on the toolbar at every width.
                     }
                     if EditorTools.state.selected: VerticalLayout {
                         spacing: 8px;
@@ -630,6 +659,8 @@ component PickerHeader inherits Rectangle {
 // One source on the rail. Up and Down move between sources, as in a vertical tablist.
 component RailItem inherits Rectangle {
     in property <string> text;
+    // The source id, for its icon: "all" or a source of the picker.
+    in property <string> source;
     in property <bool> selected;
     callback chosen();
     callback move(int);
@@ -646,8 +677,9 @@ component RailItem inherits Rectangle {
     }
     keys := FocusScope {
         key-pressed(event) => {
-            if event.text == Key.DownArrow { Theme.keyboard(); root.move(1); return accept; }
-            if event.text == Key.UpArrow { Theme.keyboard(); root.move(-1); return accept; }
+            // Up and Down in the rail, Left and Right when it runs along the top.
+            if event.text == Key.DownArrow || event.text == Key.RightArrow { Theme.keyboard(); root.move(1); return accept; }
+            if event.text == Key.UpArrow || event.text == Key.LeftArrow { Theme.keyboard(); root.move(-1); return accept; }
             if event.text == Key.Return || event.text == " " { root.chosen(); return accept; }
             return reject;
         }
@@ -662,15 +694,43 @@ component RailItem inherits Rectangle {
         border-radius: 1.5px;
         background: Theme.accent;
     }
-    Text {
-        x: 12px;
-        width: parent.width - 16px;
-        text: root.text;
-        font-size: Theme.body;
-        font-weight: root.selected ? Theme.semibold : 400;
-        color: root.selected && Theme.high-contrast ? Theme.contrast.highlight-text : Theme.text;
-        vertical-alignment: center;
-        overflow: elide;
+    // As wide as its icon and name when the sources run along the top.
+    preferred-width: row.preferred-width;
+    min-width: row.min-width;
+    property <brush> ink: root.selected && Theme.high-contrast ? Theme.contrast.highlight-text : Theme.text;
+    row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            if root.source == "all": Path {
+                width: 16px * Theme.icon-scale;
+                height: self.width;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: Icons.grid;
+                fill: transparent;
+                stroke: root.ink;
+                stroke-width: max(1.25px, self.width * 0.1);
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+            if root.source != "all": ActionGlyph {
+                source: root.source;
+                size: 16px * Theme.icon-scale;
+                ink: root.ink;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: Theme.body;
+            // One weight, so the chosen source doesn't push the others along the top.
+            color: root.ink;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
     }
     LocalRing { show: keys.has-focus; width: parent.width + 8px; height: parent.height + 8px; }
 }
@@ -766,14 +826,16 @@ export component TilePicker inherits Rectangle {
                     horizontal-stretch: 1;
                     alignment: start;
                     ToolButton {
-                        text: "← Actions";
+                        text: "Actions";
                         label: "Actions";
+                        glyph: "M19 12H5 M12 19l-7-7 7-7";
                         clicked => { EditorTools.picker-detail = false; EditorTools.picker-filter(); }
                     }
                 }
                 ToolButton {
-                    text: "×";
+                    text: "";
                     label: "Close";
+                    glyph: Icons.close;
                     clicked => { EditorTools.close-picker(); }
                 }
             }
@@ -782,6 +844,7 @@ export component TilePicker inherits Rectangle {
                 changed find => { self.focus(); }
                 label: "Search";
                 placeholder: "Search";
+                glyph: Icons.search;
                 value: EditorTools.picker-query;
                 commit-on-leave: false;
                 init => { self.focus(); }
@@ -792,13 +855,25 @@ export component TilePicker inherits Rectangle {
                     else { EditorTools.escape(); }
                 }
             }
+            // Along the top when the picker covers the canvas: each source as wide as its name, and
+            // Plugins at the end.
             if !EditorTools.picker-detail && root.cover: HorizontalLayout {
                 spacing: 4px;
+                accessible-role: tab-list;
+                accessible-label: "Source";
                 for source[i] in EditorTools.picker-sources: RailItem {
+                    horizontal-stretch: 0;
                     text: source.name;
+                    source: source.id;
                     selected: !root.searching && EditorTools.picker-source == source.id;
                     chosen => { root.pick-source(source.id); }
                     move(step) => { root.pick-source(EditorTools.picker-sources[mod(i + step + EditorTools.picker-sources.length, EditorTools.picker-sources.length)].id); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                ToolButton {
+                    text: "Plugins ›";
+                    label: "Plugins";
+                    clicked => { EditorTools.close-picker(); EditorTools.open-plugins(); }
                 }
             }
             if !EditorTools.picker-detail: HorizontalLayout {
@@ -811,6 +886,7 @@ export component TilePicker inherits Rectangle {
                     accessible-label: "Source";
                     for source[i] in EditorTools.picker-sources: RailItem {
                         text: source.name;
+                        source: source.id;
                         selected: !root.searching && EditorTools.picker-source == source.id;
                         chosen => { root.pick-source(source.id); }
                         move(step) => { root.pick-source(EditorTools.picker-sources[mod(i + step + EditorTools.picker-sources.length, EditorTools.picker-sources.length)].id); }

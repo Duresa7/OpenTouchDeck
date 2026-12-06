@@ -61,6 +61,14 @@ export global Theme {
     out property <brush> accent: high-contrast ? contrast.highlight : Palette.accent-background;
     out property <brush> accent-text: high-contrast ? contrast.highlight-text : Palette.accent-foreground;
     out property <brush> link: high-contrast ? contrast.hotlight : Palette.accent-background;
+    // A selection on the Device canvas, which stays dark in every theme: in a contrast theme the
+    // highlight when it shows on dark, else the highlight's own text colour (white on navy).
+    out property <brush> canvas-mark: !high-contrast ? accent : contrast.highlight.to-hsv().value >= 0.5 ? contrast.highlight : contrast.highlight-text;
+    // A Tile's edge on that canvas in a contrast theme: whichever of the theme's text and window
+    // colours is light.
+    out property <brush> canvas-line: contrast.window-text.to-hsv().value >= 0.5 ? contrast.window-text : contrast.window;
+    // The keyboard ring on that canvas: white, as on a dark theme, or the canvas highlight.
+    out property <brush> canvas-focus: high-contrast ? canvas-mark : #ffffff;
     out property <brush> card: high-contrast ? contrast.window : dark ? #ffffff0d : #ffffffb3;
     out property <brush> card-stroke: high-contrast ? contrast.window-text : dark ? #0000001a : #0000000f;
     out property <brush> subtle-hover: high-contrast ? transparent : dark ? #ffffff0a : #00000006;

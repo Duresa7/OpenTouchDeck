@@ -274,6 +274,9 @@ component LocalFontSegment inherits Rectangle {
     min-width: words.preferred-width + 24px;
     border-radius: 3px;
     background: self.checked ? (self.enabled || Theme.high-contrast ? Theme.segment-on : Theme.hover) : transparent;
+    // The shared Segment's edge, so white on a near-white track still shows in light.
+    border-width: self.checked && (Theme.high-contrast ? !self.enabled : !Theme.dark) ? 1px : 0;
+    border-color: Theme.high-contrast ? Theme.contrast.gray-text : Theme.stroke-strong;
     drop-shadow-blur: self.checked && !Theme.dark && !Theme.high-contrast ? 2px : 0px;
     drop-shadow-offset-y: self.checked && !Theme.dark && !Theme.high-contrast ? 1px : 0px;
     drop-shadow-color: #0000001f;

@@ -216,13 +216,19 @@ export component AboutPage inherits ScrollingPage {
     }
 
     property <float> logo-scale: min(1.5, Theme.text-scale);
-    property <bool> narrow-row: Theme.stack-rows || root.width < 520px;
+    // The Updates row by measured fit: its name, the status and the button on one line while they
+    // fit, at any text size; else the button goes under them, still on the right.
+    property <string> update-action: root.update-ready || root.update-installing ? "Install and restart"
+        : root.update-page != "" ? "Open release page" : "Check now";
+    property <length> update-line: updates-word.preferred-width + 10px + status-word.preferred-width + Theme.space-4
+        + max(96px, max(action-word.preferred-width, root.update-action == "Check now" ? checking-word.preferred-width : 0px) + 24px);
+    property <bool> narrow-row: card-body.width - 2 * Theme.space-5 < root.update-line;
     property <string> shown-version: root.version != "" ? root.version : "2.0.0";
     property <string> shown-update-status: root.update-status != "" ? root.update-status : "Up to date";
     property <string> auto-tip-text: "Asks GitHub once a day. Nothing about you or your Devices is sent.";
 
     Card {
-        VerticalLayout {
+        card-body := VerticalLayout {
             padding-left: Theme.space-5;
             padding-right: Theme.space-5;
             padding-top: Theme.space-5;
@@ -265,6 +271,39 @@ export component AboutPage inherits ScrollingPage {
                         font-family: Theme.display-font;
                         color: Theme.text;
                         wrap: word-wrap;
+
+                        // The Updates row's words, unseen and unheard. A zero-size box outside
+                        // every layout, so they never set a size.
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: 0;
+                            height: 0;
+                            visible: false;
+                            updates-word := Text {
+                                accessible-role: none;
+                                text: "Updates";
+                                font-size: Theme.body;
+                            }
+
+                            status-word := Text {
+                                accessible-role: none;
+                                text: root.shown-update-status;
+                                font-size: Theme.caption;
+                            }
+
+                            action-word := Text {
+                                accessible-role: none;
+                                text: root.update-action;
+                                font-size: Theme.body;
+                            }
+
+                            checking-word := Text {
+                                accessible-role: none;
+                                text: "Checking…";
+                                font-size: Theme.body;
+                            }
+                        }
                     }
 
                     Text {
@@ -420,7 +459,7 @@ export component AboutPage inherits ScrollingPage {
                 }
 
                 HorizontalLayout {
-                    alignment: start;
+                    alignment: end;
                     if root.update-ready || root.update-installing: ActionButton {
                         text: "Install and restart";
                         primary: true;

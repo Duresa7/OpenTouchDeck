@@ -724,7 +724,7 @@ component DeviceCard inherits Card {
 
             if !root.vertical-buttons: HorizontalLayout {
                 spacing: Theme.space-2;
-                ActionButton {
+                edit-button := ActionButton {
                     text: "Edit Layout";
                     label: "Edit Layout for " + root.device.name;
                     primary: true;
@@ -734,10 +734,13 @@ component DeviceCard inherits Card {
                     }
                 }
 
+                // Asks for what Edit Layout, the longer name, asks for, so the two split the row evenly.
                 ActionButton {
                     text: "Settings";
                     label: root.device.name + " settings";
                     horizontal-stretch: 1;
+                    min-width: edit-button.min-width;
+                    preferred-width: edit-button.preferred-width;
                     clicked => {
                         root.open-settings();
                     }

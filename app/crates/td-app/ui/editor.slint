@@ -8,6 +8,7 @@ export { EditorFocus }
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { ActionButton, Body, Details, InfoBar, ProgressBar, SectionTitle, Severity, StatusDot } from "controls.slint";
+import { Icons } from "action-glyphs.slint";
 
 // One Page in the filmstrip.
 export struct FilmPage {
@@ -288,42 +289,6 @@ component Filmstrip inherits Rectangle {
                     entry := VerticalLayout {
                         padding: 6px;
                         spacing: 4px;
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Text {
-                                accessible-role: none;
-                                text: page.number;
-                                font-size: Theme.caption;
-                                color: Theme.secondary-text;
-                                vertical-alignment: center;
-                            }
-
-                            if page.usage: Rectangle {
-                                border-radius: 3px;
-                                background: Theme.subtle-selected;
-                                border-width: Theme.high-contrast ? 1px : 0;
-                                border-color: Theme.contrast.window-text;
-                                min-width: tag.preferred-width + 8px;
-                                tag := Text {
-                                    accessible-role: none;
-                                    text: "Usage";
-                                    font-size: Theme.caption;
-                                    color: Theme.text;
-                                }
-                            }
-                            Rectangle {
-                                horizontal-stretch: 1;
-                            }
-
-                            QuietButton {
-                                text: "⋯";
-                                label: "More for " + page.title;
-                                clicked => {
-                                    root.menu-for = root.menu-for == index ? -1 : index;
-                                }
-                            }
-                        }
-
                         Rectangle {
                             height: root.thumb-h;
                             border-radius: 4px;
@@ -345,12 +310,39 @@ component Filmstrip inherits Rectangle {
                             }
                         }
 
-                        Text {
-                            accessible-role: none;
-                            text: page.title;
-                            font-size: Theme.caption;
-                            color: Theme.text;
-                            overflow: elide;
+                        // The Page's name under its picture, as on the Device; its tag and menu beside it.
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                accessible-role: none;
+                                text: page.title;
+                                font-size: Theme.caption;
+                                color: Theme.text;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+
+                            if page.usage: Rectangle {
+                                border-radius: 3px;
+                                background: Theme.subtle-selected;
+                                border-width: Theme.high-contrast ? 1px : 0;
+                                border-color: Theme.contrast.window-text;
+                                min-width: tag.preferred-width + 8px;
+                                tag := Text {
+                                    accessible-role: none;
+                                    text: "Usage";
+                                    font-size: Theme.caption;
+                                    color: Theme.text;
+                                }
+                            }
+                            QuietButton {
+                                text: "⋯";
+                                label: "More for " + page.title;
+                                clicked => {
+                                    root.menu-for = root.menu-for == index ? -1 : index;
+                                }
+                            }
                         }
 
                         if root.menu-for == index: ActionButton {
@@ -646,7 +638,7 @@ component DeviceCanvas inherits Rectangle {
                         Text {
                             accessible-role: none;
                             text: "+";
-                            color: cell-touch.has-hover ? Device.text : Device.quiet;
+                            color: cell-touch.has-hover || Theme.high-contrast ? Device.text : Device.quiet;
                             font-size: max(10px, 28px * root.scale);
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -664,7 +656,7 @@ component DeviceCanvas inherits Rectangle {
                     if EditorTools.picker == "add" && cell.row == EditorTools.picker-row && cell.col == EditorTools.picker-col: Rectangle {
                         border-radius: 6px * root.scale;
                         border-width: 2px;
-                        border-color: Theme.accent;
+                        border-color: Theme.canvas-mark;
                         background: Theme.high-contrast ? transparent : Theme.accent.transparentize(88%);
                     }
                 }
@@ -703,7 +695,7 @@ component DeviceCanvas inherits Rectangle {
                     border-radius: 8px * root.scale;
                     background: tile.selected && !root.preview ? Device.tile-selected : Device.tile;
                     border-width: tile.selected && !root.preview ? 2px : Theme.high-contrast ? 1px : 0;
-                    border-color: tile.selected ? (Theme.high-contrast ? Theme.contrast.highlight : Theme.accent) : Theme.contrast.window-text;
+                    border-color: tile.selected ? Theme.canvas-mark : Theme.canvas-line;
 
                     property <length> caption-height: tile.label == "" ? 0px : min(self.height * 0.4, caption.preferred-height);
                     property <length> icon-gap: tile.label == "" ? 0px : min(self.height * 0.1, DeckTheme.media-gap * 1px * root.scale);
@@ -779,7 +771,7 @@ component DeviceCanvas inherits Rectangle {
                         width: 14px;
                         height: 14px;
                         border-radius: 7px;
-                        background: Theme.high-contrast ? Theme.contrast.highlight : Theme.accent;
+                        background: Theme.canvas-mark;
                         border-width: 2px;
                         border-color: Device.screen;
                         TouchArea {
@@ -809,7 +801,7 @@ component DeviceCanvas inherits Rectangle {
                         height: parent.height + 8px;
                         border-width: 2px;
                         border-radius: 8px * root.scale + 4px;
-                        border-color: Theme.focus;
+                        border-color: Theme.canvas-focus;
                     }
                 }
 
@@ -821,7 +813,7 @@ component DeviceCanvas inherits Rectangle {
                     height: root.focus-cell.h * root.sh + 6px;
                     border-width: 2px;
                     border-radius: 8px * root.scale + 3px;
-                    border-color: Theme.focus;
+                    border-color: Theme.canvas-focus;
                 }
             }
         }
@@ -986,15 +978,20 @@ export component EditorScreen inherits Rectangle {
     callback replace();
 
     property <bool> narrow: root.window-width < 720px;
-    // In a narrow window the fold button shows the filmstrip until the window widens again.
+    // In a narrow window or at large text the Pages fold away, as in the prototype; Pages shows
+    // them until the window widens or the text shrinks again.
+    property <bool> auto-fold: root.narrow || Theme.text-scale >= 1.5;
     property <bool> peek;
-    changed narrow => {
+    changed auto-fold => {
         root.peek = false;
     }
-    out property <bool> folded: root.narrow ? !root.peek : root.folded-choice;
+    out property <bool> folded: root.auto-fold ? !root.peek : root.folded-choice;
     property <bool> device-menu;
     property <bool> layout-menu;
-    property <bool> wide-header: root.width >= 600px * Theme.text-scale;
+    // Device, Layout, Pages, Preview and Send on one line while they fit: about 740 px at 1x and
+    // 1,080 px at 2.25x. The save state joins them at normal text sizes.
+    property <bool> wide-header: root.width - 32px >= 470px + 270px * Theme.text-scale;
+    property <bool> save-inline: root.wide-header && Theme.text-scale < 1.5;
     property <bool> ready: root.editor.state == "ready";
     // At large text or in a narrow window the picker covers the canvas instead of docking.
     property <bool> cover-picker: Theme.text-scale >= 1.5 || root.width < 860px;
@@ -1002,7 +999,7 @@ export component EditorScreen inherits Rectangle {
     changed ready => { if !root.ready { EditorTools.close-picker(); } }
 
     function toggle-fold() {
-        if root.narrow {
+        if root.auto-fold {
             root.peek = !root.peek;
         } else {
             root.set-folded(!root.folded-choice);
@@ -1018,21 +1015,13 @@ export component EditorScreen inherits Rectangle {
             padding-right: root.ready ? 16px : Theme.page-margin;
             spacing: 8px;
 
+            // Which Device and Layout, then what is saved; the views and Send at the end.
             HorizontalLayout {
                 spacing: 8px;
                 alignment: stretch;
-                if root.ready: ActionButton {
-                    text: root.folded ? "Show Pages" : "Hide Pages";
-                    changed has-focus => {
-                        EditorFocus.report("fold", self.has-focus);
-                    }
-                    clicked => {
-                        root.toggle-fold();
-                    }
-                }
 
                 // Whether a Send reaches the Device now. A contrast theme says it in words. With
-                // more than one Device the dot sits inside the picker, so the bar starts on the edge.
+                // more than one Device the dot sits inside the picker.
                 if root.editor.device-id != "" && root.devices.length <= 1: StatusDot {
                     tone: root.editor.connected ? "good" : "idle";
                     word: Theme.high-contrast ? (root.editor.connected ? "Connected" : "Not connected") : "";
@@ -1064,7 +1053,7 @@ export component EditorScreen inherits Rectangle {
                     min-width: 0;
                 }
 
-                if root.wide-header && root.ready: ActionButton {
+                if root.ready: ActionButton {
                     text: "Layout";
                     label: "Layout";
                     menu: true;
@@ -1076,59 +1065,110 @@ export component EditorScreen inherits Rectangle {
                         root.layout-menu-x = self.absolute-position.x - root.absolute-position.x;
                         root.layout-menu-y = self.absolute-position.y - root.absolute-position.y + self.height;
                         root.layout-menu = !root.layout-menu;
+                    }
+                }
+
+                if root.save-inline && root.ready: HorizontalLayout {
+                    spacing: 6px;
+                    padding-left: 4px;
+                    if !root.editor.save-caution: VerticalLayout {
+                        alignment: center;
+                        Path {
+                            width: 14px * Theme.icon-scale;
+                            height: self.width;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: Icons.check;
+                            fill: transparent;
+                            stroke: Theme.secondary-text;
+                            stroke-width: max(1.25px, self.width * 0.1);
+                            stroke-line-cap: round;
+                            stroke-line-join: round;
+                        }
+                    }
+                    save-line := Text {
+                        accessible-role: text;
+                        accessible-label: root.editor.save-state;
+                        accessible-live-region: polite;
+                        text: root.editor.save-state;
+                        color: root.editor.save-caution ? Theme.caution : Theme.secondary-text;
+                        font-size: Theme.body;
+                        vertical-alignment: center;
                     }
                 }
 
                 Rectangle {
                     horizontal-stretch: 1;
                 }
-                if root.wide-header && root.ready: save-line := Text {
-                    accessible-role: text;
-                    accessible-label: root.editor.save-state;
-                    accessible-live-region: polite;
-                    text: root.editor.save-state;
-                    color: root.editor.save-caution ? Theme.caution : Theme.secondary-text;
-                    font-size: Theme.body;
-                    vertical-alignment: center;
-                }
-                if root.wide-header && root.ready && !root.editor.sending: ActionButton {
-                    text: "Send";
-                    label: "Send to Device";
-                    primary: true;
-                    changed has-focus => {
-                        EditorFocus.report("send", self.has-focus);
+
+                if root.wide-header && root.ready: HorizontalLayout {
+                    spacing: 8px;
+                    ActionButton {
+                        text: "Pages";
+                        label: root.folded ? "Show Pages" : "Hide Pages";
+                        glyph: Icons.layers;
+                        changed has-focus => {
+                            EditorFocus.report("fold", self.has-focus);
+                        }
+                        clicked => {
+                            root.toggle-fold();
+                        }
                     }
-                    clicked => {
-                        root.send();
+
+                    ActionButton {
+                        text: EditorTools.preview ? "End preview" : "Preview";
+                        glyph: Icons.eye;
+                        clicked => {
+                            EditorTools.preview = !EditorTools.preview;
+                        }
                     }
-                }
-                if root.wide-header && root.ready && root.editor.sending: VerticalLayout {
-                    alignment: center;
-                    width: 160px;
-                    ProgressBar {
-                        label: "Sending to " + root.editor.device-name;
-                        value: root.editor.progress;
-                        value-text: root.editor.progress-text;
+
+                    if !root.editor.sending: ActionButton {
+                        text: "Send";
+                        label: "Send to Device";
+                        description: root.save-inline ? "" : root.editor.save-state;
+                        glyph: Icons.send;
+                        primary: true;
+                        changed has-focus => {
+                            EditorFocus.report("send", self.has-focus);
+                        }
+                        clicked => {
+                            root.send();
+                        }
+                    }
+                    if root.editor.sending: VerticalLayout {
+                        alignment: center;
+                        width: 160px * min(1.6, Theme.text-scale);
+                        ProgressBar {
+                            label: "Sending to " + root.editor.device-name;
+                            value: root.editor.progress;
+                            value-text: root.editor.progress-text;
+                        }
                     }
                 }
             }
 
-            // A narrow header puts Layout + Send on row 2 and the save state on row 3 so at most two buttons share a line.
+            // A narrow window puts the views and Send on a second line, and what is saved on a third.
             if !root.wide-header && root.ready: HorizontalLayout {
                 spacing: 8px;
                 alignment: stretch;
                 ActionButton {
-                    text: "Layout";
-                    label: "Layout";
-                    menu: true;
+                    text: "Pages";
+                    label: root.folded ? "Show Pages" : "Hide Pages";
+                    glyph: Icons.layers;
                     changed has-focus => {
-                        EditorFocus.report("layout", self.has-focus);
+                        EditorFocus.report("fold", self.has-focus);
                     }
                     clicked => {
-                        root.device-menu = false;
-                        root.layout-menu-x = self.absolute-position.x - root.absolute-position.x;
-                        root.layout-menu-y = self.absolute-position.y - root.absolute-position.y + self.height;
-                        root.layout-menu = !root.layout-menu;
+                        root.toggle-fold();
+                    }
+                }
+
+                ActionButton {
+                    text: EditorTools.preview ? "End preview" : "Preview";
+                    glyph: Icons.eye;
+                    clicked => {
+                        EditorTools.preview = !EditorTools.preview;
                     }
                 }
 
@@ -1139,6 +1179,7 @@ export component EditorScreen inherits Rectangle {
                 if !root.editor.sending: ActionButton {
                     text: "Send";
                     label: "Send to Device";
+                    glyph: Icons.send;
                     primary: true;
                     changed has-focus => {
                         EditorFocus.report("send", self.has-focus);

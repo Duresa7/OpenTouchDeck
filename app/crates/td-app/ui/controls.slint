@@ -128,6 +128,11 @@ export component ActionButton inherits Rectangle {
     in property <bool> menu;
     // A status dot before the words ("good", "idle"), or "" for none. Say it in `description`.
     in property <string> status;
+    // An icon before the words: stroked path commands on a 24 px grid. With no words the button
+    // is the icon alone, and `label` names it.
+    in property <string> glyph;
+    // A toolbar button: no fill or edge until the pointer is on it, as WinUI's subtle buttons.
+    in property <bool> quiet;
     in property <bool> enabled: true;
     // Read when it gets focus, such as the hint below a field.
     in property <string> description;
@@ -148,31 +153,57 @@ export component ActionButton inherits Rectangle {
     horizontal-stretch: 0;
     // As wide as its words on one line, at least 96 px, but it can narrow to fit its space:
     // the words then wrap, as a WinUI button's content does, and the button grows taller.
-    preferred-width: max(root.compact ? 32px : 96px, label.preferred-width + 24px + (root.menu ? 8px + 12px * Theme.icon-scale : 0px) + (root.status != "" ? 8px + 8px * Theme.icon-scale : 0px));
+    preferred-width: max(root.compact ? 32px : 96px, content.preferred-width);
     min-width: min(root.compact ? 32px : 96px, self.preferred-width);
     min-height: max(32px, content.min-height);
     border-radius: 4px;
-    border-width: 1px;
+    property <bool> bare: root.quiet && !root.primary && !touch.has-hover && !touch.pressed;
+    // A contrast theme keeps every button's edge, so each still reads as a button.
+    border-width: self.bare && !Theme.high-contrast ? 0 : 1px;
     border-color: Theme.high-contrast ? (root.enabled ? (self.primary ? Theme.contrast.highlight : Theme.contrast.button-text) : Theme.contrast.gray-text) : Theme.control-stroke;
-    background: !root.enabled
+    background: self.bare
+        ? (Theme.high-contrast ? Theme.control : transparent)
+        : !root.enabled
         ? (self.primary && !Theme.high-contrast ? Theme.disabled-fill : Theme.control)
         : self.primary
         ? (touch.pressed ? Theme.accent.darker(0.15) : touch.has-hover ? Theme.accent.darker(0.08) : Theme.accent)
         : (touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : Theme.control);
     animate background { duration: Theme.fade(120ms); }
     // A press sinks the button a little, as the prototype's buttons do.
-    transform-scale: touch.pressed ? 0.97 : 1;
+    transform-scale: touch.pressed && !Theme.reduce-motion ? 0.97 : 1;
     animate transform-scale {
         duration: Theme.move(120ms);
         easing: cubic-bezier(0.23, 1, 0.32, 1);
     }
 
+    property <brush> ink: !root.enabled ? Theme.disabled-text : root.primary ? Theme.accent-text : touch.pressed && !Theme.high-contrast ? Theme.secondary-text : Theme.control-text;
+
     content := HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        // The icon alone sits in a 32 px square.
+        padding-left: root.text == "" ? 8px : 12px;
+        padding-right: root.text == "" ? 8px : 12px;
         padding-top: 6px;
         padding-bottom: 6px;
-        spacing: 8px;
+        spacing: root.text == "" ? 0 : 8px;
+        if root.glyph != "": VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Path {
+                width: 16px * Theme.icon-scale;
+                height: self.width;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.glyph;
+                fill: transparent;
+                stroke: root.ink;
+                stroke-width: max(1.25px, self.width * 0.1);
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+
         if root.status != "": VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
@@ -192,7 +223,7 @@ export component ActionButton inherits Rectangle {
             accessible-role: none;
             text: root.text;
             font-size: Theme.body;
-            color: !root.enabled ? Theme.disabled-text : root.primary ? Theme.accent-text : touch.pressed && !Theme.high-contrast ? Theme.secondary-text : Theme.control-text;
+            color: root.ink;
             horizontal-alignment: center;
             vertical-alignment: center;
             wrap: word-wrap;
@@ -622,6 +653,9 @@ export component TextField inherits Rectangle {
     in property <bool> multi-line;
     // A number: its digits sit at the right, as in a column of figures.
     in property <bool> number;
+    // An icon at the start, such as Search's magnifier: stroked path commands on a 24 px grid.
+    in property <string> glyph;
+    property <length> inset: self.glyph != "" ? 11px + 16px * Theme.icon-scale + 8px : 11px;
     // How many lines a multi-line field shows before it grows with its text.
     in property <int> lines: 6;
     // Commit when focus leaves, as Settings does. Setup commits with its Next button.
@@ -652,8 +686,9 @@ export component TextField inherits Rectangle {
     // One line never grows taller than its text, whatever room its layout has.
     max-height: self.multi-line ? 100000px : self.min-height;
     border-radius: 4px;
-    border-width: 1px;
-    border-color: !self.enabled ? Theme.disabled-text : self.invalid ? Theme.critical : input.has-focus && !Theme.high-contrast ? Theme.accent : Theme.control-stroke;
+    // A contrast theme has no accent line, so focus is a 2 px edge in the highlight colour.
+    border-width: input.has-focus && Theme.high-contrast ? 2px : 1px;
+    border-color: !self.enabled ? Theme.disabled-text : self.invalid ? Theme.critical : input.has-focus ? (Theme.high-contrast ? Theme.contrast.highlight : Theme.accent) : Theme.control-stroke;
     background: Theme.high-contrast ? Theme.contrast.window : input.has-focus ? Theme.field-focused : Theme.control;
 
     init => {
@@ -674,8 +709,23 @@ export component TextField inherits Rectangle {
     }
 
     // As in WinUI, the hint stays until something is typed, also while the field has focus.
-    if input.text == "": Text {
+    if root.glyph != "": Path {
         x: 11px;
+        y: (parent.height - self.height) / 2;
+        width: 16px * Theme.icon-scale;
+        height: self.width;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.glyph;
+        fill: transparent;
+        stroke: Theme.secondary-text;
+        stroke-width: max(1.25px, self.width * 0.1);
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    if input.text == "": Text {
+        x: root.inset;
         y: root.multi-line ? 6px : 0;
         accessible-role: none;
         text: root.placeholder;
@@ -686,9 +736,9 @@ export component TextField inherits Rectangle {
     }
 
     input := TextInput {
-        x: 11px;
+        x: root.inset;
         y: root.multi-line ? 6px : 0;
-        width: parent.width - 22px;
+        width: parent.width - root.inset - 11px;
         height: root.multi-line ? parent.height - 12px : parent.height;
         accessible-role: none;
         enabled: root.enabled;
@@ -1362,16 +1412,18 @@ component TopTab inherits Rectangle {
     in property <string> text;
     in property <string> glyph;
     in property <bool> current;
+    // Each side's padding; the bar narrows it when the names would not fit.
+    in property <length> pad: 12px;
     // The arrow keys just moved the choice, so focus follows it.
     in-out property <bool> moving;
     callback activated();
     callback move(int);
-    // Tells the bar where the current tab is, so its mark can sit under it.
-    callback place(length, length);
+    // Tells the bar where the current tab is (x, bottom edge, width), so its mark can sit under it.
+    callback place(length, length, length);
 
     function report() {
         if self.current {
-            self.place(self.x, self.width);
+            self.place(self.x, self.y + self.height, self.width);
         }
     }
     init => {
@@ -1380,7 +1432,13 @@ component TopTab inherits Rectangle {
     changed x => {
         self.report();
     }
+    changed y => {
+        self.report();
+    }
     changed width => {
+        self.report();
+    }
+    changed height => {
         self.report();
     }
     changed current => {
@@ -1410,8 +1468,8 @@ component TopTab inherits Rectangle {
     animate background { duration: Theme.fade(120ms); }
 
     content := HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: root.pad;
+        padding-right: root.pad;
         padding-top: 6px * (Theme.text-scale - 1);
         padding-bottom: 8px * (Theme.text-scale - 1);
         spacing: 8px;
@@ -1467,7 +1525,8 @@ component TopTab inherits Rectangle {
 }
 
 // The window's tab bar. The arrow keys move between the tabs, and a short bar under the current
-// one slides to the tab that was clicked.
+// one slides to the tab that was clicked. The full names always show: by measured fit the glyphs
+// go first, then the side padding narrows to 4 px, and only then do the tabs wrap two to a row.
 export component TopTabs inherits Rectangle {
     in property <[string]> labels;
     // A `Glyph` name for each tab; "" for none.
@@ -1479,42 +1538,107 @@ export component TopTabs inherits Rectangle {
     property <bool> armed;
     property <bool> moving;
     property <length> mark-x;
+    property <length> mark-bottom;
     property <length> mark-width;
+    // The measured fit. `names` is every label's own width side by side, with nothing around it.
+    property <int> count: self.labels.length;
+    property <length> names: measure.preferred-width;
+    property <length> gaps: max(0, self.count - 1) * 4px;
+    // Every tab with its glyph and 12 px sides.
+    property <length> full: self.names + self.gaps + self.count * 24px
+        + (self.glyphs.length > 0 ? self.count * (16px * Theme.icon-scale + 8px) : 0px);
+    property <bool> glyphs-fit: self.width >= self.full;
+    // Without glyphs the sides share what is left, from 12 px down to 4 px.
+    property <length> pad: self.glyphs-fit ? 12px : clamp((self.width - self.names - self.gaps) / max(1, 2 * self.count), 4px, 12px);
+    property <bool> wrap: !self.glyphs-fit && self.width < self.names + self.gaps + self.count * 8px;
+    property <length> tab-height: max(36px, measure.preferred-height + 14px * (Theme.text-scale - 1) + 12px);
+
+    function pick(index: int) {
+        self.armed = !Theme.via-keyboard;
+        self.selected(index);
+    }
+    function step(index: int, by: int) {
+        self.armed = false;
+        self.moving = true;
+        self.selected(mod(index + by + self.labels.length, self.labels.length));
+    }
+    function place(x: length, bottom: length, width: length) {
+        self.mark-x = x;
+        self.mark-bottom = bottom;
+        self.mark-width = width;
+    }
 
     accessible-role: tab-list;
     accessible-label: self.label;
     horizontal-stretch: 0;
-    min-height: row.min-height;
+    min-height: self.wrap ? 2 * self.tab-height + 4px : self.tab-height;
     min-width: 0;
-    preferred-width: row.preferred-width;
+    // What it asks for never depends on the fit, which follows the width it is given.
+    preferred-width: self.full;
 
-    row := HorizontalLayout {
+    // The names alone, unseen and unheard. A zero-size box, so they never set the bar's own size.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        visible: false;
+        measure := HorizontalLayout {
+            for name in root.labels: Text {
+                accessible-role: none;
+                text: name;
+                font-size: Theme.body;
+            }
+        }
+    }
+
+    if !root.wrap: HorizontalLayout {
         alignment: start;
         spacing: 4px;
         for name[index] in root.labels: TopTab {
             text: name;
-            glyph: root.glyphs[index];
+            glyph: root.glyphs-fit ? root.glyphs[index] : "";
+            pad: root.pad;
             current: index == root.current;
             moving <=> root.moving;
             activated => {
-                root.armed = !Theme.via-keyboard;
-                root.selected(index);
+                root.pick(index);
             }
-            move(step) => {
-                root.armed = false;
-                root.moving = true;
-                root.selected(mod(index + step + root.labels.length, root.labels.length));
+            move(by) => {
+                root.step(index, by);
             }
-            place(x, width) => {
-                root.mark-x = x;
-                root.mark-width = width;
+            place(x, bottom, width) => {
+                root.place(x, bottom, width);
+            }
+        }
+    }
+
+    // The last resort: two tabs to a row, each half the bar.
+    if root.wrap: Rectangle {
+        for name[index] in root.labels: TopTab {
+            x: mod(index, 2) * (root.width + 4px) / 2;
+            y: floor(index / 2) * (root.tab-height + 4px);
+            width: (root.width - 4px) / 2;
+            height: root.tab-height;
+            text: name;
+            pad: 4px;
+            current: index == root.current;
+            moving <=> root.moving;
+            activated => {
+                root.pick(index);
+            }
+            move(by) => {
+                root.step(index, by);
+            }
+            place(x, bottom, width) => {
+                root.place(x, bottom, width);
             }
         }
     }
 
     Rectangle {
         x: root.mark-x + root.mark-width / 2 - 8px;
-        y: root.height - 3px;
+        y: root.mark-bottom - 3px;
         width: 16px;
         height: 3px;
         border-radius: 1.5px;

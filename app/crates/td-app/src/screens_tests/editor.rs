@@ -958,10 +958,11 @@ fn escape_closes_a_popover_before_clearing_the_tile_and_toolbar_fits_at_800() {
         .window()
         .set_size(LogicalSize::new(799.0, 2000.0));
     settle(&rig.app);
-    assert!(!rig.has("Orientation") && !rig.has("Preview"));
+    assert!(!rig.has("Orientation"));
+    // Preview stays in the top bar; Orientation moves into More.
+    rig.one("Preview", AccessibleRole::Button);
     rig.press("More");
     rig.one("Orientation", AccessibleRole::Button);
-    rig.one("Preview", AccessibleRole::Button);
 }
 
 #[test]

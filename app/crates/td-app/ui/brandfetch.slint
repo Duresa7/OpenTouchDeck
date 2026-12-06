@@ -128,8 +128,13 @@ export component BrandfetchPage inherits VerticalLayout {
     in property <string> back-label: "Plugins";
     callback back();
     property <bool> editable: Brandfetch.loaded && !Brandfetch.busy;
-    property <bool> wide: !Theme.stack-rows && self.avail >= 440px;
     property <length> art: 56px * Theme.icon-scale;
+    // The head line by measured fit: the art, the name and the switch, 16 px apart, while they
+    // fit; else the switch goes under the name. "Not set up" joins them only when it fits too.
+    property <length> head: self.art + 16px + title.preferred-width + 16px + 40px * Theme.icon-scale;
+    property <bool> switch-beside: self.avail >= self.head;
+    property <bool> wide: self.switch-beside && self.avail >= self.head + 16px + idle-word.preferred-width;
+    property <bool> idle: Brandfetch.loaded && !Brandfetch.ready;
     property <length> names: 148px * Theme.text-scale;
     // What is typed and not saved yet. The key lives only here until Save hands it over.
     property <string> typed-id: Brandfetch.client-id;
@@ -186,14 +191,36 @@ export component BrandfetchPage inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            Text {
+            title := Text {
                 accessible-role: AccessibleRole.text;
                 accessible-label: self.text;
                 text: "Brandfetch";
                 font-size: Theme.subtitle;
                 font-weight: Theme.semibold;
                 color: Theme.text;
-                overflow: elide;
+                wrap: word-wrap;
+
+                // "Not set up" as its status draws it, unseen and unheard. A zero-size box outside
+                // every layout, so it never sets a size.
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: 0;
+                    height: 0;
+                    visible: false;
+                    idle-word := HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 8px * Theme.icon-scale;
+                        }
+
+                        Text {
+                            accessible-role: none;
+                            text: "Not set up";
+                            font-size: Theme.caption;
+                        }
+                    }
+                }
             }
 
             Text {
@@ -202,9 +229,30 @@ export component BrandfetchPage inherits VerticalLayout {
                 font-size: Theme.caption;
                 color: Theme.secondary-text;
             }
+
+            // No room beside the name: the switch, and "Not set up" with it, start under it.
+            if !root.switch-beside: HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+                padding-top: 4px;
+                LocalBareSwitch {
+                    label: "Brandfetch on";
+                    description: Brandfetch.status;
+                    checked: Brandfetch.enabled;
+                    enabled: root.editable;
+                    toggled(on) => {
+                        Brandfetch.flip(on);
+                    }
+                }
+
+                if root.idle: PluginStatus {
+                    tone: "idle";
+                    word: "Not set up";
+                }
+            }
         }
 
-        if root.wide && Brandfetch.loaded && !Brandfetch.ready: VerticalLayout {
+        if root.wide && root.idle: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
             PluginStatus {
@@ -212,7 +260,7 @@ export component BrandfetchPage inherits VerticalLayout {
                 word: "Not set up";
             }
         }
-        VerticalLayout {
+        if root.switch-beside: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
             LocalBareSwitch {
@@ -227,6 +275,11 @@ export component BrandfetchPage inherits VerticalLayout {
         }
     }
 
+    // No room for the status beside the switch: it takes a line of its own under the name.
+    if root.switch-beside && !root.wide && root.idle: PluginStatus {
+        tone: "idle";
+        word: "Not set up";
+    }
     if Brandfetch.switch-notice != "": Problem {
         text: Brandfetch.switch-notice;
     }

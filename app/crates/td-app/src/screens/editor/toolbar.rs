@@ -447,7 +447,23 @@ fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<Ed
     state.input = t.input;
     let (action, mut fields) = action_fields(&t.action);
     state.action = action.into();
-    match td_core::tile_catalog::classify(t) {
+    let selection = td_core::tile_catalog::classify(t);
+    // The picker's icon for the action beside the Label.
+    if let Some(selection) = &selection {
+        state.action_id = selection.entry.as_str().into();
+        state.action_source = td_core::tile_catalog::entry(&selection.entry)
+            .map_or_else(
+                || {
+                    selection
+                        .entry
+                        .split_once(':')
+                        .map_or("basics", |(source, _)| source)
+                },
+                |entry| entry.source,
+            )
+            .into();
+    }
+    match selection {
         Some(selection) if selection.entry == "gif" => state.action = "Show a GIF".into(),
         Some(selection) if selection.target().is_some() => {
             // Shows and Draw as replace the raw source fields of a known plugin value.
