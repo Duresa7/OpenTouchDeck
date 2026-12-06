@@ -21,7 +21,8 @@ mod tests;
 
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
-/// Decoded bytes the cache may keep for the previous Page. The current Page is always kept.
+/// Decoded bytes the cache may hold in all, current and previous Page together. Only the
+/// previous Page's entries are evicted to stay under it; the current Page is always kept.
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -235,13 +236,18 @@ impl State {
         self.cache
             .retain(|source, _| current.contains(&source) || previous.contains(source));
         let mut bytes = self.cached_bytes();
-        let older: Vec<Source> = self
+        if bytes <= CACHE_BYTES {
+            return;
+        }
+        // Largest first, so one big GIF goes before many small icons.
+        let mut older: Vec<(usize, Source)> = self
             .cache
-            .keys()
-            .filter(|source| !current.contains(source))
-            .cloned()
+            .iter()
+            .filter(|(source, _)| !current.contains(source))
+            .map(|(source, image)| (image.as_ref().map_or(0, Cached::bytes), source.clone()))
             .collect();
-        for source in older {
+        older.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        for (_, source) in older {
             if bytes <= CACHE_BYTES {
                 break;
             }

@@ -321,7 +321,8 @@ mod tests {
         let mut held = rows[0].clone();
         held.pressed = true;
         let released = rows[0].clone();
-        // The release and the Page jump arrive as one view: a new Tile, not pressed.
+        // The release and the Page jump usually arrive as one view, because the deck reads the
+        // latest view from a watch channel: a new Tile, not pressed.
         assert!(rebuilds(&held, &released, true));
         // A release on the same Page keeps the element, so its fill animates back.
         assert!(!rebuilds(&held, &released, false));
