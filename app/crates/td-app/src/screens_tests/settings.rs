@@ -371,6 +371,40 @@ fn pairings_retry_cancel_and_reconcile() {
 }
 
 #[test]
+fn reopening_a_device_page_while_its_settings_load_reads_its_pairings_again() {
+    use td_companion::checkpoints::Checkpoint;
+    let rig = Rig::start(960.0);
+    rig.ports.board("mock0001", BoardKind::DeviceRadio);
+    let deck = rig.deck("mock0001");
+    deck.add_net_pairing([0x21; 16], "Laptop");
+    rig.plug("mock0001", BoardKind::DeviceRadio);
+    rig.open_device_settings("Mock Device mock0001");
+    rig.device_tab("Wireless");
+    rig.until("the paired computer", |r| {
+        r.app.ui.get_device_page().pairings_count == "1 of 4"
+    });
+
+    // The Device comes back while its page is open, so the page reads its settings again, without
+    // Pairings: hold that read.
+    let checkpoints = rig.handle().checkpoints().clone();
+    let hold = checkpoints.hold_once(Checkpoint::BeforeSettingsRead);
+    deck.hang_up();
+    rig.until("the settings read held", |_| {
+        checkpoints.waiting(Checkpoint::BeforeSettingsRead)
+    });
+
+    // Another app pairs while the page is closed. Opening it again during the read asks for
+    // Pairings, which the read fetches once it finishes.
+    rig.go(Page::Settings, "");
+    deck.add_net_pairing([0x42; 16], "Studio PC");
+    rig.go(Page::Settings, "device:mock0001");
+    hold.release(false);
+    rig.until("the new paired computer", |r| {
+        r.app.ui.get_device_page().pairings_count == "2 of 4"
+    });
+}
+
+#[test]
 fn a_device_without_pairings_has_no_wireless_group() {
     let rig = Rig::start(960.0);
     rig.plug("mock0001", BoardKind::Device);

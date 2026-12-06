@@ -12,6 +12,9 @@ pub enum Checkpoint {
     BeforeEditorReadback,
     /// A native editor Load is about to read the Device's Layout.
     BeforeEditorLoad,
+    /// A Device settings read is about to wait for the Device's settings gate and ask it. With
+    /// the fail flag, the read fails as a Device that didn't reply in time.
+    BeforeSettingsRead,
     /// An orientation change is about to send `SettingsPut`.
     BeforeOrientationPut,
     /// An orientation change sent `SettingsPut` and has more steps to run.
@@ -134,6 +137,17 @@ impl Checkpoints {
             .points
             .get(&at)
             .is_some_and(|point| point.waiting)
+    }
+
+    /// Whether work reaching `at` would wait or fail, so a caller can skip the trip to a
+    /// blocking thread when the point is idle. Tests set a hold before the work they hold.
+    pub(crate) fn armed(&self, at: Checkpoint) -> bool {
+        self.0
+            .state
+            .lock()
+            .points
+            .get(&at)
+            .is_some_and(|point| point.held || point.fail)
     }
 
     pub(crate) fn pass(&self, at: Checkpoint) -> Result<(), ()> {
