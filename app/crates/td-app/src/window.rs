@@ -530,10 +530,18 @@ pub(crate) fn show(ui: &AppWindow) -> bool {
         eprintln!("Open TouchDeck: could not show the window: {error}");
         return false;
     }
+    // Only Windows reports a restore from minimised (as a move, in `shown`), and it still fires
+    // here as before. Elsewhere a minimised window is available once `focus` restores it.
+    if cfg!(windows) || !ui.window().is_minimized() {
+        now_available();
+    }
+    true
+}
+
+fn now_available() {
     if let Some(state) = STATE.with(|state| state.borrow().upgrade()) {
         state.available();
     }
-    true
 }
 
 pub(crate) fn restore_reveal(ui: &AppWindow, was_hidden: bool) {
@@ -557,6 +565,10 @@ pub(crate) fn focus(ui: &AppWindow) {
     let window = ui.window();
     if window.is_minimized() {
         window.set_minimized(false);
+        // Windows reports the restore as a move, which makes the window available in `shown`.
+        // Other platforms report nothing, so the editor's GIFs would stay paused.
+        #[cfg(not(windows))]
+        now_available();
     }
     window.with_winit_window(|window| window.focus_window());
 }
@@ -609,6 +621,54 @@ mod tests {
         writer.write_queued();
         let saved = Prefs::load(dir.path()).value;
         assert_eq!(saved, newer.value);
+    }
+
+    /// A window on the testing backend whose state records, at each `available`, whether the
+    /// window was still minimised.
+    fn watched(dir: &std::path::Path) -> (AppWindow, Rc<State>, Rc<RefCell<Vec<bool>>>) {
+        crate::ui_tests::init();
+        let ui = AppWindow::new().unwrap();
+        let state = attach(&ui, Prefs::load(dir), true);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (record, weak) = (seen.clone(), ui.as_weak());
+        state.on_available(move || {
+            let minimized = weak.upgrade().unwrap().window().is_minimized();
+            record.borrow_mut().push(minimized);
+        });
+        (ui, state, seen)
+    }
+
+    #[test]
+    fn a_minimised_window_becomes_available_once_revealing_restores_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, _state, seen) = watched(dir.path());
+        ui.show().unwrap();
+        ui.window().set_minimized(true);
+
+        reveal(&ui);
+
+        assert!(!ui.window().is_minimized());
+        // Windows reports the restore as a move event, which `shown` turns into `available`;
+        // the testing backend sends none, so only the call from showing it is seen here.
+        #[cfg(windows)]
+        assert_eq!(
+            *seen.borrow(),
+            [true],
+            "focus leaves the restore to the move event"
+        );
+        #[cfg(not(windows))]
+        assert_eq!(*seen.borrow(), [false], "available once, after the restore");
+    }
+
+    #[test]
+    fn a_window_back_from_the_tray_is_available_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, _state, seen) = watched(dir.path());
+        assert!(!ui.window().is_visible());
+
+        reveal(&ui);
+
+        assert_eq!(*seen.borrow(), [false]);
     }
 
     #[test]
