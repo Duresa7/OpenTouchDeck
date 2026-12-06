@@ -56,10 +56,11 @@ struct EdgeFallback {
     show_handle: bool,
 }
 
+// The band starts at the physical edge, and the touch handle ships for when Windows keeps
+// a swipe that starts there for its own edge gesture.
 const EDGE_FALLBACK: EdgeFallback = EdgeFallback {
-    // Windows can reserve the physical monitor edge for its own touch gesture.
-    offset: 8,
-    show_handle: false,
+    offset: 0,
+    show_handle: true,
 };
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(8);
 const HINT_TIMEOUT: Duration = Duration::from_secs(4);

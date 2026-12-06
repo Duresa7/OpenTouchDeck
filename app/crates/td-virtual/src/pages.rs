@@ -10,7 +10,7 @@ const DESIGN_SHORT: u64 = 600;
 const SLOP: u32 = 16;
 const SWIPE: u32 = 96;
 const CONTROL_SWIPE: u32 = 120;
-const MIN_EDGE_BAND: u32 = 40;
+const MIN_EDGE_BAND: u32 = 48;
 const EXCLUSIVE_EDGE_BAND: u32 = 12;
 // Matches the title strip reserved by td_core::live::cell_rect.
 const TITLE_STRIP: u32 = 56;
