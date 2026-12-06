@@ -272,18 +272,31 @@ fn destination(target: Option<AddTarget>) -> String {
     }
 }
 const GIF_UNSUPPORTED_REASON: &str = "This Device's Firmware doesn't support GIFs yet.";
+const GIF_OFFLINE_REASON: &str = "Connect this Device to add GIFs.";
 
-fn gif_support(offers_gif: bool) -> GifSupport {
-    if offers_gif {
-        GifSupport {
+/// Whether GIF actions are on and, when they're off, why. An offline Device can't say what its
+/// Firmware supports, so it asks for the Device rather than blaming the Firmware.
+pub(crate) fn gif_support(view: &EditorView) -> GifSupport {
+    if view.offers_gif {
+        return GifSupport {
             enabled: true,
             reason: SharedString::new(),
+        };
+    }
+    let offline = matches!(
+        view.control_layout,
+        ControlLayout::Unavailable {
+            reason: ControlLayoutUnavailable::Offline
         }
-    } else {
-        GifSupport {
-            enabled: false,
-            reason: GIF_UNSUPPORTED_REASON.into(),
+    );
+    GifSupport {
+        enabled: false,
+        reason: if offline {
+            GIF_OFFLINE_REASON
+        } else {
+            GIF_UNSUPPORTED_REASON
         }
+        .into(),
     }
 }
 
@@ -332,7 +345,7 @@ fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<Ed
         return (
             ToolbarState {
                 portrait: view.orientation == Orientation::Portrait,
-                gif_support: gif_support(view.offers_gif),
+                gif_support: gif_support(view),
                 ..Default::default()
             },
             vec![],
@@ -351,7 +364,7 @@ fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<Ed
         usage: page.usage,
         full_screen: layout.full_screen,
         portrait: view.orientation == Orientation::Portrait,
-        gif_support: gif_support(view.offers_gif),
+        gif_support: gif_support(view),
         can_add: view.add_target.is_some()
             && !(view.add_target == Some(AddTarget::NewPage) && layout.pages.len() >= MAX_PAGES),
         destination: destination(view.add_target).into(),

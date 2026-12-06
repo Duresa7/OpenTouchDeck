@@ -1408,6 +1408,8 @@ A script lists the string literals and text nodes in every non-test `.svelte` an
 | Refit with no file, a GIF from before this session | Choose this GIF again to refit it. |
 | Failure buttons | Retry, Details |
 | Unsupported | Needs Firmware {x.y} |
+| GIF actions off, the Firmware has no GIF support | This Device's Firmware doesn't support GIFs yet. |
+| GIF actions off, the Device is offline | Connect this Device to add GIFs. |
 
 The Companion API returns these rows without `for {device}`, because an error
 body has no Device name; the app adds it. Put decoder and wire reasons under Details. App previews show a paused poster

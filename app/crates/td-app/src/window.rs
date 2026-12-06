@@ -44,6 +44,7 @@ pub(crate) struct State {
     save_soon: Timer,
     quit_requested: Cell<bool>,
     unavailable: RefCell<Option<Box<dyn Fn()>>>,
+    available: RefCell<Option<Box<dyn Fn()>>>,
     focus_lost: RefCell<Option<Box<dyn Fn()>>>,
     #[cfg(windows)]
     reveal: RefCell<Option<RevealHook>>,
@@ -61,6 +62,17 @@ impl State {
 
     fn unavailable(&self) {
         if let Some(callback) = self.unavailable.borrow().as_ref() {
+            callback();
+        }
+    }
+
+    /// Called when the window is shown again, or comes back from minimised.
+    pub(crate) fn on_available(&self, callback: impl Fn() + 'static) {
+        self.available.replace(Some(Box::new(callback)));
+    }
+
+    fn available(&self) {
+        if let Some(callback) = self.available.borrow().as_ref() {
             callback();
         }
     }
@@ -243,6 +255,7 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         save_soon: Timer::default(),
         quit_requested: Cell::new(false),
         unavailable: Default::default(),
+        available: Default::default(),
         focus_lost: Default::default(),
         #[cfg(windows)]
         reveal: Default::default(),
@@ -355,6 +368,7 @@ pub(crate) fn shown(ui: &AppWindow, state: &Rc<State>) {
                 } else if was && !now {
                     // Back from minimised: re-check right away, before the deck shows on top.
                     state.placed_soon.stop();
+                    state.available();
                     if let Some(ui) = app.upgrade() {
                         state.placed(&ui);
                     }
@@ -496,6 +510,9 @@ pub(crate) fn show(ui: &AppWindow) -> bool {
     if let Err(error) = ui.show() {
         eprintln!("Open TouchDeck: could not show the window: {error}");
         return false;
+    }
+    if let Some(state) = STATE.with(|state| state.borrow().upgrade()) {
+        state.available();
     }
     true
 }

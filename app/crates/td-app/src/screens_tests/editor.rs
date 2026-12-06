@@ -1234,6 +1234,26 @@ fn the_editor_disables_gif_actions_with_a_reason_when_the_device_lacks_gif_suppo
 }
 
 #[test]
+fn an_offline_device_asks_to_be_connected_before_gifs() {
+    use td_companion::devices::{ControlLayout as C, ControlLayoutUnavailable as U};
+    let mut shown = view(vec![]);
+    shown.control_layout = C::Unavailable { reason: U::Offline };
+    assert_eq!(
+        crate::screens::gif_support(&shown).reason,
+        "Connect this Device to add GIFs."
+    );
+    shown.control_layout = C::Unavailable {
+        reason: U::Unsupported,
+    };
+    assert_eq!(
+        crate::screens::gif_support(&shown).reason,
+        "This Device's Firmware doesn't support GIFs yet."
+    );
+    shown.offers_gif = true;
+    assert!(crate::screens::gif_support(&shown).enabled);
+}
+
+#[test]
 fn the_editor_enables_gif_actions_on_a_gif_capable_device() {
     const REASON: &str = "This Device's Firmware doesn't support GIFs yet.";
     let rig = Rig::start(960.0);
@@ -1318,9 +1338,37 @@ fn a_gif_tile_plays_its_prepared_gif_on_the_canvas() {
     let first = tiles(&rig)[0].clone();
     // The preview replaces "GIF ready"; the Tile's name still says what it is.
     assert_eq!(first.gif_status, "");
-    rig.until("the next GIF frame on the canvas", |r| {
-        tiles(r)
-            .first()
-            .is_some_and(|tile| tile.has_icon && tile.icon != first.icon)
+    // The preview's own timer moves the frame: no refresh runs while waiting.
+    assert!(rig.screens.gif_previews_playing());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while tiles(&rig)[0].icon == first.icon {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the next GIF frame"
+        );
+        // The frame follows the wall clock and the timer the testing backend's clock.
+        std::thread::sleep(Duration::from_millis(20));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+    }
+
+    // Nobody sees the canvas from Settings, so its GIF stops waking the app and its frames go.
+    rig.app.ui.set_page(Page::Settings);
+    rig.until("the GIF preview to pause", |r| {
+        !r.screens.gif_previews_playing()
+    });
+    assert_eq!(rig.screens.gif_previews_cached(), 0);
+    // While paused the Tile shows no frame at all, however much time passes.
+    rig.screens.refresh();
+    assert!(!tiles(&rig)[0].has_icon);
+    std::thread::sleep(Duration::from_millis(250));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
+    rig.screens.refresh();
+    assert!(!rig.screens.gif_previews_playing());
+    assert_eq!(rig.screens.gif_previews_cached(), 0);
+    assert!(!tiles(&rig)[0].has_icon);
+
+    rig.app.ui.set_page(Page::Layout);
+    rig.until("the GIF preview to play again", |r| {
+        r.screens.gif_previews_playing()
     });
 }

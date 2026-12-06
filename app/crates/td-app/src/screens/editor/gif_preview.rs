@@ -28,7 +28,9 @@ struct Decoded {
 
 /// Reads and decodes a prepared GIF. `None` when this PC doesn't hold it or it can't be decoded.
 fn decode(bytes: &[u8]) -> Option<Decoded> {
-    let gif = decode_gif(bytes, td_virtual::gif_decode_limits()).ok()?;
+    let gif = decode_gif(bytes, td_virtual::gif_decode_limits())
+        .inspect_err(|error| eprintln!("Open TouchDeck: can't preview a GIF: {error}"))
+        .ok()?;
     Some(Decoded {
         frames: gif
             .frames()
@@ -88,6 +90,8 @@ struct State {
     rows: Vec<(SharedString, String)>,
     model: Weak<VecModel<CanvasTile>>,
     timer: Timer,
+    /// Whether anyone can see the canvas: the Layout page is open and the window is on screen.
+    active: bool,
 }
 
 impl State {
@@ -123,6 +127,10 @@ impl State {
 
 fn paint_and_schedule(state: &Rc<RefCell<State>>) {
     let inner = state.borrow();
+    if !inner.active {
+        inner.timer.stop();
+        return;
+    }
     let Some(delay) = inner.paint(Instant::now()) else {
         inner.timer.stop();
         return;
@@ -163,7 +171,7 @@ impl GifPreviews {
     }
 
     /// The frame `asset` shows now, starting its decode on `runtime` the first time it's asked
-    /// for. `wake` runs on the decode thread once the frames are ready.
+    /// for while the canvas is active. `wake` runs on the decode thread once the frames are ready.
     pub(super) fn frame(
         &self,
         asset: &str,
@@ -172,6 +180,9 @@ impl GifPreviews {
         wake: fn(),
     ) -> Option<Image> {
         let mut state = self.state.borrow_mut();
+        if !state.active {
+            return None;
+        }
         match state.entries.get(asset) {
             Some(Entry::Ready(animation)) => {
                 return animation
@@ -194,6 +205,32 @@ impl GifPreviews {
             .entries
             .insert(asset.to_owned(), Entry::Loading { result, task });
         None
+    }
+
+    /// Plays the GIFs only while `active`. A canvas nobody sees costs no timer wake-ups and
+    /// holds no frames: they're dropped, and decoded again once the canvas is back.
+    pub(super) fn set_active(&self, active: bool) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.active == active {
+                return;
+            }
+            state.active = active;
+            if !active {
+                state.entries.clear();
+            }
+        }
+        paint_and_schedule(&self.state);
+    }
+
+    #[cfg(test)]
+    pub(super) fn cached(&self) -> usize {
+        self.state.borrow().entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn playing(&self) -> bool {
+        self.state.borrow().timer.running()
     }
 
     /// Plays the GIF Tiles `rows` (Tile id and Asset) in `model`, and forgets the frames of

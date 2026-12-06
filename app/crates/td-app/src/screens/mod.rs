@@ -57,6 +57,8 @@ pub(crate) use editor::CLOSE_LIMIT;
 #[cfg(test)]
 pub(crate) use editor::approval_text;
 #[cfg(test)]
+pub(crate) use editor::gif_support;
+#[cfg(test)]
 pub(crate) use editor::{MAX_PAGES, drop_target, failure_text, map, problem_text};
 
 pub(crate) use settings::{FolderPicker, scheme};
@@ -253,6 +255,7 @@ impl Screens {
                     s.abandon_virtual_shortcut();
                 }
                 s.leave_virtual_add(&ui);
+                s.sync_gif_previews(&ui);
                 let device = s.device(&ui.get_settings_device());
                 s.refresh_bluetooth(&ui, device.as_ref());
             }
@@ -261,8 +264,16 @@ impl Screens {
         screens.window.on_unavailable(move || {
             if let Some(screens) = weak.upgrade() {
                 screens.abandon_virtual_shortcut();
+                screens.pause_gif_previews();
                 #[cfg(windows)]
                 screens.handle.virtual_devices().clear_main_window_cover();
+            }
+        });
+        let weak = Rc::downgrade(&screens);
+        // Back on screen: a refresh resumes the canvas GIFs and decodes their frames again.
+        screens.window.on_available(move || {
+            if let Some(screens) = weak.upgrade() {
+                screens.refresh();
             }
         });
         // Keys pressed in another window can't reach the recorder, so recording stops rather

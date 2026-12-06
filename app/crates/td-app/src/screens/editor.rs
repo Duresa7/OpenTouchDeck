@@ -33,6 +33,8 @@ use td_core::{
     layout::Page as LayoutPage,
     live::{ScreenSize, cell_at, cell_rect},
 };
+#[cfg(test)]
+pub(crate) use toolbar::gif_support;
 
 /// A Layout holds up to this many Pages (`layout.page-count`).
 pub(crate) const MAX_PAGES: usize = 8;
@@ -383,6 +385,8 @@ impl Screens {
         let models = &self.editor.models;
         self.editor.icons.drain_loaded();
         self.editor.gifs.drain_loaded();
+        // Before any frame is asked for, so a canvas nobody sees starts no decode.
+        self.editor.gifs.set_active(previewing(ui));
         self.show_toolbar(ui);
         self.show_icon_picker(ui);
         let mut gifs = Vec::new();
@@ -422,6 +426,26 @@ impl Screens {
         sync(&models.tiles, mapped.tiles);
         sync(&models.cells, mapped.cells);
         self.editor.gifs.show(&models.tiles, gifs);
+    }
+
+    /// Pauses or resumes the canvas GIFs when the page or the window's visibility changes.
+    pub(super) fn sync_gif_previews(&self, ui: &AppWindow) {
+        self.editor.gifs.set_active(previewing(ui));
+    }
+
+    /// Pauses the canvas GIFs while the window is hidden or minimised.
+    pub(super) fn pause_gif_previews(&self) {
+        self.editor.gifs.set_active(false);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gif_previews_playing(&self) -> bool {
+        self.editor.gifs.playing()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gif_previews_cached(&self) -> usize {
+        self.editor.gifs.cached()
     }
 }
 
@@ -947,6 +971,12 @@ fn tile<'a>(view: &'a EditorView, id: &str) -> Option<(&'a PageView, &'a td_core
 }
 
 /// The prepared Asset a GIF Tile plays.
+/// Whether the editor canvas is on screen, so its GIFs are worth playing.
+fn previewing(ui: &AppWindow) -> bool {
+    let window = slint::ComponentHandle::window(ui);
+    ui.get_page() == Page::Layout && window.is_visible() && !window.is_minimized()
+}
+
 fn gif_asset(tile: &td_core::layout::Tile) -> Option<&str> {
     (tile.render == Some(td_core::layout::TileRender::Gif))
         .then_some(tile.asset.as_deref())
