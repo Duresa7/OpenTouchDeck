@@ -247,10 +247,6 @@ impl Screens {
     pub(super) fn open_device(&self, id: &str) {
         if let Some(device) = self.device(id) {
             self.load_settings(&device, true);
-            if device.carrier != Some(Carrier::Virtual) {
-                let pairings = self.pairings(&device.id);
-                self.spawn(async move { pairings.load().await });
-            }
         }
         self.refresh();
     }
@@ -267,6 +263,8 @@ impl Screens {
             return;
         }
         let session = self.settings(&device.id);
+        let pairings = (reopened && device.carrier != Some(Carrier::Virtual))
+            .then(|| self.pairings(&device.id));
         // Reserve the load before the next UI refresh, even if the runtime hasn't polled it yet.
         let (finished, done) = oneshot::channel();
         loads.insert(device.id.clone(), SettingsLoad { link, done });
@@ -274,6 +272,9 @@ impl Screens {
             session.load().await;
             let _ = finished.send(());
             wake();
+            if let Some(pairings) = pairings {
+                pairings.load().await;
+            }
         });
     }
 
