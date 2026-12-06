@@ -18,9 +18,12 @@ Each third-party skill keeps its upstream license in its own folder (`LICENSE` o
 | Emil Kowalski's skills | [emilkowalski/skills](https://github.com/emilkowalski/skills) | MIT | `f2a50de`. Changed here: see below. | animate, animate-expo, animation-performance, animation-vocabulary, apple-design, ask-emil, ask-sonner, break-ui, choreograph, emil-design-eng, find-animation-opportunities, fix-layout-shift, gestures, improve-animations, learn-taste, mobile-native, pick-ui-library, prototype-ui, remove-animations, review-animations, write-swift |
 | tstack | [t3dotgg/tstack](https://github.com/t3dotgg/tstack) | MIT | `11e37a7` | babysit-pr, council, file-pr, full-send, full-stop, leaving-pr-comments, modernize, sol-loop, takeover |
 | pstack | [cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack) | MIT | Not recorded. Changed here: `disable-model-invocation` is removed so agents can load the skills on their own, and the unslop description says when to use it. | typescript-best-practices, unslop |
+| shadcn/ui | [shadcn-ui/ui](https://github.com/shadcn-ui/ui/tree/main/skills/shadcn) | MIT | `e4734c7` | shadcn |
 | Anthropic skills | [anthropics/skills](https://github.com/anthropics/skills) | Apache-2.0 | Matches `2c5958e` | frontend-design |
 
 `pr` credits content from HumanLayer's `show-me` skill in `pr/CREDITS.md`.
+
+`shadcn` is for the design lab, where prototypes are built from shadcn/ui components (React and Tailwind) and then recreated in Slint. It switches on in a folder with a `components.json`. The app itself never uses React.
 
 Changes from upstream in Matt Pocock's and Emil Kowalski's sets:
 

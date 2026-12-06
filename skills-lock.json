@@ -277,6 +277,12 @@
       "skillPath": "skills/in-progress/setup-ts-deep-modules/SKILL.md",
       "computedHash": "8a3136caaea8fa439521917a624496769eba40cf8c59f62b4113a0dc916288a3"
     },
+    "shadcn": {
+      "source": "shadcn-ui/ui",
+      "sourceType": "github",
+      "skillPath": "skills/shadcn/SKILL.md",
+      "computedHash": "5475d7f67a4abf5c7fd57c0fd099d07c966562c3b25a765f7f9fd380b5cb06b2"
+    },
     "software-factory": {
       "source": "mattpocock/skills",
       "sourceType": "github",
