@@ -46,6 +46,12 @@ pub(crate) struct State {
     unavailable: RefCell<Option<Box<dyn Fn()>>>,
     #[cfg(windows)]
     reveal: RefCell<Option<RevealHook>>,
+    /// Runs after the window comes back from minimised or settles after a move.
+    #[cfg(windows)]
+    placed: RefCell<Option<RevealHook>>,
+    /// Waits for a drag to settle before `placed` runs.
+    #[cfg(windows)]
+    placed_soon: Timer,
 }
 impl State {
     pub(crate) fn on_unavailable(&self, callback: impl Fn() + 'static) {
@@ -61,6 +67,19 @@ impl State {
     #[cfg(windows)]
     pub(crate) fn on_reveal(&self, reveal: impl Fn(&AppWindow) + 'static) {
         self.reveal.replace(Some(Box::new(reveal)));
+    }
+
+    /// Called with the window after it's restored from minimised or moved somewhere else.
+    #[cfg(windows)]
+    pub(crate) fn on_placed(&self, placed: impl Fn(&AppWindow) + 'static) {
+        self.placed.replace(Some(Box::new(placed)));
+    }
+
+    #[cfg(windows)]
+    fn placed(&self, ui: &AppWindow) {
+        if let Some(callback) = self.placed.borrow().as_ref() {
+            callback(ui);
+        }
     }
 
     /// Records where the window is. While it's maximised the last normal place stays, so
@@ -214,6 +233,10 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         unavailable: Default::default(),
         #[cfg(windows)]
         reveal: Default::default(),
+        #[cfg(windows)]
+        placed: Default::default(),
+        #[cfg(windows)]
+        placed_soon: Timer::default(),
     });
     STATE.with(|current| *current.borrow_mut() = Rc::downgrade(&state));
 
@@ -296,6 +319,8 @@ pub(crate) fn shown(ui: &AppWindow, state: &Rc<State>) {
     let weak = Rc::downgrade(state);
     #[cfg(windows)]
     let minimized = Cell::new(false);
+    #[cfg(windows)]
+    let app = ui.as_weak();
     window.on_winit_window_event(move |window, event| {
         if let (
             Some(state),
@@ -309,7 +334,25 @@ pub(crate) fn shown(ui: &AppWindow, state: &Rc<State>) {
                     .unwrap_or(false);
                 let was = minimized.replace(now);
                 if now && !was {
+                    state.placed_soon.stop();
                     state.unavailable();
+                } else if was && !now {
+                    // Back from minimised: re-check right away, before the deck shows on top.
+                    state.placed_soon.stop();
+                    if let Some(ui) = app.upgrade() {
+                        state.placed(&ui);
+                    }
+                } else if !now && matches!(event, winit::event::WindowEvent::Moved(_)) {
+                    let (state_weak, app) = (Rc::downgrade(&state), app.clone());
+                    state.placed_soon.start(
+                        TimerMode::SingleShot,
+                        Duration::from_millis(200),
+                        move || {
+                            if let (Some(state), Some(ui)) = (state_weak.upgrade(), app.upgrade()) {
+                                state.placed(&ui);
+                            }
+                        },
+                    );
                 }
             }
             state.remember(window);

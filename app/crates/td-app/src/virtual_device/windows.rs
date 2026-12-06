@@ -236,6 +236,8 @@ pub(super) async fn run(
 
 pub(super) enum WindowAction {
     OpenApp(slint::Weak<AppWindow>),
+    /// The main window came back from minimised or moved: re-check Open app's cover.
+    RecheckCover(slint::Weak<AppWindow>),
     Change(td_companion::devices::DeviceId, DisplayAction),
 }
 
@@ -276,12 +278,17 @@ fn perform_action(
                 runtime,
             );
         }
+        WindowAction::RecheckCover(weak) => {
+            if let Some(ui) = weak.upgrade() {
+                recheck_cover(companion, current, &ui);
+            }
+        }
         WindowAction::OpenApp(weak) => {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
             main_window::restore_reveal(&ui, !ui.window().is_visible());
-            let bounds = restored_app_bounds(&ui);
+            let bounds = app_bounds(&ui, true);
             if let Some(current) = current
                 && !current.placement.floating
                 && !current.placement.hidden()
@@ -306,6 +313,21 @@ fn perform_action(
     }
 }
 
+fn recheck_cover(companion: &Handle, current: Option<&MonitorWindow>, ui: &AppWindow) {
+    let Some(current) = current.filter(|current| !current.placement.floating) else {
+        return;
+    };
+    if !ui.window().is_visible() {
+        return;
+    }
+    if let Some(bounds) = app_bounds(ui, false) {
+        companion.virtual_devices().recheck_main_window_cover(
+            &current.target.device_id,
+            overlaps(bounds, current.target.bounds_px()),
+        );
+    }
+}
+
 fn report_change(result: Result<Result<(), VirtualDeviceError>, JoinError>) {
     match result {
         Ok(Ok(()) | Err(VirtualDeviceError::NotConfigured)) => {}
@@ -314,7 +336,9 @@ fn report_change(result: Result<Result<(), VirtualDeviceError>, JoinError>) {
     }
 }
 
-fn restored_app_bounds(ui: &AppWindow) -> Option<RectPx> {
+/// The main window's bounds. With `restore`, a minimised window is first restored without
+/// activating it; without, a minimised window has none.
+fn app_bounds(ui: &AppWindow, restore: bool) -> Option<RectPx> {
     ui.window()
         .with_winit_window(|window| {
             let raw = window.window_handle().ok()?.as_raw();
@@ -326,6 +350,9 @@ fn restored_app_bounds(ui: &AppWindow) -> Option<RectPx> {
             // bounds without activating it while the deck may still cover that monitor.
             unsafe {
                 if IsIconic(hwnd).as_bool() {
+                    if !restore {
+                        return None;
+                    }
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
             }
