@@ -89,7 +89,11 @@ def launch(args):
         env = os.environ.copy()
         env.update(TOUCHDECK_APP_DATA_DIR=data, TOUCHDECK_CONFIG_DIR=str(Path(data) / "config"),
                    TOUCHDECK_SNAPSHOT_DIR=str(snapshots), TOUCHDECK_MOCK_PAGE=args.page,
-                   TOUCHDECK_TEXT_SCALE="1", SLINT_BACKEND="winit-software")
+                   TOUCHDECK_TEXT_SCALE=str(getattr(args, "text_scale", 1)), SLINT_BACKEND="winit-software")
+        if getattr(args, "scheme", None):
+            env["TOUCHDECK_SCHEME"] = args.scheme
+        if getattr(args, "contrast", False):
+            env["TOUCHDECK_HIGH_CONTRAST"] = "1"
         # No persistent start-at-sign-in registration or real Device connection is requested.
         options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         process = None
@@ -172,6 +176,9 @@ def main():
             action.add_argument("--mock", default="device,device")
             action.add_argument("--timeout", type=float, default=30)
             action.add_argument("--settle-seconds", type=float, default=3)
+            action.add_argument("--text-scale", type=float, default=1, help="text size, 1 to 2.25")
+            action.add_argument("--scheme", choices=["light", "dark"], help="light or dark, else the desktop's")
+            action.add_argument("--contrast", action="store_true", help="the contrast theme (dark fallback colours)")
     args = parser.parse_args()
     if args.command == "identity":
         print(json.dumps(identity()[1], indent=2))

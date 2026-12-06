@@ -614,7 +614,7 @@ impl Screens {
 }
 
 pub(crate) fn scheme(appearance: Appearance) -> slint::language::ColorScheme {
-    match appearance {
+    match crate::look::scheme_override().unwrap_or(appearance) {
         Appearance::System => slint::language::ColorScheme::Unknown,
         Appearance::Light => slint::language::ColorScheme::Light,
         Appearance::Dark => slint::language::ColorScheme::Dark,

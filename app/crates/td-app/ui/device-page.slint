@@ -2173,12 +2173,13 @@ export component DeviceSettingsContent inherits VerticalLayout {
 
             if root.device.virtual-device: Segmented {
                 label: "Screensaver";
-                options: ["Off", "Clock", "Photos"];
-                current: root.saver-mode == "clock" ? 1 : root.saver-mode == "photos" ? 2 : 0;
+                // The Virtual Device always has a screensaver: "Start after idle" says when.
+                options: ["Clock", "Photos"];
+                current: root.saver-mode == "photos" ? 1 : 0;
                 enabled: root.device.photo-enabled || root.device.editable;
                 selected(idx) => {
-                    root.set-screensaver(idx == 1 ? "clock" : idx == 2 ? "photos" : "off");
-                    root.set-photo(idx == 2);
+                    root.set-screensaver(idx == 1 ? "photos" : "clock");
+                    root.set-photo(idx == 1);
                 }
             }
         }

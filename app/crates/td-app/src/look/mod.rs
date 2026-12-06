@@ -51,10 +51,35 @@ fn scale_override() -> Option<f32> {
     None
 }
 
+/// A mock build's light or dark scheme for screenshots, from `TOUCHDECK_SCHEME`.
+pub(crate) fn scheme_override() -> Option<crate::prefs::Appearance> {
+    #[cfg(all(feature = "mock", not(test)))]
+    {
+        match std::env::var("TOUCHDECK_SCHEME").ok()?.as_str() {
+            "light" => Some(crate::prefs::Appearance::Light),
+            "dark" => Some(crate::prefs::Appearance::Dark),
+            _ => None,
+        }
+    }
+    #[cfg(any(not(feature = "mock"), test))]
+    None
+}
+
+/// A mock build's contrast theme for screenshots, from `TOUCHDECK_HIGH_CONTRAST=1`. The dark
+/// fallback colours in theme.slint stand in for the system's.
+fn contrast_override() -> bool {
+    #[cfg(all(feature = "mock", not(test)))]
+    {
+        std::env::var("TOUCHDECK_HIGH_CONTRAST").is_ok_and(|value| value == "1")
+    }
+    #[cfg(any(not(feature = "mock"), test))]
+    false
+}
+
 pub(crate) fn apply(ui: &AppWindow, look: &Look) {
     let theme = ui.global::<Theme>();
     theme.set_text_scale(text_scale(scale_override().unwrap_or(look.text_scale)));
-    theme.set_high_contrast(look.high_contrast);
+    theme.set_high_contrast(look.high_contrast || contrast_override());
     theme.set_has_system_contrast(look.contrast.is_some());
     if let Some(colors) = &look.contrast {
         theme.set_system_contrast(colors.clone());
