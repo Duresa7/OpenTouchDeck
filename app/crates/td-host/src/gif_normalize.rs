@@ -1,7 +1,9 @@
 use std::{
     borrow::Cow,
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     fmt,
+    ops::Range,
 };
 
 use gif::{ColorOutput, DecodeOptions, DisposalMethod, Encoder, Frame, Repeat};
@@ -135,8 +137,9 @@ struct Scan {
 /// It streams: each source frame is composited onto one canvas and only the frames
 /// it keeps are fitted to the output size, so memory scales with the output.
 /// Frames shorter than the minimum delay merge with the frames after them; if the
-/// loop still has more frames than the Device allows, evenly spaced frames are kept
-/// and each lasts until the next kept one, so the loop length is unchanged.
+/// loop still has more frames than the Device allows, evenly spaced spans are kept
+/// and each lasts until the next kept one, so the loop length is unchanged. A merged
+/// or kept span shows the source frame that is on screen longest in it, the first on a tie.
 /// Source delays below 20 ms become 100 ms, matching browser playback.
 /// Contain centres on a transparent canvas; cover crops the centre. Alpha is
 /// thresholded at 128 for GIF's binary transparency. Background disposal clears
@@ -437,7 +440,7 @@ fn shrink_fitted(
 }
 
 /// Merges frames shorter than the minimum delay into the frames after them, then
-/// keeps evenly spaced frames if the loop has more than the Device allows. Each
+/// keeps evenly spaced spans if the loop has more than the Device allows. Each
 /// entry is a source frame index and how long it shows, in 10 ms units.
 fn resample(delays_cs: &[u32], limits: &AnimLimits) -> Result<Vec<(usize, u32)>, GifError> {
     let min_cs = limits.min_delay_ms.div_ceil(10);
@@ -451,22 +454,25 @@ fn resample(delays_cs: &[u32], limits: &AnimLimits) -> Result<Vec<(usize, u32)>,
             duration_ms: total * 10,
         });
     }
-    let mut groups = Vec::new();
+    // Each group is the source frames it spans and how long they last together.
+    let mut groups: Vec<(Range<usize>, u32)> = Vec::new();
     let (mut first, mut elapsed) = (0, 0);
     for (index, &delay) in delays_cs.iter().enumerate() {
         elapsed += delay;
         if elapsed >= min_cs {
-            groups.push((first, elapsed));
+            groups.push((first..index + 1, elapsed));
             first = index + 1;
             elapsed = 0;
         }
     }
     if elapsed != 0 {
-        groups.last_mut().ok_or(GifError::Corrupt)?.1 += elapsed;
+        let last = groups.last_mut().ok_or(GifError::Corrupt)?;
+        last.0.end = delays_cs.len();
+        last.1 += elapsed;
     }
     let mut keep = groups.len().min(limits.max_frames).max(1);
     loop {
-        let timeline = split_long_delays(&spread(&groups, keep), min_cs)?;
+        let timeline = split_long_delays(&spread(delays_cs, &groups, keep), min_cs)?;
         if timeline.len() <= limits.max_frames || keep == 1 {
             return within_frame_budget(timeline, limits);
         }
@@ -474,23 +480,40 @@ fn resample(delays_cs: &[u32], limits: &AnimLimits) -> Result<Vec<(usize, u32)>,
     }
 }
 
-/// Keeps `keep` evenly spaced groups; each kept group lasts until the next kept one.
-fn spread(groups: &[(usize, u32)], keep: usize) -> Vec<(usize, u32)> {
-    if keep >= groups.len() {
-        return groups.to_vec();
-    }
+/// Keeps `keep` evenly spaced groups; each kept group lasts until the next kept one and
+/// shows the frame on screen longest from its start to there.
+fn spread(delays_cs: &[u32], groups: &[(Range<usize>, u32)], keep: usize) -> Vec<(usize, u32)> {
+    let keep = keep.min(groups.len());
     let starts: Vec<usize> = (0..keep).map(|j| j * groups.len() / keep).collect();
     starts
         .iter()
         .enumerate()
         .map(|(j, &start)| {
-            let end = starts.get(j + 1).copied().unwrap_or(groups.len());
+            let span = &groups[start..starts.get(j + 1).copied().unwrap_or(groups.len())];
+            let frames = span.first().map_or(0, |g| g.0.start)..span.last().map_or(0, |g| g.0.end);
             (
-                groups[start].0,
-                groups[start..end].iter().map(|g| g.1).sum(),
+                shown_longest(delays_cs, frames),
+                span.iter().map(|g| g.1).sum(),
             )
         })
         .collect()
+}
+
+/// The frame of `frames` that is on screen longest, the first on a tie: what a viewer
+/// mostly sees over that span. A short frame that only sets up the next one gives way to
+/// it. The kept canvas has every earlier frame drawn and disposed on it, so it matches
+/// the source at that moment whatever the disposals. Browsers raise only delays under
+/// 20 ms, as `scan` does, then show every frame, so they too show this one longest.
+fn shown_longest(delays_cs: &[u32], frames: Range<usize>) -> usize {
+    let start = frames.start;
+    delays_cs
+        .get(frames)
+        .and_then(|delays| {
+            (start..)
+                .zip(delays)
+                .max_by_key(|&(index, &delay)| (delay, Reverse(index)))
+        })
+        .map_or(start, |(index, _)| index)
 }
 
 fn split_long_delays(groups: &[(usize, u32)], min_cs: u32) -> Result<Vec<(usize, u32)>, GifError> {
