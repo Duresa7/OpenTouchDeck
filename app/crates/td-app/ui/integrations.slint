@@ -1699,6 +1699,7 @@ export component IntegrationsPage inherits ScrollingPage {
         if root.view == "plugin:brandfetch": HorizontalLayout {
             BrandfetchPage {
                 max-width: Theme.column;
+                horizontal-stretch: 1;
                 avail: root.column;
                 back-label: root.back-label;
                 back => {
@@ -1714,6 +1715,7 @@ export component IntegrationsPage inherits ScrollingPage {
         for row in Integrations.rows: HorizontalLayout {
             if root.view == "plugin:" + Catalogue.nav-of(row.id): Detail {
                 max-width: Theme.column;
+                horizontal-stretch: 1;
                 plugin: row;
                 avail: root.column;
                 back-label: root.back-label;
@@ -1729,6 +1731,7 @@ export component IntegrationsPage inherits ScrollingPage {
         for pack[index] in IconPacks.curated: HorizontalLayout {
             if root.view == "pack:" + pack.prefix: PackPage {
                 max-width: Theme.column;
+                horizontal-stretch: 1;
                 pack: pack;
                 meta: IconPacks.curated-meta[index];
                 avail: root.column;
@@ -1745,6 +1748,7 @@ export component IntegrationsPage inherits ScrollingPage {
         for pack[index] in IconPacks.imported: HorizontalLayout {
             if root.view == "pack:" + pack.prefix: PackPage {
                 max-width: Theme.column;
+                horizontal-stretch: 1;
                 pack: pack;
                 meta: IconPacks.imported-meta[index];
                 imported: true;

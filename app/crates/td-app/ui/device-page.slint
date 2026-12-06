@@ -1939,7 +1939,9 @@ export component DeviceSettingsContent inherits VerticalLayout {
 
             TextField {
                 min-width: min(220px * Theme.text-scale, 300px);
-                horizontal-stretch: Theme.stack-rows ? 1 : 0;
+                // The name gets the room the row has, so a long one shows whole at large text.
+                preferred-width: 220px * Theme.text-scale;
+                horizontal-stretch: 1;
                 label: "Name";
                 value: root.device.name-value;
                 enabled: root.device.editable && !root.device.name-disabled;
@@ -2043,7 +2045,9 @@ export component DeviceSettingsContent inherits VerticalLayout {
 
             TextField {
                 min-width: min(220px * Theme.text-scale, 300px);
-                horizontal-stretch: Theme.stack-rows ? 1 : 0;
+                // The name gets the room the row has, so a long one shows whole at large text.
+                preferred-width: 220px * Theme.text-scale;
+                horizontal-stretch: 1;
                 label: "Name";
                 value: root.device.name-value != "" ? root.device.name-value : root.device.name;
                 enabled: root.device.editable && !root.device.name-disabled;

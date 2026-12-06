@@ -496,23 +496,25 @@ export component LocalBareSwitch inherits Rectangle {
     }
     forward-focus: keys;
     horizontal-stretch: 0;
-    width: 40px;
-    height: 32px;
+    // It grows with the text, like the shared switch (at most twice).
+    property <float> scale: Theme.icon-scale;
+    width: 40px * self.scale;
+    height: 32px * self.scale;
 
     track := Rectangle {
         y: (parent.height - self.height) / 2;
-        width: 40px;
-        height: 20px;
-        border-radius: 10px;
+        width: 40px * root.scale;
+        height: 20px * root.scale;
+        border-radius: 10px * root.scale;
         border-width: root.checked && !Theme.high-contrast ? 0 : 1px;
         border-color: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text) : Theme.secondary-text;
         background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill) : Theme.high-contrast ? Theme.contrast.window : transparent;
         Rectangle {
-            width: touch.pressed ? 17px : 12px;
-            height: 12px;
-            border-radius: 6px;
-            y: 4px;
-            x: root.checked ? parent.width - self.width - 4px : 4px;
+            width: (touch.pressed ? 17px : 12px) * root.scale;
+            height: 12px * root.scale;
+            border-radius: 6px * root.scale;
+            y: 4px * root.scale;
+            x: root.checked ? parent.width - self.width - 4px * root.scale : 4px * root.scale;
             background: root.checked ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text) : !root.enabled ? Theme.disabled-text : Theme.secondary-text;
             animate x, width {
                 duration: Theme.move(150ms);
