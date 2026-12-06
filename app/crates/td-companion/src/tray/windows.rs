@@ -20,7 +20,7 @@ use td_core::settings::{Shortcut, VirtualDisplay};
 use windows_sys::{
     Win32::{
         Foundation::*,
-        System::LibraryLoader::GetModuleHandleW,
+        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
         UI::{
             Controls::{LIM_SMALL, LoadIconMetric},
             Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
@@ -254,10 +254,42 @@ fn identity_flags(icon: &NOTIFYICONDATAW) -> u32 {
     if same { NIF_GUID } else { 0 }
 }
 
+/// True when no other live instance of the app holds the tray, so an icon already registered
+/// under the GUID was left by one that crashed. The first call claims a named mutex that the
+/// process holds until it exits; Windows releases it if the process crashes.
+fn sole_tray_owner() -> bool {
+    static SOLE: OnceLock<bool> = OnceLock::new();
+    *SOLE.get_or_init(|| {
+        let name = wide(r"Local\OpenTouchDeck.TrayIcon");
+        // SAFETY: `name` is a live nul-terminated string. The handle is deliberately kept
+        // open for the life of the process, which is what marks this instance as live.
+        unsafe {
+            let mutex = CreateMutexW(null(), 0, name.as_ptr());
+            !mutex.is_null() && GetLastError() != ERROR_ALREADY_EXISTS
+        }
+    })
+}
+
 fn add_icon(icon: &mut NOTIFYICONDATAW) {
     icon.uFlags = identity_flags(icon) | NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     // SAFETY: The tray thread owns the window and icon and passes initialized icon data.
     let mut added = unsafe { Shell_NotifyIconW(NIM_ADD, icon) } != 0;
+    if !added && icon.uFlags & NIF_GUID != 0 {
+        // Explorer may not have been ready a moment ago, and a crashed instance can leave its
+        // icon registered under the GUID. Try the GUID once more, clearing that stale icon
+        // first unless another live instance owns it.
+        let sole = sole_tray_owner();
+        // SAFETY: The same live notification data identifies the icon by its GUID.
+        unsafe {
+            if sole {
+                Shell_NotifyIconW(NIM_DELETE, icon);
+            }
+            added = Shell_NotifyIconW(NIM_ADD, icon) != 0;
+        }
+        if added {
+            eprintln!("Registered the tray icon by GUID on the second try.");
+        }
+    }
     if !added && icon.uFlags & NIF_GUID != 0 {
         // Explorer associates the GUID with the original executable path. A build
         // launched from a different path can still use its own HWND and icon ID.
