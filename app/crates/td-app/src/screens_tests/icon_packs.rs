@@ -1,7 +1,7 @@
 //! Icon packs end to end against a fake pack registry: each pack's tile in the Plugins list opens
 //! its page, which installs it with its steps, removes it and carries the stored switch; a failed
 //! install offers Retry, and Import from a file goes through the test's own file dialog.
-use super::integrations::{has_tile, press_tile, tile, tile_state};
+use super::integrations::{has_tile, pick_tab, press_tile, tile, tile_state};
 use super::*;
 use crate::IconPacks;
 use std::sync::{
@@ -123,11 +123,21 @@ fn open_list(rig: &Rig) {
     });
 }
 
+/// The Plugins list on its Icons tab: in one column the All tab shows Brandfetch alone.
+fn open_icons(rig: &Rig) {
+    rig.go(Page::Plugins, "");
+    rig.until("the Icons tab", |r| r.has(IMPORT));
+    pick_tab(rig, "Icons");
+    rig.until("the packs in the list", |r| {
+        has_tile(r, "Mono") && !disabled(r, IMPORT)
+    });
+}
+
 /// A pack's own page, opened from its tile in the list.
 fn open_pack(rig: &Rig, name: &str, prefix: &str) {
     press_tile(rig, name);
     rig.until("the pack's page", |r| {
-        r.app.ui.get_sub() == format!("pack:{prefix}").as_str() && r.has(SWITCH)
+        r.app.ui.get_sub() == format!("pack:{prefix}").as_str() && r.has("Facts")
     });
 }
 
@@ -216,6 +226,10 @@ fn the_switch_is_stored_and_the_row_says_when_it_is_off() {
     let (rig, _) = with_mono(960.0, false);
     open_list(&rig);
     open_pack(&rig, "Mono", "mono");
+    // Until the pack is installed its page has no switch to suggest it is on.
+    assert!(!rig.has(SWITCH));
+    rig.press("Install Mono");
+    rig.until("Installed", |r| r.has("Mono: Installed") && r.has(SWITCH));
     let switch = || rig.one(SWITCH, AccessibleRole::Switch);
     rig.until("the switch to take input", |_| {
         switch().accessible_enabled() == Some(true)
@@ -230,10 +244,10 @@ fn the_switch_is_stored_and_the_row_says_when_it_is_off() {
         switch().accessible_checked() == Some(false) && switch().accessible_enabled() == Some(true)
     });
     assert!(!enabled(&rig), "stored in the app preferences");
-    assert!(line(&rig).starts_with("Off. None installed."));
-    // Packs still install while it's off; it only hides them from the picker.
-    assert!(rig.has("Install Mono"));
-    assert!(!disabled(&rig, "Install Mono"));
+    assert!(line(&rig).starts_with("Off. 1 installed"));
+    // The pack stays installed while it's off; it only hides them from the picker.
+    assert!(rig.has("Mono: Installed"));
+    assert!(!disabled(&rig, "Remove Mono"));
 
     rig.until("the switch to take input", |_| {
         switch().accessible_enabled() == Some(true)
@@ -243,7 +257,7 @@ fn the_switch_is_stored_and_the_row_says_when_it_is_off() {
         switch().accessible_checked() == Some(true)
     });
     assert!(enabled(&rig));
-    assert!(line(&rig).starts_with("None installed."));
+    assert!(line(&rig).starts_with("1 installed"));
 }
 
 #[test]
@@ -465,12 +479,53 @@ fn at_the_largest_text_size_the_page_fits_the_narrowest_window() {
             ..Default::default()
         },
     );
-    open_list(&rig);
+    open_icons(&rig);
     assert_fits(&rig, 500.0, "Plugins");
     open_pack(&rig, "Mono", "mono");
     rig.press("Install Mono");
     rig.until("the problem", |r| r.has("Retry"));
     assert_fits(&rig, 500.0, "Mono");
+}
+
+#[test]
+fn at_the_largest_text_size_a_short_pack_header_and_its_facts_stay_inline() {
+    let (rig, _) = with_mono(1280.0, false);
+    rig.app
+        .ui
+        .window()
+        .set_size(LogicalSize::new(1280.0, 12000.0));
+    look::apply(
+        &rig.app.ui,
+        &look::Look {
+            text_scale: 2.25,
+            ..Default::default()
+        },
+    );
+    open_list(&rig);
+    open_pack(&rig, "Mono", "mono");
+    let middle = |e: &ElementHandle| e.absolute_position().y + e.size().height / 2.0;
+    let span = |e: &ElementHandle| {
+        let y = e.absolute_position().y;
+        y..y + e.size().height
+    };
+    // Install sits beside the name, not on a row of its own.
+    let title = rig.one("Mono", AccessibleRole::Text);
+    let install = rig.one("Install Mono", AccessibleRole::Button);
+    assert!(
+        span(&title).contains(&middle(&install)),
+        "Install beside the name: {:?} vs {}",
+        span(&title),
+        middle(&install)
+    );
+    assert!(install.absolute_position().x > title.absolute_position().x);
+    // The facts stand in one row: Licence, Icons and Size side by side.
+    let licence = rig.one("Mono licence", AccessibleRole::Button);
+    let icons = rig.one("Icons: 2", AccessibleRole::Text);
+    let size = rig.one("Size: 1000 B", AccessibleRole::Text);
+    assert!(licence.absolute_position().x < icons.absolute_position().x);
+    assert!(icons.absolute_position().x < size.absolute_position().x);
+    assert!((icons.absolute_position().y - size.absolute_position().y).abs() < 0.5);
+    assert_fits(&rig, 1280.0, "Mono at 2.25");
 }
 
 #[test]
@@ -502,6 +557,8 @@ fn at_the_largest_text_size_a_long_pack_name_stays_inside_its_row() {
     );
     let name = "Pictogrammers Materialdesigniconscommunityextended";
     rig.go(Page::Plugins, "");
+    rig.until("the list", |r| r.has(IMPORT));
+    pick_tab(&rig, "Icons");
     rig.until("the pack's tile", |r| has_tile(r, name));
     super::integrations::fits(&rig, "Plugins, long name");
     open_pack(&rig, name, "mono");

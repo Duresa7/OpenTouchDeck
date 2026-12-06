@@ -5,7 +5,7 @@ import { Theme } from "theme.slint";
 import { FocusOutline } from "controls.slint";
 import { Focus } from "focus.slint";
 import { ClockFonts } from "clock.slint";
-import { ClockPopover, PopoverPlace } from "clock-popover.slint";
+import { ClockPopover, PopoverNotch, PopoverPlace } from "clock-popover.slint";
 
 // A 16 px thumb: white ring, a thin dark outer ring, filled with the colour.
 component Thumb inherits Rectangle {
@@ -281,10 +281,10 @@ export component ClockColourButton inherits Rectangle {
     }
 
     popup := PopupWindow {
-        x: place.px;
+        x: place.px - place.notch;
         y: place.py;
-        width: root.popup-width;
-        height: root.popup-height;
+        width: root.popup-width + place.notch;
+        height: place.drawn-height;
         close-policy: PopupClosePolicy.close-on-click-outside;
 
         flyout := Rectangle {
@@ -293,7 +293,7 @@ export component ClockColourButton inherits Rectangle {
                 self.shown = true;
                 area-keys.focus();
             }
-            x: self.shown ? 0 : place.from-x * 4px;
+            x: place.notch + (self.shown ? 0 : place.from-x * 4px);
             y: self.shown ? 0 : place.from-y * 4px;
             opacity: self.shown ? 1 : 0;
             transform-origin: { x: place.origin-x, y: place.origin-y };
@@ -306,7 +306,7 @@ export component ClockColourButton inherits Rectangle {
                 duration: Theme.fade(150ms);
                 easing: cubic-bezier(0.23, 1, 0.32, 1);
             }
-            width: parent.width;
+            width: parent.width - place.notch;
             height: parent.height;
             accessible-role: groupbox;
             accessible-label: "Clock colour";
@@ -317,6 +317,13 @@ export component ClockColourButton inherits Rectangle {
             drop-shadow-blur: Theme.high-contrast ? 0px : 16px;
             drop-shadow-offset-y: Theme.high-contrast ? 0px : 8px;
             drop-shadow-color: #00000047;
+
+            if place.beside: PopoverNotch {
+                size: place.notch;
+                centre: place.notch-y;
+                fill: Theme.dialog;
+                edge: Theme.high-contrast ? Theme.text : Theme.card-stroke;
+            }
 
             // Esc closes and hands focus back to the button; Tab stays inside.
             trap := FocusScope {

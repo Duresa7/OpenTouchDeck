@@ -311,7 +311,10 @@ export component PluginTile inherits Rectangle {
     // An arrow key: -1, 0 or 1 across and down.
     callback step(int, int);
     property <length> art: 56px * Theme.icon-scale;
-    property <length> line: Theme.body * 1.4;
+    // Room over the art for a pack's badge, and the name's line box. Store's Grid row adds these
+    // up: the badge room, art, 6 px, two lines, 4 px.
+    property <length> badge-room: 8px * Theme.icon-scale;
+    property <length> line: Theme.body * 1.35;
     property <int> asked: TileNav.ticket;
     // The tooltip's number while this tile holds it.
     property <int> tip: -1;
@@ -325,7 +328,7 @@ export component PluginTile inherits Rectangle {
     property <length> wave-dy: self.waving ? (1 - self.wave-eased) * self.wave-rise : 0px;
     function show-tip() {
         if !InfoTips.pinned {
-            root.tip = InfoTips.show(root.state, root.absolute-position.x + (root.width - root.art) / 2, root.absolute-position.y + 12px, root.art, root.art + 8px, 0, false);
+            root.tip = InfoTips.show(root.state, root.absolute-position.x + (root.width - root.art) / 2, root.absolute-position.y + root.badge-room, root.art, root.art + 8px, 0, false);
         }
     }
     changed asked => {
@@ -415,7 +418,7 @@ export component PluginTile inherits Rectangle {
     }
     TileArt {
         x: (root.width - self.width) / 2;
-        y: 12px + (root.art - self.height) / 2 + root.wave-dy;
+        y: root.badge-room + (root.art - self.height) / 2 + root.wave-dy;
         opacity: root.waving ? root.wave-eased : 1;
         key: root.key;
         mark: root.mark;
@@ -433,7 +436,7 @@ export component PluginTile inherits Rectangle {
 
     Text {
         x: 4px;
-        y: 12px + root.art + 8px + root.wave-dy;
+        y: root.badge-room + root.art + 6px + root.wave-dy;
         opacity: root.waving ? root.wave-eased : 1;
         width: root.width - 8px;
         height: root.attention ? root.line : 2 * root.line;
@@ -449,7 +452,7 @@ export component PluginTile inherits Rectangle {
 
     if root.attention: Text {
         x: 4px;
-        y: 12px + root.art + 8px + root.line + root.wave-dy;
+        y: root.badge-room + root.art + 6px + root.line + root.wave-dy;
         opacity: root.waving ? root.wave-eased : 1;
         width: root.width - 8px;
         height: root.line;

@@ -1,13 +1,14 @@
 // The Screen tab's clock Font: a dropdown of the twelve clock fonts. Each row has the name in
 // the UI font and a "09:41" sample in that font, in the clock colour on a black chip. The
-// chevron points the way the list opens: right when it opens beside the card, down under it.
+// chevron points the way the list opens: right beside the card, down under the button, up over
+// it, left beside it.
 import { Theme } from "theme.slint";
 import { FocusOutline } from "controls.slint";
 import { Focus } from "focus.slint";
 import { Icons } from "action-glyphs.slint";
 import { ListView } from "std-widgets.slint";
 import { ClockFonts } from "clock.slint";
-import { ClockPopover, PopoverPlace } from "clock-popover.slint";
+import { ClockPopover, PopoverNotch, PopoverPlace } from "clock-popover.slint";
 
 export component ClockFontSelect inherits Rectangle {
     // The chosen font's key.
@@ -31,8 +32,8 @@ export component ClockFontSelect inherits Rectangle {
     property <length> popup-height: ClockPopover.window-height > 0
         ? min(root.list-height, 560px * Theme.text-scale, ClockPopover.window-height - 24px)
         : min(root.list-height, 560px * Theme.text-scale);
-    // The list's open side, for the chevron.
-    property <bool> beside: place.beside;
+    // The list shrinks to the room at its button, but never below three rows.
+    property <length> least-height: min(root.popup-height, 3 * root.row-h + 8px);
 
     function open-popup() {
         popup.show();
@@ -98,7 +99,10 @@ export component ClockFontSelect inherits Rectangle {
                 viewbox-y: 0;
                 viewbox-width: 24;
                 viewbox-height: 24;
-                commands: root.beside ? Icons.chevron-right : "M6 9 L12 15 L18 9";
+                commands: place.beside ? Icons.chevron-right
+                    : place.left ? "M15 18 L9 12 L15 6"
+                    : place.above ? "M6 15 L12 9 L18 15"
+                    : "M6 9 L12 15 L18 9";
                 fill: transparent;
                 stroke: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? Theme.contrast.button-text : Theme.secondary-text;
                 stroke-width: max(1.5px, self.width * 0.12);
@@ -159,13 +163,14 @@ export component ClockFontSelect inherits Rectangle {
         row-height: root.row-height;
         popup-width: root.popup-width;
         popup-height: root.popup-height;
+        least-height: root.least-height;
     }
 
     popup := PopupWindow {
-        x: place.px;
+        x: place.px - place.notch;
         y: place.py;
-        width: root.popup-width;
-        height: root.popup-height;
+        width: root.popup-width + place.notch;
+        height: place.drawn-height;
         close-policy: PopupClosePolicy.close-on-click-outside;
 
         flyout := Rectangle {
@@ -215,7 +220,7 @@ export component ClockFontSelect inherits Rectangle {
                     popup.close();
                 }
             }
-            x: self.shown ? 0 : place.from-x * 4px;
+            x: place.notch + (self.shown ? 0 : place.from-x * 4px);
             y: self.shown ? 0 : place.from-y * 4px;
             opacity: self.shown ? 1 : 0;
             transform-origin: { x: place.origin-x, y: place.origin-y };
@@ -228,7 +233,7 @@ export component ClockFontSelect inherits Rectangle {
                 duration: Theme.fade(self.shown ? 150ms : 100ms);
                 easing: cubic-bezier(0.23, 1, 0.32, 1);
             }
-            width: parent.width;
+            width: parent.width - place.notch;
             height: parent.height;
             background: Theme.dialog;
             border-width: 1px;
@@ -237,6 +242,13 @@ export component ClockFontSelect inherits Rectangle {
             drop-shadow-blur: Theme.high-contrast ? 0px : 16px;
             drop-shadow-offset-y: Theme.high-contrast ? 0px : 8px;
             drop-shadow-color: #00000047;
+
+            if place.beside: PopoverNotch {
+                size: place.notch;
+                centre: place.notch-y;
+                fill: Theme.dialog;
+                edge: Theme.high-contrast ? Theme.text : Theme.card-stroke;
+            }
 
             list-keys := FocusScope {
                 focus-on-click: false;

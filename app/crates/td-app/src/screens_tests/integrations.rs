@@ -218,6 +218,28 @@ fn tab_count(rig: &Rig, name: &str) -> usize {
         .unwrap_or_else(|| panic!("no {name} tab"))
 }
 
+/// Opens a category's tab ("Icons"), as a click does. The All tab shows one row of each.
+pub(super) fn pick_tab(rig: &Rig, name: &str) {
+    let prefix = format!("{name}, ");
+    let tab = rig
+        .app
+        .ui
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Tab)
+        .find_all()
+        .into_iter()
+        .find(|tab| {
+            tab.accessible_label()
+                .is_some_and(|label| label.starts_with(prefix.as_str()))
+        })
+        .unwrap_or_else(|| panic!("no {name} tab"));
+    tab.invoke_accessible_default_action();
+    rig.until(&format!("the {name} tab"), |_| {
+        tab.accessible_item_selected() == Some(true)
+    });
+}
+
 #[test]
 fn show_all_opens_the_category_that_holds_more_than_one_row() {
     // Four columns fit, and the Icons hold Brandfetch and every curated pack.
@@ -288,6 +310,79 @@ fn the_arrow_keys_move_between_tiles_across_sections() {
     from_media(&[Key::RightArrow, Key::RightArrow], "plugin:pc");
     // Up comes back.
     from_media(&[Key::DownArrow, Key::DownArrow, Key::UpArrow], "plugin:pc");
+}
+
+/// The tiles a section's grid draws now, left to right, top to bottom.
+fn section_tiles(rig: &Rig, title: &str) -> Vec<ElementHandle> {
+    let mut found: Vec<ElementHandle> = rig
+        .one(title, AccessibleRole::List)
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Button)
+        .find_all();
+    found.sort_by(|a, b| {
+        let (a, b) = (a.absolute_position(), b.absolute_position());
+        (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap()
+    });
+    found
+}
+
+#[test]
+fn the_all_tab_shows_one_full_row_per_section_and_the_arrows_stop_there() {
+    // 520 px holds three columns: the All tab showed a fourth Icons tile on a row of its own.
+    let rig = Rig::start(520.0);
+    open_list(&rig);
+    rig.until("the packs", |r| tab_count(r, "Icons") > 4);
+    let icons = tab_count(&rig, "Icons");
+    let tiles = section_tiles(&rig, "Icons");
+    let shown = list_count(&rig, "Icons").unwrap();
+    assert_eq!(tiles.len(), shown, "the list counts the tiles it draws");
+    // One row: every tile on the first tile's line, and the row full: one more tile, with the
+    // same gap, would end past the grid's right edge.
+    let first = tiles[0].absolute_position();
+    assert!(tiles.iter().all(|t| t.absolute_position().y == first.y));
+    let width = tiles[0].size().width;
+    let pitch = tiles[1].absolute_position().x - first.x;
+    let grid = rig.one("Icons", AccessibleRole::List);
+    let grid_right = grid.absolute_position().x + grid.size().width;
+    let next_right = first.x + pitch * shown as f32 + width;
+    assert!(
+        next_right > grid_right + 0.5,
+        "{shown} Icons tiles leave room for another in the row"
+    );
+    // Show all offers the rest.
+    assert!(shown < icons);
+    assert!(rig.has(&format!("Show all Icons, {icons}")));
+
+    // Right from the last tile shown stays on it, rather than reaching a tile the All tab hides.
+    // At 960 px the search sits beside the tabs, so Tab from it reaches the first tile.
+    rig.app
+        .ui
+        .window()
+        .set_size(LogicalSize::new(960.0, 2000.0));
+    rig.until("a wider row", |r| list_count(r, "Icons") > Some(shown));
+    let shown = list_count(&rig, "Icons").unwrap();
+    assert!(shown < icons, "the wider row still hides some Icons");
+    assert_eq!(section_tiles(&rig, "Icons").len(), shown);
+    let others: usize = ["Audio", "System", "Developer"]
+        .iter()
+        .map(|t| list_count(&rig, t).unwrap())
+        .sum();
+    let open_after = |rights: usize| {
+        rig.one("Search plugins", AccessibleRole::TextInput)
+            .mock_single_click(slint::platform::PointerEventButton::Left);
+        key(&rig, Key::Tab, false);
+        for _ in 0..rights {
+            key(&rig, Key::RightArrow, false);
+        }
+        key(&rig, Key::Return, false);
+        rig.until("a pack's page", |r| r.app.ui.get_sub().starts_with("pack:"));
+        let sub = rig.app.ui.get_sub().to_string();
+        back(&rig);
+        sub
+    };
+    let last = open_after(others + shown - 1);
+    assert_eq!(open_after(others + shown), last);
+    assert_eq!(open_after(others + shown + 2), last);
 }
 
 #[test]
@@ -711,11 +806,17 @@ fn at_the_largest_text_size_integrations_fit_the_narrowest_window() {
         .secret_put("cliproxyapi", "management_key", KEY)
         .unwrap();
     integrations.set_enabled("cliproxyapi", true).unwrap();
-    open_list(&rig);
+    // One column: the All tab shows each section's first tile.
+    rig.go(Page::Plugins, "");
+    rig.until("the Plugins list", |r| has_tile(r, "CLIProxyAPI"));
     rig.until("the curated Icon packs", |r| {
         r.app.ui.global::<IconPacks>().get_curated().row_count() > 0
     });
+    assert_eq!(list_count(&rig, "Developer"), Some(1));
     fits(&rig, "Plugins");
+    pick_tab(&rig, "Icons");
+    fits(&rig, "Plugins, Icons");
+    pick_tab(&rig, "All");
 
     // A page with every kind of row: settings, a saved key with its question, checks and an
     // account.
@@ -731,13 +832,18 @@ fn at_the_largest_text_size_integrations_fit_the_narrowest_window() {
     fits(&rig, "CLIProxyAPI replacing its key");
     back(&rig);
 
-    // Custom's multi-line sources.
+    // Custom's multi-line sources: Custom is the second Developer tile.
+    pick_tab(&rig, "Developer");
     open_plugin(&rig, "Custom", "custom");
     rig.until("the sources", |r| r.has("Custom sources (JSON)"));
     type_in(&rig, "Custom sources (JSON)", &http_source());
     rig.until("the header's secret", |r| !r.labelled("Auth").is_empty());
     fits(&rig, "Custom");
-    back(&rig);
+    rig.press("Back to Plugins");
+    rig.until("the list", |r| {
+        page_id(r).is_empty() && has_tile(r, "Custom")
+    });
+    pick_tab(&rig, "All");
 
     press_tile(&rig, "Brandfetch");
     rig.until("the Keys and logos cards", |r| {

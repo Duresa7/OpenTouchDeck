@@ -258,11 +258,12 @@ export component PackAction inherits HorizontalLayout {
     }
 }
 
-// The switch every pack's page carries: whether the icon picker searches installed packs. It
-// keeps to its own width rather than spanning the page.
+// The switch an installed pack's page carries: whether the icon picker searches installed packs.
+// It ends where the facts strip ends, or at the column when the facts stack (`span`).
 component PickerSwitch inherits HorizontalLayout {
+    in property <length> span: 420px * Theme.text-scale;
     PluginRowBlock {
-        max-width: 420px * Theme.text-scale;
+        max-width: root.span;
         horizontal-stretch: 1;
         label: "Icon picker";
         first: true;
@@ -383,11 +384,24 @@ export component PackPage inherits VerticalLayout {
     property <length> art: 72px * Theme.icon-scale;
     // The room the page has, from whoever lays it out.
     in property <length> avail: 760px;
-    // The buttons sit beside the name while there is room: the art, about 240 px of name (an
-    // imported pack's name runs to 80 characters) and "Installed" + Remove.
-    property <bool> wide: !Theme.stack-rows && self.avail >= 600px;
-    // The facts stand side by side while they fit, else one above the other.
-    property <bool> stacked: Theme.stack-rows || self.avail < 480px;
+    // The buttons sit beside the name while the art, the name (up to 240 px of it: an imported
+    // pack's name runs to 80 characters and wraps) and the buttons fit, at any text size.
+    property <length> title-room: min(name-size.preferred-width, 240px * Theme.text-scale);
+    property <length> action-width: self.pack.installed && !self.pack.installing
+        ? 14px * Theme.icon-scale + 4px + installed-size.preferred-width + 16px + max(96px, remove-size.preferred-width + 24px)
+        : max(80px * Theme.text-scale, installing-size.preferred-width + 24px);
+    property <bool> wide: self.avail >= self.art + 20px + self.title-room + 16px + self.action-width;
+    // The facts stand side by side while their cells fit, else one above the other. A cell is
+    // its caption or value (with the link's arrow) and 20 px each side, at least 120 px.
+    property <length> licence-cell: max(120px * Theme.text-scale, max(licence-cap.preferred-width, licence-size.preferred-width + (self.pack.licence-url != "" ? 4px + 12px * Theme.icon-scale : 0px)) + 40px);
+    property <length> icons-cell: max(120px * Theme.text-scale, max(icons-cap.preferred-width, icons-size.preferred-width) + 40px);
+    property <length> size-cell: max(120px * Theme.text-scale, max(size-cap.preferred-width, size-size.preferred-width) + 40px);
+    property <length> facts-width: 2px
+        + (self.licence != "" ? self.licence-cell : 0px)
+        + (self.licence != "" && self.icons != "" ? 1px : 0px)
+        + (self.icons != "" ? self.icons-cell : 0px)
+        + (self.meta.size != "" ? 1px + self.size-cell : 0px);
+    property <bool> stacked: self.avail < self.facts-width;
     property <string> blurb: self.meta.blurb != "" ? self.meta.blurb : self.imported ? "An Icon pack from a file" : "Icon pack";
     property <string> licence: self.meta.licence != "" ? self.meta.licence : self.pack.licence-url != "" ? "Read it" : "";
     property <string> icons: self.has-meta ? (self.meta.count != "" ? self.meta.count : self.meta.icons) : self.pack.facts;
@@ -514,8 +528,70 @@ export component PackPage inherits VerticalLayout {
     // The facts: a strip that hugs its three cells, on the page's left edge.
     HorizontalLayout {
         alignment: start;
-        Rectangle {
+        facts := Rectangle {
             horizontal-stretch: root.stacked ? 1 : 0;
+            // What the header and the facts measure: the same words in the same type, unseen.
+            Rectangle {
+                visible: false;
+                width: 0;
+                height: 0;
+                name-size := Text {
+                    accessible-role: none;
+                    text: root.name;
+                    font-size: Theme.title;
+                    font-weight: Theme.semibold;
+                    font-family: Theme.display-font;
+                }
+                installing-size := Text {
+                    accessible-role: none;
+                    text: "Installing";
+                    font-size: Theme.body;
+                    font-weight: Theme.semibold;
+                }
+                installed-size := Text {
+                    accessible-role: none;
+                    text: "Installed";
+                    font-size: Theme.caption;
+                }
+                remove-size := Text {
+                    accessible-role: none;
+                    text: "Remove";
+                    font-size: Theme.body;
+                }
+                licence-cap := Text {
+                    accessible-role: none;
+                    text: "Licence";
+                    font-size: Theme.caption;
+                }
+                icons-cap := Text {
+                    accessible-role: none;
+                    text: "Icons";
+                    font-size: Theme.caption;
+                }
+                size-cap := Text {
+                    accessible-role: none;
+                    text: "Size";
+                    font-size: Theme.caption;
+                }
+                licence-size := Text {
+                    accessible-role: none;
+                    text: root.licence;
+                    font-size: Theme.body-large;
+                    font-weight: Theme.semibold;
+                }
+                icons-size := Text {
+                    accessible-role: none;
+                    text: root.icons;
+                    font-size: Theme.body-large;
+                    font-weight: Theme.semibold;
+                }
+                size-size := Text {
+                    accessible-role: none;
+                    text: root.meta.size;
+                    font-size: Theme.body-large;
+                    font-weight: Theme.semibold;
+                }
+            }
             border-radius: Theme.radius-card;
             border-width: 1px;
             border-color: Theme.stroke;
@@ -670,5 +746,7 @@ export component PackPage inherits VerticalLayout {
         }
     }
 
-    PickerSwitch { }
+    if root.pack.installed: PickerSwitch {
+        span: root.stacked ? root.avail : facts.preferred-width > 100px ? facts.preferred-width : 420px * Theme.text-scale;
+    }
 }

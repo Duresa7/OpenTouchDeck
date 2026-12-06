@@ -567,7 +567,7 @@ component CategoryBar inherits Rectangle {
 // Cells keep their width; the grid adds columns up to its cap and then stops.
 struct Grid {
     cols: int,
-    // How many tiles a section shows on the All tab: one row, or four when a row holds fewer.
+    // How many tiles a section shows on the All tab: one row, as many as the columns.
     first: int,
     cell: length,
     gap: length,
@@ -830,16 +830,17 @@ component Store inherits VerticalLayout {
             IconPacks.load();
         }
     }
-    // The grid's width: never past 1160 px of content (more with large text), and at most nine
+    // The grid's width: never past 1160 px of content at any text size, and at most nine
     // columns of about 122 px. Past it the page leaves the rest of the window empty.
-    property <length> list: min(self.avail, 1160px * max(1, Theme.text-scale));
+    property <length> list: min(self.avail, 1160px);
     property <int> cols: max(1, min(9, floor((self.list + 8px) / (120px * Theme.text-scale + 8px))));
     property <Grid> grid: {
         cols: self.cols,
-        first: max(self.cols, 4),
+        first: self.cols,
         cell: min((self.list - (self.cols - 1) * 8px) / self.cols, 136px * Theme.text-scale),
         gap: 8px,
-        row: 12px + 56px * Theme.icon-scale + 8px + 2 * Theme.body * 1.4 + 8px,
+        // PluginTile's: the badge's room, the art, a 6 px gap, two lines of name and 4 px.
+        row: 8px * Theme.icon-scale + 56px * Theme.icon-scale + 6px + 2 * Theme.body * 1.35 + 4px,
     };
     property <length> grid-width: self.grid.cols * self.grid.cell + (self.grid.cols - 1) * 8px;
     // The search sits beside the categories while both fit.
@@ -995,7 +996,7 @@ component Store inherits VerticalLayout {
             x: root.enter-running && root.enter-dir != 0 && !Theme.reduce-motion ? (1 - root.tab-eased) * 8px * root.enter-dir : 0px;
             width: parent.width;
             opacity: root.enter-running && root.enter-dir != 0 ? root.tab-eased : 1;
-            spacing: 28px;
+            spacing: 20px;
             if (Catalogue.cat == "all" || Catalogue.cat == "audio") && Catalogue.count("audio", true) > 0: PluginSection {
                 cat: "audio";
                 section: 0;
