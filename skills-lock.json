@@ -223,6 +223,12 @@
       "skillPath": "skills/engineering/prototype/SKILL.md",
       "computedHash": "3401d13909707b567ebffae8759651699929ab1a4a771b71a2de9730712c6361"
     },
+    "prototype-ui": {
+      "source": "emilkowalski/skills",
+      "sourceType": "github",
+      "skillPath": "skills/prototype/SKILL.md",
+      "computedHash": "00fb13a91dbb746e2be91ae4dd67c4cc1f9907351f2d404a0cc6c849be1ebd95"
+    },
     "remove-animations": {
       "source": "emilkowalski/skills",
       "sourceType": "github",

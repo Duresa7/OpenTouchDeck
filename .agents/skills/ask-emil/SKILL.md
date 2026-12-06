@@ -11,7 +11,7 @@ A **flow** is a path through the skills. Most UI work travels one **main flow**,
 
 ## The main flow: idea → ship
 
-1. **Not sure what it should look or feel like?** Detour through **`/prototype`**. It builds several genuinely different versions behind a live picker, then promotes the one you pick into the real code. Reach for it whenever a design question is hard to settle in words.
+1. **Not sure what it should look or feel like?** Detour through **`/prototype-ui`**. It builds several genuinely different versions behind a live picker, then promotes the one you pick into the real code. Reach for it whenever a design question is hard to settle in words.
 
 2. **Build it.** Pick the builder by what's moving:
    - **`/pick-ui-library`** first if the task needs a dependency (dropdown, dialog, toast, drawer, command menu, drag and drop, charts). Don't let the agent hand-roll a toast.
@@ -64,7 +64,7 @@ Model-invoked skills the others lean on. Reach for them directly when the **know
 | "Make the app feel better" | `/improve-animations` |
 | "What could animate here?" | `/find-animation-opportunities` |
 | "Too much is moving" | `/remove-animations` |
-| "Give me a few options" | `/prototype` |
+| "Give me a few options" | `/prototype-ui` |
 | "Which library should I use?" | `/pick-ui-library` |
 | "Works in Chrome, feels wrong on my phone" | `/mobile-native` |
 | "Try the worst case" | `/break-ui` |
