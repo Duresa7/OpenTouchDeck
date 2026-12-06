@@ -1,5 +1,7 @@
 use std::borrow::Cow;
-use td_host::gif_normalize::{AnimLimits, Fit, GifError, SourceLimit, Target, normalize_gif};
+use td_host::gif_normalize::{
+    AnimLimits, Fit, GifError, SourceLimit, Target, normalize_gif, normalize_gif_with_background,
+};
 
 fn limits() -> AnimLimits {
     AnimLimits {
@@ -265,14 +267,200 @@ fn zero_and_tiny_delays_follow_browser_timing_without_rounding_drift() {
 }
 
 #[test]
-fn refuses_long_loops_instead_of_truncating() {
+fn a_loop_longer_than_the_frame_budget_drops_frames_instead_of_truncating() {
     let input = source(4, 4, &vec![frame(4, 4, 1, 10); 61]);
+    let output = normalize_gif(&input, target(), &limits()).unwrap();
+    assert_eq!(output.frames, 60);
+    assert_eq!(output.delays_ms.iter().sum::<u32>(), 6100);
+    assert!(output.delays_ms.iter().all(|d| *d >= 100));
+}
+
+/// One frame per source index, each a distinct colour, so the output shows which
+/// source frames were kept.
+fn numbered(count: u16, delay: u16) -> Vec<u8> {
+    let frames: Vec<_> = (0..count)
+        .map(|i| {
+            let mut f = frame(4, 4, 0, delay);
+            f.palette = Some(numbered_color(i).to_vec());
+            f
+        })
+        .collect();
+    source(4, 4, &frames)
+}
+
+fn numbered_color(i: u16) -> [u8; 3] {
+    let i = i as u8;
+    [i, 255 - i, i / 2]
+}
+
+#[test]
+fn a_long_loop_keeps_evenly_spaced_frames_and_its_length() {
+    let input = numbered(200, 10);
+    let output = normalize_gif(&input, target(), &limits()).unwrap();
+    assert_eq!(output.frames, 60);
+    assert_eq!(output.delays_ms.iter().sum::<u32>(), 20_000);
+    assert!(output.delays_ms.iter().all(|d| (100..=400).contains(d)));
+    let shown: Vec<[u8; 3]> = pixels(&output.bytes)
+        .iter()
+        .map(|f| {
+            let p = f.get_pixel(0, 0).0;
+            [p[0], p[1], p[2]]
+        })
+        .collect();
+    let expected: Vec<[u8; 3]> = (0..60u16).map(|j| numbered_color(j * 200 / 60)).collect();
+    assert_eq!(shown, expected);
+    // Each kept frame lasts until the next kept one starts.
+    let starts: Vec<u32> = (0..60u32).map(|j| j * 200 / 60 * 100).collect();
+    for (j, delay) in output.delays_ms.iter().enumerate() {
+        let end = starts.get(j + 1).copied().unwrap_or(20_000);
+        assert_eq!(*delay, end - starts[j], "frame {j}");
+    }
+}
+
+#[test]
+fn short_frames_merge_before_frames_are_dropped() {
+    // 40 ms frames merge in threes to 120 ms: 66 groups, the 2-frame tail joins the last.
+    let input = numbered(200, 4);
+    let output = normalize_gif(&input, target(), &limits()).unwrap();
+    assert_eq!(output.frames, 60);
+    assert_eq!(output.delays_ms.iter().sum::<u32>(), 8000);
+    assert!(output.delays_ms.iter().all(|d| *d >= 100));
+    let first = pixels(&output.bytes)[0].get_pixel(0, 0).0;
+    assert_eq!([first[0], first[1], first[2]], numbered_color(0));
+}
+
+#[test]
+fn a_dropped_frame_still_draws_on_the_canvas_for_later_frames() {
+    let patch = |x: u16, color: u8, delay: u16, dispose| {
+        let mut f = frame(1, 1, color, delay);
+        f.left = x;
+        f.dispose = dispose;
+        f
+    };
+    // Frames 2 to 4 last 30 ms each, so they merge into frame 1's 110 ms group and are dropped.
+    let input = source(
+        4,
+        4,
+        &[
+            frame(4, 4, 1, 2),
+            patch(0, 2, 3, gif::DisposalMethod::Keep),
+            patch(1, 3, 3, gif::DisposalMethod::Background),
+            patch(2, 2, 3, gif::DisposalMethod::Previous),
+            patch(3, 3, 10, gif::DisposalMethod::Keep),
+        ],
+    );
+    let output = normalize_gif(&input, target(), &limits()).unwrap();
+    assert_eq!(output.delays_ms, [110, 100]);
+    let shown = played(&output.bytes);
+    assert!(shown[0].pixels().all(|p| p.0 == [255, 0, 0, 255]));
+    let last = &shown[1];
+    assert_eq!(
+        last.get_pixel(0, 0).0,
+        [0, 255, 0, 255],
+        "kept by disposal 1"
+    );
+    assert_eq!(
+        last.get_pixel(1, 0).0,
+        [0, 0, 0, 255],
+        "cleared by disposal 2"
+    );
+    assert_eq!(
+        last.get_pixel(2, 0).0,
+        [255, 0, 0, 255],
+        "restored by disposal 3"
+    );
+    assert_eq!(last.get_pixel(3, 0).0, [0, 0, 255, 255]);
+    assert_eq!(last.get_pixel(0, 1).0, [255, 0, 0, 255]);
+}
+
+#[test]
+fn disposal_three_restores_the_canvas_across_transparent_patches() {
+    let mut base = frame(4, 4, 0, 10);
+    base.transparent = Some(0);
+    base.buffer = Cow::Owned(vec![1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let mut over = frame(2, 2, 2, 10);
+    over.left = 1;
+    over.top = 1;
+    over.transparent = Some(0);
+    over.buffer = Cow::Owned(vec![2, 0, 0, 2]);
+    over.dispose = gif::DisposalMethod::Previous;
+    let mut after = frame(1, 1, 3, 10);
+    after.left = 3;
+    after.top = 3;
+    let input = source(4, 4, &[base, over, after]);
+    let output = normalize_gif_with_background(&input, target(), &limits(), [9, 9, 9]).unwrap();
+    let shown = played(&output.bytes);
+    assert_eq!(shown[1].get_pixel(1, 1).0, [0, 255, 0, 255]);
+    assert_eq!(
+        shown[1].get_pixel(2, 1).0,
+        [0, 0, 0, 0],
+        "transparent stays clear"
+    );
+    assert_eq!(shown[1].get_pixel(2, 2).0, [0, 255, 0, 255]);
+    assert_eq!(shown[2].get_pixel(1, 1).0, [255, 0, 0, 255], "restored");
+    assert_eq!(
+        shown[2].get_pixel(2, 2).0,
+        [9, 9, 9, 255],
+        "restored to clear"
+    );
+    assert_eq!(shown[2].get_pixel(3, 3).0, [0, 0, 255, 255]);
+}
+
+/// A 480 by 480 reaction-style GIF: a full first frame, then 199 frames that
+/// move a 48 by 48 patch, 40 ms each.
+fn reaction_gif(frames: u16) -> Vec<u8> {
+    let mut all = vec![frame(480, 480, 1, 4)];
+    for i in 1..frames {
+        let mut f = frame(48, 48, 1 + (i % 3) as u8, 4);
+        f.left = (i * 23) % 432;
+        f.top = (i * 41) % 432;
+        all.push(f);
+    }
+    source(480, 480, &all)
+}
+
+#[test]
+fn a_480_square_200_frame_gif_fits_with_memory_bounded_by_the_output() {
+    let input = reaction_gif(200);
+    let tile = Target {
+        width: 128,
+        height: 128,
+        fit: Fit::Cover,
+    };
+    let output = normalize_gif(&input, tile, &limits()).unwrap();
+    // The byte budget may shrink the canvas, never below the 32 px floor.
+    assert_eq!(output.width, output.height);
+    assert!((32..=128).contains(&output.width));
+    assert!(output.frames <= 60);
+    assert!(output.delays_ms.iter().all(|d| *d >= 100));
+    assert_eq!(output.delays_ms.iter().sum::<u32>(), 8000);
+    assert!(output.bytes.len() <= limits().max_bytes);
+    // One 480 by 480 canvas plus at most 60 fitted 128 by 128 frames, nothing per source
+    // frame. Keeping every decoded frame needed 200 canvases (176 MiB).
+    let bound = 480 * 480 * 4 + 60 * 128 * 128 * 4;
+    assert!(
+        output.peak_bytes <= bound,
+        "kept {} bytes, bound {bound}",
+        output.peak_bytes
+    );
+    assert!(output.peak_bytes < 8 << 20);
+}
+
+#[test]
+fn refuses_too_many_source_frames_with_its_limit() {
+    let input = source(1, 1, &vec![frame(1, 1, 1, 10); 2001]);
     assert_eq!(
         normalize_gif(&input, target(), &limits()).unwrap_err(),
-        GifError::TooLong {
-            max_frames: 60,
-            needed: 61
+        GifError::SourceTooLarge {
+            kind: SourceLimit::Frames,
+            limit: 2000,
+            actual: 2001,
         }
+    );
+    let input = source(1, 1, &vec![frame(1, 1, 1, 10); 2000]);
+    assert_eq!(
+        normalize_gif(&input, target(), &limits()).unwrap().frames,
+        60
     );
 }
 
@@ -399,16 +587,19 @@ fn rejects_each_source_limit_before_decoding_the_offending_frame() {
             matches!(normalize_gif(&input,target(),&limits()), Err(GifError::SourceTooLarge { kind: actual, limit: 4096, actual: 4097 }) if actual == kind)
         );
     }
-    let input = source(1, 1, &vec![frame(1, 1, 1, 10); 301]);
+    let input = source(1, 1, &vec![frame(1, 1, 1, 10); 2001]);
     assert!(matches!(
         normalize_gif(&input, target(), &limits()),
         Err(GifError::SourceTooLarge {
             kind: SourceLimit::Frames,
-            actual: 301,
+            actual: 2001,
             ..
         })
     ));
-    let mut input = source(4096, 4096, &[frame(1, 1, 1, 10)]);
+    // Disposal 3 needs a second full canvas: two 4096 by 4096 canvases are 128 MiB.
+    let mut restore = frame(1, 1, 1, 10);
+    restore.dispose = gif::DisposalMethod::Previous;
+    let mut input = source(4096, 4096, &[frame(1, 1, 1, 10), restore]);
     input.pop();
     input.extend_from_slice(&[0x2c, 0, 0, 0, 0, 0, 16, 0, 16, 0, 2, 1, 0]);
     assert_eq!(
@@ -508,18 +699,7 @@ fn benchmark_large_source() {
                 .as_ref()
                 .map(|o| (o.width, o.height, o.frames, o.bytes.len()))
         );
-        if count == 300 && side == 1024 {
-            assert!(matches!(
-                output,
-                Err(GifError::SourceTooLarge {
-                    kind: SourceLimit::DecodedRgba,
-                    actual: 71303168,
-                    ..
-                })
-            ));
-        } else {
-            assert!(output.is_ok());
-        }
+        assert!(output.is_ok());
     }
 }
 
@@ -607,7 +787,6 @@ fn admission_rejects_truncated_and_non_normalized_gifs() {
 
 #[test]
 fn uses_tile_background_for_pixels_that_turn_transparent() {
-    use td_host::gif_normalize::normalize_gif_with_background;
     let mut clear = frame(4, 4, 0, 10);
     clear.transparent = Some(0);
     let mut sprite = frame(1, 1, 1, 10);

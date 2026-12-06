@@ -1400,7 +1400,7 @@ A script lists the string literals and text nodes in every non-test `.svelte` an
 | Device Page budget refusal | This Page has too many animations. Remove an animated Tile. |
 | Storage full | {device} is out of space. Remove unused Assets, then retry. |
 | Asset store full | This PC's Asset store is full. Retry in an hour, or remove Tiles you don't use and send the Layout. |
-| Decoded source too large | This GIF needs more than 64 MiB to decode all its frames. Choose a smaller or shorter GIF. |
+| Decoded source too large | This GIF needs more than 64 MiB to decode. Choose a smaller GIF. |
 | Preparation failed | Couldn't prepare this GIF. Choose another GIF. |
 | Can't play GIFs (`asset.unsupported`) | {device} can't play this GIF. Update its Firmware, then retry. |
 | Two render Jobs already run (`limits.exceeded`) | Other Assets are still being prepared. Wait a moment, then retry. |
