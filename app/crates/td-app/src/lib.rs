@@ -118,6 +118,38 @@ impl App {
         }
     }
 
+    /// Mock builds only: plays `TOUCHDECK_MOCK_STEPS`, a comma-separated list of steps, one a
+    /// second, so a screenshot can show what only a click reaches: `start-blank` starts a blank
+    /// Layout in the editor, `add-tile` opens Add Tile on the first cell.
+    #[cfg(feature = "mock")]
+    pub fn mock_steps(&self) -> Option<slint::Timer> {
+        let steps: Vec<String> = std::env::var("TOUCHDECK_MOCK_STEPS")
+            .ok()?
+            .split(',')
+            .map(|step| step.trim().to_owned())
+            .filter(|step| !step.is_empty())
+            .collect();
+        let ui = self.ui.as_weak();
+        let next = std::cell::Cell::new(0);
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(1),
+            move || {
+                let (Some(ui), Some(step)) = (ui.upgrade(), steps.get(next.get())) else {
+                    return;
+                };
+                next.set(next.get() + 1);
+                match step.as_str() {
+                    "start-blank" => ui.invoke_editor_start(false),
+                    "add-tile" => ui.invoke_editor_add_tile(0, 0),
+                    other => eprintln!("Open TouchDeck: unknown mock step {other}"),
+                }
+            },
+        );
+        Some(timer)
+    }
+
     /// Selects the startup page for mock screenshots: a tab (`devices`, `layout`, `plugins`,
     /// `settings`), a sub-page (`device:<id>`, `plugin:<id>`, `pack:<id>`, `about`,
     /// `licences`), or a 1.x-era name (`home`, `setup`, `integrations`, `integration:<id>`,

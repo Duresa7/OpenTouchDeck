@@ -69,8 +69,12 @@ names `home`, `setup`, `integrations` and `integration:<id>`.
 its default is `device,device`. Use `gif` for a GIF-capable Device, `radio` for paired apps and
 `fresh` for Setup following Firmware install. `--settle-seconds` delays the request, default 3;
 increase it for asynchronous install/discovery. `--timeout` bounds the whole
-capture wait, default 30 seconds. Inspect the state actually captured and use a
-new output directory for each page or mock combination.
+capture wait, default 30 seconds. `--steps` plays mock clicks one a second before the capture:
+`start-blank` starts a blank Layout and `add-tile` opens Add Tile, so
+`--page layout --steps start-blank,add-tile --settle-seconds 6` shows the editor with the Tile picker.
+`--size`, `--scheme`, `--contrast` and `--text-scale` set the window size, light or dark, the
+contrast theme and the text size. The pointer moves to the screen's corner before each capture.
+Inspect the state actually captured and use a new output directory for each page or mock combination.
 
 Rendering needs a desktop session on Windows or X11/Wayland on Linux. A Linux
 agent without a desktop can run the screenshot command under an available

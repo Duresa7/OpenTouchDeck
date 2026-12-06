@@ -96,6 +96,8 @@ def launch(args):
             env["TOUCHDECK_SCHEME"] = args.scheme
         if getattr(args, "contrast", False):
             env["TOUCHDECK_HIGH_CONTRAST"] = "1"
+        if getattr(args, "steps", None):
+            env["TOUCHDECK_MOCK_STEPS"] = args.steps
         # No persistent start-at-sign-in registration or real Device connection is requested.
         options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         process = None
@@ -117,6 +119,7 @@ def launch(args):
                             raise RuntimeError(f"app exited {process.returncode}; see app.log")
                         # Let mock discovery and Slint's first frames settle before requesting.
                         if not requested and time.monotonic() >= started + args.settle_seconds:
+                            park_pointer()
                             (snapshots / "request").write_text("screen.png", encoding="utf-8")
                             requested = True
                         try:
@@ -143,6 +146,15 @@ def launch(args):
                 (out / "build.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
             (out / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(result))
+
+
+def park_pointer():
+    """Move the pointer to the screen's corner, so a snapshot doesn't catch a hover."""
+    if os.name == "nt":
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        user32.SetCursorPos(user32.GetSystemMetrics(0) - 1, user32.GetSystemMetrics(1) - 1)
 
 
 TABS = {"devices", "layout", "plugins", "settings", "about", "licences"}
@@ -178,6 +190,7 @@ def main():
             action.add_argument("--mock", default="device,device")
             action.add_argument("--timeout", type=float, default=30)
             action.add_argument("--settle-seconds", type=float, default=3)
+            action.add_argument("--steps", help="mock clicks before the capture, one a second: start-blank, add-tile")
             action.add_argument("--size", help="window size WIDTHxHEIGHT, e.g. 1280x800")
             action.add_argument("--text-scale", type=float, default=1, help="text size, 1 to 2.25")
             action.add_argument("--scheme", choices=["light", "dark"], help="light or dark, else the desktop's")
