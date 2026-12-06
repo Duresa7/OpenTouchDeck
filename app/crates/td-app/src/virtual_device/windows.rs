@@ -297,7 +297,9 @@ fn perform_action(
                 main_window::focus(&ui);
             }
             if let Some(current) = current {
-                current.placement.close_controls(current.hwnd, true);
+                // The main window takes the focus, so the app that had it before the controls
+                // opened doesn't get it back.
+                current.placement.close_controls(current.hwnd, false);
                 release_foreground(current.hwnd, HWND::default());
             }
         }
