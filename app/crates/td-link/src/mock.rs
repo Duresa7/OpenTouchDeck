@@ -137,6 +137,7 @@ struct State {
     v2: bool,
     selected_v2: bool,
     device_name: String,
+    drop_next_name_set: bool,
     gif_capabilities: bool,
     media_capabilities: bool,
     /// The radio build's Bluetooth keyboard.
@@ -369,6 +370,7 @@ impl MockDeck {
                 v2: false,
                 selected_v2: false,
                 device_name: "Open TouchDeck".into(),
+                drop_next_name_set: false,
                 gif_capabilities: false,
                 media_capabilities: false,
                 ble: MockBle::default(),
@@ -499,6 +501,11 @@ impl MockDeck {
     /// The name a v2 hello reports.
     pub fn device_name(&self) -> String {
         self.state().device_name.clone()
+    }
+
+    /// Drops the next name write before it reaches storage. Other requests still get replies.
+    pub fn drop_next_name_set(&self) {
+        self.state().drop_next_name_set = true;
     }
 
     /// Sets the Firmware version `hello` reports, as a Device on an older or newer release.
@@ -1681,6 +1688,9 @@ impl MockDeck {
         }
         self.state().received.push(Value::Object(recorded));
         let m = request["m"].as_str().unwrap_or_default().to_owned();
+        if m == "v2.name.set" && std::mem::take(&mut self.state().drop_next_name_set) {
+            return Vec::new();
+        }
         let fields = self.dispatch(&m, &request);
         if m == "net.forget" {
             let mut state = self.state();

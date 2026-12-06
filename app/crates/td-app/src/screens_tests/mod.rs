@@ -201,11 +201,17 @@ impl Rig {
             .is_empty()
     }
 
+    fn focus_and_type(&self, label: &str, text: &str) {
+        let field = self.one(label, AccessibleRole::TextInput);
+        // Focusing runs Slint's pending value changes. Do it before typing so a
+        // newly rendered value from the previous action cannot replace this input.
+        field.mock_single_click(slint::platform::PointerEventButton::Left);
+        field.set_accessible_value(text);
+    }
+
     /// Types into a text field and presses Enter, as a person would.
     fn type_and_enter(&self, label: &str, text: &str) {
-        let field = self.one(label, AccessibleRole::TextInput);
-        field.set_accessible_value(text);
-        field.mock_single_click(slint::platform::PointerEventButton::Left);
+        self.focus_and_type(label, text);
         let window = self.app.ui.window();
         window.dispatch_event(WindowEvent::KeyPressed {
             text: Key::Return.into(),

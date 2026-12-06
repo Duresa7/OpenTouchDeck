@@ -119,9 +119,7 @@ fn key(rig: &Rig, key: Key, control: bool) {
 
 /// Types into a many-line field and commits it with Ctrl+Enter, as its description says.
 fn type_and_commit(rig: &Rig, label: &str, text: &str) {
-    let field = rig.one(label, AccessibleRole::TextInput);
-    field.set_accessible_value(text);
-    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    rig.focus_and_type(label, text);
     key(rig, Key::Return, true);
 }
 

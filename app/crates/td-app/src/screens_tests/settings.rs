@@ -159,8 +159,10 @@ fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
     rig.until("Saved", |r| r.app.ui.get_device_page().notice == "Saved");
     assert_eq!(rig.app.ui.get_device_page().name, "Desk left");
 
-    // The Device stops answering: the change rolls back, and the notice says why.
-    rig.deck("mock0001").delay_replies(Duration::from_secs(3));
+    // This write gets no answer. Keep heartbeats working so the rollback is for the
+    // missing write, even if a heartbeat gets to the Device ahead of it.
+    let deck = rig.deck("mock0001");
+    deck.drop_next_name_set();
     rig.type_and_enter("Name", "Too slow");
     rig.until("the failure", |r| {
         r.app.ui.get_device_page().notice_kind == "error"
@@ -171,6 +173,12 @@ fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
         "Couldn't save to Desk left. Check that it's plugged in, then retry."
     );
     assert!(!page.notice_detail.is_empty(), "Details");
+    assert!(
+        deck.received()
+            .iter()
+            .any(|request| { request["m"] == "v2.name.set" && request["name"] == "Too slow" })
+    );
+    assert_eq!(deck.device_name(), "Desk left");
     assert_eq!(page.name_value, "Desk left");
     assert_eq!(
         rig.one("Name", AccessibleRole::TextInput)
