@@ -12,6 +12,12 @@ pub use tiles::{ModifierLook, Symbol, TileIcon};
 pub use assets::gif_decode_limits;
 pub use idle::{IdleView, Overlay, Photo};
 pub use live::LiveStreamView;
+pub use td_core::deck_idle::clock::{ClockLocale, ClockSettings, ClockText};
+
+/// The clock conventions of this PC's locale: the 12 or 24-hour default and the date order.
+pub fn system_clock_locale() -> ClockLocale {
+    sys_locale::get_locale().map_or_else(ClockLocale::default, |tag| ClockLocale::from_tag(&tag))
+}
 use parking_lot::Mutex;
 use std::{
     fs, io,
@@ -304,6 +310,17 @@ impl Deck {
     /// Starts at the current view and receives the latest snapshot when it changes.
     pub fn subscribe_view(&self) -> watch::Receiver<Arc<View>> {
         self.0.state.lock().view.subscribe()
+    }
+
+    /// Applies the Companion's saved screensaver clock. The Firmware protocol never carries it.
+    /// Subscribers to the View are woken so the renderer reads [`Deck::clock_settings`] again.
+    pub fn set_clock_settings(&self, clock: ClockSettings) {
+        self.0.state.lock().set_clock_settings(clock);
+    }
+
+    /// The screensaver clock's face, font and colour, to draw with [`IdleView::Clock`].
+    pub fn clock_settings(&self) -> ClockSettings {
+        self.0.state.lock().idle.clock_settings()
     }
 
     /// Applies the Companion's saved sleep timeout without going through the Firmware protocol.

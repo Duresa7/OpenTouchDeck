@@ -29,7 +29,7 @@ use td_core::{
     AppSettings,
     app_dirs::Dirs,
     live::ScreenSize,
-    settings::{VirtualDeviceSettings, VirtualDisplay},
+    settings::{ClockSettings, VirtualDeviceSettings, VirtualDisplay},
 };
 use td_host::monitors::{MonitorError, MonitorSource, report_screen};
 use td_link::{LinkError, Session, SessionConfig};
@@ -272,6 +272,18 @@ impl VirtualDevices {
         Ok(())
     }
 
+    /// Saves the screensaver clock and applies it to the current window, if any.
+    /// Run off the UI thread.
+    pub fn set_clock(&self, id: &str, clock: ClockSettings) -> Result<(), VirtualDeviceError> {
+        let mut configured = self.configured.lock();
+        let state = matching(&mut configured, id)?;
+        state.settings = AppSettings::set_virtual_device_clock(&self.dirs, id, clock)?;
+        if let Some(deck) = &state.deck {
+            deck.set_clock_settings(clock);
+        }
+        Ok(())
+    }
+
     /// Configures the Virtual Device on `display`.
     ///
     /// Run it off the UI thread. It enumerates the monitors while holding the configuration
@@ -307,6 +319,7 @@ impl VirtualDevices {
             floating_bounds: Default::default(),
             last_floating_setup: None,
             idle: Default::default(),
+            clock: Default::default(),
         };
         let device = self.register(settings.clone(), true)?;
         self.visibility.configure(Some(device.id.clone()), false);

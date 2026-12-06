@@ -1,7 +1,22 @@
-import "idle-fonts/Archivo-SemiBold.ttf";
+import { ClockFace, ClockMoment, ClockSettings } from "clock.slint";
+
+export { ClockMoment, ClockSettings }
 
 export component DeckOverlays inherits Rectangle {
+    // Non-empty while the idle clock shows: "13:05", "1:05" or "--:--" before the first sync.
     in property <string> clock-text;
+    // The saved face, font and colour, and the formatted moment (td_core ClockText). Unwired,
+    // the clock draws Big digits with the time alone.
+    in property <ClockSettings> clock-settings: {
+        face: "big",
+        hour24: true,
+        show-date: true,
+        show-seconds: false,
+        colour: "blue",
+        font: "archivo",
+    };
+    in property <ClockMoment> clock-moment;
+    in property <bool> reduce-motion;
     in property <image> photo;
     // The photo's size as fractions of the Device screen, so it keeps its native scale.
     in property <float> photo-width;
@@ -14,18 +29,13 @@ export component DeckOverlays inherits Rectangle {
         height: parent.height;
         background: black;
 
-        if root.clock-text != "": Text {
+        if root.clock-text != "": ClockFace {
             width: parent.width;
             height: parent.height;
-            text: root.clock-text;
-            color: #f0f0f8;
-            opacity: root.clock-text == "--:--" ? 0.4 : 1;
-            // The Firmware draws its 32 px Archivo SemiBold face at three times scale.
-            font-family: "Archivo";
-            font-weight: 600;
-            font-size: min(self.width, self.height) * 96 / 600;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+            settings: root.clock-settings;
+            moment: root.clock-moment;
+            time: root.clock-text;
+            reduce-motion: root.reduce-motion;
         }
 
         // The Firmware centres the unscaled picture on black.
