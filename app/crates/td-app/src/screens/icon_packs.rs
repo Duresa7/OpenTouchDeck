@@ -216,8 +216,15 @@ fn short_name(pack: &PackInfo) -> String {
         .split_whitespace()
         .filter(|w| !w.chars().all(|c| c.is_ascii_digit()))
         .collect();
+    // "Skill" alone reads as a word, not a pack, so Skill Icons keeps its full name.
     let words = match words.split_last() {
-        Some((last, rest)) if !rest.is_empty() && last.eq_ignore_ascii_case("icons") => rest,
+        Some((last, rest))
+            if !rest.is_empty()
+                && last.eq_ignore_ascii_case("icons")
+                && !(rest.len() == 1 && rest[0].eq_ignore_ascii_case("skill")) =>
+        {
+            rest
+        }
         _ => &words[..],
     };
     let short = words.join(" ");
@@ -436,6 +443,7 @@ mod tests {
             short_name(&p)
         };
         assert_eq!(named("Tabler Icons", PackOrigin::Curated), "Tabler");
+        assert_eq!(named("Skill Icons", PackOrigin::Curated), "Skill Icons");
         assert_eq!(
             named("Material Design Icons", PackOrigin::Curated),
             "Material Design"
