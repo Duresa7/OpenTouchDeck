@@ -275,6 +275,8 @@ fn sole_tray_owner() -> bool {
                 CloseHandle(mutex);
                 return false;
             }
+            // The handle is leaked on purpose: holding it until exit is what marks this
+            // instance as the live tray owner. Don't close it.
             true
         }
     })

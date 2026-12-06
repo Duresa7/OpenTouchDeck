@@ -358,12 +358,8 @@ pub(crate) fn shown(ui: &AppWindow, state: &Rc<State>) {
                     if let Some(ui) = app.upgrade() {
                         state.placed(&ui);
                     }
-                } else if !now
-                    && matches!(
-                        event,
-                        winit::event::WindowEvent::Moved(_) | winit::event::WindowEvent::Resized(_)
-                    )
-                {
+                } else if !now {
+                    // A move or a resize: re-check once the window settles.
                     let (state_weak, app) = (Rc::downgrade(&state), app.clone());
                     state.placed_soon.start(
                         TimerMode::SingleShot,
