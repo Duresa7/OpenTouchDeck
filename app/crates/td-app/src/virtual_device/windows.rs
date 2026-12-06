@@ -186,6 +186,8 @@ impl MonitorWindow {
             ui
         })?;
         ui.set_floating(floating);
+        #[cfg(feature = "trace-frames")]
+        crate::frame_trace::attach(ui.window(), "deck");
         let window = ui.window().winit_window().await?;
         let bounds = if floating {
             let primary_scale = window
