@@ -1,7 +1,7 @@
 // Bottom toolbar and its popovers. Selection and draft values come from the Worker.
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, TextField, Body, ToggleSwitch } from "controls.slint";
+import { ActionButton, TextField, Body, Hint, ToggleSwitch } from "controls.slint";
 import { Focus } from "page.slint";
 import { IconPicker, IconResults } from "editor-icon-picker.slint";
 
@@ -20,11 +20,12 @@ export global EditorFocus {
 
 export struct EditorField { key: string, label: string, value: string, hint: string }
 export struct PresetChoice { integration: string, id: string, label: string }
+export struct GifSupport { enabled: bool, reason: string }
 export struct ToolbarState {
     context: string, page: string, layout: string, rows: int, cols: int, usage: bool,
     selected: bool, tile: string, label: string, action: string,
     row: int, col: int, row-span: int, col-span: int,
-    full-screen: bool, portrait: bool, offers-gif: bool,
+    full-screen: bool, portrait: bool, gif-support: GifSupport,
     icon-applicable: bool, has-icon: bool, icon-image: image,
     gif-status: string, gif-busy: bool, gif-retry: bool, gif-cover: bool,
     sink-applicable: bool, bluetooth: bool, input-applicable: bool, input: bool,
@@ -296,9 +297,16 @@ export component EditorPopover inherits Rectangle {
                             else { EditorTools.edit("kind", choice.id); EditorTools.popup = "action"; }
                         }
                     }
-                    if EditorTools.popup == "add" && EditorTools.state.offers-gif: ToolButton {
+                    if EditorTools.popup == "add": ToolButton {
                         text: "GIF Tile";
+                        enabled: EditorTools.state.gif-support.enabled;
+                        description: EditorTools.state.gif-support.reason;
                         clicked => { EditorTools.pick-gif(true); EditorTools.popup = ""; }
+                    }
+                    if EditorTools.popup == "add" && EditorTools.state.gif-support.reason != "": Hint {
+                        accessible-role: text;
+                        accessible-label: self.text;
+                        text: EditorTools.state.gif-support.reason;
                     }
                     if EditorTools.popup == "add" && EditorTools.presets.length > 0: Body { text: "Preset tiles"; }
                     if EditorTools.popup == "add": VerticalLayout {
@@ -378,8 +386,20 @@ export component EditorPopover inherits Rectangle {
                             clicked => { EditorTools.edit("plain", ""); }
                         }
                     }
-                    Body { text: EditorTools.state.gif-status == "" ? "Choose a GIF for this Tile." : EditorTools.state.gif-status; }
-                    ToolButton { text: "Choose GIF"; enabled: EditorTools.state.offers-gif; clicked => { EditorTools.pick-gif(false); } }
+                    if EditorTools.state.gif-status != "" || EditorTools.state.gif-support.enabled: Body {
+                        text: EditorTools.state.gif-status == "" ? "Choose a GIF for this Tile." : EditorTools.state.gif-status;
+                    }
+                    ToolButton {
+                        text: "Choose GIF";
+                        enabled: EditorTools.state.gif-support.enabled;
+                        description: EditorTools.state.gif-support.reason;
+                        clicked => { EditorTools.pick-gif(false); }
+                    }
+                    if EditorTools.state.gif-support.reason != "": Hint {
+                        accessible-role: text;
+                        accessible-label: self.text;
+                        text: EditorTools.state.gif-support.reason;
+                    }
                     if EditorTools.state.gif-busy: ToolButton { text: "Cancel GIF"; clicked => { EditorTools.gif("cancel"); } }
                     if EditorTools.state.gif-retry: ToolButton { text: "Retry GIF"; clicked => { EditorTools.gif("retry"); } }
                     ToggleSwitch { label: "Fill Tile with GIF"; checked: EditorTools.state.gif-cover; toggled(on) => { EditorTools.gif(on ? "cover" : "contain"); } }
