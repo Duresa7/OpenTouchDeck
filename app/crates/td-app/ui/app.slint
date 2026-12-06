@@ -177,8 +177,10 @@ export component AppWindow inherits Window {
             // Not "Pages": a Page is one screen of a Layout.
             accessible-label: "Sections";
             horizontal-stretch: 0;
-            // At large text the names would widen the list until the page has no room left.
-            max-width: max(148px, root.width * 30%);
+            // At large text the names would widen the list until a narrow window has no room left
+            // for the page. A fixed cap, since one taken from the window's width loops through
+            // the window's own layout.
+            max-width: 200px;
             VerticalLayout {
                 alignment: start;
                 padding: 8px;
