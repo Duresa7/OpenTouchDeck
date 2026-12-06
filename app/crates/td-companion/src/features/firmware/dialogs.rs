@@ -16,8 +16,8 @@ fn powershell(script: &str, text: &str) -> Command {
     command
 }
 #[cfg(windows)]
-fn native(script: &str, text: &str) -> Result<String, String> {
-    let output = powershell(script, text)
+fn native(mut command: Command) -> Result<String, String> {
+    let output = command
         .output()
         .map_err(|_| "Could not open the native dialog.".to_string())?;
     if !output.status.success() {
@@ -28,26 +28,68 @@ fn native(script: &str, text: &str) -> Result<String, String> {
 pub fn pick() -> Result<Option<PathBuf>, String> {
     #[cfg(windows)]
     {
-        let path = native(
-            r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Firmware (*.tdfw)|*.tdfw'; $d.Title = 'Choose Firmware'; if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::Write($d.FileName) }; $d.Dispose()"#,
-            "",
-        )?;
-        Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+        pick_file("Choose Firmware", "Firmware", "tdfw")
     }
     #[cfg(not(windows))]
     {
-        let output = Command::new("zenity")
-            .args([
-                "--file-selection",
-                "--title=Choose Firmware",
-                "--file-filter=*.tdfw",
-            ])
-            .output()
-            .map_err(|_| "Could not open the native dialog.".to_string())?;
+        // Firmware has always read any unsuccessful exit as a cancel.
+        let output = zenity("Choose Firmware", "tdfw")?;
         Ok(output
             .status
             .success()
             .then(|| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())))
+    }
+}
+/// Asks for one `.{extension}` file with the system's file dialog. Blocking: run it off the UI
+/// thread. `Ok(None)` when the person cancels; an error when the dialog fails.
+pub(crate) fn pick_file(
+    title: &str,
+    kind: &str,
+    extension: &str,
+) -> Result<Option<PathBuf>, String> {
+    #[cfg(windows)]
+    {
+        // The words travel in the environment, never inside the script.
+        let mut command = powershell(
+            r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = $env:TD_DIALOG_FILTER; $d.Title = $env:TD_DIALOG_TEXT; if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::Write($d.FileName) }; $d.Dispose()"#,
+            title,
+        );
+        command.env(
+            "TD_DIALOG_FILTER",
+            format!("{kind} (*.{extension})|*.{extension}"),
+        );
+        let path = native(command)?;
+        Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = kind;
+        let output = zenity(title, extension)?;
+        selection(output.status.code(), &output.stdout)
+    }
+}
+#[cfg(not(windows))]
+fn zenity(title: &str, extension: &str) -> Result<Output, String> {
+    Command::new("zenity")
+        .args([
+            "--file-selection".to_owned(),
+            format!("--title={title}"),
+            format!("--file-filter=*.{extension}"),
+        ])
+        .output()
+        .map_err(|_| "Could not open the native dialog.".to_string())
+}
+/// What `zenity --file-selection` answered: exit 0 with the chosen path, 1 when the person
+/// cancels. Any other exit, or none (killed by a signal), means the dialog failed.
+#[cfg_attr(windows, allow(dead_code))]
+fn selection(code: Option<i32>, stdout: &[u8]) -> Result<Option<PathBuf>, String> {
+    match code {
+        Some(0) => {
+            let path = String::from_utf8_lossy(stdout).trim().to_owned();
+            Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+        }
+        Some(1) => Ok(None),
+        _ => Err("The file dialog failed.".into()),
     }
 }
 fn wait_or_kill(mut child: Child, closed: &(dyn Fn() -> bool + Sync)) -> Option<Output> {
@@ -115,6 +157,23 @@ mod tests {
         };
         command.stdout(Stdio::piped());
         command
+    }
+
+    #[test]
+    fn a_file_dialog_that_fails_is_not_a_cancel() {
+        assert_eq!(
+            selection(Some(0), b"chosen/pack.json\n"),
+            Ok(Some(PathBuf::from("chosen/pack.json")))
+        );
+        assert_eq!(selection(Some(0), b""), Ok(None));
+        assert_eq!(selection(Some(1), b""), Ok(None), "the person cancelled");
+        for failed in [Some(-1), Some(5), Some(127), None] {
+            assert_eq!(
+                selection(failed, b""),
+                Err("The file dialog failed.".into()),
+                "{failed:?}"
+            );
+        }
     }
 
     #[test]

@@ -54,6 +54,7 @@ pub enum ScriptAnswer {
 pub struct FakePrompter {
     answers: parking_lot::Mutex<std::collections::VecDeque<ScriptAnswer>>,
     texts: parking_lot::Mutex<Vec<String>>,
+    shown: parking_lot::Mutex<Vec<String>>,
 }
 #[cfg(any(test, feature = "test-hooks"))]
 impl FakePrompter {
@@ -63,6 +64,10 @@ impl FakePrompter {
     /// The text of every dialog it was asked to show, oldest first.
     pub fn texts(&self) -> Vec<String> {
         self.texts.lock().clone()
+    }
+    /// The id of every prompt it was asked to bring back, oldest first.
+    pub fn shown(&self) -> Vec<String> {
+        self.shown.lock().clone()
     }
 }
 #[cfg(any(test, feature = "test-hooks"))]
@@ -88,14 +93,14 @@ impl ApprovalPrompter for FakePrompter {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
-    fn show(&self, _: &str) {}
+    fn show(&self, id: &str) {
+        self.shown.lock().push(id.into());
+    }
 }
 pub struct NativePrompter {
     notifier: std::sync::Arc<dyn TrayNotifier>,
     #[cfg(windows)]
     active: parking_lot::Mutex<(String, isize)>,
-    #[cfg(windows)]
-    window: std::sync::atomic::AtomicIsize,
     #[cfg(windows)]
     virtual_deck: Box<dyn Fn() -> bool + Send + Sync>,
 }
@@ -110,8 +115,6 @@ impl NativePrompter {
             notifier,
             #[cfg(windows)]
             active: Default::default(),
-            #[cfg(windows)]
-            window: Default::default(),
             #[cfg(windows)]
             virtual_deck: Box::new(|| false),
         }
@@ -142,7 +145,6 @@ impl ApprovalPrompter for NativePrompter {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use std::sync::atomic::Ordering;
     use windows_sys::Win32::{
         Foundation::HWND,
         UI::{Controls::*, WindowsAndMessaging::*},
@@ -162,7 +164,6 @@ mod windows {
         let context = unsafe { &*(data as *const Callback<'_>) };
         if msg == TDN_CREATED as u32 {
             *context.owner.active.lock() = (context.request.id.clone(), hwnd as isize);
-            context.owner.window.store(hwnd as isize, Ordering::Release);
             context.owner.raise_above_deck(hwnd);
             if unsafe { SetForegroundWindow(hwnd) } == 0 {
                 context.owner.notifier.waiting(context.request);
@@ -174,7 +175,6 @@ mod windows {
             }
         }
         if msg == TDN_DESTROYED as u32 {
-            context.owner.window.store(0, Ordering::Release);
             *context.owner.active.lock() = Default::default();
         }
         0
@@ -184,7 +184,8 @@ mod windows {
     }
     impl NativePrompter {
         pub(in crate::actions) fn topmost_window(&self) -> Option<isize> {
-            let window = self.window.load(Ordering::Acquire);
+            let window = self.active.lock().1;
+            // The dialog can close after this read; a stale HWND only makes GetWindowLongW fail.
             (window != 0
                 && unsafe { GetWindowLongW(window as HWND, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST
                     != 0)

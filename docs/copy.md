@@ -373,21 +373,25 @@ Shown only for a Device whose Firmware has the Bluetooth keyboard (the radio bui
 | Adding countdown | {m:ss}, read as "{m:ss} left" |
 | Adding hint | Open Bluetooth on the computer or phone and choose {device}. {device} shows a 6-digit code; type it on the computer or phone. |
 | Adding button | Stop adding |
+| Adding stopped | Stopped adding. |
+| Computer or phone added | A computer or phone was added. |
+| Adding expired | No computer or phone was added in time. |
 | Full | {device} keeps {n} computers and phones. Forget one to add another. |
 | Keyboard host list name (screen readers) | Keyboard hosts |
 | Keyboard host row | {address}, then Connected or Not connected |
-| Forget button | Forget, read as "Forget {address}"; in progress Forgetting… |
+| Forget button | Forget, read as "Forget {address}"; in progress Forgetting…, read as "Forgetting {address}…" |
 | Forget all button | Forget all |
 | Forget all confirm title | Forget every computer and phone? |
 | Forget all confirm body | Each one needs a new code from {device} to be added again. |
 | Forget all confirm buttons | Cancel, Forget all; in progress Forgetting… |
+| After forgetting | To add that computer or phone again, first remove {device} in its Bluetooth settings. Windows: Settings > Bluetooth & devices, then Remove device. Linux: the Bluetooth settings, or bluetoothctl remove. |
 | Error, off | Turn on the Bluetooth keyboard first. |
 | Error, starting | Bluetooth is still starting on {device}. Try again in a moment. |
 | Error, didn't start | Bluetooth didn't start on {device}. Restart {device} to try again. |
 | Error, full | {device} keeps {n} computers and phones. Forget one to add another. |
 | Error, couldn't save | {device} couldn't save that. Try again. |
 | Error, over Wi-Fi | Plug in {device} with a USB cable to change its Bluetooth keyboard. |
-| Error, no answer (reading again by itself, waiting longer each time) | Couldn't reach {device}. Check that it's plugged in, then retry. |
+| Error, no answer (reading again by itself, waiting longer each time) | Couldn't reach {device}. Check that it's plugged in. Trying again… |
 
 ### Device panel, Paired apps
 
@@ -1545,7 +1549,7 @@ A connected Device whose Companion reports `control_layout` as `no-pushed-copy` 
 
 ## Brandfetch logos
 
-Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). `{keychain}` is "Windows Credential Manager" on Windows, "your system keychain (GNOME Keyring or KWallet)" on Linux and "your system keychain" elsewhere, as in the Secret field hint. The Field buttons, the empty field and the Forget confirm follow the Integrations Secret field.
+Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). In 2.0 the settings are a page of their own under Integrations, Icons (#397); the rows marked 2.0 replace the 1.x rows above them there. `{keychain}` is "Windows Credential Manager" on Windows, "your system keychain (GNOME Keyring or KWallet)" on Linux and "your system keychain" elsewhere, as in the Secret field hint. The Field buttons, the empty field and the Forget confirm follow the Integrations Secret field.
 
 ### Settings, Brandfetch logos
 
@@ -1556,30 +1560,48 @@ Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). `{k
 | Settings entry, off | Off. Add your own Brandfetch keys to search brand logos. |
 | Section title | Brandfetch logos |
 | Lede | Search brand logos in the icon picker with your own Brandfetch account. It stays off until you add a client ID. |
+| Lede, 2.0 | Search brand logos in the icon picker with your own Brandfetch account. Turning it off keeps your keys. |
+| Switch, 2.0 | Brandfetch logos |
+| List line, 2.0 | Brand logos in the icon picker, with your own Brandfetch keys. |
+| List line, on without both keys, 2.0 | Finish setup |
 | Reading | Reading the Brandfetch settings… |
 | Keys heading | Keys |
 | Client ID label | Client ID |
 | Client ID hint | Turns on logo search in the icon picker. Searches go from this window straight to Brandfetch. Adding or forgetting it reloads the window. |
+| Client ID hint, 2.0 | Turns on logo search in the icon picker. Searches go from this window straight to Brandfetch. |
+| Client ID buttons, 2.0 | Save, Forget (named "Save the client ID" and "Forget the client ID" for screen readers) |
 | API key label | API key |
 | API key hint | Turns a picked logo into a Tile icon. Each pick uses one Brand API request; Test key is free. |
 | Field, empty | Not set |
 | API key, saved | Set |
 | Field buttons | Save, Cancel, Replace, Forget |
+| API key, saved, 2.0 | Saved, with Replace and Forget, as the Integrations Secret field |
+| API key field hint, 2.0 | Paste the API key from the Brandfetch developer portal. Enter saves. |
+| API key buttons, 2.0 | Save, and Keep the saved one while replacing ("Save the API key", "Keep the saved API key") |
 | Test key button | Test key |
+| Test key, in progress | Testing… (the button); Testing the key… (the result line) |
 | Test key worked | Brandfetch accepted the key. |
 | Forget confirm, client ID | Forget the client ID? Logo search stops until you add it again. |
 | Forget confirm, API key | Forget the API key? Picking Brandfetch logos stops until you add it again. |
 | Logos heading | Logos on this PC |
 | Logo count, none | No Brandfetch logos yet |
-| Logo count, all fresh | {n} logo, all up to date; {n} logos, all up to date |
-| Logo count, some due | {n} logos; 1 needs a refresh; {n} logos; {m} need a refresh |
-| Refresh line | Each logo is fetched again from day 25, so no cached copy is older than 30 days. |
-| Expired line | {n} went 30 days without a refresh, so this PC deleted their cached copy. Their Tiles keep showing them; pick them again to refresh them. |
+| Logo count | {n} logo; {n} logos |
+| Refresh logos button | Refresh logos |
+| Refresh logos description | Gets each logo you picked again with your API key. Tiles that use one offer the new version in the Layout editor. |
+| Terms note | Logos come from Brandfetch through your own API key, so your Brandfetch terms apply. |
+| Storage note | Logos you pick are saved on this PC and on your Devices, like files you download yourself. They don't expire. |
+| Refresh logos, running | Refreshing logos… |
+| Refresh logos, done | Refreshed {n} logo; Refreshed {n} logos. Then: {m} changed. |
+| Refresh logos, nothing to do | No logos to refresh. |
+| Refresh logos, key changed (`brandfetch.key_changed`) | The key changed during the refresh. Refresh the logos again. |
+| Refresh logos, couldn't save | Couldn't save the refreshed logos. Retry, or restart Open TouchDeck. |
 | Stored note heading | How the key is stored |
-| Stored note | The API key is stored in {keychain}, never in a file. Open TouchDeck never shows it again and sends it only to Brandfetch's Brand API, when you pick a logo, test the key or a logo is refreshed. |
+| Stored note | The API key is stored in {keychain}, never in a file. Open TouchDeck never shows it again and sends it only to Brandfetch's Brand API, when you pick a logo, test the key or refresh logos. |
 | Notes heading | Good to know |
-| Notes | You use your own Brandfetch account and keys. Open TouchDeck ships none. / Logos stay the trademarks of their brand owners. / Brandfetch lets apps keep a logo for 30 days. This PC fetches each one again before then; the free developer plan includes about 100 Brand API requests. |
+| Notes | You use your own Brandfetch account and keys. Open TouchDeck ships none. / Logos stay the trademarks of their brand owners. / A free Brandfetch account comes with 100 Brand API requests in total, not each month. Each pick and each logo refresh uses one; Test key doesn't. |
+| Notes, 2.0 | You use your own Brandfetch account and keys. Open TouchDeck ships none. / The client ID searches for logos. The API key downloads the logo you pick. / A free Brandfetch account comes with 100 Brand API requests in total, not each month. Each pick and each logo refresh uses one; Test key doesn't. / Logos stay the trademarks of their owners. |
 | Portal link | Get a client ID and API key from Brandfetch |
+| Portal link target, 2.0 | https://developers.brandfetch.com/dashboard/keys |
 | Settings couldn't be read | Couldn't read the Brandfetch settings. Restart Open TouchDeck, then retry. |
 | Companion unreachable | Can't reach the Companion. Check that Open TouchDeck is running in the tray, then retry. |
 | Client ID rejected (`request.invalid`) | That doesn't look like a client ID. Copy it from the Brandfetch developer portal. |
@@ -1588,6 +1610,7 @@ Settings, Brandfetch logos, and the icon picker's Brandfetch section (#127). `{k
 | Test key, no key saved (`brandfetch.no_key`) | Save an API key first. |
 | Test key, refused (`brandfetch.key_refused`) | Brandfetch refused the key. Replace it with the API key from the Brandfetch developer portal. |
 | Test key, used up (`brandfetch.quota`) | Your Brandfetch API requests are used up. Check your plan in the Brandfetch developer portal. |
+| Test key, key changed (`brandfetch.key_changed`) | The key changed during the test. Test it again. |
 | Test key, any other failure | Brandfetch didn't answer. Check the internet connection, then retry. |
 | No keychain, Windows (`brandfetch.no_keychain`) | Windows Credential Manager isn't available. Restart Open TouchDeck and try again. |
 | No keychain, Linux | No system keychain is available. Start GNOME Keyring or KWallet and try again. |
@@ -1603,6 +1626,7 @@ Shown only while a client ID is saved.
 | Element | String |
 | --- | --- |
 | Section title | Brandfetch |
+| Caption | Logos come from Brandfetch through your own API key, so your Brandfetch terms apply. |
 | Cell, accessible name | {name}, Brandfetch |
 | Cell tooltip | {name} · Brandfetch |
 | A result without a name | Its domain stands in for {name} |

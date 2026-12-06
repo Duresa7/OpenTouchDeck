@@ -42,7 +42,18 @@ impl Link {
         .unwrap();
         let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
         let caps = session.identity(WAIT).unwrap().capabilities.unwrap();
-        assert_eq!(caps.tile_kinds, ["static", "graph", "bar", "now-playing"]);
+        assert_eq!(
+            caps.tile_kinds,
+            [
+                "static",
+                "gif",
+                "graph",
+                "bar",
+                "now-playing",
+                "photo-frame",
+                "clock"
+            ]
+        );
         assert_eq!(
             (
                 caps.live_hz,
@@ -308,4 +319,24 @@ fn retries_do_not_refresh_ttl_and_layout_and_session_reset_the_streams() {
     link.session.identity(WAIT).unwrap();
     assert!(link.deck.view().tiles[1].live.is_empty());
     assert_eq!(set_live(&link.session, &new_layout).unwrap(), 1);
+}
+
+#[test]
+fn losing_the_link_marks_live_values_stale() {
+    let layout = Layout::parse(FIXTURE).unwrap();
+    let link = Link::open(&layout);
+    let set = LiveSet {
+        layout: &link.reference,
+        page: "live",
+        tile: "volume",
+        stream: "value",
+        n: 1,
+        ttl_ms: 60_000,
+        value: &LiveValue::Number(0.5),
+    };
+    assert_eq!(set_live(&link.session, &set).unwrap(), 1);
+    assert!(!link.deck.view().tiles[1].live[0].stale);
+
+    drop(link.session);
+    assert!(link.deck.view().tiles[1].live[0].stale);
 }

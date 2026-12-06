@@ -1,20 +1,27 @@
-//! Brandfetch logos with the user's own keys. The UI searches the Brand Search API itself with
-//! the client ID; the Companion keeps the client ID and the API key, turns a pick into an Asset
-//! through the Brand API, and refreshes each logo before Brandfetch's 30-day cache limit.
+//! Brandfetch search uses the person's client ID. The Companion fetches logos through the
+//! Brand API with the person's own API key. Picked logos are saved locally and refreshed
+//! only on request.
 mod client;
 mod refresh;
 mod session;
-pub use session::{BrandfetchSession, BrandfetchView, KeyTestResult, Operation, Problem};
+pub use session::{
+    BrandfetchSession, BrandfetchView, KeyTestResult, Operation, Outcome, Outcomes, Problem,
+};
 
 use crate::{
     api::{ApiError, CommonError, Ctx, Endpoint, Feature, NoQuery, Registration, Req},
+    companion::Handle,
     features::assets::{self, AssetError, AssetRef, Fit, RenderJob, RenderProgress},
     jobs::{JobHandle, Stop},
 };
 use axum::http::{Method, StatusCode};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
 use td_host::{
     icon_pack,
     integrations::secrets::{MemorySecrets, OsAppSecrets, Secret, SecretStore},
@@ -22,8 +29,9 @@ use td_host::{
 use ts_rs::TS;
 
 pub use client::{API_BASE, ApiKey, FILE_ORIGINS};
-pub(crate) use refresh::run as refresh_loop;
-pub use refresh::{CALLS_PER_RUN, EXPIRE_AFTER_S, REFRESH_AFTER_S, REFRESH_TICK, RefreshReport};
+#[cfg(test)]
+pub(crate) use client::{FixtureHttp, Http, Response};
+pub use refresh::RefreshReport;
 
 /// Which kind of logo a pick asks for, in Brandfetch's words.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -72,8 +80,18 @@ pub struct BrandfetchLogo {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BrandfetchError {
+    #[error("Add your Brandfetch client ID in Settings, then retry.")]
+    NoClientId,
+    #[error("Too many Brandfetch searches. Try again in a few minutes.")]
+    RateLimited,
+    #[error("Brandfetch couldn't search for that. Try a shorter brand name.")]
+    BadQuery,
+    #[error("Can't reach Brandfetch. Check the internet connection, then retry.")]
+    Offline,
     #[error("Add your Brandfetch API key in Settings, then retry.")]
     NoKey,
+    #[error("The Brandfetch API key changed during the test. Test the current key again.")]
+    KeyChanged,
     #[error("Brandfetch refused the API key. Check it in Settings, then retry.")]
     KeyRefused,
     #[error(
@@ -96,8 +114,10 @@ pub enum BrandfetchError {
     Common(#[from] CommonError),
 }
 impl ApiError for BrandfetchError {
+    // Error codes emitted by the web endpoints. Brand Search runs through the native picker.
     const CODES: &'static [&'static str] = &[
         "brandfetch.no_key",
+        "brandfetch.key_changed",
         "brandfetch.key_refused",
         "brandfetch.quota",
         "brandfetch.not_found",
@@ -108,9 +128,10 @@ impl ApiError for BrandfetchError {
     ];
     fn status(&self) -> StatusCode {
         match self {
-            Self::NoKey => StatusCode::CONFLICT,
-            Self::KeyRefused | Self::Unavailable(_) => StatusCode::BAD_GATEWAY,
-            Self::Quota => StatusCode::TOO_MANY_REQUESTS,
+            Self::NoClientId | Self::NoKey | Self::KeyChanged => StatusCode::CONFLICT,
+            Self::KeyRefused | Self::Unavailable(_) | Self::Offline => StatusCode::BAD_GATEWAY,
+            Self::Quota | Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            Self::BadQuery => StatusCode::BAD_REQUEST,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::NoLogo => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -120,7 +141,12 @@ impl ApiError for BrandfetchError {
     }
     fn code(&self) -> &'static str {
         match self {
+            Self::NoClientId => "brandfetch.no_client_id",
+            Self::RateLimited => "brandfetch.rate_limited",
+            Self::BadQuery => "brandfetch.bad_query",
+            Self::Offline => "brandfetch.offline",
             Self::NoKey => "brandfetch.no_key",
+            Self::KeyChanged => "brandfetch.key_changed",
             Self::KeyRefused => "brandfetch.key_refused",
             Self::Quota => "brandfetch.quota",
             Self::NotFound => "brandfetch.not_found",
@@ -139,7 +165,7 @@ impl ApiError for BrandfetchError {
     }
 }
 
-/// Where the Companion sends Brand API calls and which origins logo files may come from.
+/// Where the Companion sends Brandfetch API calls and which origins logo files may come from.
 #[derive(Clone)]
 struct Net {
     http: Arc<dyn client::Http>,
@@ -157,8 +183,11 @@ struct Inner {
     mock: bool,
     /// Serializes every read-modify-write of the provenance file.
     book: Mutex<()>,
-    refreshing: Mutex<()>,
     operations: Arc<tokio::sync::Mutex<()>>,
+    /// Rejects a second manual refresh while one is already in flight.
+    refreshing: AtomicBool,
+    /// Serializes credential writes with the session's revision check and publication.
+    key_revision: RwLock<u64>,
 }
 /// The Brandfetch settings, the API key and each Brandfetch Asset's provenance, kept under
 /// `<data>/brandfetch/`. The key lives in the OS credential store.
@@ -173,7 +202,19 @@ struct Settings {
     client_id: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrandHit {
+    pub name: Option<String>,
+    pub domain: String,
+    pub brand_id: String,
+}
+
 impl Brandfetch {
+    /// Waits for any settings operation that owns the worker gate to finish.
+    pub(crate) async fn wait_for_operations(&self) {
+        drop(self.0.operations.lock().await);
+    }
+
     /// Mock mode keeps the key in memory and answers Brand API calls from a recorded fixture;
     /// otherwise the key lives in the OS credential store.
     pub(crate) fn new(dir: PathBuf, mock: bool) -> Self {
@@ -215,14 +256,31 @@ impl Brandfetch {
             client_id: RwLock::new(client_id),
             mock,
             book: Mutex::new(()),
-            refreshing: Mutex::new(()),
             operations: Arc::new(tokio::sync::Mutex::new(())),
+            refreshing: AtomicBool::new(false),
+            key_revision: Default::default(),
         }))
     }
     /// Whether the user turned Brandfetch search on by saving a client ID. The Companion's CSP
     /// lets the UI reach Brandfetch only then.
     pub fn search_enabled(&self) -> bool {
         self.0.client_id.read().is_some()
+    }
+    /// Searches by brand or domain using the client ID. This blocking call never reads the key.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<BrandHit>, BrandfetchError> {
+        let client_id = self
+            .0
+            .client_id
+            .read()
+            .clone()
+            .ok_or(BrandfetchError::NoClientId)?;
+        let net = self.0.net.read().clone();
+        client::search(net.http.as_ref(), &net.base, &client_id, query, limit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_http(&self, http: Arc<dyn Http>) {
+        self.0.net.write().http = http;
     }
     /// Sends Brand API calls and logo downloads to `base` over real HTTP, for tests against a
     /// local server.
@@ -286,7 +344,7 @@ impl Brandfetch {
             .map(|s| ApiKey::new(s.value)))
     }
     /// Keeps the key in the keychain, bound to the Brand API's origin. Saving never calls
-    /// Brandfetch: each call costs a request. Logos the old key failed for refresh again.
+    /// Brandfetch: each call costs a request.
     /// Blocking: callers on a UI thread should use [`BrandfetchSession::save_key`].
     pub fn save_key(&self, key: ApiKey) -> Result<(), BrandfetchError> {
         let value = key.expose().trim().to_owned();
@@ -301,25 +359,34 @@ impl Brandfetch {
             origin: API_BASE.into(),
             value,
         };
+        let mut revision = self.0.key_revision.write();
         self.0
             .secrets
             .put(OWNER, KEY_FIELD, secret)
             .map_err(|_| BrandfetchError::NoKeychain)?;
-        if self.resume_after_new_key().is_err() {
-            eprintln!("Companion: couldn't resume Brandfetch refreshes after a new key.");
-        }
+        *revision = revision.wrapping_add(1);
         Ok(())
     }
     /// Blocking keychain operation. The native window uses the session.
     pub fn forget_key(&self) -> Result<(), BrandfetchError> {
+        let mut revision = self.0.key_revision.write();
         self.0
             .secrets
             .delete(OWNER, KEY_FIELD)
-            .map_err(|_| BrandfetchError::NoKeychain)
+            .map_err(|_| BrandfetchError::NoKeychain)?;
+        *revision = revision.wrapping_add(1);
+        Ok(())
     }
     /// Blocking network call for Brandfetch's own brand. Use the session from a UI thread.
     pub fn test_key(&self) -> Result<(), BrandfetchError> {
+        self.test_key_before_request(|| {})
+    }
+    fn test_key_before_request(
+        &self,
+        before_request: impl FnOnce(),
+    ) -> Result<(), BrandfetchError> {
         let key = self.key()?.ok_or(BrandfetchError::NoKey)?;
+        before_request();
         let net = self.0.net.read().clone();
         client::check(net.http.as_ref(), &net.base, &key)
     }
@@ -359,16 +426,14 @@ impl Brandfetch {
         *current = client_id;
         Ok(())
     }
-    /// What Settings shows at `now`, in Unix seconds by the Companion's clock.
-    pub fn status(&self, now: u64) -> Result<BrandfetchStatus, BrandfetchError> {
-        let summary = self.summary(now);
+    /// What Settings shows.
+    pub fn status(&self) -> Result<BrandfetchStatus, BrandfetchError> {
+        let summary = self.summary();
         Ok(BrandfetchStatus {
             client_id: self.0.client_id.read().clone(),
             // A keychain that can't be reached reads as no key; saving one says why.
             key_set: matches!(self.key(), Ok(Some(_))),
             logos: summary.logos,
-            need_refresh: summary.need_refresh,
-            expired: summary.expired,
             replaced: summary.replaced_by,
         })
     }
@@ -404,7 +469,7 @@ fn valid_key(key: &str) -> bool {
 
 /// Renders a Brandfetch logo as a Tile icon and records where it came from.
 pub(crate) fn render(
-    ctx: &Ctx,
+    ctx: &Handle,
     logo: BrandfetchLogo,
     fit: Fit,
     job: &JobHandle<RenderJob>,
@@ -417,7 +482,7 @@ pub(crate) fn render(
     job.check()?;
     let id = ctx.assets.put(&file).map_err(assets::stored)?;
     ctx.brandfetch
-        .record(&id, &logo, fit, &original, ctx.clock.unix_s())
+        .record(&id, icon_pack::icon_id(&file), &logo, fit, &original)
         .map_err(|e| BrandfetchError::Store(e.to_string()))?;
     job.progress(&RenderProgress {
         frames_done: 1,
@@ -448,10 +513,6 @@ pub struct BrandfetchStatus {
     pub key_set: bool,
     /// Brandfetch Assets this PC keeps provenance for.
     pub logos: u32,
-    /// Of those, the ones at least 25 days old that the daily refresh hasn't renewed yet.
-    pub need_refresh: u32,
-    /// Assets whose cached original was deleted after 30 days without a successful refresh.
-    pub expired: Vec<String>,
     /// Each Asset a refresh replaced with a changed logo, and the Asset that replaced it. The UI
     /// swaps them in its Layout drafts.
     pub replaced: BTreeMap<String, String>,
@@ -476,7 +537,7 @@ impl Endpoint for Get {
     type Ok = BrandfetchStatus;
     type Error = BrandfetchError;
     async fn handle(ctx: Ctx, _: Req<Self>) -> Result<Self::Ok, Self::Error> {
-        blocking(move || ctx.brandfetch.status(ctx.clock.unix_s())).await?
+        blocking(move || ctx.brandfetch.status()).await?
     }
 }
 /// Saves the client ID, which turns search on.
@@ -493,7 +554,7 @@ impl Endpoint for ClientIdPut {
     async fn handle(ctx: Ctx, req: Req<Self>) -> Result<Self::Ok, Self::Error> {
         blocking(move || {
             ctx.brandfetch.save_client_id(req.body.client_id)?;
-            ctx.brandfetch.status(ctx.clock.unix_s())
+            ctx.brandfetch.status()
         })
         .await?
     }
@@ -512,7 +573,7 @@ impl Endpoint for ClientIdDelete {
     async fn handle(ctx: Ctx, _: Req<Self>) -> Result<Self::Ok, Self::Error> {
         blocking(move || {
             ctx.brandfetch.forget_client_id()?;
-            ctx.brandfetch.status(ctx.clock.unix_s())
+            ctx.brandfetch.status()
         })
         .await?
     }
@@ -531,7 +592,7 @@ impl Endpoint for KeyPut {
     async fn handle(ctx: Ctx, req: Req<Self>) -> Result<Self::Ok, Self::Error> {
         blocking(move || {
             ctx.brandfetch.save_key(ApiKey::new(req.body.value))?;
-            ctx.brandfetch.status(ctx.clock.unix_s())
+            ctx.brandfetch.status()
         })
         .await?
     }
@@ -549,7 +610,7 @@ impl Endpoint for KeyDelete {
     async fn handle(ctx: Ctx, _: Req<Self>) -> Result<Self::Ok, Self::Error> {
         blocking(move || {
             ctx.brandfetch.forget_key()?;
-            ctx.brandfetch.status(ctx.clock.unix_s())
+            ctx.brandfetch.status()
         })
         .await?
     }
@@ -568,8 +629,24 @@ impl Endpoint for KeyTest {
     type Error = BrandfetchError;
     async fn handle(ctx: Ctx, _: Req<Self>) -> Result<Self::Ok, Self::Error> {
         blocking(move || {
-            ctx.brandfetch.test_key()?;
-            ctx.brandfetch.status(ctx.clock.unix_s())
+            let revision = *ctx.brandfetch.0.key_revision.read();
+            let result = ctx.brandfetch.test_key_before_request(|| {
+                #[cfg(any(test, feature = "test-hooks"))]
+                let _ = ctx
+                    .checkpoints
+                    .pass(crate::checkpoints::Checkpoint::BeforeBrandfetchKeyRequest);
+            });
+            // The guard is dropped before `status()` reads the keychain, so key writes don't wait
+            // on that read. A write that lands after this check shows in the returned status.
+            let key_changed = {
+                let current_revision = ctx.brandfetch.0.key_revision.read();
+                revision != *current_revision
+            };
+            if key_changed {
+                return Err(BrandfetchError::KeyChanged);
+            }
+            result?;
+            ctx.brandfetch.status()
         })
         .await?
     }
@@ -598,7 +675,7 @@ mod tests {
         let again = Brandfetch::new(dir.path().to_owned(), true);
         assert!(again.search_enabled());
         assert_eq!(
-            again.status(0).unwrap().client_id.as_deref(),
+            again.status().unwrap().client_id.as_deref(),
             Some("test-client-id")
         );
         again.save_settings(None).unwrap();
@@ -651,7 +728,7 @@ mod tests {
             Err(BrandfetchError::NoKeychain)
         ));
         // Settings still load, and a pick or a key test says why it can't go on.
-        assert!(!brandfetch.status(0).unwrap().key_set);
+        assert!(!brandfetch.status().unwrap().key_set);
         let logo = BrandfetchLogo {
             brand: "example.com".into(),
             logo_type: LogoType::Icon,
@@ -695,7 +772,7 @@ mod tests {
         mock.prefill(Some(" ".into()), None);
         assert!(!mock.search_enabled());
         mock.prefill(Some(" test-client-id ".into()), Some("test-api-key".into()));
-        let status = mock.status(0).unwrap();
+        let status = mock.status().unwrap();
         assert_eq!(status.client_id.as_deref(), Some("test-client-id"));
         assert!(status.key_set);
         let mut files = vec![];

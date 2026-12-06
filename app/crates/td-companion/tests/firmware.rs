@@ -1132,6 +1132,7 @@ async fn unanswered_consent_expires_after_five_minutes() {
     let _socket = td.events().await;
     let prompt = Arc::new(Prompt::default());
     let (id, job) = waiting_repair(&td, prompt.clone()).await;
+    td.until(|_| !prompt.seen.lock().unwrap().is_empty()).await;
     td.clock().advance(Duration::from_secs(299));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(job_state(&td, &job).await, "waiting_for_confirmation");

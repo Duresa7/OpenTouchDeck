@@ -379,6 +379,10 @@ impl Actions {
     pub fn prompted(&self) -> Vec<String> {
         self.0.fake.as_ref().map(|f| f.texts()).unwrap_or_default()
     }
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn shown(&self) -> Vec<String> {
+        self.0.fake.as_ref().map(|f| f.shown()).unwrap_or_default()
+    }
 
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn set_test_launcher(
@@ -511,6 +515,11 @@ impl Actions {
         self.0.devices.controls(&module);
         let _ = self.0.controls.set(module);
     }
+    #[cfg(test)]
+    pub(crate) fn controls_for_test(&self) -> &crate::controls::DeviceControls {
+        self.0.controls.get().expect("controls attached")
+    }
+
     fn press(&self, device: &DeviceId, event: &serde_json::Value) {
         if self.0.stopped.load(Ordering::SeqCst) {
             return;

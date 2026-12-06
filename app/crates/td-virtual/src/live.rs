@@ -6,9 +6,9 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use td_core::{
-    Layout,
-    layout::{Page, StreamType, TileRender},
-    live::{LiveValue, VALUE_MAX},
+    Event, InputPhase, Layout,
+    layout::{Page, StreamType, Tile, TileRender},
+    live::{LiveValue, PixelRect, ScreenSize, VALUE_MAX, bar_layout, now_playing_layout},
 };
 use td_link::live::{BUILTIN, LiveSet, TTL_MAX_MS, TTL_MIN_MS, layout_ref};
 
@@ -20,6 +20,9 @@ pub(super) const TEXT_BYTES: u32 = 128;
 pub(super) const TILE_STREAMS: u32 = 4;
 pub(super) const IMAGES: u32 = 4;
 const SLOTS: usize = 64;
+// firmware/components/td_ui_core/ui_bar.c
+const BAR_SETTLE_TIME: Duration = Duration::from_millis(1_500);
+const BAR_CONFIRM_TOLERANCE: f64 = 0.01 + 1e-9;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveStreamView {
@@ -28,6 +31,139 @@ pub struct LiveStreamView {
     pub stale: bool,
     // The Firmware keeps a rolling series even when the stream receives individual numbers.
     number_history: VecDeque<f64>,
+    // The view pairs a pressed control with the live stream that enables it.
+    control: Option<ControlLook>,
+    settled_level: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum ControlLook {
+    Part(ControlPart),
+    Bar(f64),
+}
+
+impl ControlLook {
+    fn stream(self) -> &'static str {
+        match self {
+            Self::Bar(_) | Self::Part(ControlPart::Mute) => "value",
+            Self::Part(ControlPart::NowPlaying(_)) => "state",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum ControlPart {
+    Mute,
+    NowPlaying(&'static str),
+}
+
+impl ControlPart {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Mute => "mute",
+            Self::NowPlaying(part) => part,
+        }
+    }
+}
+
+impl super::TileView {
+    /// The live control held by the pointer, if any.
+    pub fn pressed_part(&self) -> Option<&'static str> {
+        self.live.iter().find_map(|stream| match stream.control? {
+            ControlLook::Part(part) => Some(part.name()),
+            ControlLook::Bar(_) => Some("value"),
+        })
+    }
+
+    /// The bar level during a drag or while waiting for the live value to confirm it.
+    pub fn drag_level(&self) -> Option<f64> {
+        self.live.iter().find_map(|stream| match stream.control {
+            Some(ControlLook::Bar(value)) => Some(value),
+            _ => stream.settled_level,
+        })
+    }
+}
+
+pub(super) enum Hit {
+    Part(ControlPart),
+    Bar(BarDrag),
+}
+
+pub(super) struct BarDrag {
+    pub tile: usize,
+    pub finger: Option<f64>,
+    origin: (i32, i32),
+    left: f64,
+    width: f64,
+}
+
+impl BarDrag {
+    pub(super) fn move_to(&mut self, x: i32, y: i32, slop: u32) -> Option<f64> {
+        if self.finger.is_none() && x.abs_diff(self.origin.0).max(y.abs_diff(self.origin.1)) <= slop
+        {
+            return None;
+        }
+        let value = ((f64::from(x) - self.left) / self.width).clamp(0.0, 1.0);
+        self.finger = Some(value);
+        Some(value)
+    }
+}
+
+// The Firmware's single pending input. Moves replace one another at 20 Hz, and an end
+// replaces a pending move, blocks further puts and bypasses the interval (td_link_core/td_input.c).
+#[derive(Default)]
+pub(super) struct InputMailbox {
+    pending: Option<Event>,
+    last_sent: Option<Instant>,
+    seq: u32,
+}
+
+impl InputMailbox {
+    fn put(&mut self, page: String, tile: String, phase: InputPhase, value: f64, t: u64) {
+        if matches!(
+            &self.pending,
+            Some(Event::Input {
+                phase: InputPhase::End,
+                ..
+            })
+        ) {
+            return;
+        }
+        self.seq = self.seq.wrapping_add(1);
+        self.pending = Some(Event::Input {
+            page,
+            tile,
+            stream: "value".into(),
+            phase,
+            value: (value * 10_000.0).round() / 10_000.0,
+            seq: self.seq,
+            t,
+        });
+    }
+
+    fn take(&mut self, now: Instant) -> Option<Event> {
+        let end = matches!(
+            self.pending.as_ref()?,
+            Event::Input {
+                phase: InputPhase::End,
+                ..
+            }
+        );
+        if !end
+            && self
+                .last_sent
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(50))
+        {
+            return None;
+        }
+        self.last_sent = Some(now);
+        self.pending.take()
+    }
+
+    fn cancel(&mut self) {
+        self.pending = None;
+        self.last_sent = None;
+    }
 }
 
 impl LiveStreamView {
@@ -63,6 +199,18 @@ struct Update {
     ttl_ms: u32,
     n: u32,
     digest: u32,
+    bar_settle: Option<BarSettle>,
+}
+
+struct BarSettle {
+    level: f64,
+    until: Instant,
+}
+
+impl BarSettle {
+    fn confirmed_by(&self, value: &LiveValue) -> bool {
+        matches!(value, LiveValue::Number(level) if (level - self.level).abs() <= BAR_CONFIRM_TOLERANCE)
+    }
 }
 
 struct Slot {
@@ -132,12 +280,113 @@ impl Live {
         }
     }
 
-    pub fn views(&self, page: usize, tile: usize) -> Vec<LiveStreamView> {
+    pub fn views(
+        &self,
+        page: usize,
+        tile: usize,
+        control: Option<ControlLook>,
+    ) -> Vec<LiveStreamView> {
         self.slots
             .iter()
             .filter(|slot| slot.page == page && slot.tile == tile)
-            .filter_map(|slot| slot.update.as_ref().map(|update| update.view.clone()))
+            .filter_map(|slot| {
+                let update = slot.update.as_ref()?;
+                let mut view = update.view.clone();
+                view.settled_level = update.bar_settle.as_ref().map(|settle| settle.level);
+                view.control = control.filter(|control| slot.id == control.stream());
+                Some(view)
+            })
             .collect()
+    }
+
+    fn fresh(&self, page: usize, tile: usize, id: &str) -> Option<&LiveValue> {
+        let update = self
+            .slots
+            .iter()
+            .find(|slot| slot.page == page && slot.tile == tile && slot.id == id)?
+            .update
+            .as_ref()?;
+        (!update.view.stale).then_some(&update.view.value)
+    }
+
+    pub(super) fn bar_is_fresh(&self, page: usize, tile: usize) -> bool {
+        self.fresh(page, tile, "value").is_some()
+    }
+
+    fn bar_update_mut(&mut self, page: usize, tile: usize) -> Option<&mut Update> {
+        self.slots
+            .iter_mut()
+            .find(|slot| slot.page == page && slot.tile == tile && slot.id == "value")?
+            .update
+            .as_mut()
+    }
+
+    pub(super) fn settle_bar(&mut self, page: usize, tile: usize, level: f64) {
+        let until = (self.clock)() + BAR_SETTLE_TIME;
+        if let Some(update) = self.bar_update_mut(page, tile) {
+            let settle = BarSettle { level, until };
+            update.bar_settle = (!settle.confirmed_by(&update.view.value)).then_some(settle);
+        }
+    }
+
+    fn cancel_bar_settle(&mut self, page: usize, tile: usize) {
+        if let Some(update) = self.bar_update_mut(page, tile) {
+            update.bar_settle = None;
+        }
+    }
+
+    fn hit(
+        &self,
+        location: (usize, usize),
+        tile: &Tile,
+        rect: PixelRect,
+        screen: ScreenSize,
+        point: (i32, i32),
+    ) -> Option<Hit> {
+        let (page, index) = location;
+        let unit = f64::from(screen.w.min(screen.h)) / 600.0;
+        let (w, h) = (f64::from(rect.w) / unit, f64::from(rect.h) / unit);
+        let x = ((f64::from(point.0) - f64::from(rect.x)) / unit).floor() as i32;
+        let y = ((f64::from(point.1) - f64::from(rect.y)) / unit).floor() as i32;
+        match tile.render {
+            Some(TileRender::Bar) => {
+                let has_mute = tile
+                    .streams
+                    .as_ref()
+                    .is_some_and(|streams| streams.contains_key("muted"));
+                let layout = bar_layout(w as u16, h as u16, has_mute);
+                match layout.zone_at(x, y, self.bar_is_fresh(page, index), tile.input)? {
+                    "value" => {
+                        let pad = f64::from(layout.track.x) * unit;
+                        Some(Hit::Bar(BarDrag {
+                            tile: index,
+                            finger: None,
+                            origin: point,
+                            left: f64::from(rect.x) + pad,
+                            width: f64::from(rect.w) - 2.0 * pad,
+                        }))
+                    }
+                    "mute" => Some(Hit::Part(ControlPart::Mute)),
+                    _ => None,
+                }
+            }
+            Some(TileRender::NowPlaying) => {
+                let state = match self.fresh(page, index, "state")? {
+                    LiveValue::Number(value) => *value,
+                    LiveValue::Series(values) => *values.last()?,
+                    _ => return None,
+                };
+                let state = match state {
+                    1.0 => 1,
+                    2.0 => 2,
+                    _ => return None,
+                };
+                now_playing_layout(w as u16, h as u16)
+                    .part_at(x, y, state)
+                    .map(|part| Hit::Part(ControlPart::NowPlaying(part)))
+            }
+            _ => None,
+        }
     }
 
     pub fn expire(&mut self, online: bool) -> bool {
@@ -154,6 +403,14 @@ impl Live {
                         >= Duration::from_millis(update.ttl_ms.into()))
             {
                 update.view.stale = true;
+                changed = true;
+            }
+            if update
+                .bar_settle
+                .as_ref()
+                .is_some_and(|settle| update.view.stale || now >= settle.until)
+            {
+                update.bar_settle = None;
                 changed = true;
             }
         }
@@ -189,10 +446,15 @@ impl Live {
         }
         slot.rate.record(window);
         self.rate.record(window);
-        let mut number_history = slot
-            .update
-            .take()
-            .map_or_else(VecDeque::new, |last| last.view.number_history);
+        let (mut number_history, bar_settle) = slot.update.take().map_or_else(
+            || (VecDeque::new(), None),
+            |last| {
+                let settle = last
+                    .bar_settle
+                    .filter(|settle| !settle.confirmed_by(&value));
+                (last.view.number_history, settle)
+            },
+        );
         if let LiveValue::Number(number) = value {
             if number_history.len() == SERIES as usize {
                 number_history.pop_front();
@@ -205,11 +467,14 @@ impl Live {
                 value,
                 stale: false,
                 number_history,
+                control: None,
+                settled_level: None,
             },
             arrived: now,
             ttl_ms: set.ttl_ms,
             n: set.n,
             digest,
+            bar_settle,
         });
         Ok(true)
     }
@@ -351,6 +616,55 @@ fn check_value(value: &LiveValue, render: Option<TileRender>, stream: &str) -> R
 }
 
 impl super::State {
+    pub(super) fn live_hit(&self, index: usize, point: (i32, i32)) -> Option<Hit> {
+        if !self.online() || !self.protocol.v2_selected() {
+            return None;
+        }
+        let tile = self.page().1.get(index)?;
+        let rect = self.view.borrow().tiles.get(index)?.rect;
+        self.live
+            .hit((self.pager.index(), index), tile, rect, self.screen, point)
+    }
+
+    pub(super) fn control_look(&self) -> Option<(usize, ControlLook)> {
+        if let Some(bar) = &self.bar {
+            return bar.finger.map(|level| (bar.tile, ControlLook::Bar(level)));
+        }
+        let target = self.target?;
+        match self.live_hit(target, self.pager.origin())? {
+            Hit::Part(part) => Some((target, ControlLook::Part(part))),
+            Hit::Bar(_) => None,
+        }
+    }
+
+    pub(super) fn cancel_live_input(&mut self) {
+        if let Some(bar) = self.bar.take() {
+            self.live.cancel_bar_settle(self.pager.index(), bar.tile);
+            self.pager.release();
+        }
+        self.input.cancel();
+    }
+
+    pub(super) fn queue_input(&mut self, index: usize, phase: InputPhase, value: f64) {
+        let (page, tiles) = self.page();
+        let Some(tile) = tiles.get(index) else {
+            return;
+        };
+        let (page, tile) = (page.to_owned(), tile.id.clone());
+        let t = self.uptime();
+        self.input.put(page, tile, phase, value, t);
+        self.flush_input();
+    }
+
+    pub(super) fn flush_input(&mut self) {
+        if self.online()
+            && self.protocol.v2_selected()
+            && let Some(event) = self.input.take((self.clock)())
+        {
+            self.emit(event);
+        }
+    }
+
     pub fn set_live(&mut self, bytes: &[u8], request: &Value) -> Value {
         let mut reply = self
             .apply_live(bytes, request)

@@ -825,6 +825,8 @@ struct Inner {
     handle: Handle,
     state: Mutex<State>,
     view: watch::Sender<IntegrationsView>,
+    /// The runtime the session was made in, for the reloads `observe` starts.
+    runtime: Option<tokio::runtime::Handle>,
     /// This window's writes run one at a time, in the order they were asked for.
     writes: tokio::sync::Mutex<()>,
 }
@@ -855,9 +857,11 @@ async fn blocking<T: Send + 'static>(
 }
 
 impl IntegrationsSession {
-    /// Starts the window's session from the Companion's cached summaries. Call it inside the Tokio
-    /// runtime: it follows the Companion's changes there until the last clone is dropped.
+    /// Starts the window's session from the Companion's cached summaries. When made inside the
+    /// Tokio runtime, it follows the Companion's changes there until the last clone is dropped,
+    /// and that runtime is the fallback for reloads `observe` starts.
     pub fn new(handle: Handle) -> Self {
+        let runtime = tokio::runtime::Handle::try_current().ok();
         let changes = handle.observe();
         let summaries = handle.integrations().summaries();
         let session = Self {
@@ -868,11 +872,12 @@ impl IntegrationsSession {
                     ..State::default()
                 }),
                 view: watch::channel(IntegrationsView::default()).0,
+                runtime: runtime.clone(),
                 writes: tokio::sync::Mutex::new(()),
             }),
         };
         session.publish();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        if let Some(runtime) = &runtime {
             let weak = Arc::downgrade(&session.inner);
             let closed = session.inner.view.subscribe();
             runtime.spawn(follow(weak, changes, closed));
@@ -1045,11 +1050,15 @@ impl IntegrationsSession {
     }
 
     /// Follows one Companion change. The session does this itself, so a window only calls it
-    /// when it feeds changes by hand. Call it inside the Tokio runtime: the page's reload after a
-    /// status change is spawned there.
+    /// when it feeds changes by hand. It may be called from any thread. When the caller has no
+    /// runtime, the page's reload after a status change runs on the runtime the session was made in.
+    /// With neither, the page is only marked stale and reloads at the next status change.
     pub fn observe(&self, change: &Change) {
         match change {
             Change::IntegrationStatus(event) => {
+                let runtime = tokio::runtime::Handle::try_current()
+                    .ok()
+                    .or_else(|| self.inner.runtime.clone());
                 let reload = self.change(|state| {
                     state.summaries = self.inner.handle.integrations().summaries();
                     let detail = state.detail.as_mut().filter(|d| d.id == event.0.id)?;
@@ -1057,14 +1066,18 @@ impl IntegrationsSession {
                         detail.stale = true;
                         return None;
                     }
+                    if runtime.is_none() {
+                        detail.stale = true;
+                        return None;
+                    }
                     detail.reloading = true;
                     Some((detail.id.clone(), detail.opened))
                 });
-                if let Some((id, opened)) = reload
-                    && tokio::runtime::Handle::try_current().is_ok()
-                {
+                if let (Some((id, opened)), Some(runtime)) = (reload, runtime) {
                     let session = self.clone();
-                    tokio::spawn(async move { session.reload(id, opened).await });
+                    // A runtime that has shut down drops this task and leaves `reloading` set. That
+                    // only happens while the app closes, when nothing reads the page again.
+                    runtime.spawn(async move { session.reload(id, opened).await });
                 }
             }
             Change::ApprovalRequested(_)
@@ -1623,5 +1636,102 @@ async fn follow(
             }
             gone = closed.changed() => if gone.is_err() { return },
         }
+    }
+}
+
+#[cfg(test)]
+mod observe_tests {
+    use super::*;
+    use crate::testing::InProcessCompanion;
+
+    fn cliproxyapi_change(td: &InProcessCompanion) -> Change {
+        let summary = td
+            .handle
+            .integrations()
+            .summaries()
+            .into_iter()
+            .find(|summary| summary.id == "cliproxyapi")
+            .unwrap();
+        crate::events::Change::IntegrationStatus(crate::integrations::IntegrationStatusEvent(
+            summary,
+        ))
+    }
+
+    fn reloaded(session: &IntegrationsSession) -> bool {
+        let started = Instant::now();
+        while session
+            .inner
+            .state
+            .lock()
+            .detail
+            .as_ref()
+            .unwrap()
+            .reloading
+        {
+            if started.elapsed() >= Duration::from_secs(10) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
+    #[test]
+    fn observe_from_outside_the_runtime_still_reloads_the_open_page() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (mut td, session) = rt.block_on(async {
+            let td = InProcessCompanion::start().await;
+            let session = IntegrationsSession::new(td.handle.clone());
+            assert!(session.open("cliproxyapi").await);
+            (td, session)
+        });
+        let change = cliproxyapi_change(&td);
+
+        session.observe(&change);
+        assert!(reloaded(&session), "the first reload didn't finish");
+
+        session.observe(&change);
+        assert!(reloaded(&session), "the second reload didn't finish");
+        let state = session.inner.state.lock();
+        assert!(!state.detail.as_ref().unwrap().stale);
+        drop(state);
+
+        rt.block_on(async {
+            td.shutdown().await;
+            drop(session);
+        });
+    }
+
+    #[test]
+    fn observe_with_no_runtime_does_not_get_stuck() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut td = rt.block_on(InProcessCompanion::start());
+        let session = std::thread::spawn({
+            let handle = td.handle.clone();
+            move || IntegrationsSession::new(handle)
+        })
+        .join()
+        .unwrap();
+        assert!(session.inner.runtime.is_none());
+        assert!(rt.block_on(session.open("cliproxyapi")));
+        let change = cliproxyapi_change(&td);
+
+        session.observe(&change);
+        let state = session.inner.state.lock();
+        let detail = state.detail.as_ref().unwrap();
+        assert!(!detail.reloading);
+        assert!(detail.stale);
+        drop(state);
+
+        rt.block_on(async {
+            td.shutdown().await;
+            drop(session);
+        });
     }
 }

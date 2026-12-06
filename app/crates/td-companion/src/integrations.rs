@@ -23,6 +23,7 @@ pub struct Service {
     runtime: Arc<PollRuntime>,
     summaries: Arc<Mutex<Vec<IntegrationSummary>>>,
     pending: Arc<Pending>,
+    published: Arc<Published>,
     events: Events,
     /// The store behind every Integration's secrets, so a failed save can put them back.
     secrets: Arc<dyn td_host::integrations::secrets::SecretStore>,
@@ -85,6 +86,7 @@ impl Drop for PollWorker {
     }
 }
 type Pending = Mutex<HashMap<(String, String), Delivery>>;
+type Published = Mutex<HashMap<String, Value>>;
 
 /// One setup interaction, including its intent to enable after a successful save.
 ///
@@ -289,11 +291,27 @@ impl Service {
                 .map(Registry::controls)
                 .unwrap_or_default(),
         );
+        let published: Arc<Published> = Arc::new(Mutex::new(
+            registry
+                .as_ref()
+                .map(Registry::list)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|summary| {
+                    (
+                        summary.id.clone(),
+                        serde_json::to_value(&summary)
+                            .expect("an Integration summary is plain data and always serializes"),
+                    )
+                })
+                .collect(),
+        ));
         let service = Self {
             registry: Arc::new(Mutex::new(registry)),
             runtime: Arc::default(),
             summaries: Arc::default(),
             pending: Arc::default(),
+            published,
             events: events.clone(),
             secrets,
             controls,
@@ -307,6 +325,7 @@ impl Service {
         }
         let cache = service.summaries.clone();
         let pending = service.pending.clone();
+        let published = service.published.clone();
         let state = service.registry.clone();
         let stop = service.runtime.stop.clone();
         let handle = std::thread::spawn(move || {
@@ -341,7 +360,7 @@ impl Service {
                     }
                     *cache.lock().unwrap() = registry.list();
                     if before != serde_json::to_value(registry.list()).unwrap() {
-                        publish(registry, &events);
+                        publish(registry, &events, &published);
                     }
                 }
             }
@@ -443,7 +462,7 @@ impl Service {
             apply_pending(registry, &self.pending);
             *self.summaries.lock().unwrap() = registry.list();
             if before != serde_json::to_value(registry.list()).unwrap() {
-                publish(registry, &self.events);
+                publish(registry, &self.events, &self.published);
             }
         }
     }
@@ -458,7 +477,7 @@ impl Service {
         let result = f(registry);
         *self.summaries.lock().unwrap() = registry.list();
         if before != serde_json::to_value(registry.list()).unwrap() {
-            publish(registry, &self.events);
+            publish(registry, &self.events, &self.published);
         }
         result
     }
@@ -508,8 +527,30 @@ fn loopback_stub(url: &str) -> bool {
 }
 #[derive(Clone, Serialize, Deserialize, TS)]
 pub struct IntegrationStatusEvent(pub IntegrationSummary);
-fn publish(registry: &Registry, events: &Events) {
-    for summary in registry.list() {
+fn publish(registry: &Registry, events: &Events, published: &Published) {
+    let summaries = registry.list();
+    let changed = {
+        let mut published = published.lock().unwrap();
+        let ids = summaries
+            .iter()
+            .map(|summary| summary.id.clone())
+            .collect::<BTreeSet<_>>();
+        published.retain(|id, _| ids.contains(id));
+        summaries
+            .into_iter()
+            .filter_map(|summary| {
+                let value = serde_json::to_value(&summary)
+                    .expect("an Integration summary is plain data and always serializes");
+                if published.get(&summary.id) == Some(&value) {
+                    None
+                } else {
+                    published.insert(summary.id.clone(), value);
+                    Some(summary)
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    for summary in changed {
         events.publish(&IntegrationStatusEvent(summary));
     }
 }

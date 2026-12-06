@@ -1,4 +1,9 @@
 //! The Companion's configured Virtual Device and its display-owned link.
+#[path = "virtual_display.rs"]
+mod display;
+use display::{DisplayWatch, Displays};
+pub use display::{VirtualDisplayState, VirtualDisplayUnavailable, VirtualMonitor};
+
 use super::{
     Carrier, ControlLayout, DeviceAdded, DeviceId, DeviceManager, DeviceRemoved, DeviceSummary,
     Entry, KeyMirrorState, LinkState, SetupState, scan::Found,
@@ -8,14 +13,16 @@ use std::{
     fmt::Write,
     io,
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 use td_core::{
     AppSettings,
     app_dirs::Dirs,
+    live::ScreenSize,
     settings::{VirtualDeviceSettings, VirtualDisplay},
 };
+use td_host::monitors::{MonitorError, MonitorSource, report_screen};
 use td_link::{LinkError, Session, SessionConfig};
 use td_virtual::Deck;
 
@@ -38,11 +45,18 @@ pub enum VirtualDeviceError {
     InvalidId,
     #[error("The reported display is empty.")]
     InvalidDisplay,
+    #[error("The selected monitor isn't connected.")]
+    MonitorUnavailable,
+    #[error("The Virtual Device's display changed before the window was ready.")]
+    DisplayChanged,
+    #[error(transparent)]
+    Monitor(#[from] MonitorError),
     #[error("The Companion is shutting down.")]
     Stopping,
     #[error("The operating system couldn't generate a Virtual Device id.")]
     Random,
-    #[error("The Virtual Device was removed, but its saved Layouts could not be deleted: {0}")]
+    /// The Virtual Device was removed, but its Layout files or editor draft couldn't be deleted.
+    #[error("The Virtual Device was removed, but its Layout cleanup failed: {0}")]
     LayoutCleanup(#[source] io::Error),
     #[error(transparent)]
     Storage(#[from] io::Error),
@@ -54,15 +68,27 @@ pub enum VirtualDeviceError {
 pub struct VirtualDevices {
     devices: DeviceManager,
     dirs: Dirs,
-    storage: PathBuf,
+    data: PathBuf,
     clock: crate::clock::Clock,
     configured: Mutex<Option<Configured>>,
+    displays: Displays,
+    #[cfg(any(test, feature = "test-hooks"))]
+    link_checkpoint: Mutex<Option<LinkCheckpoint>>,
+}
+
+/// Holds the next link-up after its handshake and before it registers the session.
+#[cfg(any(test, feature = "test-hooks"))]
+struct LinkCheckpoint {
+    reached: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
 }
 
 struct Configured {
     settings: VirtualDeviceSettings,
     id: DeviceId,
     deck: Option<Deck>,
+    resume_page: Option<String>,
+    display_watch: DisplayWatch,
 }
 
 impl VirtualDevices {
@@ -71,6 +97,7 @@ impl VirtualDevices {
         data: &Path,
         mock: bool,
         clock: crate::clock::Clock,
+        monitors: Arc<dyn MonitorSource>,
     ) -> Self {
         Self {
             devices,
@@ -81,9 +108,12 @@ impl VirtualDevices {
             } else {
                 Dirs::current()
             },
-            storage: data.join("virtual-device"),
+            data: data.to_owned(),
             clock,
             configured: Mutex::new(None),
+            displays: Displays::new(monitors),
+            #[cfg(any(test, feature = "test-hooks"))]
+            link_checkpoint: Mutex::default(),
         }
     }
 
@@ -91,6 +121,7 @@ impl VirtualDevices {
         if let Some(settings) = AppSettings::load(&self.dirs)?.virtual_device {
             let mut configured = self.configured.lock();
             *configured = Some(self.register(settings, false)?);
+            self.displays.refresh();
         }
         Ok(())
     }
@@ -102,6 +133,23 @@ impl VirtualDevices {
             .map(|state| state.settings.clone())
     }
 
+    /// Saves when the idle screen goes dark and applies it to the current window, if any.
+    /// Run off the UI thread.
+    pub fn set_sleep_after(&self, id: &str, seconds: u32) -> Result<(), VirtualDeviceError> {
+        let mut configured = self.configured.lock();
+        let state = matching(&mut configured, id)?;
+        AppSettings::set_virtual_device_sleep_after(&self.dirs, id, seconds)?;
+        state.settings.idle.sleep_after_s = seconds;
+        if let Some(deck) = &state.deck {
+            deck.set_sleep_after(seconds);
+        }
+        Ok(())
+    }
+
+    /// Configures the Virtual Device on `display`.
+    ///
+    /// Run it off the UI thread. It enumerates the monitors while holding the configuration
+    /// lock, so a slow enumeration also blocks the monitor watcher and window reports.
     pub fn add(
         &self,
         name: &str,
@@ -111,6 +159,10 @@ impl VirtualDevices {
         if configured.is_some() {
             return Err(VirtualDeviceError::AlreadyConfigured);
         }
+        if self.devices.inner.stop.load(Ordering::Acquire) {
+            return Err(VirtualDeviceError::Stopping);
+        }
+        let (display, monitor_name) = self.displays.select(display)?;
         let mut bytes = [0; 6];
         getrandom::fill(&mut bytes).map_err(|_| VirtualDeviceError::Random)?;
         bytes[0] = (bytes[0] & !0b11) | 0b10;
@@ -122,11 +174,48 @@ impl VirtualDevices {
             id,
             name: name.into(),
             display,
+            monitor_name,
+            floating_bounds: Default::default(),
+            last_floating_setup: None,
+            idle: Default::default(),
         };
         *configured = Some(self.register(settings.clone(), true)?);
+        self.displays.refresh();
         Ok(settings)
     }
 
+    /// Saves a new display choice and starts a new window session for the same Device.
+    /// Run off the UI thread.
+    pub fn set_display(
+        &self,
+        id: &str,
+        display: VirtualDisplay,
+    ) -> Result<VirtualDeviceSettings, VirtualDeviceError> {
+        let mut configured = self.configured.lock();
+        let state = matching(&mut configured, id)?;
+        if self.devices.inner.stop.load(Ordering::Acquire) {
+            return Err(VirtualDeviceError::Stopping);
+        }
+        if state.settings.display == display {
+            return Ok(state.settings.clone());
+        }
+        let (display, monitor_name) = self.displays.select(display)?;
+        if state.settings.display != display {
+            state.settings = AppSettings::set_virtual_display(
+                &self.dirs,
+                id,
+                &display,
+                monitor_name.as_deref(),
+            )?;
+            self.unlink(state);
+            state.display_watch.change_target();
+            self.displays.publish(VirtualDisplayState::Inactive);
+            self.displays.refresh();
+        }
+        Ok(state.settings.clone())
+    }
+
+    /// Removes the Virtual Device. `LayoutCleanup` means deleting its Layout files or draft failed.
     pub fn remove(&self, id: &str) -> Result<(), VirtualDeviceError> {
         let mut configured = self.configured.lock();
         let state = matching(&mut configured, id)?;
@@ -145,28 +234,87 @@ impl VirtualDevices {
         };
         drop(entry);
         *configured = None;
-        td_virtual::remove_saved_layouts(&self.storage.join(id))
+        self.displays.publish(VirtualDisplayState::Inactive);
+        let layouts = td_virtual::remove_saved_layouts(&self.data.join("virtual-device").join(id));
+        let draft = match std::fs::remove_file(crate::editor::draft_path(&self.data, id)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other.map_err(|error| {
+                io::Error::new(error.kind(), format!("editor draft for {id}: {error}"))
+            }),
+        };
+        layouts
+            .and(draft)
             .map_err(VirtualDeviceError::LayoutCleanup)
     }
 
-    /// Links the deck at the display's measured size, fitted to the protocol limits.
-    pub fn display_ready(
+    /// Links the Device once the window is ready for the current monitor session.
+    pub fn display_ready(&self, target: &VirtualMonitor) -> Result<Deck, VirtualDeviceError> {
+        let bounds = target.bounds_px();
+        self.link_display(target, bounds.w, bounds.h, false)
+    }
+
+    /// Links the floating window at its measured physical client size.
+    pub fn floating_ready(
         &self,
-        id: &str,
+        target: &VirtualMonitor,
         width: u32,
         height: u32,
     ) -> Result<Deck, VirtualDeviceError> {
-        let screen =
-            td_virtual::screen_size(width, height).ok_or(VirtualDeviceError::InvalidDisplay)?;
+        self.link_display(target, width, height, true)
+    }
+
+    fn link_display(
+        &self,
+        target: &VirtualMonitor,
+        width: u32,
+        height: u32,
+        floating: bool,
+    ) -> Result<Deck, VirtualDeviceError> {
+        let id = target.device_id.as_str();
         let mut configured = self.configured.lock();
         let state = matching(&mut configured, id)?;
-        self.unlink(state);
+        let inner = &self.devices.inner;
+        if inner.stop.load(Ordering::Acquire) {
+            return Err(VirtualDeviceError::Stopping);
+        }
+        if target.floating_monitors().is_some() != floating || !self.displays.accepts(target) {
+            return Err(VirtualDeviceError::DisplayChanged);
+        }
+        if let Some(deck) = &state.deck {
+            return Ok(deck.clone());
+        }
+        if width == 0 || height == 0 {
+            return Err(VirtualDeviceError::InvalidDisplay);
+        }
+        let (w, h) = report_screen(width, height);
+        let screen = ScreenSize {
+            w: w as u16,
+            h: h as u16,
+        };
+        let saved = match AppSettings::load(&self.dirs) {
+            Ok(settings) => settings
+                .virtual_device
+                .filter(|settings| settings.id == id)
+                .ok_or(VirtualDeviceError::NotConfigured)?,
+            Err(error) => {
+                eprintln!(
+                    "Companion: couldn't read the Virtual Device's settings, so it opens with the ones in memory: {error}"
+                );
+                state.settings.clone()
+            }
+        };
         let clock = self.clock.clone();
-        let (deck, carrier) = Deck::open_with_clock(
-            id.into(),
-            state.settings.name.clone(),
+        let initial_page = if floating {
+            state.resume_page.as_deref()
+        } else {
+            None
+        };
+        let (deck, carrier) = Deck::open_configured(
+            &saved,
+            self.dirs.clone(),
             screen,
-            Some(self.storage.join(id)),
+            self.data.join("virtual-device").join(id),
+            initial_page,
             move || clock.now(),
         )?;
         let (session, incoming) = Session::over(
@@ -181,7 +329,11 @@ impl VirtualDevices {
         if identity.protocol != 2 || identity.id.as_deref() != Some(id) {
             return Err(VirtualDeviceError::InvalidId);
         }
-        let inner = &self.devices.inner;
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(checkpoint) = self.link_checkpoint.lock().take() {
+            let _ = checkpoint.reached.send(());
+            let _ = checkpoint.release.recv();
+        }
         let mut reg = inner.reg.lock();
         if inner.stop.load(Ordering::Acquire) {
             return Err(VirtualDeviceError::Stopping);
@@ -200,15 +352,35 @@ impl VirtualDevices {
             },
         );
         state.deck = Some(deck.clone());
+        state.resume_page = None;
         drop(reg);
         drop(old);
+        if floating {
+            self.note_floating_ready(state, (width, height));
+        }
         Ok(deck)
     }
 
-    /// Leaves the Device registered and ends its session.
-    pub fn display_lost(&self, id: &str) -> Result<(), VirtualDeviceError> {
+    /// Pauses the next [`display_ready`](Self::display_ready) after its handshake. The first
+    /// receiver reports the pause; sending on the returned sender lets the link-up finish.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn hold_next_link_up(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached, paused) = std::sync::mpsc::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        *self.link_checkpoint.lock() = Some(LinkCheckpoint { reached, release });
+        (paused, resume)
+    }
+
+    /// The host lost its window. Leave the Device registered and end this session.
+    pub fn display_lost(&self, target: &VirtualMonitor) -> Result<(), VirtualDeviceError> {
         let mut configured = self.configured.lock();
-        self.unlink(matching(&mut configured, id)?);
+        let state = matching(&mut configured, target.device_id.as_str())?;
+        if !self.displays.accepts(target) {
+            return Err(VirtualDeviceError::DisplayChanged);
+        }
+        self.unlink(state);
         Ok(())
     }
 
@@ -244,7 +416,11 @@ impl VirtualDevices {
             drop(reg);
             if save {
                 // A scan may have claimed this id while settings were being saved.
-                AppSettings::set_virtual_device(&self.dirs, Some(&settings.id), None)?;
+                if let Err(error) =
+                    AppSettings::set_virtual_device(&self.dirs, Some(&settings.id), None)
+                {
+                    eprintln!("Companion: couldn't roll back the Virtual Device settings: {error}");
+                }
             }
             return Err(VirtualDeviceError::InvalidId);
         }
@@ -283,10 +459,13 @@ impl VirtualDevices {
             settings,
             id,
             deck: None,
+            resume_page: None,
+            display_watch: DisplayWatch::default(),
         })
     }
 
     fn unlink(&self, state: &mut Configured) {
+        state.resume_page = None;
         let inner = &self.devices.inner;
         let actor = {
             let mut reg = inner.reg.lock();

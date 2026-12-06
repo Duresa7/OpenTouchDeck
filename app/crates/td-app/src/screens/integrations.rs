@@ -17,7 +17,7 @@ pub(super) const ICON_PACKS: &str = "icon-packs";
 pub(super) const BRANDFETCH: &str = "brandfetch";
 
 /// Where this PC keeps secrets, as the secret's hint names it.
-const KEYCHAIN: &str = if cfg!(windows) {
+pub(super) const KEYCHAIN: &str = if cfg!(windows) {
     "Windows Credential Manager"
 } else {
     "your keyring"
@@ -47,7 +47,7 @@ fn now_ms() -> u64 {
 }
 
 /// A count with digit grouping: 1,284,567.
-fn count(value: u64) -> String {
+pub(super) fn count(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
@@ -196,8 +196,14 @@ impl Screens {
         }
         if id == ICON_PACKS || id == BRANDFETCH {
             self.integrations.close();
+            if id == ICON_PACKS {
+                self.load_icon_packs();
+            }
             if let Some(ui) = self.ui.upgrade() {
                 ui.global::<Integrations>().set_page_id(id.into());
+            }
+            if id == BRANDFETCH {
+                self.open_brandfetch();
             }
             self.refresh();
             return;

@@ -9,16 +9,21 @@ import { SettingsPage, PcSettings, DeviceEntry, DevicePage, PairedApp } from "se
 import { CloseNotice } from "close-notice.slint";
 import { EditorScreen, EditorState, EditorFocus, FilmPage, ThumbTile, CanvasTile, CanvasCell, DropTarget, EditorDevice } from "editor.slint";
 import { IntegrationsPage, Integrations, IntegrationRow, IntegrationField, IntegrationSecret, IntegrationPage, DeliveryProblem, UsageAccount } from "integrations.slint";
-import { TableCell } from "controls.slint";
+import { Choice, TableCell } from "controls.slint";
+import { VirtualAdd, VirtualForm } from "virtual-add.slint";
 import { IconPacks } from "icon-packs.slint";
 import { EditorTools, ToolbarState, EditorField, PresetChoice } from "editor-toolbar.slint";
 export { EditorTools, ToolbarState, EditorField, PresetChoice }
+export { IconPicker, IconHit } from "editor-icon-picker.slint";
+export { EditorApprovals } from "editor-approvals.slint";
 import { Brandfetch } from "brandfetch.slint";
 export { DeckTile, VirtualWindow } from "virtual-device.slint";
 export { DeckLiveData, DeckLiveKind } from "deck-live.slint";
 
 export { Theme, ContrastColors, DeviceRow, Tone, Component, BoardCard, SetupLater, Wizard, PcSettings, DeviceEntry, DevicePage, PairedApp, EditorState, EditorFocus, FilmPage, ThumbTile, CanvasTile, CanvasCell, DropTarget, EditorDevice }
 export { Integrations, IntegrationRow, IntegrationField, IntegrationSecret, IntegrationPage, DeliveryProblem, UsageAccount, TableCell, IconPacks, Brandfetch }
+export { BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost } from "settings.slint";
+export { Choice, VirtualAdd, VirtualForm }
 
 export enum Page { home, layout, setup, settings, integrations, about }
 
@@ -34,6 +39,10 @@ export component AppWindow inherits Window {
     default-font-family: Theme.text-font;
 
     in-out property <Page> page: Page.home;
+    callback page-changed();
+    changed page => {
+        root.page-changed();
+    }
     in property <[DeviceRow]> devices;
     in property <string> version;
     in property <[Component]> components;
@@ -73,6 +82,10 @@ export component AppWindow inherits Window {
     in property <DevicePage> device-page;
     in property <[PairedApp]> paired-apps;
     in property <[string]> after-choices;
+    in property <[Choice]> device-displays;
+    in property <[string]> brightness-choices;
+    in property <[string]> sleep-choices;
+    in-out property <bool> confirming-remove;
     in-out property <bool> confirming-forget-all;
     in-out property <bool> confirming-build;
     callback set-start(bool);
@@ -86,6 +99,10 @@ export component AppWindow inherits Window {
     callback set-photo(bool);
     callback set-after(int);
     callback choose-folder();
+    callback set-display(string);
+    callback set-brightness(int);
+    callback set-sleep(int);
+    callback remove-virtual();
     callback forget-app(string);
     callback forget-all();
     callback update-firmware();
@@ -93,6 +110,18 @@ export component AppWindow inherits Window {
     callback cancel-firmware();
     callback switch-build();
     callback restart-device();
+
+    in property <VirtualAdd> virtual-add;
+    in-out property <bool> adding-virtual;
+    in property <VirtualForm> virtual-form;
+    in property <[Choice]> add-displays;
+    in property <[Choice]> add-layouts;
+    callback add-virtual();
+    callback add-name-edited(string);
+    callback add-display(string);
+    callback add-layout(string);
+    callback add-confirm();
+    callback add-cancel();
 
     // The Layout editor.
     in property <EditorState> editor;
@@ -148,6 +177,10 @@ export component AppWindow inherits Window {
             // Not "Pages": a Page is one screen of a Layout.
             accessible-label: "Sections";
             horizontal-stretch: 0;
+            // At large text the names would widen the list until a narrow window has no room left
+            // for the page. A fixed cap, since one taken from the window's width loops through
+            // the window's own layout.
+            max-width: 200px;
             VerticalLayout {
                 alignment: start;
                 padding: 8px;
@@ -216,6 +249,10 @@ export component AppWindow inherits Window {
 
             if root.page == Page.home: HomePage {
                 devices: root.devices;
+                virtual-add: root.virtual-add;
+                add-virtual => {
+                    root.add-virtual();
+                }
             }
             if root.page == Page.layout: EditorScreen {
                 editor: root.editor;
@@ -337,6 +374,33 @@ export component AppWindow inherits Window {
                 device: root.device-page;
                 paired: root.paired-apps;
                 after-choices: root.after-choices;
+                virtual-add: root.virtual-add;
+                adding-virtual <=> root.adding-virtual;
+                virtual-form: root.virtual-form;
+                add-displays: root.add-displays;
+                add-layouts: root.add-layouts;
+                add-virtual => {
+                    root.add-virtual();
+                }
+                add-name-edited(text) => {
+                    root.add-name-edited(text);
+                }
+                add-display(value) => {
+                    root.add-display(value);
+                }
+                add-layout(value) => {
+                    root.add-layout(value);
+                }
+                add-confirm => {
+                    root.add-confirm();
+                }
+                add-cancel => {
+                    root.add-cancel();
+                }
+                device-displays: root.device-displays;
+                brightness-choices: root.brightness-choices;
+                sleep-choices: root.sleep-choices;
+                confirming-remove <=> root.confirming-remove;
                 confirming-forget-all <=> root.confirming-forget-all;
                 confirming-build <=> root.confirming-build;
                 set-start(on) => {
@@ -378,6 +442,18 @@ export component AppWindow inherits Window {
                 }
                 choose-folder => {
                     root.choose-folder();
+                }
+                set-display(value) => {
+                    root.set-display(value);
+                }
+                set-brightness(index) => {
+                    root.set-brightness(index);
+                }
+                set-sleep(index) => {
+                    root.set-sleep(index);
+                }
+                remove-virtual => {
+                    root.remove-virtual();
                 }
                 forget(app) => {
                     root.forget-app(app);

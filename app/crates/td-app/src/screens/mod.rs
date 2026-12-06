@@ -9,7 +9,7 @@
 //! the current views in [`Screens::refresh`]. The headless tests call `refresh` themselves.
 use crate::{
     AppWindow, BoardCard, DeliveryProblem, DeviceEntry, IntegrationField, IntegrationRow,
-    IntegrationSecret, PairedApp, SetupLater, UsageAccount, about, home, window,
+    IntegrationSecret, KeyboardHost, PairedApp, SetupLater, UsageAccount, about, home, window,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
@@ -41,14 +41,21 @@ macro_rules! on {
     }};
 }
 
+mod bluetooth;
 mod brandfetch;
 mod editor;
 mod icon_packs;
 mod integrations;
 mod settings;
 mod setup;
+mod virtual_add;
+mod virtual_page;
 
+#[cfg(test)]
+pub(crate) use bluetooth::keyboard_view;
 pub(crate) use editor::CLOSE_LIMIT;
+#[cfg(test)]
+pub(crate) use editor::approval_text;
 #[cfg(test)]
 pub(crate) use editor::{MAX_PAGES, drop_target, failure_text, map, problem_text};
 
@@ -124,6 +131,7 @@ struct Models {
     later: Rc<VecModel<SetupLater>>,
     devices: Rc<VecModel<DeviceEntry>>,
     paired: Rc<VecModel<PairedApp>>,
+    hosts: Rc<VecModel<KeyboardHost>>,
     after: Rc<VecModel<SharedString>>,
     integrations: Rc<VecModel<IntegrationRow>>,
     fields: Rc<VecModel<IntegrationField>>,
@@ -149,13 +157,19 @@ pub(crate) struct Screens {
     workers: RefCell<Vec<tokio::task::JoinHandle<()>>>,
     /// Whether each Device was connected at the last refresh, to read settings when it returns.
     live: RefCell<BTreeMap<DeviceId, bool>>,
+    /// The open Device page's Bluetooth keyboard.
+    keyboard: RefCell<Option<bluetooth::Keyboard>>,
+    virtual_page: virtual_page::State,
     start: Arc<std::sync::Mutex<StartAtSignIn>>,
     updates: RefCell<UpdateChecks>,
     integrations: IntegrationsSession,
+    icon_packs: icon_packs::State,
+    brandfetch: brandfetch::Page,
     /// Secrets whose Replace was chosen, so their field shows instead of "Saved".
     replacing: RefCell<BTreeSet<String>>,
     models: Models,
     editor: editor::Editor,
+    virtual_add: RefCell<virtual_add::State>,
     refreshing: Cell<bool>,
 }
 
@@ -186,6 +200,8 @@ impl Screens {
             )),
         };
         let integrations = Self::integrations_session(&handle, &runtime);
+        let icon_packs = icon_packs::State::new(&handle);
+        let brandfetch = brandfetch::Page::new(&handle, &config);
         let screens = Rc::new(Self {
             ui: ui.as_weak(),
             handle,
@@ -202,12 +218,17 @@ impl Screens {
             watched: RefCell::default(),
             workers: RefCell::default(),
             live: RefCell::default(),
+            keyboard: RefCell::default(),
+            virtual_page: virtual_page::State::default(),
             start: Arc::new(std::sync::Mutex::new(StartAtSignIn::Reading)),
             updates: RefCell::new(updates),
             integrations,
+            icon_packs,
+            brandfetch,
             replacing: RefCell::default(),
             models: Models::default(),
             editor: editor::Editor::default(),
+            virtual_add: RefCell::default(),
             refreshing: Cell::new(false),
         });
         SCREENS.with(|s| *s.borrow_mut() = Rc::downgrade(&screens));
@@ -220,10 +241,19 @@ impl Screens {
         ui.set_appearance(scheme(screens.window.appearance()));
         screens.wire_setup(ui);
         screens.wire_settings(ui);
+        screens.wire_virtual_add(ui);
+        screens.wire_virtual_page(ui);
         screens.wire_editor(ui);
         screens.wire_integrations(ui);
         screens.wire_icon_packs(ui);
         screens.wire_brandfetch(ui);
+        on!(&screens, ui, on_page_changed, |s| {
+            if let Some(ui) = s.ui.upgrade() {
+                s.leave_virtual_add(&ui);
+                let device = s.device(&ui.get_settings_device());
+                s.refresh_bluetooth(&ui, device.as_ref());
+            }
+        });
         #[cfg(windows)]
         on!(&screens, ui, on_install_update, |screens| {
             let handle = screens.handle.clone();
@@ -258,7 +288,9 @@ impl Screens {
                         | Change::DeviceRemoved(_)
                         | Change::NewBoardAdded(_)
                         | Change::NewBoardRemoved(_)
-                        | Change::JobUpdated(_),
+                        | Change::JobUpdated(_)
+                        | Change::ApprovalRequested(_)
+                        | Change::ApprovalResolved(_),
                     ) => wake(),
                     Ok(Change::Stopping) | Err(RecvError::Closed) => return,
                     Ok(_) => {}
@@ -276,17 +308,24 @@ impl Screens {
     fn watch<T: Send + Sync + 'static>(
         &self,
         key: String,
-        mut changes: tokio::sync::watch::Receiver<T>,
+        changes: tokio::sync::watch::Receiver<T>,
     ) {
         if !self.watched.borrow_mut().insert(key) {
             return;
         }
-        let worker = self.runtime.spawn(async move {
+        let worker = self.watch_view(changes);
+        self.workers.borrow_mut().push(worker);
+    }
+
+    fn watch_view<T: Send + Sync + 'static>(
+        &self,
+        mut changes: tokio::sync::watch::Receiver<T>,
+    ) -> tokio::task::JoinHandle<()> {
+        self.runtime.spawn(async move {
             while changes.changed().await.is_ok() {
                 wake();
             }
-        });
-        self.workers.borrow_mut().push(worker);
+        })
     }
 
     fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
@@ -353,6 +392,7 @@ impl Screens {
             self.attach_job(device);
         }
         self.refresh_setup(&ui, &devices, &boards);
+        self.refresh_virtual_add(&ui, &devices);
         self.refresh_settings(&ui, &devices);
         self.refresh_editor(&ui, &devices);
         self.refresh_integrations(&ui);

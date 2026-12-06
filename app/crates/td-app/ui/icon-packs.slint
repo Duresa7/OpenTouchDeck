@@ -1,12 +1,51 @@
 // Icon packs: their row in the Integrations list and their page. Rust fills the `IconPacks`
 // global from its session (td-app `screens/icon_packs.rs`), so this file and that one are all
 // the Icon packs work touches.
-import { Hint, PageTitle } from "controls.slint";
+import { Theme } from "theme.slint";
+import { ActionButton, Card, GroupTitle, Hint, InfoBar, Link, PageTitle, SettingBlock, Severity, SwitchRow } from "controls.slint";
 import { BackToIntegrations, IntegrationItem } from "integration-item.slint";
+
+// One pack on the page.
+export struct IconPackItem {
+    prefix: string,
+    name: string,
+    // "2,064 icons · 8.3 MB · version 1.2.0".
+    facts: string,
+    // "By Someone · MIT".
+    credit: string,
+    // Its licence's page, or "".
+    licence-url: string,
+    // What its licence asks for, and that logos stay their owners' trademarks, or "".
+    notes: string,
+    installed: bool,
+    // Its install is running; `stage` says which step.
+    installing: bool,
+    stage: string,
+}
 
 export global IconPacks {
     // The line under its name in the list.
     in property <string> line: "Icons for the picker, searchable offline.";
+    // The switch, once the preference has been read.
+    in property <bool> on;
+    in property <bool> known;
+    // The list has been read once.
+    in property <bool> loaded;
+    // An operation is running, or the file dialog is open: the buttons wait.
+    in property <bool> busy;
+    in property <bool> importing;
+    in property <[IconPackItem]> curated;
+    in property <[IconPackItem]> imported;
+    // What went wrong last, its raw detail, and whether Retry repeats it.
+    in property <string> error;
+    in property <string> error-detail;
+    in property <bool> can-retry;
+    callback set-enabled(bool);
+    callback download(string);
+    callback remove(string);
+    callback import();
+    callback retry();
+    callback open-url(string);
 }
 
 // Its row in the Icons group.
@@ -20,7 +59,128 @@ export component IconPacksRow inherits IntegrationItem {
     settings-label: "Open Icon packs";
 }
 
-// Its page.
+// Download, Remove, or the install's step in their place.
+component PackAction inherits HorizontalLayout {
+    in property <IconPackItem> pack;
+    alignment: start;
+    if root.pack.installing: Text {
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.pack.name + ": " + self.text;
+        accessible-live-region: AccessibleLiveness.polite;
+        text: root.pack.stage;
+        font-size: Theme.body;
+        color: Theme.secondary-text;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    if !root.pack.installing && root.pack.installed: ActionButton {
+        text: "Remove";
+        label: "Remove " + root.pack.name;
+        enabled: !IconPacks.busy;
+        clicked => {
+            IconPacks.remove(root.pack.prefix);
+        }
+    }
+    if !root.pack.installing && !root.pack.installed: ActionButton {
+        text: "Download";
+        label: "Download " + root.pack.name;
+        enabled: !IconPacks.busy;
+        clicked => {
+            IconPacks.download(root.pack.prefix);
+        }
+    }
+}
+
+// One pack in a card: its name and facts, with its button beside them, or under them when the
+// text is large or the window narrow.
+component PackItem inherits Rectangle {
+    in property <IconPackItem> pack;
+    in property <bool> first;
+    property <bool> stacked: root.width < 440px * Theme.text-scale;
+    min-height: max(56px, layout.preferred-height);
+
+    layout := VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                    text: root.pack.name;
+                    font-size: Theme.body;
+                    color: Theme.text;
+                    // A pack names itself, so a word wider than the row breaks inside the row.
+                    min-width: 0;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                    text: root.pack.facts;
+                    font-size: Theme.caption;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                    text: root.pack.credit;
+                    font-size: Theme.caption;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                }
+
+                if root.pack.notes != "": Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                    text: root.pack.notes;
+                    font-size: Theme.caption;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                }
+
+                if root.pack.licence-url != "": Link {
+                    text: "Licence";
+                    label: root.pack.name + " licence";
+                    url: root.pack.licence-url;
+                    open(url) => {
+                        IconPacks.open-url(url);
+                    }
+                }
+            }
+
+            if !root.stacked: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                PackAction {
+                    pack: root.pack;
+                }
+            }
+        }
+
+        if root.stacked: PackAction {
+            pack: root.pack;
+        }
+    }
+
+    if !root.first: Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.card-stroke;
+    }
+}
+
+// Its page: the switch, what went wrong, the packs to download, and the ones you imported.
 export component IconPacksPage inherits VerticalLayout {
     callback back();
     spacing: 12px;
@@ -35,6 +195,98 @@ export component IconPacksPage inherits VerticalLayout {
     }
 
     Hint {
-        text: "Downloading and importing icon packs comes in a later 2.0 preview.";
+        text: "Download Icon packs to search offline in the icon picker, or import your own. Nothing is installed until you choose.";
+    }
+
+    Card {
+        SwitchRow {
+            first: true;
+            title: "Icon packs";
+            description: "The icon picker searches installed packs. Turning this off keeps them installed.";
+            checked: IconPacks.on;
+            enabled: IconPacks.known && !IconPacks.busy;
+            toggled(on) => {
+                IconPacks.set-enabled(on);
+            }
+        }
+    }
+
+    if IconPacks.error != "": InfoBar {
+        text: IconPacks.error;
+        severity: Severity.error;
+        details: IconPacks.error-detail;
+    }
+    if IconPacks.error != "" && IconPacks.can-retry: HorizontalLayout {
+        alignment: start;
+        ActionButton {
+            text: "Retry";
+            enabled: !IconPacks.busy;
+            clicked => {
+                IconPacks.retry();
+            }
+        }
+    }
+
+    if !IconPacks.loaded && IconPacks.error == "": Hint {
+        text: "Loading…";
+    }
+
+    if IconPacks.loaded: VerticalLayout {
+        spacing: 8px;
+        padding-top: 8px;
+        GroupTitle {
+            text: "Packs";
+        }
+
+        Card {
+            accessible-role: list;
+            accessible-label: "Packs";
+            accessible-item-count: IconPacks.curated.length;
+            VerticalLayout {
+                for pack[index] in IconPacks.curated: PackItem {
+                    first: index == 0;
+                    pack: pack;
+                }
+            }
+        }
+    }
+
+    if IconPacks.loaded: VerticalLayout {
+        spacing: 8px;
+        padding-top: 8px;
+        GroupTitle {
+            text: "Your packs";
+        }
+
+        Card {
+            accessible-role: list;
+            accessible-label: "Your packs";
+            accessible-item-count: IconPacks.imported.length;
+            VerticalLayout {
+                for pack[index] in IconPacks.imported: PackItem {
+                    first: index == 0;
+                    pack: pack;
+                }
+                SettingBlock {
+                    first: IconPacks.imported.length == 0;
+                    description: (IconPacks.imported.length == 0 ? "Import an Iconify JSON file to search its icons here. " : "") + "An imported pack follows the licence of the file you supply.";
+                    HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            text: IconPacks.importing ? "Importing…" : "Import a pack file…";
+                            label: "Import a pack file";
+                            enabled: !IconPacks.busy;
+                            clicked => {
+                                IconPacks.import();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Hint {
+        text: "Downloads come from the npm registry and must match a pinned checksum. Logos belong to their owners.";
     }
 }

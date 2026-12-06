@@ -12,7 +12,7 @@ fake = []
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 espflash = { version = "4", default-features = false, features = ["serialport"] }
 serialport = "4.10"
 sha2 = "0.10"

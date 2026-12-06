@@ -152,7 +152,7 @@ async fn a_normal_build_needs_firmware_and_hears_nothing() {
 async fn invalid_bodies_are_refused_without_echoing_them() {
     let td = TestCompanion::start().await;
     td.plug_radio_device("mock0001").await;
-    let before = td.deck("mock0001").received().len();
+    let before = td.requests("mock0001").len();
     let bodies = [
         json!({"ssid": NETWORK, "password": "short"}),
         json!({"ssid": "", "password": PASSWORD}),
@@ -173,7 +173,7 @@ async fn invalid_bodies_are_refused_without_echoing_them() {
         assert_eq!(error["error"]["code"], "request.invalid", "{body}");
         assert!(!text.contains(PASSWORD), "{body} came back: {text}");
     }
-    assert_eq!(td.deck("mock0001").received().len(), before);
+    assert_eq!(td.requests("mock0001").len(), before);
     assert_eq!(td.deck("mock0001").wifi_network(), None);
 }
 

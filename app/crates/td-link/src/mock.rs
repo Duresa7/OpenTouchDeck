@@ -558,6 +558,12 @@ impl MockDeck {
         self.state().ble.start_fails = fail;
     }
 
+    /// Makes the running stack report `failed`, or recover, without a request, as a controller fault that clears
+    /// itself. An open window stays open, so a polling app keeps reading.
+    pub fn set_ble_failed(&self, failed: bool) {
+        self.state().ble.failed = failed;
+    }
+
     /// Holds the host unsynced, so Bluetooth keeps answering `starting`; `false` lets it sync before the next request.
     /// Without a hold the host syncs between requests, so `ble.set true` answers `starting` and the next request `on`.
     pub fn ble_hold_start(&self, hold: bool) {
@@ -569,6 +575,12 @@ impl MockDeck {
         self.state().ble.host_reset();
     }
 
+    /// The next `count` `ble.state` requests get no reply. Later requests, the heartbeat among them, are answered on
+    /// time, which a long `delay_replies` can't do: it holds every reply behind the slow one.
+    pub fn lose_ble_state_replies(&self, count: u32) {
+        self.state().ble.lose_state_replies = count;
+    }
+
     /// Makes the Device's storage writes fail: changing the setting or forgetting a bond answers `storage`.
     pub fn fail_ble_storage(&self, fail: bool) {
         self.state().ble.storage_fails = fail;
@@ -578,6 +590,14 @@ impl MockDeck {
     pub fn ble_show_passkey(&self, shown: bool) {
         let mut state = self.state();
         state.ble.passkey = shown && state.ble.window_until.is_some();
+    }
+
+    /// The pairing window runs out now, as on the Device after `PAIRING_MS`, which also takes the passkey down. Paused
+    /// test time doesn't move the mock's real-time window.
+    pub fn ble_window_expires(&self) {
+        let mut state = self.state();
+        state.ble.window_until = None;
+        state.ble.passkey = false;
     }
 
     /// A host types the passkey and bonds inside the open window, which closes it. `false` when no window is open.
@@ -1666,6 +1686,13 @@ impl MockDeck {
             let mut state = self.state();
             if state.net.lose_forget_replies > 0 {
                 state.net.lose_forget_replies -= 1;
+                return Vec::new();
+            }
+        }
+        if m == "ble.state" {
+            let mut state = self.state();
+            if state.ble.lose_state_replies > 0 {
+                state.ble.lose_state_replies -= 1;
                 return Vec::new();
             }
         }

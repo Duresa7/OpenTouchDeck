@@ -1,0 +1,74 @@
+// The Firmware's deck look (`firmware/components/ui/ui_theme.c`), for the Virtual Device. Sizes are
+// design pixels of the board's 1024 by 600 screen: multiply them by a deck's `unit`, which scales
+// with the screen's short side as the Tile geometry does (`td_core::live::cell_rect`).
+import "../../../fonts/DeckArchivo-Medium.ttf";
+import "../../../fonts/DeckArchivo-Nameplate.ttf";
+import "../../../fonts/DeckSymbols.ttf";
+import "idle-fonts/Archivo-SemiBold.ttf";
+
+export global DeckTheme {
+    // The screen colours as the panel shows them: RGB565 tokens expanded by `ui_color`.
+    out property <color> bg: #081018;
+    out property <color> tile: #182030;
+    out property <color> tile-raised: #202c40;
+    out property <color> track: #303848;
+    out property <color> pager-idle: #606470;
+    out property <color> outline: #282c30;
+    out property <color> ink: #f0f0f8;
+    out property <color> ink-2: #9098b0;
+    out property <color> accent: #58a8f8;
+    out property <color> live: #40d890;
+    out property <color> signal: #f8b020;
+    out property <color> danger: #f85860;
+
+    out property <float> tile-radius: 18;
+    // The inset ring of a one-shot modifier, in the accent, and of a locked one, in ink.
+    out property <float> ring-width: 4;
+    // The lock glyph of a locked modifier: a w by h box `inset` from the Tile's right edge,
+    // centred vertically, with a shackle over a body.
+    out property <float> lock-w: 26;
+    out property <float> lock-h: 32;
+    out property <float> lock-shackle-w: 18;
+    out property <float> lock-shackle-h: 20;
+    out property <float> lock-stroke: 4;
+    out property <float> lock-body-h: 20;
+    out property <float> lock-radius: 4;
+    out property <float> lock-inset: 18;
+    // An icon sits `media-gap` above its label, and a label stays `label-inset` clear of the sides.
+    out property <float> media-gap: 18;
+    out property <float> label-inset: 16;
+    // App and widget Tiles fade to dim-opacity while the app is offline; a stale value draws at
+    // stale-opacity.
+    out property <float> dim-opacity: 0.4;
+    out property <float> stale-opacity: 0.6;
+
+    out property <duration> anim-press: 120ms;
+    out property <duration> anim-dot: 160ms;
+    out property <duration> anim-settle: 260ms;
+
+    // The Firmware's fonts: Archivo Medium for labels, Archivo Nameplate for the Page title and
+    // the LVGL symbols for `lv:` icons. A text block is `line-height` per line with its baseline
+    // `base-line` above the line's bottom, as the Firmware's generated fonts measure.
+    out property <string> text-font: "Deck Archivo Medium";
+    out property <string> title-font: "Deck Archivo Nameplate";
+    out property <string> symbol-font: "Deck Symbols";
+    out property <string> value-font: "Archivo";
+    out property <float> legend-size: 44;
+    out property <float> label-size: 26;
+    out property <float> sub-size: 22;
+    out property <float> title-size: 26;
+    out property <float> title-line-height: 30;
+    out property <float> title-base-line: 5;
+    out property <float> icon-size: 48;
+    out property <float> icon-line-height: 52;
+    out property <float> glyph-size: 32;
+    out property <float> image-icon-size: 64;
+
+    // The geometry of the title and pager strips (`td_ui_core/ui_geometry.c`).
+    out property <float> title-x: 36;
+    out property <float> title-y: 22;
+    out property <float> dot-size: 12;
+    out property <float> dot-current: 36;
+    out property <float> dot-gap: 12;
+    out property <float> dot-bottom: 18;
+}

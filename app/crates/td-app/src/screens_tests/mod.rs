@@ -37,6 +37,46 @@ impl Rig {
 
     /// As [`Rig::start`], with `prepare` run on the Companion before the window connects.
     fn start_with(width: f32, prepare: impl FnOnce(&td_companion::companion::Handle)) -> Self {
+        Self::start_configured(width, |_| {}, prepare)
+    }
+
+    fn start_configured(
+        width: f32,
+        configure: impl FnOnce(&mut Config),
+        prepare: impl FnOnce(&td_companion::companion::Handle),
+    ) -> Self {
+        Self::launch(width, None, configure, prepare)
+    }
+
+    /// As [`Rig::start`], opening `page` (a `TOUCHDECK_MOCK_PAGE` name) before the window connects.
+    fn start_at(
+        width: f32,
+        page: Option<&str>,
+        prepare: impl FnOnce(&td_companion::companion::Handle),
+    ) -> Self {
+        Self::launch(width, page, |_| {}, prepare)
+    }
+
+    /// As [`Rig::start`], offering `curated` as the Icon pack list, downloaded through `fetcher`
+    /// instead of the npm registry.
+    fn start_with_packs(
+        width: f32,
+        curated: Vec<td_host::packs::Curated>,
+        fetcher: Box<dyn td_host::catalog::Fetcher>,
+    ) -> Self {
+        Self::start_configured(
+            width,
+            |config| config.icon_packs = Some((curated, fetcher)),
+            |_| {},
+        )
+    }
+
+    fn launch(
+        width: f32,
+        page: Option<&str>,
+        configure: impl FnOnce(&mut Config),
+        prepare: impl FnOnce(&td_companion::companion::Handle),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -45,6 +85,7 @@ impl Rig {
             .unwrap();
         let mut config = Config::mock(dir.path().join("data"));
         config.devices = td_companion::devices::Config::mock(None);
+        configure(&mut config);
         let companion = runtime.block_on(Companion::start(config)).unwrap();
         let handle = companion.handle();
         let ports = handle.devices().mock().unwrap().0.clone();
@@ -59,6 +100,9 @@ impl Rig {
             close_to_tray: false,
         })
         .unwrap();
+        if let Some(page) = page {
+            app.open_page(page);
+        }
         app.ui.window().set_size(LogicalSize::new(width, 2000.0));
         app.ui.show().unwrap();
         let screens = app.connect(&handle, runtime.handle());
@@ -76,19 +120,18 @@ impl Rig {
         self.companion.as_ref().unwrap().handle()
     }
 
-    /// Refreshes the window until `done` holds, as the UI thread would on each change.
+    /// Refreshes the window until `done` holds, as the UI thread would on each change. It polls,
+    /// because some conditions change without a view update (an operation's end, a file, the
+    /// Companion's state), and its deadline is generous for a loaded CI runner.
     fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
-        let started = Instant::now();
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.screens.refresh();
             settle(&self.app);
             if done(self) {
                 return;
             }
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "timed out waiting for {what}"
-            );
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -194,11 +237,18 @@ fn settle(app: &App) {
     });
 }
 
+mod bluetooth;
+mod brandfetch;
 mod editor;
+mod editor_approvals;
+mod editor_icons;
 mod firmware;
+mod icon_packs;
 mod integrations;
 mod settings;
 mod setup;
+mod virtual_add;
+mod virtual_page;
 
 /// Every control, measured with real fonts, ends inside the window.
 fn assert_fits(rig: &Rig, width: f32, page: &str) {

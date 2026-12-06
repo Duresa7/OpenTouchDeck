@@ -1,0 +1,54 @@
+import "idle-fonts/Archivo-SemiBold.ttf";
+
+export component DeckOverlays inherits Rectangle {
+    in property <string> clock-text;
+    in property <image> photo;
+    // The photo's size as fractions of the Device screen, so it keeps its native scale.
+    in property <float> photo-width;
+    in property <float> photo-height;
+    in property <float> dim-opacity;
+    in property <bool> asleep;
+
+    if root.clock-text != "" || root.photo.width > 0: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: black;
+
+        if root.clock-text != "": Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.clock-text;
+            color: #f0f0f8;
+            opacity: root.clock-text == "--:--" ? 0.4 : 1;
+            // The Firmware draws its 32 px Archivo SemiBold face at three times scale.
+            font-family: "Archivo";
+            font-weight: 600;
+            font-size: min(self.width, self.height) * 96 / 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        // The Firmware centres the unscaled picture on black.
+        if root.photo.width > 0: photo := Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * root.photo-width;
+            height: parent.height * root.photo-height;
+            source: root.photo;
+            image-fit: fill;
+        }
+    }
+
+    if root.dim-opacity > 0: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: black;
+        opacity: root.dim-opacity;
+    }
+
+    if root.asleep: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: black;
+    }
+}

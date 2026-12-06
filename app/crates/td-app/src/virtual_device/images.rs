@@ -1,0 +1,302 @@
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use slint::{Image, Model, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
+use td_host::deck_assets::{GifPlayer, Rgba8Image, decode_gif, decode_tdi1};
+use td_virtual::{Deck, View};
+use tokio::{
+    runtime::Handle,
+    sync::watch,
+    task::{AbortHandle, Id, JoinSet},
+};
+
+use crate::VirtualWindow;
+
+#[cfg(test)]
+mod tests;
+
+type Pixels = SharedPixelBuffer<Rgba8Pixel>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Source {
+    reference: String,
+    gif: bool,
+}
+
+enum Decoded {
+    Still(Pixels),
+    Gif {
+        frames: Vec<Pixels>,
+        player: GifPlayer,
+    },
+}
+
+fn decode(source: &Source, bytes: &[u8]) -> Option<Decoded> {
+    if source.gif {
+        let gif = decode_gif(bytes, td_virtual::gif_decode_limits()).ok()?;
+        return Some(Decoded::Gif {
+            frames: gif
+                .frames()
+                .iter()
+                .map(|frame| pixels(&frame.image))
+                .collect(),
+            player: GifPlayer::new(&gif),
+        });
+    }
+    let image = if bytes.starts_with(b"TDI1") {
+        decode_tdi1(bytes).ok()?
+    } else {
+        image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
+            .ok()?
+            .into_rgba8()
+    };
+    Some(Decoded::Still(pixels(&image)))
+}
+
+fn pixels(image: &Rgba8Image) -> Pixels {
+    Pixels::clone_from_slice(image.as_raw(), image.width(), image.height())
+}
+
+enum Loaded {
+    Missing,
+    Present(Option<Decoded>),
+}
+
+impl Source {
+    fn load(&self, deck: &Deck) -> Loaded {
+        match deck.asset(&self.reference) {
+            Some(bytes) => Loaded::Present(decode(self, &bytes)),
+            None => Loaded::Missing,
+        }
+    }
+}
+
+#[derive(Default)]
+struct DecodeJobs {
+    tasks: JoinSet<Loaded>,
+    sources: HashMap<Id, (Source, AbortHandle)>,
+}
+
+impl DecodeJobs {
+    fn abort_hidden(&self, visible: &HashSet<Source>) {
+        for (source, task) in self.sources.values() {
+            if !visible.contains(source) {
+                // A blocking decode that already started counts toward the cap until joined.
+                task.abort();
+            }
+        }
+    }
+
+    fn queue(
+        &mut self,
+        runtime: &Handle,
+        pending: &mut HashSet<Source>,
+        load: &(impl Fn(&Source) -> Loaded + Clone + Send + 'static),
+    ) {
+        pending.retain(|source| {
+            if self.tasks.len() >= 3 || self.sources.values().any(|(running, _)| running == source)
+            {
+                // Retry a missing Asset if the view changed during its lookup.
+                return true;
+            }
+            let load = load.clone();
+            let lookup = source.clone();
+            let task = self.tasks.spawn_blocking_on(move || load(&lookup), runtime);
+            self.sources.insert(task.id(), (source.clone(), task));
+            false
+        });
+    }
+
+    async fn next(&mut self) -> Option<(Source, Option<Decoded>)> {
+        let (id, loaded) = match self.tasks.join_next_with_id().await? {
+            Ok(done) => done,
+            Err(error) => (error.id(), Loaded::Missing),
+        };
+        let (source, _) = self.sources.remove(&id)?;
+        match loaded {
+            Loaded::Present(image) => Some((source, image)),
+            Loaded::Missing => None,
+        }
+    }
+}
+
+enum Cached {
+    Still(Image),
+    Gif {
+        frames: Vec<Image>,
+        player: GifPlayer,
+        started: Instant,
+    },
+}
+
+impl Cached {
+    fn new(image: Decoded) -> Self {
+        match image {
+            Decoded::Still(pixels) => Self::Still(Image::from_rgba8(pixels)),
+            Decoded::Gif { frames, player } => Self::Gif {
+                frames: frames.into_iter().map(Image::from_rgba8).collect(),
+                player,
+                started: Instant::now(),
+            },
+        }
+    }
+
+    fn frame(&self, now: Instant) -> (&Image, Option<Duration>) {
+        match self {
+            Self::Still(image) => (image, None),
+            Self::Gif {
+                frames,
+                player,
+                started,
+            } => {
+                let (index, remaining) = player.frame_with_remaining(now.duration_since(*started));
+                (&frames[index], (frames.len() > 1).then_some(remaining))
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    rows: Vec<Option<Source>>,
+    cache: HashMap<Source, Option<Cached>>,
+    model: Rc<VecModel<Image>>,
+    timer: Timer,
+}
+
+impl State {
+    fn set_rows(&mut self, view: &View) {
+        self.rows = view
+            .tiles
+            .iter()
+            .map(|tile| {
+                Some(Source {
+                    reference: tile.asset.clone()?,
+                    gif: tile.gif,
+                })
+            })
+            .collect();
+        // Keep one entry per visible Asset, including failed decodes. Drop frames when
+        // the Page no longer uses them so walking through Pages can't grow the cache.
+        self.cache
+            .retain(|source, _| self.rows.iter().flatten().any(|row| row == source));
+        if self.model.row_count() != self.rows.len() {
+            self.model.set_vec(vec![Image::default(); self.rows.len()]);
+        }
+    }
+
+    fn pending(&self) -> HashSet<Source> {
+        self.rows
+            .iter()
+            .flatten()
+            .filter(|source| !self.cache.contains_key(*source))
+            .cloned()
+            .collect()
+    }
+
+    fn cache(&mut self, source: Source, image: Option<Decoded>) {
+        if self.rows.iter().flatten().any(|row| row == &source) {
+            self.cache.insert(source, image.map(Cached::new));
+        }
+    }
+
+    fn paint(&self, now: Instant) -> Option<Duration> {
+        let mut next = None;
+        for (index, source) in self.rows.iter().enumerate() {
+            let frame = source
+                .as_ref()
+                .and_then(|source| self.cache.get(source)?.as_ref());
+            let (image, wait) = frame
+                .map(|image| image.frame(now))
+                .map_or((Image::default(), None), |(image, wait)| {
+                    (image.clone(), wait)
+                });
+            if self.model.row_data(index).as_ref() != Some(&image) {
+                self.model.set_row_data(index, image);
+            }
+            if let Some(wait) = wait {
+                next = Some(next.map_or(wait, |next: Duration| next.min(wait)));
+            }
+        }
+        next
+    }
+}
+
+fn paint_and_schedule(state: &Rc<RefCell<State>>) {
+    let inner = state.borrow();
+    let Some(delay) = inner.paint(Instant::now()) else {
+        inner.timer.stop();
+        return;
+    };
+    let weak = Rc::downgrade(state);
+    inner.timer.start(TimerMode::SingleShot, delay, move || {
+        if let Some(state) = weak.upgrade() {
+            paint_and_schedule(&state);
+        }
+    });
+}
+
+pub(super) struct Images {
+    state: Rc<RefCell<State>>,
+    wake: watch::Sender<()>,
+    task: Option<slint::JoinHandle<()>>,
+}
+
+impl Images {
+    pub(super) fn new(
+        ui: &VirtualWindow,
+        deck: Deck,
+        runtime: Handle,
+    ) -> Result<Self, slint::EventLoopError> {
+        let state = Rc::new(RefCell::new(State::default()));
+        ui.set_tile_images(state.borrow().model.clone().into());
+        let (wake, mut work) = watch::channel(());
+        let current = state.clone();
+        let task = slint::spawn_local(async move {
+            let load = move |source: &Source| source.load(&deck);
+            let mut jobs = DecodeJobs::default();
+            let mut pending = HashSet::new();
+            loop {
+                tokio::select! {
+                    changed = work.changed() => {
+                        if changed.is_err() { break; }
+                        pending = current.borrow().pending();
+                        jobs.abort_hidden(&pending);
+                    }
+                    loaded = jobs.next(), if !jobs.tasks.is_empty() => {
+                        if let Some((source, image)) = loaded {
+                            pending.remove(&source);
+                            current.borrow_mut().cache(source, image);
+                            paint_and_schedule(&current);
+                        }
+                    }
+                }
+                jobs.queue(&runtime, &mut pending, &load);
+            }
+        })?;
+        Ok(Self {
+            state,
+            wake,
+            task: Some(task),
+        })
+    }
+
+    pub(super) fn update(&self, view: &View) {
+        self.state.borrow_mut().set_rows(view);
+        paint_and_schedule(&self.state);
+        self.wake.send_replace(());
+    }
+}
+
+impl Drop for Images {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        self.state.borrow().timer.stop();
+    }
+}

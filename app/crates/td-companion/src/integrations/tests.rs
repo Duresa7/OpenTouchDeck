@@ -53,6 +53,38 @@ mod delivery_tests {
 }
 
 #[cfg(test)]
+mod publish_tests {
+    use crate::events::Change;
+    use crate::integrations::*;
+
+    fn stop_poller(service: &Service) {
+        service.stop();
+        if let Some(handle) = service.runtime.handle.lock().unwrap().take() {
+            handle.thread().unpark();
+            handle.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn changing_one_integration_publishes_no_unchanged_integration() {
+        let events = Events::default();
+        let service = Service::new(true, events.clone());
+        stop_poller(&service);
+        let mut changes = events.subscribe();
+        let enabled = service.enabled("media");
+
+        service.set_enabled("media", !enabled).unwrap();
+
+        let mut published = Vec::new();
+        while let Ok(Change::IntegrationStatus(event)) = changes.try_recv() {
+            published.push(event.0.id);
+        }
+        assert!(published.iter().any(|id| id == "media"));
+        assert!(!published.iter().any(|id| id == "custom"));
+    }
+}
+
+#[cfg(test)]
 mod control_tests {
     use crate::devices::{Config, DeviceManager, LinkState};
     use crate::integrations::*;
@@ -260,24 +292,20 @@ mod control_tests {
 mod poll_isolation_tests {
     use crate::integrations::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
-    #[derive(Clone, Copy)]
-    struct Upstream {
-        delay: Duration,
-        panic_first: bool,
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+    struct FirstPoll {
+        started: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
     }
-    const SLOW: Upstream = Upstream {
-        delay: Duration::from_secs(3),
-        panic_first: false,
-    };
-    const SLOWER: Upstream = Upstream {
-        delay: Duration::from_secs(5),
-        panic_first: false,
-    };
     #[derive(Default)]
     struct Calls {
         started: AtomicUsize,
         finished: AtomicUsize,
+        most_in_flight: AtomicUsize,
     }
     impl Calls {
         fn started(&self) -> usize {
@@ -286,8 +314,15 @@ mod poll_isolation_tests {
         fn finished(&self) -> usize {
             self.finished.load(Ordering::SeqCst)
         }
+        fn most_in_flight(&self) -> usize {
+            self.most_in_flight.load(Ordering::SeqCst)
+        }
     }
-    struct Fetch(Arc<Calls>, Upstream);
+    struct Fetch {
+        calls: Arc<Calls>,
+        panic_first: bool,
+        held: Option<Arc<FirstPoll>>,
+    }
     impl td_host::sources::Fetch for Fetch {
         fn post_json(&self, _: &str, _: &str, _: &Value) -> Result<String, String> {
             Ok("[]".into())
@@ -299,13 +334,22 @@ mod poll_isolation_tests {
             &self,
             request: &td_host::sources::network::GetRequest<'_>,
         ) -> Result<String, td_host::sources::network::FetchError> {
-            let call = self.0.started.fetch_add(1, Ordering::SeqCst);
+            let call = self.calls.started.fetch_add(1, Ordering::SeqCst);
+            let in_flight = call + 1 - self.calls.finished();
+            self.calls
+                .most_in_flight
+                .fetch_max(in_flight, Ordering::SeqCst);
             assert!(
-                !(self.1.panic_first && call == 0),
+                !(self.panic_first && call == 0),
                 "upstream fixture fails its first call"
             );
-            std::thread::sleep(self.1.delay);
-            self.0.finished.fetch_add(1, Ordering::SeqCst);
+            if let Some(first) = &self.held
+                && call == 0
+            {
+                let _ = first.started.send(());
+                let _ = first.release.lock().unwrap().recv();
+            }
+            self.calls.finished.fetch_add(1, Ordering::SeqCst);
             Ok(if request.url.ends_with("/old") {
                 "1"
             } else {
@@ -326,10 +370,7 @@ mod poll_isolation_tests {
     fn config(enabled: bool, path: &str) -> Value {
         serde_json::json!({"enabled": enabled, "sources": [{"id":"value", "name":"Value", "interval_s":3600, "kind":"number", "input":{"type":"http", "url":format!("https://example.invalid/{path}"), "value_path":"$"}}]})
     }
-    fn start() -> (Service, Arc<Calls>) {
-        start_with(SLOW)
-    }
-    fn start_with(upstream: Upstream) -> (Service, Arc<Calls>) {
+    fn start_service(panic_first: bool, held: Option<Arc<FirstPoll>>) -> (Service, Arc<Calls>) {
         let calls = Arc::new(Calls::default());
         let fetch = calls.clone();
         let mut registry = Registry::new(Environment {
@@ -339,7 +380,13 @@ mod poll_isolation_tests {
             volume: Some(td_host::integrations::volume::fake::FakeVolume::default().factory()),
             secrets: Arc::new(MemorySecrets::default()),
             config_file: None,
-            fetch: Arc::new(move || Box::new(Fetch(fetch.clone(), upstream))),
+            fetch: Arc::new(move || {
+                Box::new(Fetch {
+                    calls: fetch.clone(),
+                    panic_first,
+                    held: held.clone(),
+                })
+            }),
         })
         .unwrap();
         registry
@@ -352,11 +399,89 @@ mod poll_isolation_tests {
         ));
         let service = Service::new(true, Events::default());
         *service.registry.lock().unwrap() = Ok(registry);
-        assert!(
-            wait_until(Duration::from_secs(5), || calls.started() > 0),
-            "the first poll never started"
-        );
         (service, calls)
+    }
+
+    struct HeldPoll {
+        // Drop the sender before the Service joins the poll worker, including on assertion failure.
+        release: mpsc::Sender<()>,
+        service: Service,
+        calls: Arc<Calls>,
+    }
+    impl HeldPoll {
+        fn start() -> Self {
+            let (release, held) = mpsc::channel();
+            let (started, first_poll) = mpsc::channel();
+            let (service, calls) = start_service(
+                false,
+                Some(Arc::new(FirstPoll {
+                    started,
+                    release: Mutex::new(held),
+                })),
+            );
+            let poll = Self {
+                release,
+                service,
+                calls,
+            };
+            first_poll
+                .recv_timeout(TEST_TIMEOUT)
+                .expect("the first Custom poll never started");
+            poll
+        }
+
+        fn operation<T: Send + 'static>(
+            &self,
+            operation: impl FnOnce(&Service) -> T + Send + 'static,
+        ) -> T {
+            let (done, completed) = mpsc::channel();
+            let service = self.service.clone();
+            let worker = std::thread::spawn(move || {
+                let _ = done.send(operation(&service));
+            });
+            let result = completed.recv_timeout(TEST_TIMEOUT);
+            assert_ne!(
+                result.as_ref().err(),
+                Some(&mpsc::RecvTimeoutError::Timeout),
+                "the user operation blocked while the Custom poll was held"
+            );
+            worker.join().unwrap();
+            result.unwrap()
+        }
+
+        /// The newest This PC sample, once it is newer than `after`. A newer sample means the
+        /// scheduler ran a whole pass after the caller's last step. Polls: the counter collects
+        /// while the scheduler still holds the registry, so a wakeup from it finds `live` busy.
+        fn next_sample(&self, after: Option<u64>) -> u64 {
+            let mut seen = None;
+            assert!(
+                wait_until(TEST_TIMEOUT, || {
+                    seen = this_pc_sample(&self.service)
+                        .filter(|sample| after.is_none_or(|after| *sample > after));
+                    seen.is_some()
+                }),
+                "This PC samples stopped advancing while the Custom poll was held"
+            );
+            seen.unwrap()
+        }
+
+        /// Two whole scheduler passes, both started after the caller's last step.
+        fn two_passes(&self) {
+            let before = self.next_sample(None);
+            let first = self.next_sample(Some(before));
+            self.next_sample(Some(first));
+        }
+
+        /// Lets Custom's first poll end, then waits until the scheduler has had two whole passes
+        /// to take its result. The worker sends the result just after the fetch returns.
+        fn finish_first_poll(&self) {
+            self.release.send(()).unwrap();
+            assert!(
+                wait_until(TEST_TIMEOUT, || self.calls.finished() > 0),
+                "the released Custom poll never finished"
+            );
+            self.two_passes();
+        }
     }
     fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + limit;
@@ -379,21 +504,6 @@ mod poll_isolation_tests {
         let values = service.live(&BTreeSet::from([key.clone()]))?;
         Some(values.get(&key)?.sample)
     }
-    fn this_pc_advances(service: &Service, times: usize) -> bool {
-        let mut seen = None;
-        let mut advances = 0;
-        wait_until(Duration::from_secs(5), || {
-            if let Some(sample) = this_pc_sample(service) {
-                if seen.is_some_and(|seen| sample > seen) {
-                    advances += 1;
-                }
-                if seen.is_none_or(|seen| sample > seen) {
-                    seen = Some(sample);
-                }
-            }
-            advances >= times
-        })
-    }
     fn custom_values(service: &Service) -> Vec<td_core::live::LiveValue> {
         service
             .with_registry(|r| Ok(r.get("custom")?.live()))
@@ -407,7 +517,7 @@ mod poll_isolation_tests {
     }
     #[test]
     fn slow_poll_does_not_block_user_changes() {
-        let (service, _) = start();
+        let poll = HeldPoll::start();
         type Operation = fn(&Service) -> Result<(), Error>;
         let operations: [Operation; 7] = [
             |s| s.list().map(|_| ()),
@@ -419,111 +529,132 @@ mod poll_isolation_tests {
             |s| s.set_enabled("custom", false).map(|_| ()),
         ];
         for operation in operations {
-            let at = Instant::now();
-            operation(&service).unwrap();
-            assert!(
-                at.elapsed() < Duration::from_millis(200),
-                "user change took {:?}",
-                at.elapsed()
-            );
+            poll.operation(move |service| operation(service).unwrap());
         }
+        assert_eq!(poll.calls.finished(), 0);
     }
     #[test]
     fn setup_cancel_and_save_then_enable_do_not_wait_for_another_integrations_poll() {
-        let (service, calls) = start_with(SLOWER);
-        let at = Instant::now();
-        service.setup("cliproxyapi", true).unwrap().cancel();
-        let mut setup = service.setup("cliproxyapi", false).unwrap();
-        let settings = serde_json::json!({"url":"https://hub.example","interval_s":120});
-        let secrets = BTreeMap::from([("management_key".into(), "fixture-private-value".into())]);
-        assert!(!setup.save(settings, secrets).unwrap().summary.enabled);
-        assert!(
-            service
-                .set_enabled("cliproxyapi", true)
-                .unwrap()
-                .summary
-                .enabled
-        );
-        assert!(at.elapsed() < Duration::from_millis(200));
-        assert_eq!(calls.finished(), 0);
-        assert!(this_pc_advances(&service, 2));
-        assert!(service.view("cliproxyapi").unwrap().summary.enabled);
+        let poll = HeldPoll::start();
+        poll.operation(|service| {
+            service.setup("cliproxyapi", true).unwrap().cancel();
+            let mut setup = service.setup("cliproxyapi", false).unwrap();
+            let settings = serde_json::json!({"url":"https://hub.example","interval_s":120});
+            let secrets =
+                BTreeMap::from([("management_key".into(), "fixture-private-value".into())]);
+            assert!(!setup.save(settings, secrets).unwrap().summary.enabled);
+            assert!(
+                service
+                    .set_enabled("cliproxyapi", true)
+                    .unwrap()
+                    .summary
+                    .enabled
+            );
+        });
+        assert_eq!(poll.calls.finished(), 0);
+        poll.two_passes();
+        assert_eq!(poll.calls.finished(), 0);
+        poll.operation(|service| {
+            assert!(service.view("cliproxyapi").unwrap().summary.enabled);
+        });
     }
 
     #[test]
     fn stale_form_save_while_polling_keeps_the_switch_and_discards_the_old_result() {
-        let (service, calls) = start();
-        let mut form = service.view("custom").unwrap().config;
-        form.as_object_mut().unwrap().remove("enabled");
-        service.set_enabled("custom", false).unwrap();
-        let saved = service.configure("custom", form).unwrap();
+        let poll = HeldPoll::start();
+        let saved = poll.operation(|service| {
+            let mut form = service.view("custom").unwrap().config;
+            form.as_object_mut().unwrap().remove("enabled");
+            service.set_enabled("custom", false).unwrap();
+            service.configure("custom", form).unwrap()
+        });
         assert!(!saved.summary.enabled);
-        assert!(wait_until(Duration::from_secs(5), || calls.finished() > 0));
-        assert!(this_pc_advances(&service, 2));
-        assert!(!service.view("custom").unwrap().summary.enabled);
-        assert!(custom_values(&service).is_empty());
+        assert_eq!(poll.calls.finished(), 0, "the save ran after the poll");
+        poll.finish_first_poll();
+        assert!(!poll.service.view("custom").unwrap().summary.enabled);
+        assert!(custom_values(&poll.service).is_empty());
     }
 
     #[test]
     fn setup_save_then_enable_discards_that_integrations_in_flight_result() {
-        let (service, calls) = start();
-        service.set_enabled("custom", false).unwrap();
-        let mut setup = service.setup("custom", true).unwrap();
-        let view = setup.save(config(false, "new"), BTreeMap::new()).unwrap();
+        let poll = HeldPoll::start();
+        let view = poll.operation(|service| {
+            service.set_enabled("custom", false).unwrap();
+            let mut setup = service.setup("custom", true).unwrap();
+            setup.save(config(false, "new"), BTreeMap::new()).unwrap()
+        });
         assert!(view.summary.enabled);
-        assert!(wait_until(Duration::from_secs(5), || calls.finished() > 0));
-        assert!(this_pc_advances(&service, 2));
-        assert!(service.view("custom").unwrap().summary.enabled);
-        assert!(!custom_values(&service).contains(&td_core::live::LiveValue::Number(1.0)));
+        assert_eq!(poll.calls.finished(), 0, "the save ran after the poll");
+        poll.finish_first_poll();
+        assert!(poll.service.view("custom").unwrap().summary.enabled);
+        assert!(!custom_values(&poll.service).contains(&td_core::live::LiveValue::Number(1.0)));
     }
 
     #[test]
     fn dropping_service_joins_in_flight_workers() {
-        let (service, _) = start();
+        let HeldPoll {
+            release,
+            service,
+            calls,
+        } = HeldPoll::start();
         let stop = service.runtime.stop.clone();
-        let at = Instant::now();
-        drop(service);
-        assert!(stop.load(std::sync::atomic::Ordering::Acquire));
-        assert!(at.elapsed() >= Duration::from_secs(2));
-        assert!(at.elapsed() < Duration::from_secs(5));
+        let (done, dropped) = mpsc::channel();
+        let dropper = std::thread::spawn(move || {
+            drop(service);
+            let _ = done.send(());
+        });
+        assert!(
+            wait_until(TEST_TIMEOUT, || stop.load(Ordering::Acquire)),
+            "dropping the service never asked the scheduler to stop"
+        );
+        assert!(
+            !dropper.is_finished(),
+            "dropping the service returned while a poll was still in flight"
+        );
+        assert_eq!(calls.finished(), 0);
+        release.send(()).unwrap();
+        dropped
+            .recv_timeout(TEST_TIMEOUT)
+            .expect("dropping the service never returned after the poll ended");
+        dropper.join().unwrap();
+        assert_eq!(
+            calls.finished(),
+            1,
+            "dropping the service returned before its poll worker ended"
+        );
     }
     #[test]
     fn slow_poll_does_not_delay_other_live_values() {
-        let (service, calls) = start_with(SLOWER);
-        assert!(
-            this_pc_advances(&service, 2),
-            "This PC samples stopped advancing during the slow poll"
-        );
+        let poll = HeldPoll::start();
+        poll.two_passes();
         assert_eq!(
-            calls.finished(),
+            poll.calls.finished(),
             0,
-            "the slow poll ended before This PC advanced twice"
+            "the held poll ended before This PC advanced twice"
         );
-        assert_eq!(calls.started(), 1);
+        assert_eq!(poll.calls.started(), 1);
     }
     fn change_during_poll(enabled: bool) {
-        let (service, calls) = start();
-        let at = Instant::now();
-        let view = service.configure("custom", config(enabled, "new")).unwrap();
+        let poll = HeldPoll::start();
+        let view = poll
+            .operation(move |service| service.configure("custom", config(enabled, "new")).unwrap());
         assert_eq!(view.summary.enabled, enabled);
-        assert!(
-            at.elapsed() < Duration::from_millis(200),
-            "config change took {:?}",
-            at.elapsed()
+        assert_eq!(
+            poll.calls.finished(),
+            0,
+            "the config change ran after the poll"
         );
-        assert!(wait_until(Duration::from_secs(5), || calls.finished() > 0));
-        assert!(
-            this_pc_advances(&service, 2),
-            "the loop stopped ticking after the old poll ended"
-        );
-        let summary = service.view("custom").unwrap().summary;
+        poll.finish_first_poll();
+        // The loop keeps ticking after the old poll ended.
+        poll.two_passes();
+        let summary = poll.service.view("custom").unwrap().summary;
         assert_eq!(summary.enabled, enabled);
         assert_eq!(
             summary.revision, view.summary.revision,
             "an old poll result rewound the summary"
         );
         assert!(
-            !custom_values(&service).contains(&td_core::live::LiveValue::Number(1.0)),
+            !custom_values(&poll.service).contains(&td_core::live::LiveValue::Number(1.0)),
             "an old poll result became a live value"
         );
     }
@@ -537,40 +668,37 @@ mod poll_isolation_tests {
     }
     #[test]
     fn only_one_poll_is_in_flight() {
-        let (service, calls) = start_with(SLOWER);
-        let until = Instant::now() + Duration::from_millis(3500);
-        while Instant::now() < until {
-            let at = Instant::now();
-            refresh_custom(&service);
-            assert!(
-                at.elapsed() < Duration::from_millis(200),
-                "refresh took {:?} while one poll was in flight",
-                at.elapsed()
-            );
-            assert_eq!(calls.started(), 1);
-            std::thread::sleep(Duration::from_millis(100));
+        let poll = HeldPoll::start();
+        for _ in 0..4 {
+            poll.operation(refresh_custom);
+            // Let the scheduler process the refresh with Custom's first poll still held.
+            poll.next_sample(Some(poll.next_sample(None)));
+            assert_eq!(poll.calls.started(), 1);
+            assert_eq!(poll.calls.finished(), 0);
         }
     }
     #[test]
     fn refresh_during_poll_polls_again_when_it_ends() {
-        let (service, calls) = start();
-        refresh_custom(&service);
-        assert_eq!(calls.started(), 1);
+        let poll = HeldPoll::start();
+        poll.operation(refresh_custom);
+        poll.two_passes();
+        assert_eq!(poll.calls.started(), 1, "a refresh started a second poll");
+        poll.release.send(()).unwrap();
         assert!(
-            wait_until(Duration::from_secs(8), || calls.started() > 1),
+            wait_until(TEST_TIMEOUT, || poll.calls.started() > 1),
             "a refresh sent during a poll was lost"
         );
-        assert_eq!(calls.finished(), 1, "the second poll overlapped the first");
+        assert_eq!(
+            poll.calls.most_in_flight(),
+            1,
+            "the second poll overlapped the first"
+        );
     }
     #[test]
     fn a_panicking_poll_is_retried() {
-        let (service, _) = start_with(Upstream {
-            delay: Duration::ZERO,
-            panic_first: true,
-        });
+        let (service, _) = start_service(true, None);
         assert!(
-            wait_until(Duration::from_secs(8), || !custom_values(&service)
-                .is_empty()),
+            wait_until(TEST_TIMEOUT, || !custom_values(&service).is_empty()),
             "polling stopped after one poll panicked"
         );
     }

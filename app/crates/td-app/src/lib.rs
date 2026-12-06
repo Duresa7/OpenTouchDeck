@@ -99,15 +99,19 @@ impl App {
             .clone()
     }
 
-    /// Opens `layout`, `setup`, `settings`, `integrations`, `device:<id>` (that Device's
-    /// settings) or `integration:<id>` (that Integration's page), for screenshots.
-    #[cfg(feature = "mock")]
+    /// Selects the startup page for mock screenshots. Use `layout`, `setup`, `settings`,
+    /// `integrations`, `integration:<id>`, `icon-packs`, `brandfetch`, `device:<id>` or `about`.
+    #[cfg(any(test, feature = "mock"))]
     pub fn open_page(&self, page: &str) {
         match page {
             "layout" => self.ui.set_page(Page::Layout),
             "setup" => self.ui.set_page(Page::Setup),
             "settings" => self.ui.set_page(Page::Settings),
             "integrations" => self.ui.set_page(Page::Integrations),
+            "icon-packs" | "brandfetch" => {
+                self.ui.set_page(Page::Integrations);
+                self.ui.global::<Integrations>().set_page_id(page.into());
+            }
             "about" => self.ui.set_page(Page::About),
             _ => {
                 if let Some(id) = page.strip_prefix("integration:") {
@@ -128,7 +132,7 @@ impl App {
     /// own screenshot service.
     #[cfg(feature = "mock")]
     pub fn snapshots(&self, dir: PathBuf) -> slint::Timer {
-        snapshot_timer(self.ui.as_weak(), dir)
+        snapshot_timer(dir, "request", self.ui.as_weak())
     }
 
     /// The handle that opens the window from any thread.
@@ -202,27 +206,30 @@ fn close_editors(screens: &screens::Screens, runtime: &tokio::runtime::Handle, l
     });
 }
 
+/// Polls for a snapshot request file and captures the window when it appears.
 #[cfg(feature = "mock")]
 fn snapshot_timer<C: ComponentHandle + 'static>(
-    weak: slint::Weak<C>,
     dir: PathBuf,
+    request: &str,
+    ui: slint::Weak<C>,
 ) -> slint::Timer {
     let timer = slint::Timer::default();
+    let request = dir.join(request);
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(200),
         move || {
-            let request = dir.join("request");
             let Ok(name) = std::fs::read_to_string(&request) else {
                 return;
             };
             let _ = std::fs::remove_file(&request);
-            let Some(ui) = weak.upgrade() else { return };
+            let Some(ui) = ui.upgrade() else { return };
             match ui.window().take_snapshot() {
                 Ok(image) => {
-                    let (width, height) = (image.width(), image.height());
                     let path = dir.join(name.trim());
-                    if let Err(error) = write_png(&path, image.as_bytes(), width, height) {
+                    if let Err(error) =
+                        write_png(&path, image.as_bytes(), image.width(), image.height())
+                    {
                         eprintln!("Open TouchDeck: snapshot failed: {error}");
                     }
                 }

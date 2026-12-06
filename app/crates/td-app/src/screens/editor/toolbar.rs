@@ -125,7 +125,9 @@ impl Screens {
 
     pub(super) fn show_toolbar(&self, ui: &AppWindow) {
         let tools = ui.global::<EditorTools>();
-        if let Some((mut state, fields)) = self.with_shown(|view, _| map_toolbar(view)) {
+        if let Some((mut state, fields)) =
+            self.with_shown(|view, _| map_toolbar(view, &self.editor.icons))
+        {
             if tools.get_popup() == "add" {
                 state.destination = destination(self.editor.add_target.get()).into();
             }
@@ -304,8 +306,10 @@ pub(super) fn controls_notice(state: &ControlLayout) -> &'static str {
         },
     }
 }
-fn map_toolbar(view: &EditorView) -> (ToolbarState, Vec<EditorField>) {
-    let Some((layout, _, page)) = current(view) else {
+fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<EditorField>) {
+    let current = current(view);
+    icons.forget_missing_images(current.map(|(_, _, page)| page));
+    let Some((layout, _, page)) = current else {
         return (
             ToolbarState {
                 portrait: view.orientation == Orientation::Portrait,
@@ -344,6 +348,13 @@ fn map_toolbar(view: &EditorView) -> (ToolbarState, Vec<EditorField>) {
     state.col = i32::from(t.col) + 1;
     state.row_span = t.row_span.into();
     state.col_span = t.col_span.into();
+    state.icon_applicable = t.render.is_none();
+    state.has_icon = t.icon.is_some();
+    state.icon_image = t
+        .icon
+        .as_deref()
+        .and_then(|icon| icons.file_image(icon))
+        .unwrap_or_default();
     state.problem = selected
         .problems
         .iter()

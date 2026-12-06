@@ -40,6 +40,7 @@ struct StartOptions {
         Vec<td_host::packs::Curated>,
         Box<dyn td_host::catalog::Fetcher>,
     )>,
+    monitors: td_host::testing::FakeMonitorSource,
     ports: Ports,
 }
 impl Default for StartOptions {
@@ -52,6 +53,7 @@ impl Default for StartOptions {
             desktop: None,
             catalog: Box::new(NoCatalogNetwork),
             packs: None,
+            monitors: Default::default(),
             ports: Ports::Mock,
         }
     }
@@ -82,6 +84,13 @@ impl TestCompanion {
     }
     pub async fn start() -> Self {
         Self::start_with(crate::Limits::default()).await
+    }
+    pub async fn start_with_monitors(monitors: td_host::testing::FakeMonitorSource) -> Self {
+        Self::start_router(StartOptions {
+            monitors,
+            ..Default::default()
+        })
+        .await
     }
     pub async fn start_with_asset_quota(asset_store_bytes: u64) -> Self {
         Self::start_router(StartOptions {
@@ -153,6 +162,7 @@ impl TestCompanion {
             desktop,
             catalog: fetcher,
             packs,
+            monitors,
             ports: mode,
         } = options;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -162,7 +172,13 @@ impl TestCompanion {
         let mut handle = tokio::task::spawn_blocking(move || {
             let grants = grants
                 .unwrap_or_else(|| Arc::new(FileGrants::new(path.join("allowed-actions.json"))));
-            crate::companion::Handle::new(true, &path, asset_store_bytes, grants)
+            crate::companion::Handle::new(
+                true,
+                &path,
+                asset_store_bytes,
+                grants,
+                Arc::new(monitors),
+            )
         })
         .await
         .unwrap();
@@ -258,6 +274,7 @@ impl TestCompanion {
                 .is_some_and(|d| matches!(d.link, LinkState::Connected { .. }))
         })
         .await;
+        self.settle(&id).await;
         id
     }
     pub async fn plug_device(&self, id: &str) -> DeviceId {
@@ -280,7 +297,15 @@ impl TestCompanion {
                 .is_some_and(|d| matches!(d.link, LinkState::Connected { .. }))
         })
         .await;
+        self.settle(&id).await;
         id
+    }
+    /// Waits until the work that follows a connection has reached the Device: the photo frame's
+    /// clock set and idle read, and the Live router's first read of the Layout, which takes a round
+    /// that starts after the connection. Only the heartbeat keeps talking to the Device after this.
+    async fn settle(&self, id: &DeviceId) {
+        self.until(|td| td.ctx.photos.synced(id)).await;
+        self.let_live_rounds_run(2).await;
     }
     /// Plugs in a board that isn't a Device and waits until it's a New board.
     pub async fn plug_board(&self, id: &str, kind: BoardKind) -> NewBoard {
@@ -362,6 +387,15 @@ impl TestCompanion {
         })
         .await
         .unwrap();
+    }
+    /// The requests the mock behind a USB serial received, less the heartbeat (`ping` and
+    /// `link.state`) the link sends every couple of seconds on its own.
+    pub fn requests(&self, id: &str) -> Vec<serde_json::Value> {
+        self.deck(id)
+            .received()
+            .into_iter()
+            .filter(|request| !matches!(request["m"].as_str(), Some("ping" | "link.state")))
+            .collect()
     }
     /// The mock behind a USB serial, to drive it or read what it received.
     pub fn deck(&self, id: &str) -> td_link::MockDeck {
@@ -493,27 +527,6 @@ impl TestCompanion {
         self.ctx
             .events
             .publish(&crate::events::Change::AssetsReplaced);
-    }
-    /// Runs one Brandfetch refresh as if the wall clock read `now`, in Unix seconds.
-    pub async fn refresh_brandfetch(&self, now: u64) -> crate::features::brandfetch::RefreshReport {
-        let ctx = self.ctx.clone();
-        tokio::task::spawn_blocking(move || {
-            let report = ctx.brandfetch.refresh(&ctx.assets, now);
-            if !report.replaced.is_empty() {
-                ctx.events.publish(&crate::events::Change::AssetsReplaced);
-            }
-            report
-        })
-        .await
-        .unwrap()
-    }
-    /// Starts the Companion's Brandfetch refresh loop, checking every `tick` by the clock that
-    /// [`Self::clock`] moves. It stops when the handle is aborted.
-    pub fn start_brandfetch_refresh(&self, tick: Duration) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(crate::features::brandfetch::refresh_loop(
-            self.ctx.companion_handle(),
-            tick,
-        ))
     }
     /// Runs one 60 s maintenance step now.
     pub async fn maintain(&self) {

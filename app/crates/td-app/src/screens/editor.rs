@@ -1,13 +1,17 @@
 //! The Layout editor, fed from one Device's editor `Worker` (td-companion's `editor`). The
 //! Worker owns the Session on its own thread and publishes an `EditorView`; this module maps
-//! that view to the window's properties and sends each callback back as one `Command`. Nothing
-//! here waits for the Session, the disk or the Device: `dispatch` only queues.
+//! that view to the window's properties and sends each callback back as one `Command`.
+//! The editor reads each file icon into a cache and queues edits on the Worker.
 use super::{Screens, opening, sync};
+mod approvals;
+mod icons;
 mod toolbar;
 use crate::{
     AppWindow, CanvasCell, CanvasTile, DropTarget, EditorDevice, EditorState, FilmPage, Page,
     ThumbTile,
 };
+#[cfg(test)]
+pub(crate) use approvals::approval_text;
 use slint::{ModelRc, SharedString, VecModel};
 use std::{
     cell::{Cell, RefCell},
@@ -66,12 +70,15 @@ pub(super) struct Editor {
     resend: Cell<bool>,
     seen: Cell<u64>,
     models: Models,
+    icons: icons::Icons,
     add_target: Cell<Option<AddTarget>>,
 }
 
 impl Screens {
     pub(super) fn wire_editor(self: &Rc<Self>, ui: &AppWindow) {
         self.wire_toolbar(ui);
+        self.wire_icon_picker(ui);
+        self.wire_approvals(ui);
         let models = &self.editor.models;
         ui.set_editor_pages(ModelRc::from(models.pages.clone()));
         ui.set_editor_thumbs(ModelRc::from(models.thumbs.clone()));
@@ -309,6 +316,7 @@ impl Screens {
                 ),
                 None => ("Plug in your Device to edit its Layout.", "", String::new()),
             };
+            *editor.shown.borrow_mut() = None;
             self.show_editor(
                 ui,
                 Mapped::empty(EditorState {
@@ -325,6 +333,7 @@ impl Screens {
                     ..Default::default()
                 }),
             );
+            self.show_approvals(ui);
             return;
         };
         let view = worker.view();
@@ -343,6 +352,7 @@ impl Screens {
         let mapped = map(&view, screen, &name, reading);
         *editor.shown.borrow_mut() = Some((view, screen));
         self.show_editor(ui, mapped);
+        self.show_approvals(ui);
     }
 
     /// Acts once on each new outcome.
@@ -367,9 +377,22 @@ impl Screens {
         }
     }
 
-    fn show_editor(&self, ui: &AppWindow, mapped: Mapped) {
+    fn show_editor(&self, ui: &AppWindow, mut mapped: Mapped) {
         let models = &self.editor.models;
+        self.editor.icons.drain_loaded();
         self.show_toolbar(ui);
+        self.show_icon_picker(ui);
+        self.with_shown(|view, _| {
+            for canvas_tile in &mut mapped.tiles {
+                if let Some(image) = tile(view, &canvas_tile.id)
+                    .and_then(|(_, tile)| tile.icon.as_deref())
+                    .and_then(|icon| self.editor.icons.file_image(icon))
+                {
+                    canvas_tile.icon = image;
+                    canvas_tile.has_icon = true;
+                }
+            }
+        });
         ui.set_editor(mapped.state);
         sync(&models.pages, mapped.pages);
         sync(&models.thumbs, mapped.thumbs);
@@ -565,6 +588,8 @@ pub(crate) fn map(view: &EditorView, screen: ScreenSize, name: &str, reading: bo
         tiles.push(CanvasTile {
             id: t.id.as_str().into(),
             label: t.label.as_str().into(),
+            icon: Default::default(),
+            has_icon: false,
             x,
             y,
             w,

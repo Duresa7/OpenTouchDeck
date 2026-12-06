@@ -226,6 +226,15 @@ namespace TouchDeckEvidence {
             return SendInput(1, input, Marshal.SizeOf(typeof(INPUT))) == 1;
         }
 
+        // Turns the mouse wheel at a screen point: positive notches scroll up, negative down.
+        public static bool Wheel(int x, int y, int notches) {
+            if (!SetCursorPos(x, y)) return false;
+            System.Threading.Thread.Sleep(100);
+            INPUT[] input = new INPUT[1];
+            input[0].type = 0; input[0].mi.dwFlags = 0x0800; input[0].mi.mouseData = unchecked((uint)(notches * 120));
+            return SendInput(1, input, Marshal.SizeOf(typeof(INPUT))) == 1;
+        }
+
         // DWMWA_SYSTEMBACKDROP_TYPE as DWM reports it for a window: the HRESULT and the value.
         public static int BackdropType(IntPtr hwnd, out int value) {
             return DwmGetWindowAttribute(hwnd, 38, out value, 4);
@@ -619,13 +628,17 @@ function Get-UiaProperty($Element, [string]$Name) {
 
 # One element as plain data.
 function ConvertTo-UiaNode($Element, [int]$Depth) {
+    $runtimeId = ''
+    try { $runtimeId = $Element.GetRuntimeId() -join ',' } catch { }
     $rect = Get-UiaProperty $Element 'BoundingRectangle'
     $type = Get-UiaProperty $Element 'ControlType'
     $patterns = @()
     try { $patterns = @($Element.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName -replace 'PatternIdentifiers\.Pattern$', '' }) } catch { }
     $node = [ordered]@{
         depth       = $Depth
+        runtimeId   = $runtimeId
         type        = $(if ($type) { $type.ProgrammaticName -replace '^ControlType\.', '' } else { '' })
+        localizedType = [string](Get-UiaProperty $Element 'LocalizedControlType')
         name        = [string](Get-UiaProperty $Element 'Name')
         description = [string](Get-UiaProperty $Element 'HelpText')
         automationId = [string](Get-UiaProperty $Element 'AutomationId')
@@ -635,6 +648,7 @@ function ConvertTo-UiaNode($Element, [int]$Depth) {
         enabled     = [bool](Get-UiaProperty $Element 'IsEnabled')
         offscreen   = [bool](Get-UiaProperty $Element 'IsOffscreen')
         control     = [bool](Get-UiaProperty $Element 'IsControlElement')
+        password    = [bool](Get-UiaProperty $Element 'IsPassword')
         bounds      = $(if ($rect -and -not $rect.IsEmpty) { '{0},{1} {2}x{3}' -f [int]$rect.X, [int]$rect.Y, [int]$rect.Width, [int]$rect.Height } else { '' })
         patterns    = $patterns
     }
@@ -647,6 +661,27 @@ function ConvertTo-UiaNode($Element, [int]$Depth) {
             $node.selected = [bool]$pattern.Current.IsSelected
         }
     } catch { }
+    if ($node.password) {
+        # Record whether UIA exposes a value. Never write the value itself to evidence.
+        try {
+            $pattern = $null
+            $node.passwordValue = if (-not $Element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+                'unavailable'
+            } elseif ([string]::IsNullOrEmpty($pattern.Current.Value)) {
+                'empty'
+            } else {
+                'exposed'
+            }
+        } catch {
+            # Some providers refuse password value reads. Keep unexpected errors visible.
+            $cause = $_.Exception.GetBaseException()
+            $node.passwordValue = if ($cause -is [UnauthorizedAccessException] -or $cause.HResult -eq 0x80040204) {
+                'unavailable'
+            } else {
+                'read failed'
+            }
+        }
+    }
     $node
 }
 
@@ -685,6 +720,7 @@ function Format-UiaTree($Nodes) {
         if ($node.offscreen) { $parts += 'offscreen' }
         if ($node.Contains('selected')) { $parts += "selected=$($node.selected)" }
         if ($node.Contains('toggle')) { $parts += "toggle=$($node.toggle)" }
+        if ($node.password) { $parts += "password value=$($node.passwordValue)" }
         if ($node.patterns.Count) { $parts += '[{0}]' -f ($node.patterns -join ',') }
         if ($node.bounds) { $parts += "@ $($node.bounds)" }
         ('  ' * $node.depth) + ($parts -join ' ')

@@ -1,8 +1,17 @@
 use td_companion::companion::Handle;
 
 #[cfg(any(windows, test))]
+mod floating;
+#[cfg(any(windows, test))]
+mod images;
+#[cfg(any(windows, test))]
+mod label;
+#[cfg(any(windows, test))]
 mod live;
-
+#[cfg(all(windows, feature = "mock"))]
+mod snapshot;
+#[cfg(any(windows, test))]
+mod tiles;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -51,46 +60,115 @@ pub(crate) fn start(
 
 #[cfg(any(windows, test))]
 fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
-    use crate::DeckTile;
+    use std::{cell::RefCell, sync::Arc};
+
+    use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+    use td_virtual::{IdleView, Photo};
+
+    thread_local! {
+        // The last photo uploaded to Slint, so other view changes reuse it.
+        static PHOTO: RefCell<Option<(Arc<Photo>, Image)>> = const { RefCell::new(None) };
+    }
+
+    let (clock, photo) = match &view.overlay.idle {
+        IdleView::Clock(time) => {
+            let text = time.map_or_else(
+                || "--:--".into(),
+                |time| format!("{:02}:{:02}", time.hour, time.minute),
+            );
+            (text, Image::default())
+        }
+        IdleView::Photo(photo) => (
+            String::new(),
+            PHOTO.with_borrow_mut(|cached| match cached {
+                Some((shown, image)) if Arc::ptr_eq(shown, photo) => image.clone(),
+                _ => {
+                    let image = Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                        &photo.rgb,
+                        photo.width,
+                        photo.height,
+                    ));
+                    *cached = Some((photo.clone(), image.clone()));
+                    image
+                }
+            }),
+        ),
+        _ => (String::new(), Image::default()),
+    };
+    if !matches!(view.overlay.idle, IdleView::Photo(_)) {
+        PHOTO.set(None);
+    }
     let width = f32::from(view.screen.w);
     let height = f32::from(view.screen.h);
-    let tiles: Vec<_> = view
-        .tiles
-        .iter()
-        .map(|tile| DeckTile {
-            label: tile.label.as_str().into(),
-            left: tile.rect.x as f32 / width,
-            top: tile.rect.y as f32 / height,
-            width: f32::from(tile.rect.w) / width,
-            height: f32::from(tile.rect.h) / height,
-            live: live::render(tile, view.screen),
-        })
-        .collect();
-    ui.set_tiles(slint::ModelRc::new(slint::VecModel::from(tiles)));
+    let photo_size = photo.size();
+    ui.set_clock_text(clock.into());
+    ui.set_idle_photo(photo);
+    ui.set_idle_photo_width(photo_size.width as f32 / width);
+    ui.set_idle_photo_height(photo_size.height as f32 / height);
+    ui.set_dim_opacity(f32::from(view.overlay.dim_percent) / 100.0);
+    ui.set_asleep(matches!(view.overlay.idle, IdleView::Asleep));
+
+    tiles::render(ui, view);
 }
 
 #[cfg(test)]
 mod tests {
-    use i_slint_backend_testing::ElementHandle;
-    use slint::{ComponentHandle, LogicalPosition, platform::WindowEvent};
-    use td_core::live::ScreenSize;
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
+    use slint::{ComponentHandle, LogicalPosition, LogicalSize, platform::WindowEvent};
+    use std::sync::Arc;
+    use td_core::{ModState, live::ScreenSize};
+    use td_virtual::{IdleView, Overlay, PageView, Photo, View};
+
+    #[test]
+    fn a_floating_window_draws_its_grip_and_corner() {
+        let ui = rendered_window();
+        for floating in [true, false] {
+            ui.set_floating(floating);
+            settle(&ui);
+            for id in ["VirtualWindow::grip", "VirtualWindow::corner"] {
+                let elements: Vec<_> = ElementHandle::find_by_element_id(&ui, id).collect();
+                assert_eq!(elements.len(), usize::from(floating), "{id}");
+                for element in elements {
+                    assert_eq!(
+                        element.accessible_role(),
+                        Some(AccessibleRole::None),
+                        "{id}"
+                    );
+                }
+            }
+            for label in ["F1", "F12", "Ctrl"] {
+                assert_eq!(
+                    ElementHandle::find_by_accessible_label(&ui, label).count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_grip_is_not_a_tile() {
+        let ui = rendered_window();
+        let count = |role| {
+            ui.root_element()
+                .query_descendants()
+                .match_accessible_role(role)
+                .find_all()
+                .len()
+        };
+        settle(&ui);
+        let tiles = count(AccessibleRole::Button);
+        let list_items = count(AccessibleRole::ListItem);
+        ui.set_floating(true);
+        settle(&ui);
+        assert!(tiles > 0);
+        assert_eq!(count(AccessibleRole::Button), tiles);
+        assert_eq!(count(AccessibleRole::ListItem), list_items);
+    }
 
     #[test]
     fn deck_tiles_have_accessible_labels() {
-        crate::ui_tests::init();
-        let ui = crate::VirtualWindow::new().unwrap();
-        let (deck, _carrier) = td_virtual::Deck::open(
-            "020000000001".into(),
-            "Desk".into(),
-            ScreenSize { w: 800, h: 480 },
-            None,
-        )
-        .unwrap();
-        super::render(&ui, &deck.view());
-        ui.show().unwrap();
-        ui.window().dispatch_event(WindowEvent::PointerMoved {
-            position: LogicalPosition::new(-1.0, -1.0),
-        });
+        let ui = rendered_window();
+        settle(&ui);
         let labels: Vec<String> = (1..=12)
             .map(|number| format!("F{number}"))
             .chain(["Shift", "Ctrl", "Alt", "Win"].map(str::to_owned))
@@ -103,5 +181,78 @@ mod tests {
                 "missing {label}"
             );
         }
+    }
+
+    #[test]
+    fn the_idle_photo_is_centred_at_native_scale() {
+        crate::ui_tests::init();
+        let ui = crate::VirtualWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1920.0, 1080.0));
+        let photo = Arc::new(Photo {
+            width: 608,
+            height: 1080,
+            rgb: vec![0; 608 * 1080 * 3],
+        });
+        super::render(
+            &ui,
+            &View {
+                screen: ScreenSize { w: 1920, h: 1080 },
+                online: true,
+                page: PageView {
+                    index: 0,
+                    count: 1,
+                    layout_generation: 0,
+                    title: "Desk".into(),
+                    full_screen: false,
+                    bounce: 0,
+                },
+                tiles: Vec::new(),
+                modifiers: [ModState::Off; 4],
+                overlay: Overlay {
+                    idle: IdleView::Photo(photo),
+                    dim_percent: 0,
+                },
+            },
+        );
+        ui.show().unwrap();
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(-1.0, -1.0),
+        });
+
+        let found: Vec<_> = ElementHandle::find_by_element_id(&ui, "DeckOverlays::photo").collect();
+        assert_eq!(found.len(), 1, "one idle photo element");
+        let position = found[0].absolute_position();
+        assert!(
+            (position.x - 656.0).abs() <= 1.0,
+            "photo x {} is not centred",
+            position.x
+        );
+        assert!(
+            position.y.abs() <= 1.0,
+            "photo y {} is not centred",
+            position.y
+        );
+    }
+
+    fn rendered_window() -> crate::VirtualWindow {
+        crate::ui_tests::init();
+        let ui = crate::VirtualWindow::new().unwrap();
+        let (deck, _carrier) = td_virtual::Deck::open(
+            "020000000001".into(),
+            "Desk".into(),
+            ScreenSize { w: 800, h: 480 },
+            None,
+        )
+        .unwrap();
+        super::render(&ui, &deck.view());
+        ui.window().set_size(slint::PhysicalSize::new(800, 480));
+        ui.show().unwrap();
+        ui
+    }
+
+    fn settle(ui: &crate::VirtualWindow) {
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(-1.0, -1.0),
+        });
     }
 }

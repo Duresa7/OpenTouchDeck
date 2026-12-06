@@ -110,7 +110,7 @@ fn live_tile_snapshots() {
         .set_size(PhysicalSize::new(u32::from(size.w), u32::from(size.h)));
     render(&ui, &deck.view());
     ui.show().unwrap();
-    let _snapshots = snapshot_timer(ui.as_weak(), dir.clone());
+    let _snapshots = snapshot_timer(dir.clone(), "request", ui.as_weak());
     let fresh = dir.join("live-fresh.png");
     let stale = dir.join("live-stale.png");
     assert!(

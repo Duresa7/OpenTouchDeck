@@ -4,6 +4,8 @@ Research for [#70](https://github.com/Duresa7/OpenTouchDeck/issues/70), under th
 
 Researched on 2026-10-28. Figures come from the files and docs as they stood that day: Simple Icons `simple-icons@16.36.0`, selfh.st `selfhst/icons` at `main` (last commit 2026-10-28), Brandfetch docs as published.
 
+Decision update, 2026-12-05: a picked Brandfetch logo is the user's own download and does not expire on the PC or on Devices. See [ADR 0015](../adr/0015-picked-brandfetch-logos-are-the-users-own-downloads.md). The 25/30-day refresh design below remains only as dated research.
+
 Conventions: every fact has a source URL and a short exact quote. "Not found" means I looked and found no primary source. "Inferred" marks my reading, not a source's words. Sizes and counts marked "measured" are my own measurements of the downloaded files. Nothing here is legal advice.
 
 ## Summary
@@ -187,6 +189,7 @@ The spec says Brandfetch is queried "only with a user key" (#63). The terms allo
 - Searches and names must not be cached.
 - An Asset made from a Brandfetch logo is kept past 30 days on the Device. That sits outside the cached-content license unless Brandfetch agrees. This research did not settle it.
   - **#127's answer.** The Companion makes "a new API call at least once every thirty (30) days": from day 25 it fetches each Brandfetch logo again, checking hourly. A changed logo becomes a new Asset that the Layout editor swaps into its drafts, so the next push carries it. A logo with no successful fetch for 30 days loses its cached original on the PC, is never fetched again, and Settings reports it. The Companion never deletes an Asset from a Device, so the Device copy until the next push is still the open point for the maintainer to settle with Brandfetch.
+  - **Superseded by ADR 0015.** [ADR 0015](../adr/0015-picked-brandfetch-logos-are-the-users-own-downloads.md) replaces the day-25/30 automatic refresh and expiry design with keeping picked logos and refreshing on request.
 
 ## Flaticon
 

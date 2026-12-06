@@ -255,50 +255,77 @@ mod tests {
     }
     #[test]
     fn a_timeout_stops_the_processes_the_command_started() {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-        let token = format!(
-            "started-{}",
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        let expected = token.clone();
         let (dir, program) = fixture();
         let marker = dir.path().join("grandchild-ran");
+        // Under load the grandchild can start after the deadline. That run proves nothing, so
+        // it runs again with more time.
+        let started = [2, 4, 8]
+            .into_iter()
+            .any(|secs| fork_and_time_out(&program, &marker, Duration::from_secs(secs)));
+        assert!(started, "the grandchild never started before the timeout");
+        assert!(!marker.exists());
+    }
+    /// Returns whether the grandchild connected before `timeout` stopped the command, and
+    /// panics if it outlived the timeout.
+    fn fork_and_time_out(program: &str, marker: &std::path::Path, timeout: Duration) -> bool {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let token = format!("started-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let expected = token.clone();
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.set_nonblocking(true).unwrap();
         let probe_addr = probe.local_addr().unwrap().to_string();
-        let grandchild = std::thread::spawn(move || {
-            for accepted in probe.incoming() {
-                let Ok(mut stream) = accepted else { break };
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                let mut started = vec![0; expected.len()];
-                if stream.read_exact(&mut started).is_err() || started != expected.as_bytes() {
-                    continue;
-                }
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(30)))
-                    .unwrap();
-                let mut rest = [0; 1];
-                match stream.read(&mut rest) {
-                    Ok(0) => return,
-                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return,
-                    other => panic!("grandchild survived timeout: {other:?}"),
+        let done = Arc::new(AtomicBool::new(false));
+        let grandchild = std::thread::spawn({
+            let done = done.clone();
+            move || {
+                loop {
+                    // Read before accept, so a connection made before `done` is still seen.
+                    let finished = done.load(Ordering::SeqCst);
+                    let mut stream = match probe.accept() {
+                        Ok((stream, _)) => stream,
+                        Err(_) if finished => return false,
+                        Err(_) => {
+                            std::thread::sleep(Duration::from_millis(10));
+                            continue;
+                        }
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                    let mut started = vec![0; expected.len()];
+                    if stream.read_exact(&mut started).is_err() || started != expected.as_bytes() {
+                        continue;
+                    }
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(30)))
+                        .unwrap();
+                    let mut rest = [0; 1];
+                    match stream.read(&mut rest) {
+                        Ok(0) => return true,
+                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return true,
+                        other => panic!("grandchild survived timeout: {other:?}"),
+                    }
                 }
             }
-            panic!("grandchild never connected");
         });
         assert_eq!(
             capture(
-                &program,
+                program,
                 &[
                     "fork".into(),
                     marker.to_string_lossy().into(),
                     probe_addr,
                     token,
                 ],
-                Duration::from_secs(2),
+                timeout,
             ),
             Err(TIMED_OUT)
         );
-        grandchild.join().unwrap();
-        assert!(!marker.exists());
+        // The job is closed now, so no grandchild can connect any more.
+        done.store(true, Ordering::SeqCst);
+        grandchild.join().unwrap()
     }
 }

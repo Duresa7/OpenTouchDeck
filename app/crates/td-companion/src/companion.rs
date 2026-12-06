@@ -30,7 +30,8 @@
 //! ```
 pub use crate::events::Change;
 use crate::{clock::Clock, events::Events};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use td_host::monitors::{MonitorSource, PlatformMonitorSource};
 pub use tokio::sync::broadcast::error::RecvError;
 
 /// Construction inputs that survive deletion of the local web adapter.
@@ -39,6 +40,14 @@ pub struct Config {
     pub devices: crate::devices::Config,
     pub mock: bool,
     pub asset_store_bytes: u64,
+    /// The Icon pack list and where its tarballs download from, instead of the bundled list
+    /// and the npm registry.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub icon_packs: Option<(
+        Vec<td_host::packs::Curated>,
+        Box<dyn td_host::catalog::Fetcher>,
+    )>,
+    pub monitors: Arc<dyn MonitorSource>,
 }
 impl Config {
     pub fn real(data: PathBuf) -> Self {
@@ -47,6 +56,9 @@ impl Config {
             data,
             mock: false,
             asset_store_bytes: crate::store::ASSET_STORE_BYTES,
+            #[cfg(any(test, feature = "test-hooks"))]
+            icon_packs: None,
+            monitors: Arc::<PlatformMonitorSource>::default(),
         }
     }
     #[cfg(any(test, feature = "test-hooks"))]
@@ -56,6 +68,8 @@ impl Config {
             data,
             mock: true,
             asset_store_bytes: crate::store::ASSET_STORE_BYTES,
+            icon_packs: None,
+            monitors: Arc::<PlatformMonitorSource>::default(),
         }
     }
 }
@@ -76,6 +90,7 @@ pub struct Snapshot {
 pub struct Handle {
     pub(crate) editor_root: PathBuf,
     pub(crate) icon_packs_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) icon_packs_revisions: Arc<parking_lot::Mutex<HashMap<String, u64>>>,
     pub(crate) editor_gif_sources:
         Arc<parking_lot::Mutex<std::collections::BTreeMap<String, crate::editor::GifSource>>>,
     updates: crate::updates::Updates,
@@ -111,6 +126,7 @@ impl Handle {
         data: &std::path::Path,
         asset_store_bytes: u64,
         grants: Arc<dyn crate::actions::GrantStore>,
+        monitors: Arc<dyn MonitorSource>,
     ) -> Self {
         let events = Events::default();
         let clock = Clock::default();
@@ -174,6 +190,7 @@ impl Handle {
         Self {
             editor_root: data.to_path_buf(),
             icon_packs_gate: Arc::default(),
+            icon_packs_revisions: Arc::default(),
             editor_gif_sources: Default::default(),
             updates: Default::default(),
             actions,
@@ -188,6 +205,7 @@ impl Handle {
             links,
             assets: crate::store::AssetStore::new(
                 data.join("assets"),
+                Some(data.to_path_buf()),
                 layouts.clone(),
                 clock.clone(),
                 asset_store_bytes,
@@ -210,6 +228,7 @@ impl Handle {
                 data,
                 mock,
                 clock.clone(),
+                monitors,
             )),
             devices,
             events,
@@ -272,8 +291,22 @@ impl Handle {
     pub fn device_operations(&self) -> &crate::devices::Operations {
         &self.device_operations
     }
+    /// The Bluetooth keyboard for an open Device page. Drop its session when the page closes.
+    pub fn bluetooth_session(
+        &self,
+        id: &crate::devices::DeviceId,
+    ) -> crate::devices::BluetoothSession {
+        crate::devices::BluetoothSession::new(
+            self.device_operations.clone(),
+            id.clone(),
+            self.firmware.clone(),
+        )
+    }
     pub fn icon_packs(&self) -> crate::icon_packs::Service {
         crate::icon_packs::Service(self.clone())
+    }
+    pub fn icon_picker(&self) -> crate::icon_picker::IconPickerSession {
+        crate::icon_picker::IconPickerSession::new(self.clone())
     }
     pub fn integrations(&self) -> &crate::integrations::Service {
         &self.integrations
@@ -336,7 +369,7 @@ const DEVICE_STOP_LIMIT: Duration = Duration::from_secs(5);
 pub struct Companion {
     handle: Handle,
     maintenance: tokio::task::JoinHandle<()>,
-    brandfetch: tokio::task::JoinHandle<()>,
+    displays: tokio::task::JoinHandle<()>,
 }
 impl Companion {
     pub async fn start(config: Config) -> std::io::Result<Self> {
@@ -345,10 +378,23 @@ impl Companion {
             let grants = Arc::new(crate::actions::FileGrants::new(
                 config.data.join("allowed-actions.json"),
             ));
-            (
-                Handle::new(config.mock, &config.data, config.asset_store_bytes, grants),
-                config.devices,
-            )
+            #[allow(unused_mut)]
+            let mut handle = Handle::new(
+                config.mock,
+                &config.data,
+                config.asset_store_bytes,
+                grants,
+                config.monitors,
+            );
+            #[cfg(any(test, feature = "test-hooks"))]
+            if let Some((curated, fetcher)) = config.icon_packs {
+                handle.packs = Arc::new(td_host::packs::Packs::with_list(
+                    config.data.join("packs"),
+                    fetcher,
+                    curated,
+                ));
+            }
+            (handle, config.devices)
         })
         .await
         .map_err(std::io::Error::other)?;
@@ -369,23 +415,24 @@ impl Companion {
             }
             work.stop_workers();
         });
-        let work = handle.clone();
-        let brandfetch = tokio::spawn(crate::features::brandfetch::refresh_loop(
-            work,
-            crate::features::brandfetch::REFRESH_TICK,
-        ));
+        let displays = tokio::spawn(
+            handle
+                .virtual_devices
+                .clone()
+                .watch_displays(handle.shutdown.subscribe()),
+        );
         Self {
             handle,
             maintenance,
-            brandfetch,
+            displays,
         }
     }
     pub fn handle(&self) -> Handle {
         self.handle.clone()
     }
-    /// Requests shutdown and waits for maintenance, any in-flight Brandfetch refresh (including
-    /// Asset and provenance writes), the Actions approval worker, and the Device threads (for at
-    /// most `DEVICE_STOP_LIMIT`). On return, approvals are expired, no more actions can start and
+    /// Requests shutdown and waits for maintenance, in-flight Brandfetch work, the Actions
+    /// approval worker, and the Device threads (for at most `DEVICE_STOP_LIMIT`).
+    /// On return, approvals are expired, no more actions can start and
     /// no Device key report types on the PC. If every Device thread finished within the limit,
     /// Device links are also closed, forwarders have finished and held keys are released. Already-started commands may keep
     /// running. Integration, Live tile and photo workers are signalled but are not joined.
@@ -394,7 +441,8 @@ impl Companion {
         self.handle.request_shutdown();
         self.handle.stop_workers();
         let _ = (&mut self.maintenance).await;
-        let _ = (&mut self.brandfetch).await;
+        self.handle.brandfetch.wait_for_operations().await;
+        let _ = (&mut self.displays).await;
         let handle = self.handle.clone();
         let _ = tokio::task::spawn_blocking(move || {
             handle.actions.wait_stopped();
@@ -409,6 +457,5 @@ impl Drop for Companion {
         self.handle.request_shutdown();
         self.handle.stop_workers();
         self.maintenance.abort();
-        self.brandfetch.abort();
     }
 }

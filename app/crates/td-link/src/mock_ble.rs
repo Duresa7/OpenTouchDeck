@@ -41,6 +41,8 @@ pub(crate) struct MockBle {
     pub passkey: bool,
     /// The bond store, which outlives turning Bluetooth off.
     pub bonds: Vec<MockBond>,
+    /// The next `ble.state` requests that get no reply.
+    pub lose_state_replies: u32,
 }
 
 impl MockBle {
