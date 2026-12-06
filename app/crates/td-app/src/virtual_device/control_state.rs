@@ -90,6 +90,93 @@ impl CaptureLoss {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TouchPhase {
+    Started,
+    Moved,
+    Ended,
+    Cancelled,
+}
+
+/// What the deck's pointer does for one touch event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TouchStep {
+    Press,
+    Move,
+    Release,
+    /// Ends the press without a release, so it can't click a Tile.
+    Cancel,
+    /// A new contact arrived before the interrupted one's posted cancel ran.
+    CancelAndPress,
+}
+
+#[derive(Clone, Copy)]
+struct Contact {
+    id: u64,
+    interrupted: bool,
+}
+
+/// Forwards one touch contact as the deck's pointer and ignores other fingers.
+///
+/// The deck owns the contact rather than Slint, so a contact that Windows interrupts can
+/// end without a release and the next contact starts a clean press.
+#[derive(Default)]
+pub(super) struct PrimaryTouch {
+    contact: Option<Contact>,
+    cancelling: bool,
+}
+
+impl PrimaryTouch {
+    pub(super) fn touch(&mut self, id: u64, phase: TouchPhase) -> Option<TouchStep> {
+        if self.cancelling {
+            return None;
+        }
+        let active = self
+            .contact
+            .is_some_and(|contact| contact.id == id && !contact.interrupted);
+        let step = match phase {
+            TouchPhase::Started => match self.contact {
+                None => TouchStep::Press,
+                Some(contact) if contact.interrupted => TouchStep::CancelAndPress,
+                Some(_) => return None,
+            },
+            TouchPhase::Moved if active => return Some(TouchStep::Move),
+            TouchPhase::Ended if active => TouchStep::Release,
+            TouchPhase::Cancelled if active => TouchStep::Cancel,
+            TouchPhase::Moved | TouchPhase::Ended | TouchPhase::Cancelled => return None,
+        };
+        self.contact = (phase == TouchPhase::Started).then_some(Contact {
+            id,
+            interrupted: false,
+        });
+        Some(step)
+    }
+
+    /// Marks one contact, or with `None` all touch, as interrupted until `finish` runs.
+    /// True when the caller must post a check to finish it.
+    pub(super) fn interrupt(&mut self, id: Option<u64>) -> bool {
+        match (id, &mut self.contact) {
+            (None, _) => !std::mem::replace(&mut self.cancelling, true),
+            (Some(id), Some(contact)) if contact.id == id && !contact.interrupted => {
+                contact.interrupted = true;
+                true
+            }
+            (Some(_), _) => false,
+        }
+    }
+
+    /// Ends what `interrupt` marked, or the contact regardless with `all`.
+    /// True when the deck's press must be cancelled.
+    pub(super) fn finish(&mut self, all: bool) -> bool {
+        let all = std::mem::take(&mut self.cancelling) || all;
+        let interrupted = self
+            .contact
+            .take_if(|contact| all || contact.interrupted)
+            .is_some();
+        all || interrupted
+    }
+}
+
 pub(super) fn overlaps(window: RectPx, monitor: RectPx) -> bool {
     let span = |start: i32, size: u32, other: i32, other_size: u32| {
         (i64::from(start) + i64::from(size)).min(i64::from(other) + i64::from(other_size))

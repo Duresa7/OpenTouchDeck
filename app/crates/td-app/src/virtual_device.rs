@@ -152,6 +152,55 @@ fn cancel_pointer_grab(ui: &crate::VirtualWindow) {
     ui.window().dispatch_event(WindowEvent::PointerExited);
 }
 
+/// Ends the deck's press without a release, so the press can't click a Tile.
+#[cfg(any(windows, test))]
+fn cancel_press(ui: &crate::VirtualWindow) {
+    cancel_pointer_grab(ui);
+    ui.invoke_touch_cancel();
+}
+
+/// Plays one step of the primary touch contact as public pointer events.
+///
+/// Slint's own touch handling keeps a contact until the platform ends it, and Windows
+/// doesn't end one that loses capture, so the deck feeds its contact in as the left button.
+#[cfg(any(windows, test))]
+fn forward_touch(
+    ui: &crate::VirtualWindow,
+    step: control_state::TouchStep,
+    position: slint::LogicalPosition,
+) {
+    use control_state::TouchStep;
+    use slint::{
+        ComponentHandle,
+        platform::{PointerEventButton, WindowEvent},
+    };
+
+    let window = ui.window();
+    let press = || {
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+    };
+    match step {
+        TouchStep::Press => press(),
+        TouchStep::Move => window.dispatch_event(WindowEvent::PointerMoved { position }),
+        TouchStep::Release => {
+            window.dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            });
+            // A lifted finger leaves no hover behind, as with Slint's own touch handling.
+            window.dispatch_event(WindowEvent::PointerExited);
+        }
+        TouchStep::Cancel => cancel_press(ui),
+        TouchStep::CancelAndPress => {
+            cancel_press(ui);
+            press();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};

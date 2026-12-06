@@ -85,6 +85,59 @@ fn an_interrupted_press_allows_the_next_right_click_without_a_left_button_up() {
 }
 
 #[test]
+fn an_interrupted_touch_does_not_tap_and_the_next_touch_taps() {
+    use super::control_state::{PrimaryTouch, TouchPhase};
+
+    let ui = deck_window(800, 480);
+    let down = Rc::new(Cell::new(false));
+    let taps = Rc::new(Cell::new(0));
+    ui.on_touch_down({
+        let down = down.clone();
+        move |_, _| down.set(true)
+    });
+    ui.on_touch_cancel({
+        let down = down.clone();
+        move || down.set(false)
+    });
+    ui.on_touch_up({
+        let down = down.clone();
+        let taps = taps.clone();
+        move |_, _| {
+            if down.replace(false) {
+                taps.set(taps.get() + 1);
+            }
+        }
+    });
+    let position = LogicalPosition::new(200.0, 150.0);
+    let mut touch = PrimaryTouch::default();
+    let send = |touch: &mut PrimaryTouch, id, phase| {
+        if let Some(step) = touch.touch(id, phase) {
+            super::forward_touch(&ui, step, position);
+        }
+    };
+
+    send(&mut touch, 1, TouchPhase::Started);
+    assert!(down.get());
+    assert!(touch.interrupt(Some(1)));
+    assert!(touch.finish(false));
+    super::cancel_press(&ui);
+    assert!(!down.get());
+    send(&mut touch, 1, TouchPhase::Ended);
+    assert_eq!(taps.get(), 0, "the interrupted contact tapped");
+
+    send(&mut touch, 2, TouchPhase::Started);
+    send(&mut touch, 2, TouchPhase::Ended);
+    assert_eq!(taps.get(), 1, "the next contact didn't tap");
+
+    // A contact that starts before the posted cancel runs still taps on its own.
+    send(&mut touch, 3, TouchPhase::Started);
+    assert!(touch.interrupt(Some(3)));
+    send(&mut touch, 4, TouchPhase::Started);
+    send(&mut touch, 4, TouchPhase::Ended);
+    assert_eq!(taps.get(), 2);
+}
+
+#[test]
 fn the_control_strip_buttons_exist_only_when_open_and_fire_their_callbacks() {
     let ui = deck_window(800, 480);
     for label in [

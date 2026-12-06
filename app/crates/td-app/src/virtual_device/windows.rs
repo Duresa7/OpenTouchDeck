@@ -1,16 +1,20 @@
 use super::{
     Handle,
-    control_state::{CaptureLoss, Controls, overlaps, restore_focus},
+    control_state::{
+        CaptureLoss, Controls, PrimaryTouch, TouchPhase, can_take_foreground, overlaps,
+        restore_focus,
+    },
     floating::{Hit, floating_hit, minimum_size, place_on_screen},
     images::Images,
     render,
 };
 use crate::{AppWindow, Opener, VirtualWindow, window as main_window};
 use slint::{
-    ComponentHandle, PhysicalSize,
+    ComponentHandle, LogicalPosition, PhysicalSize,
     winit_030::{
-        WinitWindowAccessor,
+        EventResult, WinitWindowAccessor,
         winit::{
+            event::{Touch, TouchPhase as WinitTouchPhase, WindowEvent as WinitEvent},
             platform::windows::WindowAttributesExtWindows,
             raw_window_handle::{HasWindowHandle, RawWindowHandle},
             window::{WindowAttributes, WindowLevel},
@@ -65,6 +69,25 @@ const EDGE_FALLBACK: EdgeFallback = EdgeFallback {
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(8);
 const HINT_TIMEOUT: Duration = Duration::from_secs(4);
 const TABLET_DISABLE_PRESSANDHOLD: usize = 1;
+
+/// Prints a trace line for the native Windows checks, in mock builds with
+/// `TOUCHDECK_NATIVE_PROBE` set. Release builds compile it out.
+macro_rules! probe {
+    ($($arg:tt)*) => {
+        #[cfg(feature = "mock")]
+        {
+            if probing() {
+                eprintln!($($arg)*);
+            }
+        }
+    };
+}
+
+#[cfg(feature = "mock")]
+fn probing() -> bool {
+    static PROBING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROBING.get_or_init(|| std::env::var_os("TOUCHDECK_NATIVE_PROBE").is_some())
+}
 
 pub(crate) fn creating() -> bool {
     CREATING.get().is_some()
@@ -397,8 +420,18 @@ impl MonitorWindow {
             controls: RefCell::default(),
             controls_timer: slint::Timer::default(),
             capture: RefCell::default(),
+            touch: RefCell::default(),
         });
         subclass(hwnd, &placement)?;
+        let weak = Rc::downgrade(&placement);
+        ui.window().on_winit_window_event(move |window, event| {
+            if let (Some(placement), WinitEvent::Touch(touch)) = (weak.upgrade(), event) {
+                placement.touch(window, touch);
+                EventResult::PreventDefault
+            } else {
+                EventResult::Propagate
+            }
+        });
         pin(hwnd, bounds, SWP_FRAMECHANGED)?;
         let size = if floating {
             let (w, h) = client_size(hwnd)?;
@@ -715,6 +748,33 @@ struct Placement {
     controls: RefCell<Controls<HWND>>,
     controls_timer: slint::Timer,
     capture: RefCell<CaptureLoss>,
+    touch: RefCell<PrimaryTouch>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Interruption {
+    Mouse,
+    All,
+    Contact(u64),
+}
+
+fn interruption(message: u32, wparam: WPARAM, capture_changed_away: bool) -> Option<Interruption> {
+    match message {
+        WM_CANCELMODE => Some(Interruption::All),
+        WM_CAPTURECHANGED if capture_changed_away => Some(Interruption::Mouse),
+        WM_POINTERCAPTURECHANGED => Some(Interruption::Contact(pointer_id(wparam))),
+        WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP
+            if (wparam.0 >> 16) & POINTER_MESSAGE_FLAG_CANCELED as usize != 0 =>
+        {
+            Some(Interruption::Contact(pointer_id(wparam)))
+        }
+        _ => None,
+    }
+}
+
+/// The pointer ID in the low word, which winit also reports as the touch ID.
+fn pointer_id(wparam: WPARAM) -> u64 {
+    u16::try_from(wparam.0 & usize::from(u16::MAX)).map_or(0, u64::from)
 }
 
 fn register_message(name: windows::core::PCWSTR) -> windows::core::Result<u32> {
@@ -997,9 +1057,62 @@ impl Placement {
     }
 
     fn cancel_press(&self, hwnd: HWND) {
+        self.finish_interruption(hwnd, true);
+    }
+
+    fn touch(&self, window: &slint::Window, touch: &Touch) {
+        let point = touch
+            .location
+            .to_logical::<f32>(f64::from(window.scale_factor()));
+        probe!(
+            "native probe winit touch {:?} {} {:.0},{:.0}",
+            touch.phase,
+            touch.id,
+            point.x,
+            point.y
+        );
+        let phase = match touch.phase {
+            WinitTouchPhase::Started if !self.linked.get() => return,
+            WinitTouchPhase::Started => TouchPhase::Started,
+            WinitTouchPhase::Moved => TouchPhase::Moved,
+            WinitTouchPhase::Ended => TouchPhase::Ended,
+            WinitTouchPhase::Cancelled => TouchPhase::Cancelled,
+        };
+        let step = self.touch.borrow_mut().touch(touch.id, phase);
+        if let (Some(step), Some(ui)) = (step, self.ui.upgrade()) {
+            super::forward_touch(&ui, step, LogicalPosition::new(point.x, point.y));
+        }
+    }
+
+    fn post_interruption(self: &Rc<Self>, hwnd: HWND, kind: Interruption) {
+        let pending = match kind {
+            Interruption::All => self.touch.borrow_mut().interrupt(None),
+            Interruption::Mouse => self.capture.borrow_mut().lost(),
+            Interruption::Contact(id) => self.touch.borrow_mut().interrupt(Some(id)),
+        };
+        // SAFETY: The live deck HWND receives this registered message without any pointers.
+        if pending
+            && unsafe { PostMessageW(Some(hwnd), self.capture_message, WPARAM(0), LPARAM(0)) }
+                .is_err()
+        {
+            let weak = Rc::downgrade(self);
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(placement) = weak.upgrade() {
+                    placement.finish_interruption(hwnd, false);
+                }
+            });
+        }
+    }
+
+    /// Runs behind the queued input, outside the message that reported the interruption.
+    fn finish_interruption(&self, hwnd: HWND, cancel_all: bool) {
+        let touch = self.touch.borrow_mut().finish(cancel_all);
+        let mouse = self.capture.borrow_mut().interrupted();
+        if !touch && !mouse {
+            return;
+        }
         if let Some(ui) = self.ui.upgrade() {
-            super::cancel_pointer_grab(&ui);
-            ui.invoke_touch_cancel();
+            super::cancel_press(&ui);
         }
         self.close_controls(hwnd, true);
     }
@@ -1087,6 +1200,22 @@ unsafe extern "system" fn deck_proc(
         Rc::increment_strong_count(data);
         Rc::from_raw(data)
     };
+    #[cfg(feature = "mock")]
+    {
+        if matches!(
+            message,
+            WM_POINTERDOWN | WM_POINTERUP | WM_POINTERCAPTURECHANGED | WM_CANCELMODE
+        ) {
+            probe!("native probe deck msg {message:#x} {:#x}", wparam.0);
+        }
+    }
+    if let Some(kind) = interruption(message, wparam, lparam.0 != hwnd.0 as isize) {
+        let is_contact = matches!(kind, Interruption::Contact(_));
+        placement.post_interruption(hwnd, kind);
+        if is_contact {
+            return LRESULT(0);
+        }
+    }
     match message {
         WM_MOUSEACTIVATE if !placement.controls.borrow().is_open() => {
             return LRESULT(MA_NOACTIVATE as isize);
@@ -1108,12 +1237,6 @@ unsafe extern "system" fn deck_proc(
             }
             return LRESULT(0);
         }
-        WM_CANCELMODE => placement.cancel_press(hwnd),
-        WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP
-            if (wparam.0 >> 16) & POINTER_MESSAGE_FLAG_CANCELED as usize != 0 =>
-        {
-            placement.cancel_press(hwnd);
-        }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP | WM_POINTERUP => {
             let was_releasing = placement.capture.borrow_mut().begin_release();
             // SAFETY: forward the live message. winit synchronously releases capture before
@@ -1122,25 +1245,8 @@ unsafe extern "system" fn deck_proc(
             placement.capture.borrow_mut().end_release(was_releasing);
             return result;
         }
-        WM_CAPTURECHANGED if lparam.0 != hwnd.0 as isize => {
-            let pending = placement.capture.borrow_mut().lost();
-            if pending {
-                // SAFETY: Post a check behind the queued input, with no pointer payload.
-                if unsafe {
-                    PostMessageW(Some(hwnd), placement.capture_message, WPARAM(0), LPARAM(0))
-                }
-                .is_err()
-                {
-                    placement.capture.borrow_mut().interrupted();
-                    placement.cancel_press(hwnd);
-                }
-            }
-        }
         message if message == placement.capture_message => {
-            let interrupted = placement.capture.borrow_mut().interrupted();
-            if interrupted {
-                placement.cancel_press(hwnd);
-            }
+            placement.finish_interruption(hwnd, false);
             return LRESULT(0);
         }
         // Keep all of the thick frame inside the client, including the resize strips.
@@ -1257,6 +1363,65 @@ unsafe extern "system" fn deck_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_pointer_messages_identify_the_contact_and_regular_releases_do_not() {
+        let id = WPARAM(27);
+        let cancelled = WPARAM(id.0 | ((POINTER_MESSAGE_FLAG_CANCELED as usize) << 16));
+        assert_eq!(
+            interruption(WM_POINTERCAPTURECHANGED, id, true),
+            Some(Interruption::Contact(27))
+        );
+        assert_eq!(
+            interruption(WM_CANCELMODE, WPARAM(0), false),
+            Some(Interruption::All)
+        );
+        assert_eq!(
+            interruption(WM_CAPTURECHANGED, WPARAM(0), true),
+            Some(Interruption::Mouse)
+        );
+        assert_eq!(interruption(WM_CAPTURECHANGED, WPARAM(0), false), None);
+        for message in [WM_POINTERDOWN, WM_POINTERUPDATE, WM_POINTERUP] {
+            assert_eq!(
+                interruption(message, cancelled, false),
+                Some(Interruption::Contact(27))
+            );
+            assert_eq!(interruption(message, id, false), None);
+        }
+    }
+
+    #[test]
+    fn a_failed_link_keeps_the_deck_window_hidden() {
+        crate::ui_tests::init();
+        let ui = VirtualWindow::new().unwrap();
+        let result = finish_link(Err(VirtualDeviceError::Stopping), |_| {
+            Ok(show_if_visible(&ui, false)?)
+        });
+        assert!(matches!(
+            result.unwrap_err().downcast_ref(),
+            Some(VirtualDeviceError::Stopping)
+        ));
+        assert!(!ui.window().is_visible());
+    }
+
+    #[test]
+    fn a_deck_hidden_at_startup_stays_hidden_after_the_link_is_ready() {
+        crate::ui_tests::init();
+        let ui = VirtualWindow::new().unwrap();
+        let deck = Deck::open(
+            "020000000001".into(),
+            "Desk".into(),
+            td_core::live::ScreenSize { w: 800, h: 480 },
+            None,
+        )
+        .unwrap()
+        .0;
+        let shown = finish_link(Ok(deck), |_| Ok(show_if_visible(&ui, true)?)).unwrap();
+        assert!(!shown);
+        assert!(!ui.window().is_visible());
+        assert!(show_if_visible(&ui, false).unwrap());
+        assert!(ui.window().is_visible());
+    }
 
     #[test]
     fn repin_uses_a_registered_window_message() {
