@@ -43,10 +43,21 @@ pub(crate) struct State {
     /// Saves a moment after the window stops moving, so a killed process loses little.
     save_soon: Timer,
     quit_requested: Cell<bool>,
+    unavailable: RefCell<Option<Box<dyn Fn()>>>,
     #[cfg(windows)]
     reveal: RefCell<Option<RevealHook>>,
 }
 impl State {
+    pub(crate) fn on_unavailable(&self, callback: impl Fn() + 'static) {
+        self.unavailable.replace(Some(Box::new(callback)));
+    }
+
+    fn unavailable(&self) {
+        if let Some(callback) = self.unavailable.borrow().as_ref() {
+            callback();
+        }
+    }
+
     #[cfg(windows)]
     pub(crate) fn on_reveal(&self, reveal: impl Fn(&AppWindow) + 'static) {
         self.reveal.replace(Some(Box::new(reveal)));
@@ -200,6 +211,7 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         writer: Default::default(),
         save_soon: Timer::default(),
         quit_requested: Cell::new(false),
+        unavailable: Default::default(),
         #[cfg(windows)]
         reveal: Default::default(),
     });
@@ -225,6 +237,7 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
             }
             Close::Hide => {
                 on_close.save();
+                on_close.unavailable();
                 CloseRequestResponse::HideWindow
             }
         }
@@ -237,6 +250,7 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         if let Some(ui) = weak.upgrade() {
             ui.set_close_notice_open(false);
             let _ = ui.hide();
+            keep.unavailable();
         }
     });
 
@@ -280,12 +294,24 @@ pub(crate) fn shown(ui: &AppWindow, state: &Rc<State>) {
     keep_on_screen(window);
 
     let weak = Rc::downgrade(state);
+    #[cfg(windows)]
+    let minimized = Cell::new(false);
     window.on_winit_window_event(move |window, event| {
         if let (
             Some(state),
             winit::event::WindowEvent::Moved(_) | winit::event::WindowEvent::Resized(_),
         ) = (weak.upgrade(), event)
         {
+            #[cfg(windows)]
+            {
+                let now = window
+                    .with_winit_window(|window| window.is_minimized().unwrap_or(false))
+                    .unwrap_or(false);
+                let was = minimized.replace(now);
+                if now && !was {
+                    state.unavailable();
+                }
+            }
             state.remember(window);
             let saver = Rc::downgrade(&state);
             state.save_soon.start(

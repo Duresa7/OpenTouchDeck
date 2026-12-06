@@ -283,14 +283,10 @@ async fn perform_action(
                 && !current.placement.hidden()
                 && bounds.is_some_and(|bounds| overlaps(bounds, current.target.bounds_px()))
             {
+                companion
+                    .virtual_devices()
+                    .cover_by_main_window(&current.target.device_id);
                 current.placement.close_controls(current.hwnd, false);
-                change_display(
-                    companion,
-                    runtime,
-                    current.target.device_id.clone(),
-                    DisplayAction::Hide,
-                )
-                .await;
                 current.placement.refresh_visibility(current.hwnd);
             }
             if main_window::show(&ui) {
@@ -304,25 +300,9 @@ async fn perform_action(
     }
 }
 
-async fn change_display(
-    companion: &Handle,
-    runtime: &tokio::runtime::Handle,
-    id: td_companion::devices::DeviceId,
-    action: DisplayAction,
-) {
-    let handle = companion.clone();
-    match runtime
-        .spawn_blocking(move || {
-            let devices = handle.virtual_devices();
-            match action {
-                DisplayAction::Float => devices.float(id.as_str()).map(|_| ()),
-                DisplayAction::FullScreen => devices.full_screen(id.as_str()).map(|_| ()),
-                DisplayAction::Hide => devices.set_hidden(true),
-            }
-        })
-        .await
-    {
-        Ok(Ok(())) => {}
+fn report_change(result: Result<Result<(), VirtualDeviceError>, JoinError>) {
+    match result {
+        Ok(Ok(()) | Err(VirtualDeviceError::NotConfigured)) => {}
         Ok(Err(error)) => eprintln!("Open TouchDeck: couldn't change the Virtual Device: {error}"),
         Err(error) => eprintln!("Open TouchDeck: Virtual Device action failed: {error}"),
     }
@@ -736,8 +716,7 @@ fn bind_controls(
     ui.on_hide_chosen(move || change(DisplayAction::Hide));
     let weak = Rc::downgrade(placement);
     ui.on_open_app_chosen(move || {
-        if let Some(placement) = weak.upgrade() {
-            placement.close_controls(hwnd, false);
+        if weak.upgrade().is_some() {
             opener.open();
         }
     });

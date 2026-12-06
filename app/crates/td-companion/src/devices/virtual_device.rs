@@ -239,9 +239,18 @@ impl VirtualDevices {
         Ok(())
     }
 
-    fn publish_hidden(&self, hidden: bool) {
-        self.hidden
-            .send_if_modified(|current| std::mem::replace(current, hidden) != hidden);
+    /// Hides the current deck while the main window covers its monitor. Does no disk I/O.
+    pub fn cover_by_main_window(&self, id: &DeviceId) {
+        self.visibility.update(|state| {
+            if state.device.as_ref() == Some(id) {
+                state.covered = true;
+            }
+        });
+    }
+
+    /// Removes temporary cover when the main window hides or minimizes. Does no disk I/O.
+    pub fn clear_main_window_cover(&self) {
+        self.visibility.update(|state| state.covered = false);
     }
 
     /// Latches the first Hide even if the Device is shown again before the tray can read it.

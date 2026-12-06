@@ -87,6 +87,33 @@ async fn hiding_keeps_the_window_and_link_and_resets_when_the_device_is_replaced
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn main_window_cover_is_temporary_and_show_clears_it() {
+    let companion = TestCompanion::start_with_monitors(primary(1920, 1080)).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let config = devices.add("Desk", VirtualDisplay::Primary).unwrap();
+    let target = target(devices).await;
+    let hidden = devices.observe_hidden();
+
+    devices.cover_by_main_window(&target.device_id);
+    assert!(*hidden.borrow());
+    assert!(!devices.get().unwrap().hidden);
+    devices.clear_main_window_cover();
+    assert!(!*hidden.borrow());
+
+    devices.cover_by_main_window(&target.device_id);
+    devices.toggle_hidden().unwrap();
+    assert!(!*hidden.borrow());
+    assert!(!devices.get().unwrap().hidden);
+
+    devices.set_hidden(true).unwrap();
+    devices.clear_main_window_cover();
+    assert!(*hidden.borrow());
+    devices.set_hidden_for(&config.id, false).unwrap();
+    assert!(!*hidden.borrow());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_hidden_device_and_its_shortcut_survive_restart_until_shown() {
     let data = tempfile::tempdir().unwrap();
     let source = primary(1920, 1080);

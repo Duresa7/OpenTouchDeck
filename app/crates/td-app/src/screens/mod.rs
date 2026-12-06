@@ -257,6 +257,14 @@ impl Screens {
                 s.refresh_bluetooth(&ui, device.as_ref());
             }
         });
+        let weak = Rc::downgrade(&screens);
+        screens.window.on_unavailable(move || {
+            if let Some(screens) = weak.upgrade() {
+                screens.abandon_virtual_shortcut();
+                #[cfg(windows)]
+                screens.handle.virtual_devices().clear_main_window_cover();
+            }
+        });
         #[cfg(windows)]
         on!(&screens, ui, on_install_update, |screens| {
             let handle = screens.handle.clone();
