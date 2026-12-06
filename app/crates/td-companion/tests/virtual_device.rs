@@ -62,6 +62,7 @@ async fn hiding_keeps_the_window_and_link_and_resets_when_the_device_is_replaced
     devices.remove(&config.id).unwrap();
     assert!(hidden.has_changed().unwrap());
     assert!(!*hidden.borrow_and_update());
+    assert!(display.borrow().target().is_none());
     assert!(matches!(
         devices.set_hidden(true),
         Err(VirtualDeviceError::NotConfigured)
@@ -72,6 +73,11 @@ async fn hiding_keeps_the_window_and_link_and_resets_when_the_device_is_replaced
     ));
     assert!(!hidden.has_changed().unwrap());
     let replacement = devices.add("Desk again", VirtualDisplay::Floating).unwrap();
+    assert!(!*hidden.borrow_and_update());
+    assert!(matches!(
+        devices.set_hidden_for(&config.id, true),
+        Err(VirtualDeviceError::NotConfigured)
+    ));
     assert!(!*hidden.borrow_and_update());
     assert!(!floating_target(devices).await.can_full_screen());
     assert!(matches!(

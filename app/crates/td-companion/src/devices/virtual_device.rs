@@ -85,7 +85,7 @@ pub struct VirtualDevices {
     clock: crate::clock::Clock,
     configured: Mutex<Option<Configured>>,
     displays: Displays,
-    hidden: watch::Sender<bool>,
+    visibility: Visibility,
     has_hidden_this_run: AtomicBool,
     shortcuts: Shortcuts,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -105,6 +105,38 @@ struct Configured {
     deck: Option<Deck>,
     resume_page: Option<String>,
     display_watch: DisplayWatch,
+}
+
+struct Visibility {
+    state: Mutex<VisibilityState>,
+    hidden: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+struct VisibilityState {
+    device: Option<DeviceId>,
+    saved: bool,
+    covered: bool,
+}
+
+impl Visibility {
+    fn update(&self, update: impl FnOnce(&mut VisibilityState)) {
+        let mut state = self.state.lock();
+        update(&mut state);
+        let hidden = state.saved || state.covered;
+        self.hidden
+            .send_if_modified(|current| std::mem::replace(current, hidden) != hidden);
+    }
+
+    fn configure(&self, device: Option<DeviceId>, saved: bool) {
+        self.update(|state| {
+            *state = VisibilityState {
+                device,
+                saved,
+                covered: false,
+            };
+        });
+    }
 }
 
 impl VirtualDevices {
@@ -128,7 +160,10 @@ impl VirtualDevices {
             clock,
             configured: Mutex::new(None),
             displays: Displays::new(monitors),
-            hidden: watch::channel(false).0,
+            visibility: Visibility {
+                state: Mutex::default(),
+                hidden: watch::channel(false).0,
+            },
             has_hidden_this_run: AtomicBool::new(false),
             shortcuts: Shortcuts::default(),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -140,8 +175,9 @@ impl VirtualDevices {
         if let Some(settings) = AppSettings::load(&self.dirs)?.virtual_device {
             let mut configured = self.configured.lock();
             let (hidden, shortcut) = (settings.hidden, settings.shortcut);
-            *configured = Some(self.register(settings, false)?);
-            self.publish_hidden(hidden);
+            let device = self.register(settings, false)?;
+            self.visibility.configure(Some(device.id.clone()), hidden);
+            *configured = Some(device);
             self.shortcuts.configure(Some(shortcut));
             self.displays.refresh();
         }
@@ -155,35 +191,51 @@ impl VirtualDevices {
             .map(|state| state.settings.clone())
     }
 
-    /// Watches whether the configured Virtual Device is hidden.
+    /// Watches whether the configured Virtual Device is hidden, including temporary cover.
     pub fn observe_hidden(&self) -> watch::Receiver<bool> {
-        self.hidden.subscribe()
+        self.visibility.hidden.subscribe()
     }
 
     /// Saves visibility without changing the display session. Run off the UI thread.
     pub fn set_hidden(&self, hidden: bool) -> Result<(), VirtualDeviceError> {
-        self.change_hidden(|_| hidden)
+        self.change_hidden(None, |_| hidden)
+    }
+
+    /// Saves visibility only if the request still names the current Device. Run off the UI thread.
+    ///
+    /// # Errors
+    /// Returns `NotConfigured` for a stale Device ID, or the settings write error.
+    pub fn set_hidden_for(&self, id: &str, hidden: bool) -> Result<(), VirtualDeviceError> {
+        self.change_hidden(Some(id), |_| hidden)
     }
 
     /// Toggles and saves visibility. Run off the UI thread.
     pub fn toggle_hidden(&self) -> Result<(), VirtualDeviceError> {
-        self.change_hidden(|hidden| !hidden)
+        self.change_hidden(None, |hidden| !hidden)
     }
 
-    fn change_hidden(&self, next: impl FnOnce(bool) -> bool) -> Result<(), VirtualDeviceError> {
+    fn change_hidden(
+        &self,
+        id: Option<&str>,
+        next: impl FnOnce(bool) -> bool,
+    ) -> Result<(), VirtualDeviceError> {
         let mut configured = self.configured.lock();
         let device = configured
             .as_mut()
+            .filter(|device| id.is_none_or(|id| device.id.as_str() == id))
             .ok_or(VirtualDeviceError::NotConfigured)?;
-        let hidden = next(device.settings.hidden);
+        let hidden = next(*self.visibility.hidden.borrow());
         if hidden != device.settings.hidden {
             device.settings =
                 AppSettings::set_virtual_device_hidden(&self.dirs, device.id.as_str(), hidden)?;
             if hidden {
                 self.has_hidden_this_run.store(true, Ordering::Release);
             }
-            self.publish_hidden(hidden);
         }
+        self.visibility.update(|state| {
+            state.saved = hidden;
+            state.covered = false;
+        });
         Ok(())
     }
 
@@ -247,8 +299,9 @@ impl VirtualDevices {
             last_floating_setup: None,
             idle: Default::default(),
         };
-        *configured = Some(self.register(settings.clone(), true)?);
-        self.publish_hidden(false);
+        let device = self.register(settings.clone(), true)?;
+        self.visibility.configure(Some(device.id.clone()), false);
+        *configured = Some(device);
         self.shortcuts.configure(Some(settings.shortcut));
         self.displays.refresh();
         Ok(settings)
@@ -343,9 +396,9 @@ impl VirtualDevices {
         };
         drop(entry);
         *configured = None;
-        self.publish_hidden(false);
-        self.shortcuts.configure(None);
         self.displays.publish(VirtualDisplayState::Inactive);
+        self.visibility.configure(None, false);
+        self.shortcuts.configure(None);
         let layouts = td_virtual::remove_saved_layouts(&self.data.join("virtual-device").join(id));
         let draft = match std::fs::remove_file(crate::editor::draft_path(&self.data, id)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

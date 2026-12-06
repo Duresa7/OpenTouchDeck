@@ -138,6 +138,7 @@ pub(super) async fn run(
                         &displays,
                         WindowOptions {
                             hidden: hidden.clone(),
+                            displays: displays.clone(),
                             hint_shown: hint_shown.clone(),
                             opener: opener.clone(),
                             actions: actions.clone(),
@@ -174,6 +175,12 @@ pub(super) async fn run(
         while let Some(current) = window.as_mut() {
             tokio::select! {
                 biased;
+                changed = displays.changed() => {
+                    if changed.is_err() {
+                        return Ok(());
+                    }
+                    break;
+                }
                 updated = visibility.changed() => {
                     if updated.is_err() {
                         return Ok(());
@@ -203,11 +210,8 @@ pub(super) async fn run(
                         }
                     }
                 }
-                changed = displays.changed() => {
-                    if changed.is_err() {
-                        return Ok(());
-                    }
-                    break;
+                Some(result) = display_work.join_next(), if !display_work.is_empty() => {
+                    report_change(result);
                 }
                 Some(action) = requests.recv() => {
                     perform_action(&companion, &runtime, Some(current), action).await;
@@ -346,6 +350,7 @@ fn restored_app_bounds(ui: &AppWindow) -> Option<RectPx> {
 
 struct WindowOptions {
     hidden: watch::Receiver<bool>,
+    displays: watch::Receiver<VirtualDisplayState>,
     hint_shown: Rc<Cell<bool>>,
     opener: Opener,
     actions: mpsc::Sender<WindowAction>,
@@ -422,6 +427,7 @@ impl MonitorWindow {
             reported_size: Cell::new(None),
             save,
             hidden: options.hidden,
+            displays: options.displays,
             linked: Cell::new(false),
             hint_shown: options.hint_shown,
             hint_timer: slint::Timer::default(),
@@ -508,9 +514,9 @@ impl MonitorWindow {
         runtime: &tokio::runtime::Handle,
         target: &VirtualMonitor,
     ) -> Result<(), Box<dyn Error>> {
-        self.placement.sync_visibility(self.hwnd)?;
         self.ui.set_can_full_screen(target.can_full_screen());
         self.placement.target.replace(target.clone());
+        self.placement.sync_visibility(self.hwnd)?;
         if self.target.floating_monitors() != target.floating_monitors()
             && self.placement.drag_origin.get().is_none()
         {
@@ -750,6 +756,7 @@ struct Placement {
     reported_size: Cell<Option<(u32, u32)>>,
     save: mpsc::UnboundedSender<(VirtualMonitor, FloatingBounds)>,
     hidden: watch::Receiver<bool>,
+    displays: watch::Receiver<VirtualDisplayState>,
     linked: Cell<bool>,
     hint_shown: Rc<Cell<bool>>,
     hint_timer: slint::Timer,
@@ -978,6 +985,11 @@ fn hit_test(hwnd: HWND, ui: &slint::Weak<VirtualWindow>, coords: LPARAM) -> Opti
 impl Placement {
     fn hidden(&self) -> bool {
         *self.hidden.borrow()
+            || !self
+                .displays
+                .borrow()
+                .target()
+                .is_some_and(|target| target.same_session(&self.target.borrow()))
     }
 
     fn refresh_visibility(&self, hwnd: HWND) {
