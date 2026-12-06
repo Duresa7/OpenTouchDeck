@@ -107,7 +107,6 @@ fn home_lists_a_connected_device() {
     let card = with_role(&app.ui, "Desk Deck", AccessibleRole::ListItem);
     assert_eq!(card.accessible_description().unwrap(), "Connected · USB");
     assert!(labelled(&app.ui, "Plug in your Device").is_empty());
-    assert_eq!(app.ui.get_connected_count(), 1, "the tab bar's chip");
 }
 
 #[test]
@@ -134,7 +133,6 @@ fn home_follows_a_device_as_it_disconnects() {
     );
     let card = with_role(&app.ui, "Desk Deck", AccessibleRole::ListItem);
     assert_eq!(card.accessible_description().unwrap(), "Not connected");
-    assert_eq!(app.ui.get_connected_count(), 0);
 }
 
 #[test]
@@ -349,7 +347,7 @@ fn about_shows_the_version_and_licences_lists_crates_fonts_and_trademarks() {
     assert_eq!(tokio.accessible_description().unwrap(), "MIT");
     // The bundled clock fonts have their own list, each with its foundry and licence.
     let fonts = with_role(&app.ui, "Fonts", AccessibleRole::List);
-    assert_eq!(fonts.accessible_item_count(), Some(5));
+    assert_eq!(fonts.accessible_item_count(), Some(12));
     let font = with_role(&app.ui, "Bebas Neue", AccessibleRole::ListItem);
     assert!(font.accessible_description().unwrap().ends_with("OFL-1.1"));
     assert!(

@@ -644,10 +644,10 @@ mod tests {
         .unwrap();
         let mut clock = ClockSettings {
             face: ClockFaceKind::Analogue,
-            colour: ClockColour::Green,
+            colour: ClockColour::GREEN,
             ..ClockSettings::default()
         };
-        clock.fonts.analogue = ClockFont::DmSerif;
+        clock.font = ClockFont::DmSerif;
         let device = AppSettings::set_virtual_device_clock(&dirs, "a1", clock).unwrap();
         assert_eq!(device.clock, clock);
         assert_eq!(device.idle.sleep_after_s, 300);

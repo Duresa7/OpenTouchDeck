@@ -1,0 +1,680 @@
+// The Screen tab's clock Colour: a button showing the swatch and its hex, and the popover it
+// opens (saturation and value area, hue slider, preview and hex field, then the five presets
+// and up to three recent colours). Rust parses typed hex; this file only formats colours.
+import { Theme } from "theme.slint";
+import { FocusOutline } from "controls.slint";
+import { Focus } from "focus.slint";
+import { ClockFonts } from "clock.slint";
+import { ClockPopover, PopoverPlace } from "clock-popover.slint";
+
+// A 16 px thumb: white ring, a thin dark outer ring, filled with the colour.
+component Thumb inherits Rectangle {
+    in property <color> fill;
+    in property <length> size: 16px;
+    in property <length> ring: 2px;
+    width: self.size;
+    height: self.size;
+    border-radius: self.size / 2;
+    background: #0007;
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: self.width / 2;
+        background: root.fill;
+        border-width: root.ring;
+        border-color: #ffffff;
+    }
+}
+
+// One round colour chip; the chosen one shows a check in black or white, whichever reads.
+component Chip inherits Rectangle {
+    in property <color> fill;
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> highlighted;
+    in property <bool> show-focus;
+    callback chosen();
+
+    accessible-role: radio-button;
+    accessible-label: self.label;
+    accessible-checkable: true;
+    accessible-checked: self.selected;
+    accessible-action-default => {
+        self.chosen();
+    }
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.fill;
+    border-width: 1px;
+    border-color: Theme.high-contrast && root.selected ? Theme.text : #0002;
+
+    if root.selected: Path {
+        width: parent.width * 0.6;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M20 6 L9 17 L4 12";
+        fill: transparent;
+        stroke: ClockFonts.ink-on(root.fill);
+        stroke-width: 3px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Theme.pointer();
+            root.chosen();
+        }
+    }
+
+    if root.highlighted && root.show-focus: FocusOutline {
+        radius: root.width / 2;
+    }
+}
+
+export component ClockColourButton inherits Rectangle {
+    // The saved colour, and the recent custom ones from Rust.
+    in property <color> value: #58a8ff;
+    in property <[color]> recent;
+    in property <bool> enabled: true;
+    // The settings card's right edge and the Colour row, in window coordinates.
+    in property <length> card-right;
+    in property <length> row-y;
+    in property <length> row-height;
+    // The colour shown while the popover is open, so the faces can draw it live.
+    out property <color> live: root.open ? root.shown : root.value;
+    out property <bool> open: popup.is-open;
+    // While dragging: show `hex` on the Virtual Device without saving it.
+    callback preview(string);
+    // Save `text`: "#RRGGBB" from the picker, or what someone typed (Rust parses it).
+    callback commit(string);
+    // The popover closed showing `hex`, a colour other than the one it opened on: save it and
+    // keep it among the recent colours.
+    callback closed(string);
+
+    // The hue stays apart from the colour, so dragging to grey or black keeps it.
+    property <float> hue;
+    property <float> sat;
+    property <float> val;
+    property <color> shown: hsv(root.hue, root.sat, root.val);
+    property <string> shown-hex: ClockFonts.hex(root.shown);
+    property <string> value-hex: ClockFonts.hex(root.value);
+    property <length> popup-width: 264px;
+    property <length> popup-height: 12px * 2 + 144px + 18px + max(Theme.control-height, 32px) + 22px + 1px + 12px * 4;
+
+    // Takes the saved colour into the picker, keeping the hue when it has none.
+    function sync() {
+        let c = root.value.to-hsv();
+        if c.saturation > 0.001 && c.value > 0.001 {
+            root.hue = c.hue;
+        }
+        root.sat = c.saturation;
+        root.val = c.value;
+    }
+
+    function set-sv(s: float, v: float) {
+        root.sat = max(0, min(1, s));
+        root.val = max(0, min(1, v));
+    }
+
+    function set-hue(h: float) {
+        root.hue = mod(h + 360, 360);
+    }
+
+    // The colour when the popover opened: closing on another one keeps it among the recent.
+    property <string> opened-hex;
+
+    function open-popup() {
+        root.sync();
+        root.opened-hex = root.value-hex;
+        popup.show();
+    }
+
+    init => {
+        root.sync();
+    }
+    // A colour saved from elsewhere (a typed hex, a preset) moves the picker to it.
+    changed value-hex => {
+        if root.value-hex != root.shown-hex {
+            root.sync();
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: "Colour, " + root.value-hex;
+    accessible-enabled: self.enabled;
+    accessible-expandable: true;
+    accessible-expanded: popup.is-open;
+    accessible-action-default => {
+        if self.enabled {
+            root.open-popup();
+        }
+    }
+    accessible-action-expand => {
+        if self.enabled {
+            root.open-popup();
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-height: Theme.control-height;
+    min-width: row.preferred-width;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: !self.enabled ? Theme.disabled-text : Theme.stroke-strong;
+    background: !self.enabled ? Theme.control : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : Theme.control;
+
+    row := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px * Theme.icon-scale;
+                height: self.width;
+                border-radius: 3px;
+                background: root.live;
+                border-width: 1px;
+                border-color: Theme.high-contrast ? Theme.text : #0003;
+            }
+        }
+
+        // Seven characters wide whatever the hex, so the button never changes size.
+        Rectangle {
+            width: sample.preferred-width;
+            sample := Text {
+                visible: false;
+                text: "#DDDDDD";
+                font-family: "JetBrains Mono";
+                font-weight: 500;
+                font-size: Theme.caption;
+            }
+            Text {
+                accessible-role: none;
+                width: parent.width;
+                text: ClockFonts.hex(root.live);
+                font-family: "JetBrains Mono";
+                font-weight: 500;
+                font-size: Theme.caption;
+                color: root.enabled ? Theme.text : Theme.disabled-text;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if !root.enabled {
+                return reject;
+            }
+            if (event.text == Key.Return || event.text == " " || (event.text == Key.DownArrow && event.modifiers.alt)) && !event.repeat {
+                Theme.keyboard();
+                root.open-popup();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            Theme.pointer();
+            root.open-popup();
+        }
+    }
+
+    if keys.has-focus: FocusOutline { }
+
+    place := PopoverPlace {
+        anchor-x: root.absolute-position.x;
+        anchor-y: root.absolute-position.y;
+        anchor-width: root.width;
+        anchor-height: root.height;
+        card-right: root.card-right;
+        row-y: root.row-y;
+        row-height: root.row-height;
+        popup-width: root.popup-width;
+        popup-height: root.popup-height;
+    }
+
+    changed open => {
+        if !self.open && root.shown-hex != root.opened-hex {
+            root.closed(root.shown-hex);
+        }
+    }
+
+    popup := PopupWindow {
+        x: place.px;
+        y: place.py;
+        width: root.popup-width;
+        height: root.popup-height;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+
+        flyout := Rectangle {
+            property <bool> shown;
+            init => {
+                self.shown = true;
+                area-keys.focus();
+            }
+            x: self.shown ? 0 : place.from-x * 4px;
+            y: self.shown ? 0 : place.from-y * 4px;
+            opacity: self.shown ? 1 : 0;
+            animate x, y {
+                duration: Theme.move(100ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+            animate opacity {
+                duration: Theme.fade(100ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+            width: parent.width;
+            height: parent.height;
+            accessible-role: groupbox;
+            accessible-label: "Clock colour";
+            background: Theme.dialog;
+            border-width: 1px;
+            border-color: Theme.high-contrast ? Theme.text : Theme.card-stroke;
+            border-radius: 8px;
+            drop-shadow-blur: Theme.high-contrast ? 0px : 16px;
+            drop-shadow-offset-y: Theme.high-contrast ? 0px : 8px;
+            drop-shadow-color: #00000047;
+
+            // Esc closes and hands focus back to the button; Tab stays inside.
+            trap := FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                property <int> at: area-keys.has-focus ? 0 : hue-keys.has-focus ? 1 : hex-input.has-focus ? 2 : chip-keys.has-focus ? 3 : -1;
+                function go(i: int) {
+                    if i == 0 {
+                        area-keys.focus();
+                    } else if i == 1 {
+                        hue-keys.focus();
+                    } else if i == 2 {
+                        hex-input.focus();
+                    } else {
+                        chip-keys.focus();
+                    }
+                }
+                capture-key-pressed(event) => {
+                    // Esc in the hex field first drops what was typed.
+                    if event.text == Key.Escape && hex-input.has-focus && hex-input.typed != hex-input.source {
+                        hex-input.revert();
+                        return accept;
+                    }
+                    if event.text == Key.Escape {
+                        Theme.keyboard();
+                        popup.close();
+                        keys.focus();
+                        return accept;
+                    }
+                    if event.text == Key.Tab && !event.modifiers.shift {
+                        Theme.keyboard();
+                        self.go(mod(self.at + 1, 4));
+                        return accept;
+                    }
+                    if event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift) {
+                        Theme.keyboard();
+                        self.go(mod(self.at + 3, 4));
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 12px;
+
+                    // Saturation left to right, value top to bottom, over the hue at full strength.
+                    area := Rectangle {
+                        height: 144px;
+                        border-radius: 4px;
+                        background: hsv(root.hue, 1, 1);
+                        accessible-role: slider;
+                        accessible-label: "Saturation and brightness";
+                        accessible-value: "Saturation " + round(root.sat * 100) + "%, brightness " + round(root.val * 100) + "%";
+                        Rectangle {
+                            border-radius: 4px;
+                            background: @linear-gradient(90deg, #ffffff 0%, #ffffff00 100%);
+                        }
+                        Rectangle {
+                            border-radius: 4px;
+                            background: @linear-gradient(180deg, #00000000 0%, #000000 100%);
+                        }
+                        Thumb {
+                            x: root.sat * parent.width - self.width / 2;
+                            y: (1 - root.val) * parent.height - self.height / 2;
+                            fill: root.shown;
+                        }
+                        area-touch := TouchArea {
+                            mouse-cursor: crosshair;
+                            function track() {
+                                root.set-sv(self.mouse-x / self.width, 1 - self.mouse-y / self.height);
+                                root.preview(root.shown-hex);
+                            }
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                    Theme.pointer();
+                                    area-keys.focus();
+                                    self.track();
+                                }
+                                if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                    root.commit(root.shown-hex);
+                                }
+                            }
+                            moved => {
+                                if self.pressed {
+                                    self.track();
+                                }
+                            }
+                        }
+                        area-keys := FocusScope {
+                            focus-on-click: false;
+                            key-pressed(event) => {
+                                let d = event.modifiers.shift ? 0.1 : 0.02;
+                                if event.text == Key.LeftArrow {
+                                    root.set-sv(root.sat - d, root.val);
+                                } else if event.text == Key.RightArrow {
+                                    root.set-sv(root.sat + d, root.val);
+                                } else if event.text == Key.UpArrow {
+                                    root.set-sv(root.sat, root.val + d);
+                                } else if event.text == Key.DownArrow {
+                                    root.set-sv(root.sat, root.val - d);
+                                } else {
+                                    return reject;
+                                }
+                                Theme.keyboard();
+                                root.preview(root.shown-hex);
+                                return accept;
+                            }
+                            key-released(event) => {
+                                if event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow {
+                                    root.commit(root.shown-hex);
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        // The popover focuses the area as it opens; the ring shows once keys are used.
+                        if area-keys.has-focus && Theme.via-keyboard: FocusOutline { }
+                    }
+
+                    // The hue, red to red.
+                    Rectangle {
+                        height: 18px;
+                        accessible-role: slider;
+                        accessible-label: "Hue";
+                        accessible-value: round(root.hue) + "°";
+                        accessible-value-minimum: 0;
+                        accessible-value-maximum: 360;
+                        Rectangle {
+                            y: 3px;
+                            height: 12px;
+                            border-radius: 6px;
+                            background: @linear-gradient(90deg, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%);
+                        }
+                        Thumb {
+                            size: 18px;
+                            ring: 3px;
+                            x: root.hue / 360 * parent.width - self.width / 2;
+                            y: 0;
+                            fill: hsv(root.hue, 1, 1);
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            function track() {
+                                root.set-hue(min(359.9, max(0, self.mouse-x / self.width * 360)));
+                                root.preview(root.shown-hex);
+                            }
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                    Theme.pointer();
+                                    hue-keys.focus();
+                                    self.track();
+                                }
+                                if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                    root.commit(root.shown-hex);
+                                }
+                            }
+                            moved => {
+                                if self.pressed {
+                                    self.track();
+                                }
+                            }
+                        }
+                        hue-keys := FocusScope {
+                            focus-on-click: false;
+                            key-pressed(event) => {
+                                let d = event.modifiers.shift ? 30 : 5;
+                                if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                                    root.set-hue(root.hue - d);
+                                } else if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                                    root.set-hue(root.hue + d);
+                                } else {
+                                    return reject;
+                                }
+                                Theme.keyboard();
+                                root.preview(root.shown-hex);
+                                return accept;
+                            }
+                            key-released(event) => {
+                                if event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow {
+                                    root.commit(root.shown-hex);
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        if hue-keys.has-focus && Theme.via-keyboard: FocusOutline {
+                            radius: 9px;
+                        }
+                    }
+
+                    // The colour and its hex.
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            width: max(Theme.control-height, 32px);
+                            height: self.width;
+                            border-radius: 4px;
+                            background: root.shown;
+                            border-width: 1px;
+                            border-color: Theme.high-contrast ? Theme.text : #0003;
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: Theme.radius;
+                            background: hex-input.has-focus ? Theme.field-focused : Theme.control;
+                            border-width: 1px;
+                            border-color: Theme.high-contrast ? Theme.text : Theme.control-stroke;
+                            clip: true;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 8px;
+                                spacing: 4px;
+                                Text {
+                                    accessible-role: none;
+                                    text: "#";
+                                    font-size: Theme.body;
+                                    color: Theme.tertiary-text;
+                                    vertical-alignment: center;
+                                }
+                                hex-input := TextInput {
+                                    // The picker's colour; it shows here unless someone is typing.
+                                    property <string> source: root.shown-hex.replace-all("#", "");
+                                    changed source => {
+                                        if !self.has-focus {
+                                            self.text = self.source;
+                                        }
+                                    }
+                                    property <string> typed: self.text.to-uppercase().replace-all("#", "");
+                                    // Only hex digits, three or six of them.
+                                    property <bool> valid: (self.typed.character-count == 6 || self.typed.character-count == 3)
+                                        && self.typed.replace-all("0", "").replace-all("1", "").replace-all("2", "").replace-all("3", "")
+                                        .replace-all("4", "").replace-all("5", "").replace-all("6", "").replace-all("7", "")
+                                        .replace-all("8", "").replace-all("9", "").replace-all("A", "").replace-all("B", "")
+                                        .replace-all("C", "").replace-all("D", "").replace-all("E", "").replace-all("F", "") == "";
+                                    function revert() {
+                                        self.text = self.source;
+                                    }
+                                    function commit-typed() {
+                                        if self.valid {
+                                            if "#" + self.typed != root.shown-hex {
+                                                root.commit("#" + self.typed);
+                                            }
+                                            self.text = self.typed;
+                                        } else {
+                                            self.revert();
+                                        }
+                                    }
+                                    accessible-role: text-input;
+                                    accessible-label: "Hex colour";
+                                    text: self.source;
+                                    single-line: true;
+                                    input-type: text;
+                                    font-family: "JetBrains Mono";
+                                    font-weight: 500;
+                                    font-size: Theme.body;
+                                    color: Theme.text;
+                                    selection-background-color: Theme.accent;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    accepted => {
+                                        Theme.keyboard();
+                                        self.commit-typed();
+                                    }
+                                    changed has-focus => {
+                                        if !self.has-focus {
+                                            self.commit-typed();
+                                        }
+                                    }
+                                }
+                            }
+                            // The 2 px accent bottom edge while typing.
+                            Rectangle {
+                                y: parent.height - self.height;
+                                height: hex-input.has-focus ? 2px : 0px;
+                                background: Theme.accent;
+                            }
+                        }
+                    }
+
+                    // The presets, a thin rule, then the recent colours.
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.line;
+                    }
+
+                    chips := Rectangle {
+                        height: 22px;
+                        accessible-role: radio-group;
+                        accessible-label: "Colour presets and recent colours";
+                        // Presets then recent ones, as one arrow-key group.
+                        property <int> count: ClockFonts.colours.length + root.recent.length;
+                        property <int> current: chips.index-of(root.shown-hex);
+                        property <int> highlight;
+                        pure function index-of(hex: string) -> int {
+                            let presets = ClockFonts.colours.length;
+                            hex == "#58A8FF" ? 0 : hex == "#40D890" ? 1 : hex == "#FFB020" ? 2 : hex == "#FF7A90" ? 3
+                                : hex == "#F2F4F7" ? 4
+                                : root.recent.length > 0 && ClockFonts.hex(root.recent[0]) == hex ? presets
+                                : root.recent.length > 1 && ClockFonts.hex(root.recent[1]) == hex ? presets + 1
+                                : root.recent.length > 2 && ClockFonts.hex(root.recent[2]) == hex ? presets + 2
+                                : -1
+                        }
+                        pure function colour-at(i: int) -> color {
+                            i < ClockFonts.colours.length ? ClockFonts.colours[i].color : root.recent[i - ClockFonts.colours.length]
+                        }
+                        function pick(c: color) {
+                            let parts = c.to-hsv();
+                            if parts.saturation > 0.001 && parts.value > 0.001 {
+                                root.hue = parts.hue;
+                            }
+                            root.sat = parts.saturation;
+                            root.val = parts.value;
+                            root.commit(ClockFonts.hex(c));
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for c[i] in ClockFonts.colours: Chip {
+                                fill: c.color;
+                                label: c.label;
+                                selected: chips.current == i;
+                                highlighted: chips.highlight == i;
+                                show-focus: chip-keys.has-focus && Theme.via-keyboard;
+                                chosen => {
+                                    chips.highlight = i;
+                                    chips.pick(c.color);
+                                }
+                            }
+                            if root.recent.length > 0: Rectangle {
+                                width: 9px;
+                                Rectangle {
+                                    x: 4px;
+                                    y: 3px;
+                                    width: 1px;
+                                    height: 16px;
+                                    background: Theme.line;
+                                }
+                            }
+                            for c[i] in root.recent: Chip {
+                                fill: c;
+                                label: "Recent, " + ClockFonts.hex(c);
+                                selected: chips.current == ClockFonts.colours.length + i;
+                                highlighted: chips.highlight == ClockFonts.colours.length + i;
+                                show-focus: chip-keys.has-focus && Theme.via-keyboard;
+                                chosen => {
+                                    chips.highlight = ClockFonts.colours.length + i;
+                                    chips.pick(c);
+                                }
+                            }
+                        }
+
+                        chip-keys := FocusScope {
+                            focus-on-click: false;
+                            changed has-focus => {
+                                if self.has-focus {
+                                    chips.highlight = max(0, chips.current);
+                                }
+                            }
+                            key-pressed(event) => {
+                                if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                                    chips.highlight = mod(chips.highlight + 1, chips.count);
+                                } else if event.text == Key.LeftArrow || event.text == Key.UpArrow {
+                                    chips.highlight = mod(chips.highlight + chips.count - 1, chips.count);
+                                } else if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                                    chips.pick(chips.colour-at(chips.highlight));
+                                } else {
+                                    return reject;
+                                }
+                                Theme.keyboard();
+                                return accept;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

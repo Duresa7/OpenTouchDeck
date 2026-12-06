@@ -133,6 +133,10 @@ export component ActionButton inherits Rectangle {
     in property <string> glyph;
     // A toolbar button: no fill or edge until the pointer is on it, as WinUI's subtle buttons.
     in property <bool> quiet;
+    // A progress ring in place of the icon, from 0 to 1; below 0 the icon shows.
+    in property <float> ring: -1;
+    // The words and icon fade with this, so a label can change softly.
+    in property <float> ink-opacity: 1;
     in property <bool> enabled: true;
     // Read when it gets focus, such as the hint below a field.
     in property <string> description;
@@ -185,22 +189,55 @@ export component ActionButton inherits Rectangle {
         padding-top: 6px;
         padding-bottom: 6px;
         spacing: root.text == "" ? 0 : 8px;
-        if root.glyph != "": VerticalLayout {
+        if root.glyph != "" || root.ring >= 0: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
-            Path {
+            Rectangle {
                 width: 16px * Theme.icon-scale;
                 height: self.width;
-                viewbox-x: 0;
-                viewbox-y: 0;
-                viewbox-width: 24;
-                viewbox-height: 24;
-                commands: root.glyph;
-                fill: transparent;
-                stroke: root.ink;
-                stroke-width: max(1.25px, self.width * 0.1);
-                stroke-line-cap: round;
-                stroke-line-join: round;
+                opacity: root.ink-opacity;
+                if root.ring < 0: Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: root.glyph;
+                    fill: transparent;
+                    stroke: root.ink;
+                    stroke-width: max(1.25px, self.width * 0.1);
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+                // The ring's track, then the part done, clockwise from the top.
+                if root.ring >= 0: Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M12 3 A9 9 0 1 1 12 21 A9 9 0 1 1 12 3";
+                    fill: transparent;
+                    stroke: root.ink;
+                    opacity: 0.3;
+                    stroke-width: max(1.5px, self.width * 0.125);
+                }
+                if root.ring > 0: Path {
+                    property <float> done: min(root.ring, 0.9999);
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M12 3 A9 9 0 " + (self.done > 0.5 ? "1" : "0") + " 1 " + (12 + 9 * sin(self.done * 360deg)) + " " + (12 - 9 * cos(self.done * 360deg));
+                    fill: transparent;
+                    stroke: root.ink;
+                    stroke-width: max(1.5px, self.width * 0.125);
+                    stroke-line-cap: round;
+                }
             }
         }
 
@@ -222,6 +259,7 @@ export component ActionButton inherits Rectangle {
         label := Text {
             accessible-role: none;
             text: root.text;
+            opacity: root.ink-opacity;
             font-size: Theme.body;
             color: root.ink;
             horizontal-alignment: center;
@@ -2134,6 +2172,74 @@ export component FluentCard inherits Rectangle {
 // the control (the children) on the right. When the name and the control don't both fit on one
 // line, at any text size, the control moves under the name. `first` drops the line above the row.
 // `indent` nests it.
+// "✓ Saved" for a moment after a change saves: fades in, holds 1.6 s, fades out. `saves` counts
+// the page's saves and `saved` says this place made the last change, so a new change elsewhere
+// moves it. Opacity only; nothing moves.
+export component SavedMark inherits Rectangle {
+    in property <bool> saved;
+    in property <int> saves;
+    property <bool> on;
+
+    horizontal-stretch: 0;
+    width: words.preferred-width;
+    height: words.preferred-height;
+    opacity: root.on ? 1 : 0;
+    animate opacity {
+        duration: root.on ? Theme.fade(120ms) : Theme.fade(250ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    accessible-role: text;
+    accessible-label: root.on ? "Saved" : "";
+
+    changed saves => {
+        if root.saved {
+            root.on = true;
+            hold.running = false;
+            hold.running = true;
+        }
+    }
+    changed saved => {
+        if !root.saved {
+            root.on = false;
+        }
+    }
+    hold := Timer {
+        interval: 1720ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.on = false;
+        }
+    }
+
+    words := HorizontalLayout {
+        spacing: 4px;
+        visible: root.opacity > 0;
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 14px * Theme.icon-scale;
+                height: self.width;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M20 6 L9 17 L4 12";
+                fill: transparent;
+                stroke: Theme.high-contrast ? Theme.contrast.window-text : Theme.good;
+                stroke-width: max(1.5px, self.width * 0.12);
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+        Text {
+            accessible-role: none;
+            text: "Saved";
+            font-size: Theme.caption;
+            color: Theme.high-contrast ? Theme.contrast.window-text : Theme.secondary-text;
+            vertical-alignment: center;
+        }
+    }
+}
+
 export component SettingRow inherits Rectangle {
     in property <string> label;
     // What the info button says; "" leaves the button out.
@@ -2143,6 +2249,9 @@ export component SettingRow inherits Rectangle {
     in property <bool> first;
     in property <bool> enabled: true;
     in property <length> indent;
+    // A quiet "✓ Saved" beside the control after a change here saves (see SavedMark).
+    in property <bool> saved;
+    in property <int> saves;
     // The row decides by its own width, so large text stays on one line where there is room.
     out property <bool> stacked: self.width < 320px || head.preferred-width + 16px + self.inline-width > self.room;
     property <length> room: self.width - self.indent;
@@ -2204,6 +2313,14 @@ export component SettingRow inherits Rectangle {
         height: self.preferred-height;
         spacing: 12px;
         @children
+    }
+
+    // Just before the control; above it, at the row's end, when the control sits below the name.
+    SavedMark {
+        saved: root.saved;
+        saves: root.saves;
+        x: root.stacked ? root.width - self.width : control.x - self.width - 12px;
+        y: root.stacked ? 8px + (names.height - self.height) / 2 : (root.height - self.height) / 2;
     }
 }
 

@@ -88,6 +88,8 @@ pub struct SettingsView {
     pub name_problem: Option<String>,
     /// Counts the names saved, on the Device or on this PC, so a screen can confirm each one.
     pub name_saved: u64,
+    /// Counts the changes saved, so a screen can confirm each one beside its row.
+    pub saves: u64,
     pub folder_problem: Option<String>,
     /// An orientation chosen and waiting for "Restart".
     pub confirm: Option<Orientation>,
@@ -211,7 +213,12 @@ impl SettingsSession {
         self.inner.view.send_modify(change);
     }
     fn say(&self, notice: Option<Notice>) {
-        self.set(|view| view.notice = notice);
+        self.set(|view| {
+            if notice.as_ref().is_some_and(|n| n.kind == NoticeKind::Ok) {
+                view.saves += 1;
+            }
+            view.notice = notice;
+        });
     }
     fn called(&self) -> String {
         self.inner

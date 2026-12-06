@@ -675,7 +675,7 @@ component LicenceItem inherits Rectangle {
 // Licences sub-page (Layout C, 760px column):
 // 1. Open TouchDeck (one GPL-3.0 paragraph + links)
 // 2. Trademarks (Windows, Linux/Tux, macOS/Apple, CLIProxyAPI, Brandfetch, Simple Icons CC0)
-// 3. Fonts (the 5 bundled SIL OFL 1.1 clock fonts with foundry attributions + OFL 1.1 link)
+// 3. Fonts (the 12 bundled SIL OFL 1.1 clock fonts with foundry attributions + OFL 1.1 link)
 // 4. Third-party software (existing `components` list model from Rust)
 export component LicencesPage inherits ScrollingPage {
     in property <string> back-label: "About";
@@ -683,10 +683,17 @@ export component LicencesPage inherits ScrollingPage {
     // Bundled SIL OFL 1.1 clock fonts (R3 dedicated Fonts card).
     in property <[Component]> fonts: [
         { name: "Archivo SemiBold", license: "Omnibus-Type · OFL-1.1" },
+        { name: "Inter SemiBold", license: "Rasmus Andersson · OFL-1.1" },
+        { name: "Outfit Medium", license: "Rodrigo Fuenzalida · OFL-1.1" },
+        { name: "Oswald Medium", license: "Vernon Adams · OFL-1.1" },
         { name: "Bebas Neue", license: "Dharma Type · OFL-1.1" },
-        { name: "DSEG7 Classic", license: "Keshikan · OFL-1.1" },
+        { name: "Big Shoulders Display Bold", license: "Patric King · OFL-1.1" },
         { name: "DM Serif Display", license: "Colophon Foundry · OFL-1.1" },
+        { name: "Fraunces SemiBold", license: "Undercase Type · OFL-1.1" },
         { name: "Space Mono", license: "Colophon Foundry · OFL-1.1" },
+        { name: "JetBrains Mono Medium", license: "JetBrains · OFL-1.1" },
+        { name: "Orbitron SemiBold", license: "Matt McInerney · OFL-1.1" },
+        { name: "DSEG7 Classic", license: "Keshikan · OFL-1.1" },
     ];
     // Optional trademark notice override from `about::TRADEMARKS`.
     in property <string> trademarks;
@@ -777,7 +784,7 @@ export component LicencesPage inherits ScrollingPage {
         }
     }
 
-    // Card 3: Fonts (5 bundled SIL OFL 1.1 clock fonts, R3).
+    // Card 3: Fonts (12 bundled SIL OFL 1.1 clock fonts).
     if root.fonts.length > 0: FluentCard {
         VerticalLayout {
             spacing: Theme.space-2;

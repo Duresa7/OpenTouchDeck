@@ -506,6 +506,23 @@ fn send_shows_the_save_state_and_a_refused_label_blocks_it() {
     });
     rig.press("Send to Device");
     rig.until("Sent", |r| r.app.ui.get_editor().save_state == "Sent");
+    // The button says Sent for a moment, then Send again.
+    let send_says = |r: &Rig, words: &str| {
+        r.one("Send to Device", AccessibleRole::Button)
+            .accessible_description()
+            .as_deref()
+            == Some(words)
+    };
+    // The label swaps after a short fade; mock time drives the button's timers.
+    rig.until("the button to say Sent", |r| {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+        send_says(r, "Sent to Mock Device mock0001")
+    });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1700));
+    rig.until("the button to say Send again", |r| {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+        !send_says(r, "Sent to Mock Device mock0001")
+    });
     assert!(
         rig.deck("mock0001")
             .layout(Orientation::Landscape)
@@ -1410,25 +1427,20 @@ fn the_editor_header_says_whether_the_device_is_connected() {
     let rig = Rig::start(960.0);
     rig.plug("mock0001", BoardKind::Device);
     open_editor(&rig);
-    let dot = |r: &Rig, word: &str| {
-        r.labelled(word)
-            .iter()
-            .any(|e| e.accessible_role() == Some(AccessibleRole::Text))
+    // No dot or word on screen: the Device's name says it to a screen reader.
+    let says = |r: &Rig, word: &str| {
+        r.labelled("Mock Device mock0001").iter().any(|e| {
+            e.accessible_role() == Some(AccessibleRole::Text)
+                && e.accessible_description().as_deref() == Some(word)
+        })
     };
-    rig.until("the connected dot", |r| {
-        r.app.ui.get_editor().connected && dot(r, "Connected")
+    rig.until("the name to say it is connected", |r| {
+        r.app.ui.get_editor().connected && says(r, "Connected")
     });
-    assert_eq!(
-        rig.one("Connected", AccessibleRole::Text)
-            .accessible_description()
-            .as_deref(),
-        Some("Mock Device mock0001"),
-        "the dot names the Device it is about"
-    );
+    assert!(!rig.has("Connected"), "no status word on screen");
 
     rig.ports.unplug("mock0001");
-    rig.until("the dot to say the Device is gone", |r| {
-        !r.app.ui.get_editor().connected && dot(r, "Not connected")
+    rig.until("the name to say the Device is gone", |r| {
+        !r.app.ui.get_editor().connected && says(r, "Not connected")
     });
-    assert!(!dot(&rig, "Connected"));
 }

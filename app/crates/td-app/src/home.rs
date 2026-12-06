@@ -85,12 +85,6 @@ fn state_word(link: &LinkState, virtual_device: bool) -> &'static str {
     }
 }
 
-/// How many rows are connected, for the "● N connected" chip.
-fn connected(model: &impl Model<Data = DeviceRow>) -> i32 {
-    let count = model.iter().filter(|row| row.tone == Tone::Good).count();
-    i32::try_from(count).unwrap_or(i32::MAX)
-}
-
 /// The rows of `devices`, in the Companion's order (by id).
 pub(crate) fn rows(devices: &[DeviceSummary]) -> Vec<DeviceRow> {
     let mut rows: Vec<_> = devices.iter().map(row).collect();
@@ -129,7 +123,6 @@ fn upsert(model: &VecModel<DeviceRow>, row: DeviceRow) {
 /// Shows these Devices, replacing the list.
 pub(crate) fn show(ui: &AppWindow, devices: &[DeviceSummary]) {
     let model = VecModel::from(rows(devices));
-    ui.set_connected_count(connected(&model));
     ui.set_devices(ModelRc::from(Rc::new(model)));
 }
 
@@ -138,13 +131,11 @@ pub(crate) fn update(ui: &AppWindow, change: &Change) {
     match devices.as_any().downcast_ref::<VecModel<DeviceRow>>() {
         Some(model) => {
             apply(model, change);
-            ui.set_connected_count(connected(model));
         }
         // Only `show` sets the list, so this is unreachable; rebuilding stays correct anyway.
         None => {
             let model = VecModel::from(devices.iter().collect::<Vec<_>>());
             apply(&model, change);
-            ui.set_connected_count(connected(&model));
             ui.set_devices(ModelRc::from(Rc::new(model)));
         }
     }

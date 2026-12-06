@@ -91,11 +91,18 @@ struct Data {
     name_problem: Option<(DeviceId, String)>,
     /// Counts the names saved, so a screen can confirm each one.
     name_saved: u64,
+    /// Counts the changes saved, so a screen can confirm each one beside its row.
+    saves: u64,
 }
 
 enum Request {
     Read,
     Show,
+    /// Shows a clock on the Virtual Device without saving it.
+    PreviewClock {
+        id: DeviceId,
+        clock: td_core::settings::ClockSettings,
+    },
     Change {
         id: DeviceId,
         name: String,
@@ -442,7 +449,7 @@ impl Screens {
             }
         };
 
-        let (name_problem, name_saved) = {
+        let (name_problem, name_saved, saves) = {
             let data = state.data.lock();
             (
                 data.name_problem
@@ -450,6 +457,7 @@ impl Screens {
                     .filter(|(id, _)| id == &device.id)
                     .map(|(_, text)| text.clone()),
                 data.name_saved,
+                data.saves,
             )
         };
         let (monitors, saved, removing, notice) = {
@@ -479,10 +487,11 @@ impl Screens {
         sync(&state.displays, choices);
 
         let settings = self.settings(&device.id).view();
-        ui.set_virtual_clock(clock::to_ui(
+        clock::show(
+            ui,
             &saved.as_ref().map(|s| s.clock).unwrap_or_default(),
             td_virtual::system_clock_locale(),
-        ));
+        );
         let saved_idle = saved.map(|s| s.idle).unwrap_or_default();
         let shown = settings.shown.as_ref();
         let frame = shown.and_then(|s| s.photo_frame.as_ref());
@@ -547,6 +556,7 @@ impl Screens {
             name_invalid: name_problem.is_some(),
             name_disabled: removing,
             name_saved: name_saved as i32,
+            saves: saves as i32,
             status: home::status(&device.link, device.carrier).0.into(),
             offline: match display {
                 VirtualDisplayState::Unavailable(VirtualDisplayUnavailable::MonitorDisconnected) =>
@@ -586,6 +596,11 @@ fn perform(handle: &Handle, data: &Mutex<Data>, request: Request) {
         if let Err(error) = devices.set_hidden(false) {
             eprintln!("Open TouchDeck: couldn't show the Virtual Device: {error}");
         }
+        return;
+    }
+    if let Request::PreviewClock { id, clock } = request {
+        // A preview of a device that just went away has nothing to show.
+        let _ = devices.preview_clock(id.as_str(), clock);
         return;
     }
     let Request::Change { id, name, change } = request else {
@@ -630,6 +645,9 @@ fn perform(handle: &Handle, data: &Mutex<Data>, request: Request) {
     }
     if renaming && result.is_ok() {
         data.name_saved += 1;
+    }
+    if result.is_ok() && !removing {
+        data.saves += 1;
     }
     data.notice = match result {
         Ok(()) if removing => None,

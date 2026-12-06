@@ -733,3 +733,149 @@ fn shortcut_row_shows_text_error_records_modifiers_cancels_and_resets() {
     rig.press("Reset to default");
     assert_eq!(*actions.borrow(), [ShortcutAction::Reset]);
 }
+
+/// Opens the Screen tab of the Virtual Device with its clock rows.
+fn clock_rows(rig: &Rig) {
+    rig.open_device_settings(NAME);
+    rig.device_tab("Screen");
+    rig.until("the clock rows", |r| r.has("Clock face"));
+}
+
+fn press_key(rig: &Rig, key: Key) {
+    let window = rig.app.ui.window();
+    window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    settle(&rig.app);
+}
+
+#[test]
+fn a_typed_hex_colour_saves_and_a_bad_one_reverts() {
+    use td_core::deck_idle::clock::ClockColour;
+    let (rig, _, _, deck) = virtual_rig(1280.0);
+    let handle = rig.handle();
+    clock_rows(&rig);
+    rig.one("Colour, #58A8FF", AccessibleRole::Button)
+        .invoke_accessible_expand_action();
+    settle(&rig.app);
+    assert!(rig.has("Saturation and brightness"));
+    assert!(rig.has("Hue"));
+
+    // Three digits expand; the clock on the Virtual Device takes the colour.
+    rig.type_and_enter("Hex colour", "b38");
+    let purple = ClockColour::from_rgb(0xbb3388);
+    rig.until("the typed colour to be saved", |r| {
+        handle.virtual_devices().get().unwrap().clock.colour == purple && r.has("Colour, #BB3388")
+    });
+    assert_eq!(deck.clock_settings().colour, purple);
+
+    // Not a colour: the field goes back and nothing is saved.
+    rig.type_and_enter("Hex colour", "zz12");
+    settle(&rig.app);
+    assert_eq!(
+        rig.one("Hex colour", AccessibleRole::TextInput)
+            .accessible_value()
+            .unwrap(),
+        "BB3388"
+    );
+    assert_eq!(handle.virtual_devices().get().unwrap().clock.colour, purple);
+}
+
+#[test]
+fn closing_the_colour_picker_keeps_a_custom_colour_among_the_recent_ones() {
+    use slint::Model;
+    let (rig, _, _, _) = virtual_rig(1280.0);
+    let handle = rig.handle();
+    clock_rows(&rig);
+    rig.one("Colour, #58A8FF", AccessibleRole::Button)
+        .invoke_accessible_expand_action();
+    settle(&rig.app);
+    assert!(!rig.has("Recent, #123456"));
+    rig.type_and_enter("Hex colour", "#123456");
+    rig.until("the colour to be saved", |r| r.has("Colour, #123456"));
+    assert!(
+        handle
+            .virtual_devices()
+            .get()
+            .unwrap()
+            .clock
+            .recent
+            .is_empty(),
+        "nothing is kept while the picker is open"
+    );
+
+    // Esc closes the picker, which keeps the colour.
+    press_key(&rig, Key::Escape);
+    rig.until("the recent colour", |r| {
+        r.app.ui.get_virtual_clock().recent.row_count() == 1
+    });
+    let recent = handle.virtual_devices().get().unwrap().clock.recent;
+    assert_eq!(recent.as_slice()[0].hex(), "#123456");
+    assert!(!rig.has("Saturation and brightness"), "the picker closed");
+
+    // It shows as a chip the next time the picker opens; a preset is never kept.
+    rig.one("Colour, #123456", AccessibleRole::Button)
+        .invoke_accessible_expand_action();
+    settle(&rig.app);
+    assert!(rig.has("Recent, #123456"));
+    rig.one("Green", AccessibleRole::RadioButton)
+        .invoke_accessible_default_action();
+    rig.until("the preset to be saved", |r| r.has("Colour, #40D890"));
+    press_key(&rig, Key::Escape);
+    rig.until("the picker to close", |r| !r.has("Hue"));
+    let recent = handle.virtual_devices().get().unwrap().clock.recent;
+    assert_eq!(recent.as_slice().len(), 1);
+}
+
+#[test]
+fn a_colour_drag_shows_on_the_virtual_device_without_saving() {
+    use td_core::deck_idle::clock::ClockColour;
+    let (rig, _, _, deck) = virtual_rig(1280.0);
+    let handle = rig.handle();
+    clock_rows(&rig);
+    let mut value = rig.app.ui.get_virtual_clock();
+    value.colour = "#FF0000".into();
+    value.preview = true;
+    rig.app.ui.invoke_set_virtual_clock(value);
+    rig.until("the preview on the Virtual Device", |_| {
+        deck.clock_settings().colour == ClockColour::from_rgb(0xff0000)
+    });
+    assert_eq!(
+        handle.virtual_devices().get().unwrap().clock.colour,
+        ClockColour::BLUE,
+        "a preview isn't saved"
+    );
+    assert!(rig.has("Colour, #58A8FF"));
+}
+
+#[test]
+fn the_font_list_offers_twelve_fonts_and_saves_the_choice() {
+    use td_core::deck_idle::clock::ClockFont;
+    let (rig, _, _, deck) = virtual_rig(1280.0);
+    let handle = rig.handle();
+    clock_rows(&rig);
+    rig.one("Font, Archivo", AccessibleRole::Combobox)
+        .invoke_accessible_expand_action();
+    settle(&rig.app);
+    let list = rig.one("Font", AccessibleRole::List);
+    assert_eq!(list.accessible_item_count(), Some(12));
+    for font in ClockFont::ALL {
+        rig.one(font.label(), AccessibleRole::ListItem);
+    }
+    rig.one("Bebas Neue", AccessibleRole::ListItem)
+        .invoke_accessible_default_action();
+    rig.until("the font to be saved", |r| {
+        handle.virtual_devices().get().unwrap().clock.font == ClockFont::Bebas
+            && r.has("Font, Bebas Neue")
+    });
+    assert_eq!(deck.clock_settings().font, ClockFont::Bebas);
+    assert!(!rig.has("Orbitron"), "the list closed");
+
+    // Another face keeps the font.
+    rig.one("Analogue", AccessibleRole::RadioButton)
+        .invoke_accessible_default_action();
+    rig.until("the face to be saved", |_| {
+        handle.virtual_devices().get().unwrap().clock.face
+            == td_core::deck_idle::clock::ClockFaceKind::Analogue
+    });
+    assert!(rig.has("Font, Bebas Neue"));
+}

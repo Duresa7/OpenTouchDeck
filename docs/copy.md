@@ -73,7 +73,7 @@ Classic, Space Mono, all SIL OFL 1.1) and a Trademarks line.
 | How does it stand? | Orientation | The same word as on the Device page. |
 | About (nav item) | Settings › About | A row, not a tab. |
 | "Integrations ›" / "Settings ›" breadcrumbs | A back arrow named after the page you came from: ← Plugins, ← Settings, ← Devices, ← About | One way back, and it never lies about where it goes. |
-| "● Connected Desk" in the title area | "● 2 connected" | One name is ambiguous with two Devices. |
+| "● Connected Desk" in the title area | (removed) | **R4.** The Devices page shows each Device's state; a count in the tab bar repeated it. |
 
 ### Plugins (was Integrations)
 
@@ -281,7 +281,7 @@ reconnection. The editor never offers approve or deny buttons.
 | --- | --- | --- | --- |
 | Update | Updating… {pct}% | Updated to {version} | Couldn't update. {fix} |
 | Install Firmware | Installing Firmware… {pct}% | Firmware installed | Couldn't install Firmware. {fix} |
-| Send to Device | Sending… | Saved on the button, then it folds away; Sent to {device} in the status line | Couldn't send to {device}. {fix} |
+| Send to Device | Sending, with a progress ring on the button (Sending to {device}, {pct}%) | ✓ Sent on the button for 1.5 s, then Send; Sent in the status line | Couldn't send to {device}. {fix} |
 | Load from {device} | Loading… | Loaded “{layout}” from {device} | Couldn't load from {device}. {fix} |
 | Restart | Restarting… | (the Device's status returns to Connected) | Couldn't restart {device}. {fix} |
 | Repair | Repairing… {pct}% | Repaired | Couldn't repair {device}. {fix} |

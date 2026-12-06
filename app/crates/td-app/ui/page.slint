@@ -9,7 +9,8 @@ export { Focus }
 export component ScrollingPage inherits Rectangle {
     // What screen readers call the page.
     in property <string> title;
-    // A detail page: its content keeps to one 760 px column on the page's left edge.
+    // A detail or settings page: its content keeps to one 760 px column on the page's left edge.
+    // Other pages stop at 1,200 px. Both grow with the text.
     in property <bool> narrow;
     // "← Devices" above the page's content, on the page's left edge. "" leaves it out. The
     // window sets both for pages that don't draw their own back arrow.
@@ -64,7 +65,7 @@ export component ScrollingPage inherits Rectangle {
             // Every page starts on the same 32 px edge, so titles and the back arrow never jump
             // between screens.
             frame := VerticalLayout {
-                width: root.narrow ? min(scroll.visible-width, Theme.column + 2 * Theme.page-margin) : scroll.visible-width;
+                width: min(scroll.visible-width, (root.narrow ? Theme.column : Theme.wide-column) + 2 * Theme.page-margin);
                 x: 0;
                 alignment: start;
                 padding-left: Theme.page-margin;

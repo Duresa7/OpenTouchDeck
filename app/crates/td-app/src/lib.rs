@@ -120,7 +120,9 @@ impl App {
 
     /// Mock builds only: plays `TOUCHDECK_MOCK_STEPS`, a comma-separated list of steps, one a
     /// second, so a screenshot can show what only a click reaches: `start-blank` starts a blank
-    /// Layout in the editor, `add-tile` opens Add Tile on the first cell.
+    /// Layout in the editor, `add-tile` opens Add Tile on the first cell, `click:XxY` clicks at
+    /// that point of the window, and `key:NAME` presses Tab, Enter, Escape, Space or an arrow
+    /// (`up`, `down`, `left`, `right`).
     #[cfg(feature = "mock")]
     pub fn mock_steps(&self) -> Option<slint::Timer> {
         let steps: Vec<String> = std::env::var("TOUCHDECK_MOCK_STEPS")
@@ -143,7 +145,11 @@ impl App {
                 match step.as_str() {
                     "start-blank" => ui.invoke_editor_start(false),
                     "add-tile" => ui.invoke_editor_add_tile(0, 0),
-                    other => eprintln!("Open TouchDeck: unknown mock step {other}"),
+                    other => {
+                        if !mock_input(&ui, other) {
+                            eprintln!("Open TouchDeck: unknown mock step {other}");
+                        }
+                    }
                 }
             },
         );
@@ -349,3 +355,40 @@ fn open_url(url: &str) {
 mod screens_tests;
 #[cfg(test)]
 mod ui_tests;
+
+/// Mock builds only: plays a `click:XxY` or `key:NAME` step on the window. False for any
+/// other step.
+#[cfg(feature = "mock")]
+fn mock_input(ui: &AppWindow, step: &str) -> bool {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+    let window = ui.window();
+    if let Some((x, y)) = step
+        .strip_prefix("click:")
+        .and_then(|at| at.split_once('x'))
+    {
+        let (Ok(x), Ok(y)) = (x.trim().parse(), y.trim().parse()) else {
+            return false;
+        };
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        return true;
+    }
+    let key = match step.strip_prefix("key:") {
+        Some("tab") => Key::Tab,
+        Some("enter") => Key::Return,
+        Some("escape") => Key::Escape,
+        Some("space") => Key::Space,
+        Some("up") => Key::UpArrow,
+        Some("down") => Key::DownArrow,
+        Some("left") => Key::LeftArrow,
+        Some("right") => Key::RightArrow,
+        _ => return false,
+    };
+    window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    true
+}

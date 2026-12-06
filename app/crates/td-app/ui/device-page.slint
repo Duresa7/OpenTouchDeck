@@ -4,7 +4,9 @@
 import { Theme } from "theme.slint";
 import { ActionButton, BackButton, Choice, FluentCard, FocusOutline, Glyph, Hint, InfoBar, ProgressBar, Segmented, SettingRow, Severity, StatusDot, SubTabs, TextField } from "controls.slint";
 import { ScrollingPage, Focus } from "page.slint";
-import { ClockSettings, ClockFont, ClockFaceInfo, ClockFonts, ClockFace } from "clock.slint";
+import { ClockSettings, ClockFaceInfo, ClockFonts, ClockFace } from "clock.slint";
+import { ClockColourButton } from "colour-picker.slint";
+import { ClockFontSelect } from "font-select.slint";
 
 // One app / computer a Device keeps a Wi-Fi Pairing with.
 export struct PairedApp {
@@ -79,6 +81,8 @@ export struct DevicePage {
     name-disabled: bool,
     // Counts the names saved, so a quiet "Saved" can show after each one.
     name-saved: int,
+    // Counts the changes saved; the row changed last shows "✓ Saved".
+    saves: int,
     orientation: string,
     // The orientation waiting for "Restart", or "".
     confirm: string,
@@ -241,165 +245,6 @@ component LocalSwitch inherits Rectangle {
         width: root.w + 6px;
         height: root.h + 6px;
         radius: root.h / 2;
-    }
-}
-
-// One option inside LocalFontSegmented (bound to ClockFont { key, label }).
-component LocalFontSegment inherits Rectangle {
-    in property <string> text;
-    in property <bool> checked;
-    in property <bool> enabled: true;
-    in-out property <bool> moving;
-    callback chosen();
-    callback move(int);
-
-    changed checked => {
-        if self.checked && self.moving {
-            self.moving = false;
-            keys.focus();
-        }
-    }
-
-    accessible-role: radio-button;
-    accessible-label: self.text;
-    accessible-checkable: true;
-    accessible-checked: self.checked;
-    accessible-enabled: self.enabled;
-    accessible-action-default => {
-        if self.enabled {
-            self.chosen();
-        }
-    }
-    forward-focus: keys;
-    horizontal-stretch: 0;
-    min-height: max(Theme.control-height - 6px, words.preferred-height + 4px);
-    min-width: words.preferred-width + 24px;
-    border-radius: 3px;
-    background: self.checked ? (self.enabled || Theme.high-contrast ? Theme.segment-on : Theme.hover) : transparent;
-    // The shared Segment's edge, so white on a near-white track still shows in light.
-    border-width: self.checked && (Theme.high-contrast ? !self.enabled : !Theme.dark) ? 1px : 0;
-    border-color: Theme.high-contrast ? Theme.contrast.gray-text : Theme.stroke-strong;
-    drop-shadow-blur: self.checked && !Theme.dark && !Theme.high-contrast ? 2px : 0px;
-    drop-shadow-offset-y: self.checked && !Theme.dark && !Theme.high-contrast ? 1px : 0px;
-    drop-shadow-color: #0000001f;
-    animate background { duration: Theme.fade(120ms); }
-
-    words := Text {
-        accessible-role: none;
-        text: root.text;
-        font-size: Theme.body;
-        color: !root.enabled ? Theme.disabled-text : root.checked ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.text) : touch.has-hover ? Theme.text : Theme.secondary-text;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    keys := FocusScope {
-        enabled: root.enabled;
-        focus-on-click: false;
-        focus-on-tab-navigation: root.checked;
-        key-pressed(event) => {
-            if (event.text == " " || event.text == Key.Return) && !event.repeat {
-                Theme.keyboard();
-                root.chosen();
-                return accept;
-            }
-            if event.text == Key.RightArrow || event.text == Key.DownArrow {
-                Theme.keyboard();
-                root.move(1);
-                return accept;
-            }
-            if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.UpArrow {
-                Theme.keyboard();
-                root.move(-1);
-                return accept;
-            }
-            return reject;
-        }
-        changed has-focus => {
-            if self.has-focus {
-                Focus.show(root.absolute-position.y, root.height);
-            }
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: self.enabled ? pointer : default;
-        clicked => {
-            Theme.pointer();
-            root.chosen();
-        }
-    }
-
-    if keys.has-focus: FocusOutline {
-        radius: 3px;
-    }
-}
-
-// 3-option Font segmented control driven directly by `[ClockFont]` from `clock.slint`.
-component LocalFontSegmented inherits Rectangle {
-    in property <string> label: "Font";
-    in property <[ClockFont]> fonts;
-    in property <string> value;
-    in property <bool> enabled: true;
-    callback chose(string);
-    property <bool> moving;
-
-    // At the largest text sizes three font names side by side are wider than a narrow window,
-    // so the options stack, as the Face thumbnails form a grid.
-    property <bool> stacked: Theme.stack-rows;
-
-    accessible-role: radio-group;
-    accessible-label: self.label;
-    accessible-enabled: self.enabled;
-    horizontal-stretch: 0;
-    vertical-stretch: 0;
-    min-height: options.min-height;
-    min-width: options.min-width;
-    border-radius: Theme.radius;
-    border-width: 1px;
-    border-color: self.enabled ? Theme.stroke-strong : Theme.high-contrast ? Theme.contrast.gray-text : Theme.stroke;
-    background: Theme.control;
-
-    options := VerticalLayout {
-        padding: 3px;
-        if root.stacked: VerticalLayout {
-            spacing: 2px;
-            for font[idx] in root.fonts: LocalFontSegment {
-                text: font.label;
-                checked: font.key == root.value;
-                enabled: root.enabled;
-                moving <=> root.moving;
-                chosen => {
-                    root.chose(font.key);
-                }
-                move(step) => {
-                    if root.enabled && root.fonts.length > 0 {
-                        root.moving = true;
-                        root.chose(root.fonts[mod(idx + step + root.fonts.length, root.fonts.length)].key);
-                    }
-                }
-            }
-        }
-
-        if !root.stacked: HorizontalLayout {
-            spacing: 2px;
-            for font[idx] in root.fonts: LocalFontSegment {
-                text: font.label;
-                checked: font.key == root.value;
-                enabled: root.enabled;
-                moving <=> root.moving;
-                chosen => {
-                    root.chose(font.key);
-                }
-                move(step) => {
-                    if root.enabled && root.fonts.length > 0 {
-                        root.moving = true;
-                        root.chose(root.fonts[mod(idx + step + root.fonts.length, root.fonts.length)].key);
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1345,7 +1190,7 @@ component KeyboardHostRow inherits Rectangle {
     }
 }
 
-// --- Clock face chooser & colour swatches (Virtual Device Screen tab) ---
+// --- Clock face chooser (Virtual Device Screen tab) ---
 
 component ClockFaceOption inherits Rectangle {
     in property <ClockFaceInfo> info;
@@ -1468,103 +1313,6 @@ component ClockFaceOption inherits Rectangle {
     }
 
     if keys.has-focus: FocusOutline { }
-}
-
-component ClockSwatchOption inherits Rectangle {
-    in property <string> label;
-    in property <color> swatch-color;
-    in property <bool> selected;
-    in property <bool> enabled: true;
-    in-out property <bool> moving;
-    callback chosen();
-    callback move(int);
-
-    changed selected => {
-        if self.selected && self.moving {
-            self.moving = false;
-            keys.focus();
-        }
-    }
-
-    accessible-role: radio-button;
-    accessible-label: self.label;
-    accessible-checkable: true;
-    accessible-checked: self.selected;
-    accessible-enabled: self.enabled;
-    accessible-action-default => {
-        if self.enabled {
-            self.chosen();
-        }
-    }
-    forward-focus: keys;
-    // Round-3: selected swatch carries a crisp checkmark inside the circle (no overhanging ring or halo).
-    width: 24px * Theme.icon-scale;
-    height: self.width;
-    border-radius: self.width / 2;
-    background: root.swatch-color;
-    border-width: 1px;
-    border-color: Theme.high-contrast && self.selected ? Theme.accent : Theme.stroke-strong;
-
-    if root.selected: Path {
-        width: parent.width * 0.56;
-        height: self.width;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        commands: "M20 6 L9 17 L4 12";
-        fill: transparent;
-        stroke: #00121c;
-        stroke-width: self.width * 0.16;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-    }
-
-    keys := FocusScope {
-        focus-on-click: false;
-        focus-on-tab-navigation: root.selected;
-        key-pressed(event) => {
-            if !root.enabled {
-                return reject;
-            }
-            if (event.text == Key.Return || event.text == " ") && !event.repeat {
-                Theme.keyboard();
-                root.chosen();
-                return accept;
-            }
-            if event.text == Key.RightArrow || event.text == Key.DownArrow {
-                Theme.keyboard();
-                root.move(1);
-                return accept;
-            }
-            if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.UpArrow {
-                Theme.keyboard();
-                root.move(-1);
-                return accept;
-            }
-            return reject;
-        }
-        changed has-focus => {
-            if self.has-focus {
-                Focus.show(root.absolute-position.y, root.height);
-            }
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: self.enabled ? pointer : default;
-        clicked => {
-            Theme.pointer();
-            root.chosen();
-        }
-    }
-
-    if keys.has-focus: FocusOutline {
-        radius: root.width / 2;
-    }
 }
 
 // --- Preserved Virtual Device Shortcut row (exact logic, bindings, element ids and callbacks) ---
@@ -1721,6 +1469,8 @@ component ShortcutRow inherits Rectangle {
 
 export component DeviceSettingsContent inherits VerticalLayout {
     in property <DevicePage> device;
+    // The row changed last, so its "✓ Saved" shows when the save lands.
+    property <string> touched;
     in property <[PairedApp]> paired;
     in property <[string]> after-choices;
     in property <[Choice]> device-displays;
@@ -1772,51 +1522,22 @@ export component DeviceSettingsContent inherits VerticalLayout {
     callback switch-build();
     callback restart();
 
-    // Per-face remembered font (so switching faces never lands on an invalid font).
-    property <string> font-big: "archivo";
-    property <string> font-date: "archivo";
-    property <string> font-analogue: "archivo";
-    property <string> font-corner: "archivo";
-
-    pure function font-for-face(face: string) -> string {
-        face == "date"
-            ? root.font-date
-            : face == "analogue"
-            ? root.font-analogue
-            : face == "corner"
-            ? root.font-corner
-            : root.font-big
-    }
-
-    function remember-font(face: string, font: string) {
-        if font == "" {
-            return;
-        }
-        if face == "date" {
-            root.font-date = font;
-        } else if face == "analogue" {
-            root.font-analogue = font;
-        } else if face == "corner" {
-            root.font-corner = font;
-        } else {
-            root.font-big = font;
-        }
-    }
+    // The colour the Face thumbnails and Font samples draw: the picker's while it is open.
+    property <color> live-colour;
+    property <color> clock-colour: root.live-colour.alpha > 0 ? root.live-colour : ClockFonts.accent(root.clock);
 
     function select-face(face: string) {
-        root.remember-font(root.clock.face, root.clock.font);
         root.set-clock({
             face: face,
             hour24: root.clock.hour24,
             show-date: root.clock.show-date,
             show-seconds: root.clock.show-seconds,
             colour: root.clock.colour,
-            font: root.font-for-face(face),
+            font: root.clock.font,
         });
     }
 
     function select-font(font: string) {
-        root.remember-font(root.clock.face, font);
         root.set-clock({
             face: root.clock.face,
             hour24: root.clock.hour24,
@@ -1827,8 +1548,19 @@ export component DeviceSettingsContent inherits VerticalLayout {
         });
     }
 
-    changed clock => {
-        root.remember-font(root.clock.face, root.clock.font);
+    // `preview` shows the colour on the Virtual Device without saving it; `keep-recent` saves
+    // it among the recent colours as the picker closes.
+    function set-colour(colour: string, preview: bool, keep-recent: bool) {
+        root.set-clock({
+            face: root.clock.face,
+            hour24: root.clock.hour24,
+            show-date: root.clock.show-date,
+            show-seconds: root.clock.show-seconds,
+            colour: colour,
+            font: root.clock.font,
+            preview: preview,
+            keep-recent: keep-recent,
+        });
     }
 
     property <string> current-device-id: root.device.id;
@@ -1879,7 +1611,6 @@ export component DeviceSettingsContent inherits VerticalLayout {
     property <length> count-col-w: 56px * Theme.text-scale;
     property <length> wireless-btn-w: 96px * Theme.text-scale;
     property <bool> face-moving;
-    property <bool> colour-moving;
 
     spacing: Theme.space-3;
 
@@ -1961,6 +1692,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
         if !root.device.virtual-device: SettingRow {
             first: true;
             label: "Name";
+            saved: root.touched == "name";
+            saves: root.device.saves;
             hint: root.device.name-invalid ? "" : root.device.name-hint;
 
             TextField {
@@ -1974,6 +1707,7 @@ export component DeviceSettingsContent inherits VerticalLayout {
                 invalid: root.device.name-invalid;
                 description: root.device.name-hint;
                 accepted(text) => {
+                    root.touched = "name";
                     root.rename(text);
                 }
             }
@@ -1990,6 +1724,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
 
         if !root.device.virtual-device: SettingRow {
             label: "Orientation";
+            saved: root.touched == "orientation";
+            saves: root.device.saves;
             info: "Each orientation keeps its own Layout. Changing it restarts the Device.";
 
             Segmented {
@@ -1998,6 +1734,7 @@ export component DeviceSettingsContent inherits VerticalLayout {
                 current: (root.device.confirm != "" ? root.device.confirm : root.device.orientation) == "portrait" ? 1 : 0;
                 enabled: root.device.editable;
                 selected(idx) => {
+                    root.touched = "orientation";
                     root.choose-orientation(idx == 1 ? "portrait" : "landscape");
                 }
             }
@@ -2067,6 +1804,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
         if root.device.virtual-device: SettingRow {
             first: !root.virtual-hidden;
             label: "Name";
+            saved: root.touched == "name";
+            saves: root.device.saves;
             hint: root.device.name-invalid ? "" : root.device.name-hint;
 
             TextField {
@@ -2081,6 +1820,7 @@ export component DeviceSettingsContent inherits VerticalLayout {
                 invalid: root.device.name-invalid;
                 description: root.device.name-hint;
                 accepted(text) => {
+                    root.touched = "name";
                     root.rename(text);
                 }
             }
@@ -2097,12 +1837,15 @@ export component DeviceSettingsContent inherits VerticalLayout {
 
         if root.device.virtual-device: SettingRow {
             label: "Monitor";
+            saved: root.touched == "monitor";
+            saves: root.device.saves;
 
             LocalChoiceSelect {
                 label: "Monitor";
                 choices: root.device-displays;
                 value: root.device.display;
                 chose(value) => {
+                    root.touched = "monitor";
                     root.set-display(value);
                 }
             }
@@ -2172,12 +1915,15 @@ export component DeviceSettingsContent inherits VerticalLayout {
         if root.device.virtual-device || root.device.brightness-shown: SettingRow {
             first: true;
             label: "Brightness";
+            saved: root.touched == "brightness";
+            saves: root.device.saves;
 
             LocalBrightnessSlider {
                 choices: root.brightness-choices;
                 current-index: root.device.brightness-index;
                 enabled: root.device.editable;
                 set-index(idx) => {
+                    root.touched = "brightness";
                     root.set-brightness(idx);
                 }
             }
@@ -2194,6 +1940,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
         if root.device.virtual-device || root.device.photo-needs == "": SettingRow {
             first: !root.device.virtual-device && !root.device.brightness-shown;
             label: "Screensaver";
+            saved: root.touched == "screensaver";
+            saves: root.device.saves;
             info: root.device.virtual-device ? "" : "When the app isn't running, the Device shows a clock.";
 
             if !root.device.virtual-device: Segmented {
@@ -2202,6 +1950,7 @@ export component DeviceSettingsContent inherits VerticalLayout {
                 current: root.saver-mode == "photos" ? 1 : 0;
                 enabled: root.device.photo-enabled;
                 selected(idx) => {
+                    root.touched = "screensaver";
                     root.set-screensaver(idx == 1 ? "photos" : "off");
                     root.set-photo(idx == 1);
                 }
@@ -2214,6 +1963,7 @@ export component DeviceSettingsContent inherits VerticalLayout {
                 current: root.saver-mode == "photos" ? 1 : 0;
                 enabled: root.device.photo-enabled || root.device.editable;
                 selected(idx) => {
+                    root.touched = "screensaver";
                     root.set-screensaver(idx == 1 ? "photos" : "clock");
                     root.set-photo(idx == 1);
                 }
@@ -2223,6 +1973,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
         // Start after idle (hidden when Screensaver is Off).
         if (root.device.virtual-device || root.device.photo-needs == "") && root.saver-mode != "off": SettingRow {
             label: "Start after idle";
+            saved: root.touched == "after";
+            saves: root.device.saves;
 
             LocalStringSelect {
                 label: "Start after idle";
@@ -2230,6 +1982,7 @@ export component DeviceSettingsContent inherits VerticalLayout {
                 current-index: root.device.after-index;
                 enabled: root.device.photo-enabled || (root.device.virtual-device && root.device.editable);
                 selected(idx) => {
+                    root.touched = "after";
                     root.set-after(idx);
                 }
             }
@@ -2238,6 +1991,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
         // Photo folder (shown only when Screensaver is Photos).
         if (root.device.virtual-device || root.device.photo-needs == "") && root.saver-mode == "photos": SettingRow {
             label: "Photo folder";
+            saved: root.touched == "folder";
+            saves: root.device.saves;
 
             Text {
                 accessible-role: AccessibleRole.text;
@@ -2255,6 +2010,7 @@ export component DeviceSettingsContent inherits VerticalLayout {
                 label: "Choose photo folder";
                 enabled: root.device.photo-enabled;
                 clicked => {
+                    root.touched = "folder";
                     root.choose-folder();
                 }
             }
@@ -2274,6 +2030,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
         // Face: four thumbnails with labels underneath (ClockFace from ui/clock.slint).
         if root.device.virtual-device && root.saver-mode == "clock": SettingRow {
             label: "Face";
+            saved: root.touched == "face";
+            saves: root.device.saves;
 
             Rectangle {
                 accessible-role: radio-group;
@@ -2293,16 +2051,19 @@ export component DeviceSettingsContent inherits VerticalLayout {
                                 show-date: root.clock.show-date,
                                 show-seconds: root.clock.show-seconds,
                                 colour: root.clock.colour,
-                                font: root.font-for-face(face-info.key),
+                                font: root.clock.font,
+                                rgb: root.clock-colour,
                             };
                             preview-time: root.clock-preview-time;
                             selected: root.clock.face == face-info.key;
                             enabled: root.device.editable;
                             moving <=> root.face-moving;
                             chosen => {
+                                root.touched = "face";
                                 root.select-face(face-info.key);
                             }
                             move(step) => {
+                                root.touched = "face";
                                 if root.device.editable && ClockFonts.faces.length > 0 {
                                     root.face-moving = true;
                                     root.select-face(ClockFonts.faces[mod(idx + step + ClockFonts.faces.length, ClockFonts.faces.length)].key);
@@ -2311,38 +2072,36 @@ export component DeviceSettingsContent inherits VerticalLayout {
                         }
                     }
 
-                    // 2x2 grid at 2.25x so the four thumbnails never overflow.
+                    // Two rows of two at large text, so the four thumbnails never overflow.
                     if Theme.stack-rows: VerticalLayout {
                         spacing: Theme.space-2;
                         HorizontalLayout {
                             spacing: Theme.space-2;
                             alignment: start;
-                            for face-info[idx] in ClockFonts.faces: Rectangle {
-                                visible: idx < 2;
-                                width: idx < 2 ? self.preferred-width : 0px;
-                                height: idx < 2 ? self.preferred-height : 0px;
-                                if idx < 2: ClockFaceOption {
-                                    info: face-info;
-                                    preview-settings: {
-                                        face: face-info.key,
-                                        hour24: root.clock.hour24,
-                                        show-date: root.clock.show-date,
-                                        show-seconds: root.clock.show-seconds,
-                                        colour: root.clock.colour,
-                                        font: root.font-for-face(face-info.key),
-                                    };
-                                    preview-time: root.clock-preview-time;
-                                    selected: root.clock.face == face-info.key;
-                                    enabled: root.device.editable;
-                                    moving <=> root.face-moving;
-                                    chosen => {
-                                        root.select-face(face-info.key);
-                                    }
-                                    move(step) => {
-                                        if root.device.editable && ClockFonts.faces.length > 0 {
-                                            root.face-moving = true;
-                                            root.select-face(ClockFonts.faces[mod(idx + step + ClockFonts.faces.length, ClockFonts.faces.length)].key);
-                                        }
+                            for i in [0, 1]: ClockFaceOption {
+                                info: ClockFonts.faces[i];
+                                preview-settings: {
+                                    face: ClockFonts.faces[i].key,
+                                    hour24: root.clock.hour24,
+                                    show-date: root.clock.show-date,
+                                    show-seconds: root.clock.show-seconds,
+                                    colour: root.clock.colour,
+                                    font: root.clock.font,
+                                    rgb: root.clock-colour,
+                                };
+                                preview-time: root.clock-preview-time;
+                                selected: root.clock.face == ClockFonts.faces[i].key;
+                                enabled: root.device.editable;
+                                moving <=> root.face-moving;
+                                chosen => {
+                                    root.touched = "face";
+                                    root.select-face(ClockFonts.faces[i].key);
+                                }
+                                move(step) => {
+                                    root.touched = "face";
+                                    if root.device.editable && ClockFonts.faces.length > 0 {
+                                        root.face-moving = true;
+                                        root.select-face(ClockFonts.faces[mod(i + step + ClockFonts.faces.length, ClockFonts.faces.length)].key);
                                     }
                                 }
                             }
@@ -2350,32 +2109,30 @@ export component DeviceSettingsContent inherits VerticalLayout {
                         HorizontalLayout {
                             spacing: Theme.space-2;
                             alignment: start;
-                            for face-info[idx] in ClockFonts.faces: Rectangle {
-                                visible: idx >= 2;
-                                width: idx >= 2 ? self.preferred-width : 0px;
-                                height: idx >= 2 ? self.preferred-height : 0px;
-                                if idx >= 2: ClockFaceOption {
-                                    info: face-info;
-                                    preview-settings: {
-                                        face: face-info.key,
-                                        hour24: root.clock.hour24,
-                                        show-date: root.clock.show-date,
-                                        show-seconds: root.clock.show-seconds,
-                                        colour: root.clock.colour,
-                                        font: root.font-for-face(face-info.key),
-                                    };
-                                    preview-time: root.clock-preview-time;
-                                    selected: root.clock.face == face-info.key;
-                                    enabled: root.device.editable;
-                                    moving <=> root.face-moving;
-                                    chosen => {
-                                        root.select-face(face-info.key);
-                                    }
-                                    move(step) => {
-                                        if root.device.editable && ClockFonts.faces.length > 0 {
-                                            root.face-moving = true;
-                                            root.select-face(ClockFonts.faces[mod(idx + step + ClockFonts.faces.length, ClockFonts.faces.length)].key);
-                                        }
+                            for i in [2, 3]: ClockFaceOption {
+                                info: ClockFonts.faces[i];
+                                preview-settings: {
+                                    face: ClockFonts.faces[i].key,
+                                    hour24: root.clock.hour24,
+                                    show-date: root.clock.show-date,
+                                    show-seconds: root.clock.show-seconds,
+                                    colour: root.clock.colour,
+                                    font: root.clock.font,
+                                    rgb: root.clock-colour,
+                                };
+                                preview-time: root.clock-preview-time;
+                                selected: root.clock.face == ClockFonts.faces[i].key;
+                                enabled: root.device.editable;
+                                moving <=> root.face-moving;
+                                chosen => {
+                                    root.touched = "face";
+                                    root.select-face(ClockFonts.faces[i].key);
+                                }
+                                move(step) => {
+                                    root.touched = "face";
+                                    if root.device.editable && ClockFonts.faces.length > 0 {
+                                        root.face-moving = true;
+                                        root.select-face(ClockFonts.faces[mod(i + step + ClockFonts.faces.length, ClockFonts.faces.length)].key);
                                     }
                                 }
                             }
@@ -2388,6 +2145,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
         // Time: 12-hour / 24-hour (DISABLED, not hidden, for Analogue).
         if root.device.virtual-device && root.saver-mode == "clock": SettingRow {
             label: "Time";
+            saved: root.touched == "time";
+            saves: root.device.saves;
             enabled: !root.is-analogue;
 
             Segmented {
@@ -2396,6 +2155,7 @@ export component DeviceSettingsContent inherits VerticalLayout {
                 current: root.clock.hour24 ? 1 : 0;
                 enabled: root.device.editable && !root.is-analogue;
                 selected(idx) => {
+                    root.touched = "time";
                     root.set-clock({
                         face: root.clock.face,
                         hour24: idx == 1,
@@ -2411,6 +2171,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
         // Show: Date + Seconds switches on one row.
         if root.device.virtual-device && root.saver-mode == "clock": SettingRow {
             label: "Show";
+            saved: root.touched == "show";
+            saves: root.device.saves;
 
             HorizontalLayout {
                 spacing: Theme.space-4;
@@ -2422,6 +2184,7 @@ export component DeviceSettingsContent inherits VerticalLayout {
                         checked: root.clock.show-date;
                         enabled: root.device.editable;
                         toggled(on) => {
+                            root.touched = "show";
                             root.set-clock({
                                 face: root.clock.face,
                                 hour24: root.clock.hour24,
@@ -2448,6 +2211,7 @@ export component DeviceSettingsContent inherits VerticalLayout {
                         checked: root.clock.show-seconds;
                         enabled: root.device.editable;
                         toggled(on) => {
+                            root.touched = "show";
                             root.set-clock({
                                 face: root.clock.face,
                                 hour24: root.clock.hour24,
@@ -2469,79 +2233,54 @@ export component DeviceSettingsContent inherits VerticalLayout {
             }
         }
 
-        // Colour: five swatches with accessible names (Blue, Green, Amber, Pink, White) and a checkmark on the active one.
-        if root.device.virtual-device && root.saver-mode == "clock": SettingRow {
+        // Colour: one button with the swatch and hex; it opens the colour picker.
+        if root.device.virtual-device && root.saver-mode == "clock": colour-row := SettingRow {
             label: "Colour";
+            saved: root.touched == "colour";
+            saves: root.device.saves;
 
-            Text {
-                accessible-role: none;
-                text: root.clock.colour == "green"
-                    ? "Green"
-                    : root.clock.colour == "amber"
-                    ? "Amber"
-                    : root.clock.colour == "pink"
-                    ? "Pink"
-                    : root.clock.colour == "white"
-                    ? "White"
-                    : "Blue";
-                font-size: Theme.caption;
-                color: root.device.editable ? Theme.secondary-text : Theme.disabled-text;
-                vertical-alignment: center;
-            }
-
-            Rectangle {
-                accessible-role: radio-group;
-                accessible-label: "Colour";
-                preferred-width: swatch-row.preferred-width;
-                min-height: swatch-row.preferred-height;
-
-                swatch-row := HorizontalLayout {
-                    spacing: Theme.space-2;
-                    for swatch[idx] in ClockFonts.colours: ClockSwatchOption {
-                        label: swatch.label;
-                        swatch-color: swatch.color;
-                        selected: root.clock.colour == swatch.key;
-                        enabled: root.device.editable;
-                        moving <=> root.colour-moving;
-                        chosen => {
-                            root.set-clock({
-                                face: root.clock.face,
-                                hour24: root.clock.hour24,
-                                show-date: root.clock.show-date,
-                                show-seconds: root.clock.show-seconds,
-                                colour: swatch.key,
-                                font: root.clock.font,
-                            });
-                        }
-                        move(step) => {
-                            if root.device.editable && ClockFonts.colours.length > 0 {
-                                root.colour-moving = true;
-                                let next = ClockFonts.colours[mod(idx + step + ClockFonts.colours.length, ClockFonts.colours.length)];
-                                root.set-clock({
-                                    face: root.clock.face,
-                                    hour24: root.clock.hour24,
-                                    show-date: root.clock.show-date,
-                                    show-seconds: root.clock.show-seconds,
-                                    colour: next.key,
-                                    font: root.clock.font,
-                                });
-                            }
-                        }
-                    }
+            ClockColourButton {
+                value: ClockFonts.accent(root.clock);
+                recent: root.clock.recent;
+                enabled: root.device.editable;
+                card-right: colour-row.absolute-position.x + colour-row.width + 16px;
+                row-y: colour-row.absolute-position.y;
+                row-height: colour-row.height;
+                changed live => {
+                    root.live-colour = self.open ? self.live : transparent;
+                }
+                changed open => {
+                    root.live-colour = self.open ? self.live : transparent;
+                }
+                preview(hex) => {
+                    root.set-colour(hex, true, false);
+                }
+                commit(text) => {
+                    root.touched = "colour";
+                    root.set-colour(text, false, false);
+                }
+                closed(hex) => {
+                    root.touched = "colour";
+                    root.set-colour(hex, false, true);
                 }
             }
         }
 
-        // Font: 3-option segmented control (fonts per face).
-        if root.device.virtual-device && root.saver-mode == "clock": SettingRow {
+        // Font: one dropdown of the twelve clock fonts, each with a sample.
+        if root.device.virtual-device && root.saver-mode == "clock": font-row := SettingRow {
             label: "Font";
+            saved: root.touched == "font";
+            saves: root.device.saves;
 
-            LocalFontSegmented {
-                label: "Font";
-                fonts: ClockFonts.fonts-for(root.clock.face);
-                value: root.clock.font != "" ? root.clock.font : root.font-for-face(root.clock.face);
+            ClockFontSelect {
+                value: ClockFonts.valid-font(root.clock.font);
+                colour: root.clock-colour;
                 enabled: root.device.editable;
+                card-right: font-row.absolute-position.x + font-row.width + 16px;
+                row-y: font-row.absolute-position.y;
+                row-height: font-row.height;
                 chose(font) => {
+                    root.touched = "font";
                     root.select-font(font);
                 }
             }
@@ -2550,6 +2289,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
         // Screen off after (always on Virtual Device; on board when supported).
         if root.device.virtual-device || root.device.sleep-shown: SettingRow {
             label: "Screen off after";
+            saved: root.touched == "sleep";
+            saves: root.device.saves;
 
             LocalStringSelect {
                 label: "Screen off after";
@@ -2557,6 +2298,7 @@ export component DeviceSettingsContent inherits VerticalLayout {
                 current-index: root.device.sleep-index;
                 enabled: root.device.editable;
                 selected(idx) => {
+                    root.touched = "sleep";
                     root.set-sleep(idx);
                 }
             }
@@ -2964,7 +2706,8 @@ export component DeviceSettingsContent inherits VerticalLayout {
     }
 
     // Notice bar below the active tab card.
-    if root.device.notice != "": InfoBar {
+    // A plain save shows as "✓ Saved" in its row; anything with more to say keeps its bar.
+    if root.device.notice != "" && !(root.device.notice-kind == "ok" && root.device.notice == "Saved"): InfoBar {
         text: root.device.notice;
         severity: root.device.notice-kind == "error" ? Severity.error : root.device.notice-kind == "ok" ? Severity.success : Severity.info;
         details: root.device.notice-detail;

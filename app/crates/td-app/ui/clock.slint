@@ -1,20 +1,36 @@
 // The Virtual Device's screensaver clock: its settings and the four faces.
-// All five fonts are SIL OFL 1.1; their licences sit next to them in idle-fonts/.
+// All twelve fonts are SIL OFL 1.1; their licences sit next to them in idle-fonts/.
 import "idle-fonts/Archivo-SemiBold.ttf";
+import "idle-fonts/Inter-SemiBold.ttf";
+import "idle-fonts/Outfit-Medium.ttf";
+import "idle-fonts/Oswald-Medium.ttf";
 import "idle-fonts/BebasNeue-Regular.ttf";
-import "idle-fonts/DSEG7Classic-Bold.ttf";
+import "idle-fonts/BigShouldersDisplay-Bold.ttf";
 import "idle-fonts/DMSerifDisplay-Regular.ttf";
+import "idle-fonts/Fraunces72pt-SemiBold.ttf";
 import "idle-fonts/SpaceMono-Regular.ttf";
+import "idle-fonts/JetBrainsMono-Medium.ttf";
+import "idle-fonts/Orbitron-SemiBold.ttf";
+import "idle-fonts/DSEG7Classic-Bold.ttf";
 
 // Keys are stable and stored in settings: face "big" | "date" | "analogue" | "corner";
-// colour "blue" | "green" | "amber" | "pink" | "white"; font is a key from ClockFonts.
+// font is a key from ClockFonts.fonts. Rust fills `colour` and `rgb`; the UI sends `colour`.
 export struct ClockSettings {
     face: string,
     hour24: bool,
     show-date: bool,
     show-seconds: bool,
+    // "#RRGGBB". A preset key from older settings ("blue") also draws.
     colour: string,
     font: string,
+    // The colour as Rust read it. Transparent when unset: the faces then read `colour`.
+    rgb: color,
+    // Up to three custom colours picked lately, newest first.
+    recent: [color],
+    // From the Screen tab: show the colour on the Virtual Device without saving it (a drag).
+    preview: bool,
+    // From the Screen tab: the colour picker closed, so keep its colour among the recent ones.
+    keep-recent: bool,
 }
 
 // One moment, already formatted by Rust for the locale and the 12 or 24-hour choice.
@@ -37,10 +53,12 @@ export struct ClockMoment {
     second: int,
 }
 
-// One face's font choice: the stored key and its short label for the Font segmented control.
+// One font: the stored key, its name in the Font list, and how to draw it.
 export struct ClockFont {
     key: string,
     label: string,
+    family: string,
+    weight: int,
 }
 
 export struct ClockFaceInfo {
@@ -54,7 +72,7 @@ export struct ClockColour {
     color: color,
 }
 
-// The faces in display order and the three fonts each one offers (the first is the default).
+// The faces in display order, the fonts every face offers, and the colour presets.
 export global ClockFonts {
     out property <[ClockFaceInfo]> faces: [
         { key: "big", label: "Big digits" },
@@ -62,25 +80,20 @@ export global ClockFonts {
         { key: "analogue", label: "Analogue" },
         { key: "corner", label: "Corner" },
     ];
-    out property <[ClockFont]> big: [
-        { key: "archivo", label: "Archivo" },
-        { key: "bebas", label: "Bebas Neue" },
-        { key: "dseg7", label: "DSEG7" },
-    ];
-    out property <[ClockFont]> date: [
-        { key: "archivo", label: "Archivo" },
-        { key: "dm-serif", label: "DM Serif" },
-        { key: "space-mono", label: "Space Mono" },
-    ];
-    out property <[ClockFont]> analogue: [
-        { key: "archivo", label: "Archivo" },
-        { key: "dm-serif", label: "DM Serif" },
-        { key: "space-mono", label: "Space Mono" },
-    ];
-    out property <[ClockFont]> corner: [
-        { key: "archivo", label: "Archivo" },
-        { key: "bebas", label: "Bebas Neue" },
-        { key: "space-mono", label: "Space Mono" },
+    // td_core ClockFont, in the same order. The first is the default.
+    out property <[ClockFont]> fonts: [
+        { key: "archivo", label: "Archivo", family: "Archivo", weight: 600 },
+        { key: "inter", label: "Inter", family: "Inter", weight: 600 },
+        { key: "outfit", label: "Outfit", family: "Outfit", weight: 500 },
+        { key: "oswald", label: "Oswald", family: "Oswald", weight: 500 },
+        { key: "bebas", label: "Bebas Neue", family: "Bebas Neue", weight: 400 },
+        { key: "big-shoulders", label: "Big Shoulders", family: "Big Shoulders Display", weight: 700 },
+        { key: "dm-serif", label: "DM Serif Display", family: "DM Serif Display", weight: 400 },
+        { key: "fraunces", label: "Fraunces", family: "Fraunces 72pt", weight: 600 },
+        { key: "space-mono", label: "Space Mono", family: "Space Mono", weight: 400 },
+        { key: "jetbrains-mono", label: "JetBrains Mono", family: "JetBrains Mono", weight: 500 },
+        { key: "orbitron", label: "Orbitron", family: "Orbitron", weight: 600 },
+        { key: "dseg7", label: "DSEG7 Classic", family: "DSEG7 Classic", weight: 700 },
     ];
     out property <[ClockColour]> colours: [
         { key: "blue", label: "Blue", color: #58a8ff },
@@ -90,38 +103,94 @@ export global ClockFonts {
         { key: "white", label: "White", color: #f2f4f7 },
     ];
 
-    // The fonts the given face offers.
-    public pure function fonts-for(face: string) -> [ClockFont] {
-        face == "date" ? root.date : face == "analogue" ? root.analogue : face == "corner" ? root.corner : root.big
+    // The font to draw: `font` when it is one of ours, else Archivo.
+    public pure function valid-font(font: string) -> string {
+        root.index-of(font) >= 0 ? font : "archivo"
     }
 
-    // The font to draw: `font` when the face offers it, else the face's first font (Archivo).
-    public pure function valid-font(face: string, font: string) -> string {
-        if font == "archivo" {
-            return font;
-        }
-        if face == "big" {
-            return font == "bebas" || font == "dseg7" ? font : "archivo";
-        }
-        if face == "corner" {
-            return font == "bebas" || font == "space-mono" ? font : "archivo";
-        }
-        if face == "date" || face == "analogue" {
-            return font == "dm-serif" || font == "space-mono" ? font : "archivo";
-        }
-        "archivo"
+    // The font's place in `fonts`, or -1.
+    public pure function index-of(font: string) -> int {
+        font == "archivo" ? 0 : font == "inter" ? 1 : font == "outfit" ? 2 : font == "oswald" ? 3
+            : font == "bebas" ? 4 : font == "big-shoulders" ? 5 : font == "dm-serif" ? 6
+            : font == "fraunces" ? 7 : font == "space-mono" ? 8 : font == "jetbrains-mono" ? 9
+            : font == "orbitron" ? 10 : font == "dseg7" ? 11 : -1
     }
 
     public pure function family(font: string) -> string {
-        font == "bebas" ? "Bebas Neue" : font == "dseg7" ? "DSEG7 Classic" : font == "dm-serif" ? "DM Serif Display" : font == "space-mono" ? "Space Mono" : "Archivo"
+        root.fonts[max(0, root.index-of(font))].family
     }
 
     public pure function weight(font: string) -> int {
-        font == "archivo" ? 600 : font == "dseg7" ? 700 : 400
+        root.fonts[max(0, root.index-of(font))].weight
     }
 
+    public pure function label(font: string) -> string {
+        root.fonts[max(0, root.index-of(font))].label
+    }
+
+    // DSEG7 draws only digits and the colon, so a face's words fall back to Archivo.
+    public pure function digits-only(font: string) -> bool {
+        font == "dseg7"
+    }
+
+    public pure function text-font(font: string) -> string {
+        root.digits-only(font) ? "archivo" : root.valid-font(font)
+    }
+
+    // Fixed-width digits, drawn a little tighter.
+    public pure function mono(font: string) -> bool {
+        font == "space-mono" || font == "jetbrains-mono"
+    }
+
+    // The digits' size against Archivo's, so narrow faces fill and wide ones still fit.
+    public pure function scale(font: string) -> float {
+        font == "bebas" || font == "big-shoulders" ? 1.16
+            : font == "oswald" ? 1.08
+            : font == "fraunces" || font == "outfit" ? 0.98
+            : font == "inter" ? 0.96
+            : font == "space-mono" || font == "jetbrains-mono" ? 0.84
+            : font == "orbitron" ? 0.78
+            : font == "dseg7" ? 0.8
+            : 1
+    }
+
+    // Letter spacing in em: tighter for the monospaced fonts.
+    public pure function spacing(font: string) -> float {
+        root.mono(font) ? -0.04 : font == "bebas" ? 0.01 : font == "dseg7" || font == "orbitron" ? 0 : -0.01
+    }
+
+    // A preset key's colour; Blue for anything else.
     public pure function colour-of(key: string) -> color {
         key == "green" ? #40d890 : key == "amber" ? #ffb020 : key == "pink" ? #ff7a90 : key == "white" ? #f2f4f7 : #58a8ff
+    }
+
+    // The colour the faces draw: Rust's `rgb` when set, else the preset key.
+    public pure function accent(settings: ClockSettings) -> color {
+        settings.rgb.alpha > 0 ? settings.rgb : root.colour-of(settings.colour)
+    }
+
+    pure function digit(n: int) -> string {
+        n == 10 ? "A" : n == 11 ? "B" : n == 12 ? "C" : n == 13 ? "D" : n == 14 ? "E" : n == 15 ? "F" : "\{n}"
+    }
+
+    pure function byte(n: int) -> string {
+        root.digit(floor(n / 16)) + root.digit(mod(n, 16))
+    }
+
+    // "#RRGGBB".
+    public pure function hex(c: color) -> string {
+        "#" + root.byte(c.red) + root.byte(c.green) + root.byte(c.blue)
+    }
+
+    // The label of the preset with this colour, or "".
+    public pure function preset-name(c: color) -> string {
+        root.hex(c) == "#58A8FF" ? "Blue" : root.hex(c) == "#40D890" ? "Green" : root.hex(c) == "#FFB020" ? "Amber"
+            : root.hex(c) == "#FF7A90" ? "Pink" : root.hex(c) == "#F2F4F7" ? "White" : ""
+    }
+
+    // Black or white, whichever reads on `c` (0.299 R + 0.587 G + 0.114 B > 150 is light).
+    public pure function ink-on(c: color) -> color {
+        0.299 * c.red + 0.587 * c.green + 0.114 * c.blue > 150 ? #000000 : #ffffff
     }
 }
 
@@ -218,7 +287,7 @@ component TimeRow inherits HorizontalLayout {
 }
 
 // Draws one face on a 1024 x 600 design screen scaled to fit its size, from a thumbnail to full
-// screen. Rust validates the settings; a font the face doesn't offer still draws Archivo.
+// screen. Rust validates the settings; an unknown font draws Archivo.
 export component ClockFace inherits Rectangle {
     in property <ClockSettings> settings: {
         face: "big",
@@ -249,10 +318,15 @@ export component ClockFace inherits Rectangle {
 
     property <length> u: min(root.width / 1024, root.height / 600);
     property <string> face: root.settings.face;
-    property <string> font: ClockFonts.valid-font(root.face, root.settings.font);
+    property <string> font: ClockFonts.valid-font(root.settings.font);
     property <string> family: ClockFonts.family(root.font);
     property <int> weight: ClockFonts.weight(root.font);
-    property <color> accent: ClockFonts.colour-of(root.settings.colour);
+    // Words (weekday, date) draw in the font, or Archivo when it has digits only.
+    property <string> text-family: ClockFonts.family(ClockFonts.text-font(root.font));
+    property <int> text-weight: ClockFonts.weight(ClockFonts.text-font(root.font));
+    property <float> scale: ClockFonts.scale(root.font);
+    property <bool> mono: ClockFonts.mono(root.font);
+    property <color> accent: ClockFonts.accent(root.settings);
     property <bool> secs: root.settings.show-seconds && root.time != "--:--";
     property <bool> date-shown: root.settings.show-date && root.moment.date != "";
     property <string> meridiem: root.face == "analogue" ? "" : root.moment.meridiem;
@@ -286,8 +360,8 @@ export component ClockFace inherits Rectangle {
                 ghost: root.font == "dseg7";
                 family: root.family;
                 weight: root.weight;
-                size: (root.font == "dseg7" ? 232 : root.font == "bebas" ? 340 : 292) * root.u * root.fit;
-                spacing-em: root.font == "bebas" ? 0.01 : root.font == "dseg7" ? 0 : -0.01;
+                size: 292 * root.scale * root.u * root.fit;
+                spacing-em: ClockFonts.spacing(root.font);
                 digits: root.accent;
                 side: root.accent;
             }
@@ -304,14 +378,14 @@ export component ClockFace inherits Rectangle {
 
         // 2 Digits and date: weekday, white digits, a progress rule, the full date.
         if root.face == "date": dateface := VerticalLayout {
-            property <bool> mono: root.font == "space-mono";
+            property <bool> mono: root.mono;
             alignment: center;
             padding-left: 72 * root.u;
             padding-right: 72 * root.u;
             if root.date-shown: Text {
                 text: root.moment.weekday;
-                font-family: root.family;
-                font-weight: root.weight;
+                font-family: root.text-family;
+                font-weight: root.text-weight;
                 font-size: (dateface.mono ? 32 : 40) * root.u;
                 color: root.accent;
             }
@@ -328,7 +402,7 @@ export component ClockFace inherits Rectangle {
                     show-seconds: root.secs;
                     family: root.family;
                     weight: root.weight;
-                    size: (dateface.mono ? 176 : 212) * root.u * root.fit;
+                    size: 212 * min(1.06, root.scale) * root.u * root.fit;
                     spacing-em: dateface.mono ? -0.04 : 0;
                     digits: white;
                     side: root.accent;
@@ -349,8 +423,8 @@ export component ClockFace inherits Rectangle {
             }
             if root.date-shown: Text {
                 text: root.moment.date-year;
-                font-family: root.family;
-                font-weight: root.weight;
+                font-family: root.text-family;
+                font-weight: root.text-weight;
                 font-size: (dateface.mono ? 30 : 36) * root.u;
                 color: white;
                 opacity: 0.8;
@@ -472,7 +546,7 @@ export component ClockFace inherits Rectangle {
 
         // 4 Corner: heavy digits bottom left, a solid date behind an accent rule, on a 64 px margin.
         if root.face == "corner": cornerface := HorizontalLayout {
-            property <bool> mono: root.font == "space-mono";
+            property <bool> mono: root.mono;
             padding: 64 * root.u;
             alignment: start;
             spacing: 32 * root.u;
@@ -486,7 +560,7 @@ export component ClockFace inherits Rectangle {
                     show-seconds: root.secs;
                     family: root.family;
                     weight: root.weight;
-                    size: (cornerface.mono ? 128 : root.font == "bebas" ? 176 : 148) * root.u * root.fit;
+                    size: 148 * (root.scale > 1 ? 1.19 : root.scale) * root.u * root.fit;
                     spacing-em: cornerface.mono ? -0.04 : 0;
                     seconds-scale: 0.4;
                     digits: root.accent;

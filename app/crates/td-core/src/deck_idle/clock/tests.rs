@@ -19,8 +19,9 @@ fn defaults_follow_the_locale_and_round_trip_as_an_empty_object_of_defaults() {
     let settings = ClockSettings::default();
     assert_eq!(settings.face, ClockFaceKind::Big);
     assert!(settings.show_date && !settings.show_seconds);
-    assert_eq!(settings.colour, ClockColour::Blue);
+    assert_eq!(settings.colour, ClockColour::BLUE);
     assert_eq!(settings.font(), ClockFont::Archivo);
+    assert!(settings.recent.is_empty());
     assert!(settings.hour24(GB));
     assert!(!settings.hour24(US));
 
@@ -29,6 +30,7 @@ fn defaults_follow_the_locale_and_round_trip_as_an_empty_object_of_defaults() {
         value.get("hour24").is_none(),
         "the locale default isn't saved"
     );
+    assert!(value.get("recent").is_none(), "no recent colours yet");
     assert_eq!(
         serde_json::from_value::<ClockSettings>(value).unwrap(),
         settings
@@ -41,26 +43,23 @@ fn defaults_follow_the_locale_and_round_trip_as_an_empty_object_of_defaults() {
 
 #[test]
 fn saved_choices_round_trip() {
-    let settings = ClockSettings {
+    let mut settings = ClockSettings {
         face: ClockFaceKind::Corner,
         hour24: Some(false),
         show_date: false,
         show_seconds: true,
-        colour: ClockColour::Pink,
-        fonts: FaceFonts {
-            big: ClockFont::Dseg7,
-            date: ClockFont::DmSerif,
-            analogue: ClockFont::SpaceMono,
-            corner: ClockFont::Bebas,
-        },
+        colour: ClockColour::from_rgb(0xb388ff),
+        font: ClockFont::Orbitron,
+        recent: RecentColours::default(),
     };
+    settings.recent.keep(ClockColour::from_rgb(0x123456));
+    settings.recent.keep(ClockColour::from_rgb(0xb388ff));
     let value = serde_json::to_value(settings).unwrap();
     assert_eq!(
         value,
         json!({
             "face": "corner", "hour24": false, "show_date": false, "show_seconds": true,
-            "colour": "pink",
-            "fonts": { "big": "dseg7", "date": "dm-serif", "analogue": "space-mono", "corner": "bebas" },
+            "colour": "#b388ff", "font": "orbitron", "recent": ["#b388ff", "#123456"],
         })
     );
     assert_eq!(
@@ -70,62 +69,123 @@ fn saved_choices_round_trip() {
 }
 
 #[test]
+fn settings_from_the_first_builds_still_load() {
+    // Preset colour keys and per-face fonts: the shown face's font becomes the font.
+    let settings: ClockSettings = serde_json::from_value(json!({
+        "face": "corner", "colour": "pink",
+        "fonts": { "big": "dseg7", "date": "dm-serif", "analogue": "space-mono", "corner": "bebas" },
+    }))
+    .unwrap();
+    assert_eq!(settings.colour, ClockColour::PINK);
+    assert_eq!(settings.font(), ClockFont::Bebas);
+    for (key, colour) in ClockColour::PRESETS {
+        let loaded: ClockSettings = serde_json::from_value(json!({ "colour": key })).unwrap();
+        assert_eq!(loaded.colour, colour, "{key}");
+    }
+    for key in ["archivo", "bebas", "dseg7", "dm-serif", "space-mono"] {
+        let loaded: ClockSettings = serde_json::from_value(json!({ "font": key })).unwrap();
+        assert_eq!(loaded.font().key(), key);
+    }
+    // A saved `font` wins over the old per-face list.
+    let settings: ClockSettings = serde_json::from_value(json!({
+        "font": "inter", "fonts": { "big": "dseg7" },
+    }))
+    .unwrap();
+    assert_eq!(settings.font(), ClockFont::Inter);
+}
+
+#[test]
+fn every_font_key_round_trips() {
+    assert_eq!(ClockFont::ALL.len(), 12);
+    for &font in ClockFont::ALL {
+        assert_eq!(ClockFont::from_key(font.key()), Some(font));
+        let value = serde_json::to_value(font).unwrap();
+        assert_eq!(serde_json::from_value::<ClockFont>(value).unwrap(), font);
+        let mut settings = ClockSettings::default();
+        let mut pick = choice(&settings);
+        pick.font = font.key().into();
+        settings.apply(&pick, GB);
+        assert_eq!(settings.font(), font);
+        assert_eq!(choice(&settings).font, font.key());
+    }
+}
+
+#[test]
+fn only_dseg7_hands_its_words_to_archivo() {
+    for &font in ClockFont::ALL {
+        let expected = if font == ClockFont::Dseg7 {
+            ClockFont::Archivo
+        } else {
+            font
+        };
+        assert_eq!(font.text_font(), expected, "{}", font.label());
+    }
+}
+
+#[test]
 fn unknown_or_damaged_values_read_as_defaults() {
     let settings: ClockSettings = serde_json::from_value(json!({
-        "face": "sundial", "colour": "ultraviolet", "fonts": { "big": "comic-sans" }, "future": 1,
+        "face": "sundial", "colour": "ultraviolet", "font": "comic-sans",
+        "recent": ["#12345", "nope", "#58a8ff"], "future": 1,
     }))
     .unwrap();
     assert_eq!(settings, ClockSettings::default());
 }
 
 #[test]
-fn a_font_the_face_does_not_offer_falls_back_to_its_first_font() {
-    let settings = ClockSettings {
-        face: ClockFaceKind::Analogue,
-        fonts: FaceFonts {
-            analogue: ClockFont::Dseg7,
-            corner: ClockFont::DmSerif,
-            ..FaceFonts::default()
-        },
-        ..ClockSettings::default()
-    };
-    assert_eq!(settings.font(), ClockFont::Archivo);
-    assert_eq!(settings.font_for(ClockFaceKind::Corner), ClockFont::Archivo);
-    for &face in ClockFaceKind::ALL {
-        assert_eq!(face.fonts()[0], ClockFont::Archivo);
+fn hex_colours_parse_in_every_written_form() {
+    let teal = ClockColour::from_rgb(0x11aacc);
+    for text in ["#11aacc", "11AACC", " #11AaCc ", "#1ac", "1AC"] {
+        assert_eq!(ClockColour::parse(text), Some(teal), "{text:?}");
     }
+    for text in [
+        "", "#", "#12", "#12345", "#1234567", "#ggg000", "+1aacc", "blue!",
+    ] {
+        assert_eq!(ClockColour::parse(text), None, "{text:?}");
+    }
+    assert_eq!(ClockColour::parse("Amber"), Some(ClockColour::AMBER));
+    assert_eq!(teal.hex(), "#11aacc");
+    assert_eq!(teal.hex_upper(), "#11AACC");
+    assert_eq!((teal.red(), teal.green(), teal.blue()), (0x11, 0xaa, 0xcc));
 }
 
 #[test]
-fn each_face_remembers_its_own_font() {
+fn a_typed_hex_commits_and_a_bad_one_reverts() {
     let mut settings = ClockSettings::default();
     let mut pick = choice(&settings);
-    pick.font = "dseg7".into();
+    pick.colour = "b38".into();
     settings.apply(&pick, GB);
-    assert_eq!(settings.font(), ClockFont::Dseg7);
-
-    // Switching face keeps Big digits' DSEG7 and shows Analogue's own font.
-    let mut pick = choice(&settings);
-    pick.face = "analogue".into();
-    settings.apply(&pick, GB);
-    assert_eq!(settings.face, ClockFaceKind::Analogue);
-    assert_eq!(settings.font(), ClockFont::Archivo);
-    assert_eq!(settings.fonts.big, ClockFont::Dseg7);
+    assert_eq!(settings.colour, ClockColour::from_rgb(0xbb3388));
+    assert_eq!(choice(&settings).colour, "#BB3388");
 
     let mut pick = choice(&settings);
-    pick.font = "dm-serif".into();
+    pick.colour = "#zz0000".into();
     settings.apply(&pick, GB);
-    // A font Analogue doesn't offer is ignored.
-    let mut pick = choice(&settings);
-    pick.font = "bebas".into();
-    settings.apply(&pick, GB);
-    assert_eq!(settings.font(), ClockFont::DmSerif);
+    assert_eq!(settings.colour, ClockColour::from_rgb(0xbb3388));
+}
 
+#[test]
+fn recent_colours_keep_the_last_three_custom_ones() {
+    let mut settings = ClockSettings::default();
+    let pick_and_close = |settings: &mut ClockSettings, colour: &str| {
+        let mut pick = choice(settings);
+        pick.colour = colour.into();
+        settings.apply(&pick, GB);
+        pick.keep_recent = true;
+        settings.apply(&pick, GB);
+    };
+    pick_and_close(&mut settings, "#111111");
+    // Picking without closing the picker keeps nothing.
     let mut pick = choice(&settings);
-    pick.face = "big".into();
+    pick.colour = "#999999".into();
     settings.apply(&pick, GB);
-    assert_eq!(settings.font(), ClockFont::Dseg7);
-    assert_eq!(settings.fonts.analogue, ClockFont::DmSerif);
+    pick_and_close(&mut settings, "#222222");
+    pick_and_close(&mut settings, "#58A8FF");
+    pick_and_close(&mut settings, "#333333");
+    pick_and_close(&mut settings, "#111111");
+    pick_and_close(&mut settings, "#444444");
+    let hex: Vec<_> = settings.recent.as_slice().iter().map(|c| c.hex()).collect();
+    assert_eq!(hex, ["#444444", "#111111", "#333333"]);
 }
 
 #[test]
@@ -148,7 +208,8 @@ fn the_hour_setting_follows_the_locale_until_it_is_changed() {
 #[test]
 fn unknown_keys_from_the_ui_keep_the_saved_value() {
     let mut settings = ClockSettings {
-        colour: ClockColour::Amber,
+        colour: ClockColour::AMBER,
+        font: ClockFont::Oswald,
         ..ClockSettings::default()
     };
     let mut pick = choice(&settings);
@@ -157,8 +218,21 @@ fn unknown_keys_from_the_ui_keep_the_saved_value() {
     pick.font = "nope".into();
     settings.apply(&pick, GB);
     assert_eq!(settings.face, ClockFaceKind::Big);
-    assert_eq!(settings.colour, ClockColour::Amber);
-    assert_eq!(settings.font(), ClockFont::Archivo);
+    assert_eq!(settings.colour, ClockColour::AMBER);
+    assert_eq!(settings.font(), ClockFont::Oswald);
+}
+
+#[test]
+fn switching_face_keeps_the_font() {
+    let mut settings = ClockSettings::default();
+    let mut pick = choice(&settings);
+    pick.font = "dseg7".into();
+    settings.apply(&pick, GB);
+    let mut pick = choice(&settings);
+    pick.face = "analogue".into();
+    settings.apply(&pick, GB);
+    assert_eq!(settings.face, ClockFaceKind::Analogue);
+    assert_eq!(settings.font(), ClockFont::Dseg7);
 }
 
 fn at(local_s: i64) -> ClockTime {

@@ -125,8 +125,11 @@ export global Theme {
     out property <length> row-height: self.control-height + 16px;
     // Every page starts 32 px in, so titles and the back arrow never jump between screens.
     out property <length> page-margin: 32px;
-    // The reading column of a detail page, left-aligned. At large text it takes the whole width.
-    out property <length> column: text-scale >= 1.5 ? 100000px : 760px;
+    // The reading column of a detail or settings page, left-aligned. It grows with the text, so a
+    // page never stretches across a wide monitor.
+    out property <length> column: 760px * max(1, text-scale);
+    // The widest a page of cards or tiles gets; past it the window stays empty.
+    out property <length> wide-column: 1200px * max(1, text-scale);
     // A row's control wraps under its label from this text size on.
     out property <bool> stack-rows: text-scale >= 1.5;
 

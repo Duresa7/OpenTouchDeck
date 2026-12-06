@@ -312,6 +312,17 @@ impl VirtualDevices {
         Ok(())
     }
 
+    /// Shows `clock` on the current window without saving it, as a colour drag does. The saved
+    /// clock comes back with the next [`Self::set_clock`] or window.
+    pub fn preview_clock(&self, id: &str, clock: ClockSettings) -> Result<(), VirtualDeviceError> {
+        let mut configured = self.configured.lock();
+        let state = matching(&mut configured, id)?;
+        if let Some(deck) = &state.deck {
+            deck.set_clock_settings(clock);
+        }
+        Ok(())
+    }
+
     /// Renames the Virtual Device. The name lives in its settings on this PC, so it needs no
     /// link. The open deck, the window title and every Device list take it at once.
     pub fn set_name(&self, id: &str, name: &str) -> Result<(), VirtualDeviceError> {

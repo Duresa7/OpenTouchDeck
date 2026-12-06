@@ -1,0 +1,347 @@
+// The Screen tab's clock Font: a dropdown of the twelve clock fonts. Each row has the name in
+// the UI font and a "09:41" sample in that font, in the clock colour on a black chip. The
+// chevron points the way the list opens: right when it opens beside the card, down under it.
+import { Theme } from "theme.slint";
+import { FocusOutline } from "controls.slint";
+import { Focus } from "focus.slint";
+import { Icons } from "action-glyphs.slint";
+import { ListView } from "std-widgets.slint";
+import { ClockFonts } from "clock.slint";
+import { ClockPopover, PopoverPlace } from "clock-popover.slint";
+
+export component ClockFontSelect inherits Rectangle {
+    // The chosen font's key.
+    in property <string> value: "archivo";
+    // The clock colour, for the samples.
+    in property <color> colour: #58a8ff;
+    in property <bool> enabled: true;
+    // The settings card's right edge and the Font row, in window coordinates.
+    in property <length> card-right;
+    in property <length> row-y;
+    in property <length> row-height;
+    callback chose(string);
+
+    property <int> current: max(0, ClockFonts.index-of(root.value));
+    property <string> current-label: ClockFonts.fonts[root.current].label;
+    property <length> row-h: 40px * Theme.text-scale;
+    property <length> popup-width: ClockPopover.window-width > 0
+        ? min(300px * Theme.text-scale, ClockPopover.window-width - 24px)
+        : 300px * Theme.text-scale;
+    property <length> list-height: ClockFonts.fonts.length * root.row-h + 8px;
+    property <length> popup-height: ClockPopover.window-height > 0
+        ? min(root.list-height, 560px * Theme.text-scale, ClockPopover.window-height - 24px)
+        : min(root.list-height, 560px * Theme.text-scale);
+    // The list's open side, for the chevron.
+    property <bool> beside: place.beside;
+
+    function open-popup() {
+        popup.show();
+    }
+
+    accessible-role: combobox;
+    accessible-label: "Font, " + root.current-label;
+    accessible-value: root.current-label;
+    accessible-enabled: self.enabled;
+    accessible-expandable: true;
+    accessible-expanded: popup.is-open;
+    accessible-action-default => {
+        if self.enabled {
+            root.open-popup();
+        }
+    }
+    accessible-action-expand => {
+        if self.enabled {
+            root.open-popup();
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-width: min(190px * Theme.text-scale, 300px);
+    min-height: Theme.control-height;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: !self.enabled ? Theme.disabled-text : Theme.stroke-strong;
+    background: !self.enabled ? Theme.control : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : Theme.control;
+
+    HorizontalLayout {
+        padding-left: Theme.space-3;
+        padding-right: Theme.space-2;
+        spacing: Theme.space-2;
+        // The name, drawn in the font (DSEG7 has no letters, so its name uses the UI font).
+        Text {
+            accessible-role: none;
+            horizontal-stretch: 1;
+            min-width: 0;
+            text: root.current-label;
+            font-family: ClockFonts.digits-only(root.value) ? Theme.text-font : ClockFonts.family(root.value);
+            font-weight: ClockFonts.digits-only(root.value) ? 400 : ClockFonts.weight(root.value);
+            font-size: Theme.body;
+            color: root.enabled ? Theme.text : Theme.disabled-text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Path {
+                width: 14px * Theme.icon-scale;
+                height: self.width;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.beside ? Icons.chevron-right : "M6 9 L12 15 L18 9";
+                fill: transparent;
+                stroke: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? Theme.contrast.button-text : Theme.secondary-text;
+                stroke-width: max(1.5px, self.width * 0.12);
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if !root.enabled {
+                return reject;
+            }
+            if (event.text == Key.Return || event.text == " " || (event.text == Key.DownArrow && event.modifiers.alt)) && !event.repeat {
+                Theme.keyboard();
+                root.open-popup();
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                Theme.keyboard();
+                root.chose(ClockFonts.fonts[min(ClockFonts.fonts.length - 1, root.current + 1)].key);
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                Theme.keyboard();
+                root.chose(ClockFonts.fonts[max(0, root.current - 1)].key);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            Theme.pointer();
+            root.open-popup();
+        }
+    }
+
+    if keys.has-focus: FocusOutline { }
+
+    place := PopoverPlace {
+        anchor-x: root.absolute-position.x;
+        anchor-y: root.absolute-position.y;
+        anchor-width: root.width;
+        anchor-height: root.height;
+        card-right: root.card-right;
+        row-y: root.row-y;
+        row-height: root.row-height;
+        popup-width: root.popup-width;
+        popup-height: root.popup-height;
+    }
+
+    popup := PopupWindow {
+        x: place.px;
+        y: place.py;
+        width: root.popup-width;
+        height: root.popup-height;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+
+        flyout := Rectangle {
+            property <bool> shown;
+            property <int> highlight: root.current;
+            init => {
+                self.shown = true;
+                self.highlight = root.current;
+                self.reveal();
+                list-keys.focus();
+            }
+            // Scrolls so the highlighted row shows.
+            function reveal() {
+                let top = self.highlight * root.row-h;
+                if top < -rows.content-y {
+                    rows.content-y = -top;
+                } else if top + root.row-h > -rows.content-y + rows.visible-height {
+                    rows.content-y = -(top + root.row-h - rows.visible-height);
+                }
+            }
+            function choose(i: int) {
+                root.chose(ClockFonts.fonts[i].key);
+                popup.close();
+                keys.focus();
+            }
+            x: self.shown ? 0 : place.from-x * 4px;
+            y: self.shown ? 0 : place.from-y * 4px;
+            opacity: self.shown ? 1 : 0;
+            animate x, y {
+                duration: Theme.move(100ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+            animate opacity {
+                duration: Theme.fade(100ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+            width: parent.width;
+            height: parent.height;
+            background: Theme.dialog;
+            border-width: 1px;
+            border-color: Theme.high-contrast ? Theme.text : Theme.card-stroke;
+            border-radius: 8px;
+            drop-shadow-blur: Theme.high-contrast ? 0px : 16px;
+            drop-shadow-offset-y: Theme.high-contrast ? 0px : 8px;
+            drop-shadow-color: #00000047;
+
+            list-keys := FocusScope {
+                focus-on-click: false;
+                accessible-role: list;
+                accessible-label: "Font";
+                accessible-item-count: ClockFonts.fonts.length;
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        Theme.keyboard();
+                        popup.close();
+                        keys.focus();
+                        return accept;
+                    }
+                    // Only the list takes focus here, so Tab stays on it.
+                    if event.text == Key.Tab || event.text == Key.Backtab {
+                        return accept;
+                    }
+                    if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                        Theme.keyboard();
+                        flyout.choose(flyout.highlight);
+                        return accept;
+                    }
+                    if event.text == Key.DownArrow {
+                        flyout.highlight = min(ClockFonts.fonts.length - 1, flyout.highlight + 1);
+                    } else if event.text == Key.UpArrow {
+                        flyout.highlight = max(0, flyout.highlight - 1);
+                    } else if event.text == Key.Home {
+                        flyout.highlight = 0;
+                    } else if event.text == Key.End {
+                        flyout.highlight = ClockFonts.fonts.length - 1;
+                    } else {
+                        return reject;
+                    }
+                    Theme.keyboard();
+                    flyout.reveal();
+                    return accept;
+                }
+
+                rows := ListView {
+                    x: 4px;
+                    y: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height - 8px;
+
+                    for font[i] in ClockFonts.fonts: row := Rectangle {
+                        property <bool> chosen: i == root.current;
+                        property <bool> lit: i == flyout.highlight;
+                        accessible-role: list-item;
+                        accessible-label: font.label;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: self.chosen;
+                        accessible-item-index: i;
+                        accessible-action-default => {
+                            flyout.choose(i);
+                        }
+                        height: root.row-h;
+                        border-radius: 4px;
+                        background: self.chosen
+                            ? Theme.selected
+                            : (self.lit && list-keys.has-focus && Theme.via-keyboard) || row-touch.has-hover
+                            ? Theme.hover
+                            : transparent;
+                        border-width: Theme.high-contrast && (row-touch.has-hover || (self.lit && list-keys.has-focus)) && !self.chosen ? 1px : 0px;
+                        border-color: Theme.text;
+
+                        HorizontalLayout {
+                            padding-left: Theme.space-3;
+                            padding-right: Theme.space-2;
+                            spacing: Theme.space-3;
+                            Text {
+                                accessible-role: none;
+                                horizontal-stretch: 1;
+                                min-width: 0;
+                                text: font.label;
+                                font-size: Theme.body;
+                                color: row.chosen ? Theme.selected-text : Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Rectangle {
+                                    width: 92px * Theme.text-scale;
+                                    height: sample.preferred-height + 4px;
+                                    border-radius: 3px;
+                                    background: #000000;
+                                    border-width: Theme.high-contrast ? 1px : 0px;
+                                    border-color: Theme.text;
+                                    sample := Text {
+                                        accessible-role: none;
+                                        text: "09:41";
+                                        font-family: font.family;
+                                        font-weight: font.weight;
+                                        font-size: Theme.body-large;
+                                        color: root.colour;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            // The check: room is kept for it on every row, so the chips line up.
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Path {
+                                    width: 14px * Theme.icon-scale;
+                                    height: self.width;
+                                    viewbox-x: 0;
+                                    viewbox-y: 0;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M20 6 L9 17 L4 12";
+                                    fill: transparent;
+                                    stroke: row.chosen ? Theme.selected-text : transparent;
+                                    stroke-width: max(1.5px, self.width * 0.14);
+                                    stroke-line-cap: round;
+                                    stroke-line-join: round;
+                                }
+                            }
+                        }
+
+                        row-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                Theme.pointer();
+                                flyout.choose(i);
+                            }
+                        }
+
+                        if row.lit && list-keys.has-focus && Theme.via-keyboard: Rectangle {
+                            border-width: 2px;
+                            border-radius: 4px;
+                            border-color: Theme.focus-ring;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

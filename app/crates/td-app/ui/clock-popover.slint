@@ -1,0 +1,56 @@
+// Where the Screen tab's clock popovers (Colour, Font) open. AppWindow keeps the window's size
+// here, since a component can't see it.
+//
+// With room, a popover opens beside the settings card: 28 px to the right of the card, level
+// with its row and kept inside the window. Room means the window's width minus the card's
+// right edge, the 28 px gap and a 12 px margin is at least the popover's width. Otherwise it
+// opens at its button: under it and right-aligned to it, or above it when there's no room below.
+export global ClockPopover {
+    in-out property <length> window-width;
+    in-out property <length> window-height;
+
+    // Whether a popover `width` wide opens beside a card whose right edge is at `card-right`.
+    public pure function beside(card-right: length, width: length) -> bool {
+        root.window-width > 0 && root.window-width - (card-right + 28px) - 12px >= width
+    }
+
+    // A top edge for a popover `height` tall, kept 12 px inside the window.
+    public pure function clamp-y(y: length, height: length) -> length {
+        root.window-height > 0 ? max(12px, min(y, root.window-height - 12px - height)) : y
+    }
+
+    // Whether a popover `height` tall fits under a button whose bottom edge is at `bottom`.
+    public pure function fits-below(bottom: length, height: length) -> bool {
+        root.window-height <= 0 || bottom + 4px + height <= root.window-height - 12px
+    }
+}
+
+// Places a popover against its button (`anchor-*`, in window coordinates) and the card row
+// (`card-right`, `row-y`, `row-height`). `px` and `py` are relative to the button, as a
+// PopupWindow's are. `from-x` and `from-y` say which way the open slide comes from.
+export component PopoverPlace {
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <length> anchor-width;
+    in property <length> anchor-height;
+    in property <length> card-right;
+    in property <length> row-y;
+    in property <length> row-height;
+    in property <length> popup-width;
+    in property <length> popup-height;
+
+    out property <bool> beside: ClockPopover.beside(root.card-right, root.popup-width);
+    out property <bool> below: ClockPopover.fits-below(root.anchor-y + root.anchor-height, root.popup-height)
+        || root.anchor-y - 4px - root.popup-height < 12px;
+    out property <length> px: root.beside
+        ? root.card-right + 28px - root.anchor-x
+        : root.anchor-width - root.popup-width;
+    out property <length> py: root.beside
+        ? ClockPopover.clamp-y(root.row-y + (root.row-height - root.popup-height) / 2, root.popup-height) - root.anchor-y
+        : root.below
+        ? root.anchor-height + 4px
+        : -4px - root.popup-height;
+    // -1 or 1: the slide starts 4 px towards the button.
+    out property <float> from-x: root.beside ? -1 : 0;
+    out property <float> from-y: root.beside ? 0 : root.below ? -1 : 1;
+}

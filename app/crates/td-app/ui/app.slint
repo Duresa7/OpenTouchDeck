@@ -2,12 +2,13 @@
 // tooltip.
 import { Palette } from "std-widgets.slint";
 import { Theme, ContrastColors } from "theme.slint";
-import { TopTabs, BackButton, StatusDot, FocusOutline, InfoTips, InfoTipOverlay } from "controls.slint";
+import { TopTabs, BackButton, InfoTips, InfoTipOverlay } from "controls.slint";
 import { HomePage, DeviceRow, Tone } from "home.slint";
 import { AboutPage, LicencesPage, Component } from "about.slint";
 import { SetupDialog, BoardCard, SetupLater, Wizard } from "setup.slint";
 import { SettingsPage, DeviceSettingsPage, PcSettings, DeviceEntry, DevicePage, PairedApp } from "settings.slint";
 import { ClockSettings, ClockMoment } from "clock.slint";
+import { ClockPopover } from "clock-popover.slint";
 export { ClockSettings, ClockMoment }
 import { CloseNotice } from "close-notice.slint";
 import { EditorScreen, EditorState, EditorFocus, FilmPage, ThumbTile, CanvasTile, CanvasCell, DropTarget, EditorDevice } from "editor.slint";
@@ -30,58 +31,6 @@ export { Choice, VirtualAdd, VirtualForm }
 
 // The four tabs of the window.
 export enum Page { devices, layout, plugins, settings }
-
-// "● 2 connected" at the end of the tab bar. It opens Devices.
-component ConnectedChip inherits Rectangle {
-    in property <int> count;
-    callback clicked();
-    property <string> words: self.count > 0 ? self.count + " connected" : "Not connected";
-
-    accessible-role: button;
-    accessible-label: self.words;
-    accessible-description: "Open Devices";
-    accessible-action-default => {
-        self.clicked();
-    }
-    forward-focus: keys;
-    horizontal-stretch: 0;
-    vertical-stretch: 0;
-    height: max(28px, dot.min-height + 8px);
-    width: dot.preferred-width + 26px;
-    border-radius: self.height / 2;
-    border-width: Theme.high-contrast && touch.has-hover ? 2px : 1px;
-    border-color: Theme.stroke-strong;
-    background: touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
-    animate background { duration: Theme.fade(120ms); }
-
-    dot := StatusDot {
-        x: 13px;
-        tone: root.count > 0 ? "good" : "idle";
-        word: root.words;
-    }
-
-    keys := FocusScope {
-        focus-on-click: false;
-        key-pressed(event) => {
-            if (event.text == Key.Return || event.text == " ") && !event.repeat {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    touch := TouchArea {
-        clicked => {
-            Theme.pointer();
-            root.clicked();
-        }
-    }
-
-    if keys.has-focus: FocusOutline {
-        radius: root.height / 2;
-    }
-}
 
 // The page area. A sub-page that opens slides in 12 px from the right while it fades in; going
 // back, the page slides in from the left. Only a click starts it: `play` is never called after a
@@ -143,8 +92,6 @@ export component AppWindow inherits Window {
     callback navigate(Page, string);
     // The back arrow, Alt+Left, Esc and the mouse's back button.
     callback go-back();
-    // How many Devices are connected, for the chip in the tab bar. Below zero hides the chip.
-    in property <int> connected-count: -1;
     // The Device page's tab: "general", "screen", "wireless" or "firmware".
     in-out property <string> device-tab: "general";
     // The Virtual Device's screensaver clock, and the screensaver choice.
@@ -299,6 +246,15 @@ export component AppWindow inherits Window {
     }
     init => {
         Palette.color-scheme = self.appearance;
+        ClockPopover.window-width = self.width;
+        ClockPopover.window-height = self.height;
+    }
+    // The clock's Colour and Font popovers open beside the settings card when the window has room.
+    changed width => {
+        ClockPopover.window-width = self.width;
+    }
+    changed height => {
+        ClockPopover.window-height = self.height;
     }
 
     property <bool> dark: Theme.dark;
@@ -420,18 +376,6 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     selected(index) => {
                         root.open-tab(index);
-                    }
-                }
-
-                // At large text the tabs need the room.
-                if root.connected-count >= 0 && Theme.text-scale < 1.5: VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 0;
-                    ConnectedChip {
-                        count: root.connected-count;
-                        clicked => {
-                            root.open-tab(0);
-                        }
                     }
                 }
             }

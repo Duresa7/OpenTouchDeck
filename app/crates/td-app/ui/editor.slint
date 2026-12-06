@@ -7,7 +7,7 @@ import { DeckTheme } from "deck-theme.slint";
 export { EditorFocus }
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, Body, Details, InfoBar, ProgressBar, SectionTitle, Severity, StatusDot } from "controls.slint";
+import { ActionButton, Body, Details, InfoBar, ProgressBar, SectionTitle, Severity } from "controls.slint";
 import { Icons } from "action-glyphs.slint";
 
 // One Page in the filmstrip.
@@ -945,6 +945,151 @@ component MenuPanel inherits Rectangle {
     }
 }
 
+// Send, with a ring while the Layout goes to the Device, then "Sent" for a moment. Its width
+// stays put, so the bar never shifts. A send under 400 ms goes straight to "Sent".
+component SendButton inherits Rectangle {
+    in property <bool> sending;
+    // 0 to 100, or -1 while the size is unknown.
+    in property <int> progress;
+    in property <string> save-state;
+    in property <string> device-name;
+    in property <string> description;
+    out property <bool> has-focus: button.has-focus;
+    callback clicked();
+
+    // What the button shows: "idle", "sending" or "sent".
+    property <string> shown: "idle";
+    property <string> next: "idle";
+    // Send was pressed and its "Sent" is still to come.
+    property <bool> asked;
+    // Half of a label change: the old words fade out, then the new ones in.
+    property <duration> half: 60ms;
+    property <float> ink: 1;
+    animate ink {
+        duration: Theme.fade(root.half);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    // The ring steps with each chunk; with less motion it jumps.
+    property <float> done: root.sending ? max(0, root.progress) / 100 : root.shown == "sending" ? 1 : 0;
+    animate done {
+        duration: Theme.move(150ms);
+        easing: linear;
+    }
+
+    horizontal-stretch: 0;
+    min-width: max(116px * Theme.text-scale, button.min-width);
+    preferred-width: max(116px * Theme.text-scale, button.preferred-width);
+    min-height: button.min-height;
+    preferred-height: button.preferred-height;
+    forward-focus: button;
+
+    function go(phase: string) {
+        root.next = phase;
+        root.half = phase == "idle" && root.shown == "sent" ? 100ms : 60ms;
+        if Theme.fade(root.half) == 0ms {
+            root.shown = phase;
+        } else {
+            root.ink = 0;
+            swap.running = true;
+        }
+    }
+
+    changed sending => {
+        if root.sending {
+            hold.running = false;
+            linger.running = false;
+            if root.shown == "sent" {
+                root.go("idle");
+            }
+            slow.running = true;
+        } else {
+            slow.running = false;
+            if root.save-state != "Sent" {
+                root.asked = false;
+                root.go("idle");
+            }
+        }
+    }
+    // A send asked for here ends in "Sent". A quick one may finish before the button ever sees
+    // it sending. Opening a Layout that is already sent shows nothing.
+    changed save-state => {
+        if root.save-state == "Sent" && !root.sending && root.asked {
+            root.asked = false;
+            if root.shown == "sending" {
+                hold.running = true;
+            } else {
+                root.go("sent");
+            }
+        }
+    }
+    changed shown => {
+        if root.shown == "sent" {
+            linger.running = true;
+        }
+    }
+
+    // A send that takes longer than 400 ms shows its progress.
+    slow := Timer {
+        interval: 400ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.sending {
+                root.go("sending");
+            }
+        }
+    }
+    // The full ring holds a moment before "Sent".
+    hold := Timer {
+        interval: 150ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.go("sent");
+        }
+    }
+    // "Sent" stays 1.5 s, then the button says Send again.
+    linger := Timer {
+        interval: 1500ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if !root.sending {
+                root.go("idle");
+            }
+        }
+    }
+    swap := Timer {
+        interval: root.half;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.shown = root.next;
+            root.ink = 1;
+        }
+    }
+
+    button := ActionButton {
+        width: root.width;
+        height: root.height;
+        text: root.shown == "sending" ? "Sending" : root.shown == "sent" ? "Sent" : "Send";
+        label: "Send to Device";
+        description: root.shown == "sending"
+            ? "Sending to " + root.device-name + (root.progress >= 0 ? ", " + root.progress + "%" : "")
+            : root.shown == "sent" ? "Sent to " + root.device-name : root.description;
+        glyph: root.shown == "sent" ? Icons.check : Icons.send;
+        ring: root.shown == "sending" ? root.done : -1;
+        ink-opacity: root.ink;
+        primary: true;
+        clicked => {
+            if !root.sending {
+                root.asked = true;
+                root.clicked();
+            }
+        }
+    }
+}
+
 export component EditorScreen inherits Rectangle {
     in property <EditorState> editor;
     in property <[FilmPage]> pages;
@@ -988,13 +1133,17 @@ export component EditorScreen inherits Rectangle {
     out property <bool> folded: root.auto-fold ? !root.peek : root.folded-choice;
     property <bool> device-menu;
     property <bool> layout-menu;
-    // Device, Layout, Pages, Preview and Send on one line while they fit: about 740 px at 1x and
-    // 1,080 px at 2.25x. The save state joins them at normal text sizes.
-    property <bool> wide-header: root.width - 32px >= 470px + 270px * Theme.text-scale;
-    property <bool> save-inline: root.wide-header && Theme.text-scale < 1.5;
+    // At large text Pages and Preview are their icons, and what is saved is its mark.
+    property <bool> compact: Theme.text-scale >= 1.5;
     property <bool> ready: root.editor.state == "ready";
     // At large text or in a narrow window the picker covers the canvas instead of docking.
     property <bool> cover-picker: Theme.text-scale >= 1.5 || root.width < 860px;
+    // An open Layout keeps its bar, Pages, canvas and toolbar within 1,600 px (more at large
+    // text), centred, so nothing pins to the far edges of a wide monitor.
+    property <length> work-width: root.ready ? min(root.width, 1600px * max(1, Theme.text-scale)) : root.width;
+    property <length> edge: (root.width - root.work-width) / 2;
+    // Where the Device picker that opened the menu sits, so the menu opens under it.
+    property <length> device-menu-x;
     // Leaving the editor or its Layout closes the picker.
     changed ready => { if !root.ready { EditorTools.close-picker(); } }
 
@@ -1007,6 +1156,8 @@ export component EditorScreen inherits Rectangle {
     }
 
     VerticalLayout {
+        x: root.edge;
+        width: root.work-width;
         header := VerticalLayout {
             padding: 12px;
             // The open editor is a workspace: its bar, Pages and toolbar share a 16 px edge, as in
@@ -1015,35 +1166,27 @@ export component EditorScreen inherits Rectangle {
             padding-right: root.ready ? 16px : Theme.page-margin;
             spacing: 8px;
 
-            // Which Device and Layout, then what is saved; the views and Send at the end.
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: stretch;
-
-                // Whether a Send reaches the Device now. A contrast theme says it in words. With
-                // more than one Device the dot sits inside the picker.
-                if root.editor.device-id != "" && root.devices.length <= 1: StatusDot {
-                    tone: root.editor.connected ? "good" : "idle";
-                    word: Theme.high-contrast ? (root.editor.connected ? "Connected" : "Not connected") : "";
-                    accessible-label: root.editor.connected ? "Connected" : "Not connected";
-                    accessible-description: root.editor.device-name;
-                }
-
+            // With no Layout open: the Device alone, on the page edge.
+            if !root.ready: HorizontalLayout {
+                alignment: start;
                 if root.devices.length > 1: ActionButton {
                     text: root.editor.device-name;
                     label: "Device";
                     menu: true;
-                    status: root.editor.device-id == "" ? "" : root.editor.connected ? "good" : "idle";
-                    description: root.editor.device-name + (root.editor.device-id == "" ? "" : root.editor.connected ? ", connected" : ", not connected");
+                    description: root.editor.device-id == "" ? "" : root.editor.connected ? "Connected" : "Not connected";
                     changed has-focus => {
                         EditorFocus.report("device", self.has-focus);
                     }
                     clicked => {
                         root.layout-menu = false;
+                        root.device-menu-x = self.absolute-position.x - root.absolute-position.x;
                         root.device-menu = !root.device-menu;
                     }
                 }
                 if root.devices.length <= 1: Text {
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-description: root.editor.device-id == "" ? "" : root.editor.connected ? "Connected" : "Not connected";
                     text: root.editor.device-name;
                     font-size: Theme.body-large;
                     font-weight: Theme.semibold;
@@ -1052,59 +1195,121 @@ export component EditorScreen inherits Rectangle {
                     overflow: elide;
                     min-width: 0;
                 }
+            }
 
-                if root.ready: ActionButton {
-                    text: "Layout";
-                    label: "Layout";
-                    menu: true;
-                    changed has-focus => {
-                        EditorFocus.report("layout", self.has-focus);
-                    }
-                    clicked => {
-                        root.device-menu = false;
-                        root.layout-menu-x = self.absolute-position.x - root.absolute-position.x;
-                        root.layout-menu-y = self.absolute-position.y - root.absolute-position.y + self.height;
-                        root.layout-menu = !root.layout-menu;
-                    }
-                }
+            // The open editor: the Layout menu and what is saved on the left, the Device in the
+            // middle of the bar, the views and Send on the right. When the sides don't fit beside
+            // the Device, the views and Send move to a second line.
+            if root.ready: Rectangle {
+                property <length> gap: 12px;
+                property <length> pick-w: min(pick.preferred-width, self.width * 0.44);
+                property <length> side: (self.width - self.pick-w) / 2 - self.gap;
+                property <bool> one-line: left.preferred-width <= self.side && right.preferred-width <= self.side;
+                property <bool> centred: left.preferred-width <= self.side;
+                property <length> line-h: max(32px, left.preferred-height, pick.preferred-height, right.preferred-height);
+                height: self.one-line ? self.line-h : self.line-h * 2 + 8px;
 
-                if root.save-inline && root.ready: HorizontalLayout {
-                    spacing: 6px;
-                    padding-left: 4px;
-                    if !root.editor.save-caution: VerticalLayout {
-                        alignment: center;
-                        Path {
-                            width: 14px * Theme.icon-scale;
-                            height: self.width;
-                            viewbox-width: 24;
-                            viewbox-height: 24;
-                            commands: Icons.check;
-                            fill: transparent;
-                            stroke: Theme.secondary-text;
-                            stroke-width: max(1.25px, self.width * 0.1);
-                            stroke-line-cap: round;
-                            stroke-line-join: round;
+                left := HorizontalLayout {
+                    x: 0;
+                    y: (parent.line-h - self.height) / 2;
+                    width: self.preferred-width;
+                    height: self.preferred-height;
+                    spacing: 8px;
+
+                    ActionButton {
+                        text: "Layout";
+                        label: "Layout";
+                        menu: true;
+                        changed has-focus => {
+                            EditorFocus.report("layout", self.has-focus);
+                        }
+                        clicked => {
+                            root.device-menu = false;
+                            root.layout-menu-x = self.absolute-position.x - root.absolute-position.x;
+                            root.layout-menu-y = self.absolute-position.y - root.absolute-position.y + self.height;
+                            root.layout-menu = !root.layout-menu;
                         }
                     }
-                    save-line := Text {
-                        accessible-role: text;
-                        accessible-label: root.editor.save-state;
-                        accessible-live-region: polite;
-                        text: root.editor.save-state;
-                        color: root.editor.save-caution ? Theme.caution : Theme.secondary-text;
-                        font-size: Theme.body;
-                        vertical-alignment: center;
+
+                    if root.editor.save-state != "": HorizontalLayout {
+                        spacing: 6px;
+                        padding-left: 4px;
+                        if !root.editor.save-caution: VerticalLayout {
+                            alignment: center;
+                            // At large text the mark alone says it.
+                            Path {
+                                accessible-role: text;
+                                accessible-label: root.compact ? root.editor.save-state : "";
+                                width: 14px * Theme.icon-scale;
+                                height: self.width;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                commands: Icons.check;
+                                fill: transparent;
+                                stroke: Theme.secondary-text;
+                                stroke-width: max(1.25px, self.width * 0.1);
+                                stroke-line-cap: round;
+                                stroke-line-join: round;
+                            }
+                        }
+                        // A caution always says itself in words.
+                        if !root.compact || root.editor.save-caution: Text {
+                            accessible-role: text;
+                            accessible-label: root.editor.save-state;
+                            accessible-live-region: polite;
+                            text: root.editor.save-state;
+                            color: root.editor.save-caution ? Theme.caution : Theme.secondary-text;
+                            font-size: Theme.body;
+                            vertical-alignment: center;
+                        }
                     }
                 }
 
-                Rectangle {
-                    horizontal-stretch: 1;
+                pick := HorizontalLayout {
+                    width: parent.centred ? parent.pick-w : max(0px, min(parent.pick-w, parent.width - left.width - parent.gap));
+                    height: self.preferred-height;
+                    x: parent.centred ? (parent.width - self.width) / 2 : left.width + parent.gap;
+                    y: (parent.line-h - self.height) / 2;
+
+                    if root.devices.length > 1: ActionButton {
+                        text: root.editor.device-name;
+                        label: "Device";
+                        menu: true;
+                        // No dot: a screen reader still hears whether a Send reaches it.
+                        description: root.editor.device-id == "" ? "" : root.editor.connected ? "Connected" : "Not connected";
+                        changed has-focus => {
+                            EditorFocus.report("device", self.has-focus);
+                        }
+                        clicked => {
+                            root.layout-menu = false;
+                            root.device-menu-x = self.absolute-position.x - root.absolute-position.x;
+                            root.device-menu = !root.device-menu;
+                        }
+                    }
+                    if root.devices.length <= 1: Text {
+                        accessible-role: text;
+                        accessible-label: self.text;
+                        accessible-description: root.editor.device-id == "" ? "" : root.editor.connected ? "Connected" : "Not connected";
+                        text: root.editor.device-name;
+                        font-size: Theme.body-large;
+                        font-weight: Theme.semibold;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        min-width: 0;
+                    }
                 }
 
-                if root.wide-header && root.ready: HorizontalLayout {
+                right := HorizontalLayout {
+                    x: parent.width - self.width;
+                    y: (parent.one-line ? 0px : parent.line-h + 8px) + (parent.line-h - self.height) / 2;
+                    width: self.preferred-width;
+                    height: self.preferred-height;
                     spacing: 8px;
+
                     ActionButton {
-                        text: "Pages";
+                        text: root.compact ? "" : "Pages";
                         label: root.folded ? "Show Pages" : "Hide Pages";
                         glyph: Icons.layers;
                         changed has-focus => {
@@ -1116,19 +1321,20 @@ export component EditorScreen inherits Rectangle {
                     }
 
                     ActionButton {
-                        text: EditorTools.preview ? "End preview" : "Preview";
+                        text: root.compact ? "" : EditorTools.preview ? "End preview" : "Preview";
+                        label: EditorTools.preview ? "End preview" : "Preview";
                         glyph: Icons.eye;
                         clicked => {
                             EditorTools.preview = !EditorTools.preview;
                         }
                     }
 
-                    if !root.editor.sending: ActionButton {
-                        text: "Send";
-                        label: "Send to Device";
-                        description: root.save-inline ? "" : root.editor.save-state;
-                        glyph: Icons.send;
-                        primary: true;
+                    SendButton {
+                        sending: root.editor.sending;
+                        progress: root.editor.progress;
+                        save-state: root.editor.save-state;
+                        device-name: root.editor.device-name;
+                        description: root.compact ? root.editor.save-state : "";
                         changed has-focus => {
                             EditorFocus.report("send", self.has-focus);
                         }
@@ -1136,76 +1342,7 @@ export component EditorScreen inherits Rectangle {
                             root.send();
                         }
                     }
-                    if root.editor.sending: VerticalLayout {
-                        alignment: center;
-                        width: 160px * min(1.6, Theme.text-scale);
-                        ProgressBar {
-                            label: "Sending to " + root.editor.device-name;
-                            value: root.editor.progress;
-                            value-text: root.editor.progress-text;
-                        }
-                    }
                 }
-            }
-
-            // A narrow window puts the views and Send on a second line, and what is saved on a third.
-            if !root.wide-header && root.ready: HorizontalLayout {
-                spacing: 8px;
-                alignment: stretch;
-                ActionButton {
-                    text: "Pages";
-                    label: root.folded ? "Show Pages" : "Hide Pages";
-                    glyph: Icons.layers;
-                    changed has-focus => {
-                        EditorFocus.report("fold", self.has-focus);
-                    }
-                    clicked => {
-                        root.toggle-fold();
-                    }
-                }
-
-                ActionButton {
-                    text: EditorTools.preview ? "End preview" : "Preview";
-                    glyph: Icons.eye;
-                    clicked => {
-                        EditorTools.preview = !EditorTools.preview;
-                    }
-                }
-
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-
-                if !root.editor.sending: ActionButton {
-                    text: "Send";
-                    label: "Send to Device";
-                    glyph: Icons.send;
-                    primary: true;
-                    changed has-focus => {
-                        EditorFocus.report("send", self.has-focus);
-                    }
-                    clicked => {
-                        root.send();
-                    }
-                }
-                if root.editor.sending: VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 1;
-                    ProgressBar {
-                        label: "Sending to " + root.editor.device-name;
-                        value: root.editor.progress;
-                        value-text: root.editor.progress-text;
-                    }
-                }
-            }
-            if !root.wide-header && root.ready: Text {
-                accessible-role: text;
-                accessible-label: root.editor.save-state;
-                accessible-live-region: polite;
-                text: root.editor.save-state;
-                color: root.editor.save-caution ? Theme.caution : Theme.secondary-text;
-                font-size: Theme.body;
-                wrap: word-wrap;
             }
         }
 
@@ -1390,8 +1527,8 @@ export component EditorScreen inherits Rectangle {
     }
     if root.ready && EditorTools.popup != "": EditorPopover {
         window-width: root.window-width;
-        x: root.folded ? 16px : 160px * min(1.4, Theme.text-scale) + 4px;
-        width: min(root.width - self.x - 16px, 440px * Theme.text-scale);
+        x: root.edge + (root.folded ? 16px : 160px * min(1.4, Theme.text-scale) + 4px);
+        width: min(root.edge + root.work-width - self.x - 16px, 440px * Theme.text-scale);
         height: min(430px, min(root.height * 0.6, max(80px, root.height - header.height - EditorTools.toolbar-height - 32px)));
         y: max(8px, root.height - self.height - EditorTools.toolbar-height - 32px);
     }
@@ -1399,16 +1536,16 @@ export component EditorScreen inherits Rectangle {
     if root.ready && root.cover-picker && EditorTools.picker != "": TilePicker {
         cover: true;
         // On the editor's edge, with its bar and toolbar.
-        x: 16px;
+        x: root.edge + 16px;
         y: header.height;
-        width: root.width - 2 * self.x;
+        width: root.work-width - 32px;
         height: root.height - header.height - 12px;
     }
 
     if root.device-menu: MenuPanel {
         label: "Devices";
         // Under the picker that opens it.
-        x: root.ready ? 16px : Theme.page-margin;
+        x: max(16px, min(root.device-menu-x, root.width - self.width - 16px));
         y: header.height - 4px;
         width: min(root.width - 32px, 280px * Theme.text-scale);
         close => {

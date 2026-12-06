@@ -158,6 +158,14 @@ fn a_rename_saves_or_rolls_back_to_what_the_device_keeps() {
     rig.type_and_enter("Name", "Desk left");
     rig.until("Saved", |r| r.app.ui.get_device_page().notice == "Saved");
     assert_eq!(rig.app.ui.get_device_page().name, "Desk left");
+    // The save shows as "Saved" in the Name row, not as a bar, and fades after a moment.
+    rig.until("the row's Saved mark", |r| r.has("Saved"));
+    assert_eq!(rig.labelled("Saved").len(), 1, "the mark alone, no bar");
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(2000));
+    rig.until("the mark to fade", |r| {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+        !r.has("Saved")
+    });
 
     // The Device stops answering: the change rolls back, and the notice says why.
     rig.deck("mock0001").delay_replies(Duration::from_secs(3));

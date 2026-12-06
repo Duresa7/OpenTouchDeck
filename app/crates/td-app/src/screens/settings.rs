@@ -506,6 +506,7 @@ impl Screens {
             name_invalid: view.name_problem.is_some(),
             name_disabled: !live,
             name_saved: view.name_saved as i32,
+            saves: view.saves as i32,
             orientation: shown
                 .as_ref()
                 .map(|s| s.orientation.clone())

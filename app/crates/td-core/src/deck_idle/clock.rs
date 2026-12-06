@@ -61,65 +61,241 @@ keyed_enum!(
     }
 );
 
-keyed_enum!(
-    /// The accent colour of the clock.
-    ClockColour {
-        Blue => "blue",
-        Green => "green",
-        Amber => "amber",
-        Pink => "pink",
-        White => "white",
-    }
-);
+/// The clock's colour: any RGB colour, saved as `#rrggbb`. The five presets of 2.0's first
+/// builds were saved by key ("blue"), and those keys still read as their colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub struct ClockColour(u32);
 
-keyed_enum!(
-    /// A bundled SIL OFL font. Each face offers three of them.
-    ClockFont {
-        Archivo => "archivo",
-        Bebas => "bebas",
-        Dseg7 => "dseg7",
-        DmSerif => "dm-serif",
-        SpaceMono => "space-mono",
-    }
-);
+impl ClockColour {
+    pub const BLUE: Self = Self(0x58a8ff);
+    pub const GREEN: Self = Self(0x40d890);
+    pub const AMBER: Self = Self(0xffb020);
+    pub const PINK: Self = Self(0xff7a90);
+    pub const WHITE: Self = Self(0xf2f4f7);
+    /// The presets in display order, with the keys older settings saved.
+    pub const PRESETS: [(&'static str, Self); 5] = [
+        ("blue", Self::BLUE),
+        ("green", Self::GREEN),
+        ("amber", Self::AMBER),
+        ("pink", Self::PINK),
+        ("white", Self::WHITE),
+    ];
 
-impl ClockFaceKind {
-    /// The fonts this face offers. The first is its default.
-    pub fn fonts(self) -> [ClockFont; 3] {
-        use ClockFont::*;
-        match self {
-            Self::Big => [Archivo, Bebas, Dseg7],
-            Self::Date | Self::Analogue => [Archivo, DmSerif, SpaceMono],
-            Self::Corner => [Archivo, Bebas, SpaceMono],
+    pub const fn from_rgb(rgb: u32) -> Self {
+        Self(rgb & 0x00ff_ffff)
+    }
+
+    /// `0xRRGGBB`.
+    pub fn rgb(self) -> u32 {
+        self.0
+    }
+
+    pub fn red(self) -> u8 {
+        (self.0 >> 16) as u8
+    }
+
+    pub fn green(self) -> u8 {
+        (self.0 >> 8) as u8
+    }
+
+    pub fn blue(self) -> u8 {
+        self.0 as u8
+    }
+
+    /// Reads a preset key, `#rrggbb`, `rrggbb`, `#rgb` or `rgb`, in any case, with spaces
+    /// around it ignored. Anything else is `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if let Some((_, colour)) = Self::PRESETS
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(text))
+        {
+            return Some(*colour);
+        }
+        let digits = text.strip_prefix('#').unwrap_or(text);
+        if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let rgb = u32::from_str_radix(digits, 16).ok()?;
+        match digits.len() {
+            6 => Some(Self(rgb)),
+            3 => {
+                let (r, g, b) = ((rgb >> 8) & 0xf, (rgb >> 4) & 0xf, rgb & 0xf);
+                Some(Self(((r * 0x11) << 16) | ((g * 0x11) << 8) | (b * 0x11)))
+            }
+            _ => None,
         }
     }
 
+    /// `#rrggbb`, as settings save it.
+    pub fn hex(self) -> String {
+        format!("#{:06x}", self.0)
+    }
+
+    /// `#RRGGBB`, as the Screen tab shows it.
+    pub fn hex_upper(self) -> String {
+        format!("#{:06X}", self.0)
+    }
+
+    pub fn is_preset(self) -> bool {
+        Self::PRESETS.iter().any(|(_, colour)| *colour == self)
+    }
+}
+
+impl Default for ClockColour {
+    fn default() -> Self {
+        Self::BLUE
+    }
+}
+
+impl From<String> for ClockColour {
+    fn from(text: String) -> Self {
+        Self::parse(&text).unwrap_or_default()
+    }
+}
+
+impl From<ClockColour> for String {
+    fn from(value: ClockColour) -> Self {
+        value.hex()
+    }
+}
+
+/// Up to [`RecentColours::MAX`] custom colours, newest first. Presets are never kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "Vec<String>", into = "Vec<String>")]
+pub struct RecentColours {
+    colours: [ClockColour; RecentColours::MAX],
+    len: u8,
+}
+
+impl RecentColours {
+    pub const MAX: usize = 3;
+
+    pub fn as_slice(&self) -> &[ClockColour] {
+        &self.colours[..usize::from(self.len)]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Puts `colour` first, unless it is a preset. A colour already listed moves to the front,
+    /// and the oldest drops off past [`Self::MAX`].
+    pub fn keep(&mut self, colour: ClockColour) {
+        if colour.is_preset() {
+            return;
+        }
+        let mut next = vec![colour];
+        next.extend(self.as_slice().iter().copied().filter(|c| *c != colour));
+        *self = next.into_iter().collect();
+    }
+}
+
+impl FromIterator<ClockColour> for RecentColours {
+    fn from_iter<I: IntoIterator<Item = ClockColour>>(colours: I) -> Self {
+        let mut recent = Self::default();
+        for colour in colours {
+            if usize::from(recent.len) == Self::MAX {
+                break;
+            }
+            if colour.is_preset() || recent.as_slice().contains(&colour) {
+                continue;
+            }
+            recent.colours[usize::from(recent.len)] = colour;
+            recent.len += 1;
+        }
+        recent
+    }
+}
+
+impl From<Vec<String>> for RecentColours {
+    fn from(list: Vec<String>) -> Self {
+        list.iter()
+            .filter_map(|text| ClockColour::parse(text))
+            .collect()
+    }
+}
+
+impl From<RecentColours> for Vec<String> {
+    fn from(value: RecentColours) -> Self {
+        value.as_slice().iter().map(|c| c.hex()).collect()
+    }
+}
+
+keyed_enum!(
+    /// A bundled SIL OFL font, in the order the Font list shows them. Every face offers all
+    /// of them. The first five keys are the ones 2.0's first builds saved.
+    ClockFont {
+        Archivo => "archivo",
+        Inter => "inter",
+        Outfit => "outfit",
+        Oswald => "oswald",
+        Bebas => "bebas",
+        BigShoulders => "big-shoulders",
+        DmSerif => "dm-serif",
+        Fraunces => "fraunces",
+        SpaceMono => "space-mono",
+        JetBrainsMono => "jetbrains-mono",
+        Orbitron => "orbitron",
+        Dseg7 => "dseg7",
+    }
+);
+
+impl ClockFont {
+    /// The name the Font list shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Archivo => "Archivo",
+            Self::Inter => "Inter",
+            Self::Outfit => "Outfit",
+            Self::Oswald => "Oswald",
+            Self::Bebas => "Bebas Neue",
+            Self::BigShoulders => "Big Shoulders",
+            Self::DmSerif => "DM Serif Display",
+            Self::Fraunces => "Fraunces",
+            Self::SpaceMono => "Space Mono",
+            Self::JetBrainsMono => "JetBrains Mono",
+            Self::Orbitron => "Orbitron",
+            Self::Dseg7 => "DSEG7 Classic",
+        }
+    }
+
+    /// Whether the font draws only digits and the colon, as a 7-segment display does.
+    pub fn digits_only(self) -> bool {
+        self == Self::Dseg7
+    }
+
+    /// The font for a face's words (weekday, date, AM or PM): this font, or Archivo when it
+    /// draws only digits.
+    pub fn text_font(self) -> Self {
+        if self.digits_only() {
+            Self::Archivo
+        } else {
+            self
+        }
+    }
+}
+
+impl ClockFaceKind {
     /// Whether the face draws digits, so the 12 or 24-hour choice applies.
     pub fn shows_digits(self) -> bool {
         self != Self::Analogue
     }
 }
 
-/// The font remembered for each face, so switching faces never lands on an invalid font.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// The per-face fonts 2.0's first builds saved. Read once, for the shown face, when a
+/// settings file has no `font` yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
-pub struct FaceFonts {
-    pub big: ClockFont,
-    pub date: ClockFont,
-    pub analogue: ClockFont,
-    pub corner: ClockFont,
+struct FaceFonts {
+    big: ClockFont,
+    date: ClockFont,
+    analogue: ClockFont,
+    corner: ClockFont,
 }
 
 impl FaceFonts {
-    fn slot(&mut self, face: ClockFaceKind) -> &mut ClockFont {
-        match face {
-            ClockFaceKind::Big => &mut self.big,
-            ClockFaceKind::Date => &mut self.date,
-            ClockFaceKind::Analogue => &mut self.analogue,
-            ClockFaceKind::Corner => &mut self.corner,
-        }
-    }
-
     fn get(&self, face: ClockFaceKind) -> ClockFont {
         match face {
             ClockFaceKind::Big => self.big,
@@ -132,7 +308,7 @@ impl FaceFonts {
 
 /// The Virtual Device's saved clock choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "StoredClock")]
 pub struct ClockSettings {
     pub face: ClockFaceKind,
     /// `None` follows the system locale until someone picks 12 or 24-hour.
@@ -141,7 +317,56 @@ pub struct ClockSettings {
     pub show_date: bool,
     pub show_seconds: bool,
     pub colour: ClockColour,
-    pub fonts: FaceFonts,
+    /// The font of every face.
+    pub font: ClockFont,
+    /// Custom colours picked lately, newest first.
+    #[serde(skip_serializing_if = "RecentColours::is_empty")]
+    pub recent: RecentColours,
+}
+
+/// What a settings file holds, including the per-face fonts older builds wrote.
+#[derive(Deserialize)]
+#[serde(default)]
+struct StoredClock {
+    face: ClockFaceKind,
+    hour24: Option<bool>,
+    show_date: bool,
+    show_seconds: bool,
+    colour: ClockColour,
+    font: Option<ClockFont>,
+    fonts: Option<FaceFonts>,
+    recent: RecentColours,
+}
+
+impl Default for StoredClock {
+    fn default() -> Self {
+        let clock = ClockSettings::default();
+        Self {
+            face: clock.face,
+            hour24: clock.hour24,
+            show_date: clock.show_date,
+            show_seconds: clock.show_seconds,
+            colour: clock.colour,
+            font: None,
+            fonts: None,
+            recent: clock.recent,
+        }
+    }
+}
+
+impl From<StoredClock> for ClockSettings {
+    fn from(stored: StoredClock) -> Self {
+        let legacy = stored.fonts.map(|fonts| fonts.get(stored.face));
+        Self {
+            face: stored.face,
+            hour24: stored.hour24,
+            show_date: stored.show_date,
+            show_seconds: stored.show_seconds,
+            colour: stored.colour,
+            font: stored.font.or(legacy).unwrap_or_default(),
+            recent: stored.recent,
+        }
+    }
 }
 
 impl Default for ClockSettings {
@@ -151,21 +376,25 @@ impl Default for ClockSettings {
             hour24: None,
             show_date: true,
             show_seconds: false,
-            colour: ClockColour::Blue,
-            fonts: FaceFonts::default(),
+            colour: ClockColour::BLUE,
+            font: ClockFont::Archivo,
+            recent: RecentColours::default(),
         }
     }
 }
 
-/// What the Screen tab sends back: keys as the UI holds them, with the shown font of the shown face.
+/// What the Screen tab sends back: keys and text as the UI holds them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ClockChoice {
     pub face: String,
     pub hour24: bool,
     pub show_date: bool,
     pub show_seconds: bool,
+    /// `#RRGGBB`, a preset key, or what someone typed in the hex field.
     pub colour: String,
     pub font: String,
+    /// The colour picker closed: keep its colour among the recent ones.
+    pub keep_recent: bool,
 }
 
 impl ClockSettings {
@@ -173,19 +402,9 @@ impl ClockSettings {
         *self == Self::default()
     }
 
-    /// The font remembered for `face`, or the face's first font when the saved one doesn't fit it.
-    pub fn font_for(&self, face: ClockFaceKind) -> ClockFont {
-        let font = self.fonts.get(face);
-        if face.fonts().contains(&font) {
-            font
-        } else {
-            face.fonts()[0]
-        }
-    }
-
-    /// The font of the selected face.
+    /// The font the shown face draws.
     pub fn font(&self) -> ClockFont {
-        self.font_for(self.face)
+        self.font
     }
 
     pub fn hour24(&self, locale: ClockLocale) -> bool {
@@ -199,30 +418,32 @@ impl ClockSettings {
             hour24: self.hour24(locale),
             show_date: self.show_date,
             show_seconds: self.show_seconds,
-            colour: self.colour.key().into(),
-            font: self.font().key().into(),
+            colour: self.colour.hex_upper(),
+            font: self.font.key().into(),
+            keep_recent: false,
         }
     }
 
-    /// Applies a change from the Screen tab. A face change keeps each face's remembered font,
-    /// so the font sent with it is ignored. An unknown key or a font the face doesn't offer
-    /// keeps the saved value. The hour setting stays on the locale until it differs from it.
+    /// Applies a change from the Screen tab. An unknown key or a colour that isn't one keeps
+    /// the saved value, so a mistyped hex reverts. The hour setting stays on the locale until
+    /// it differs from it.
     pub fn apply(&mut self, choice: &ClockChoice, locale: ClockLocale) {
-        let face = ClockFaceKind::from_key(&choice.face).unwrap_or(self.face);
-        if face == self.face
-            && let Some(font) = ClockFont::from_key(&choice.font)
-            && face.fonts().contains(&font)
-        {
-            *self.fonts.slot(face) = font;
+        if let Some(face) = ClockFaceKind::from_key(&choice.face) {
+            self.face = face;
         }
-        self.face = face;
+        if let Some(font) = ClockFont::from_key(&choice.font) {
+            self.font = font;
+        }
         if self.hour24.is_some() || choice.hour24 != locale.hour24 {
             self.hour24 = Some(choice.hour24);
         }
         self.show_date = choice.show_date;
         self.show_seconds = choice.show_seconds;
-        if let Some(colour) = ClockColour::from_key(&choice.colour) {
+        if let Some(colour) = ClockColour::parse(&choice.colour) {
             self.colour = colour;
+        }
+        if choice.keep_recent {
+            self.recent.keep(self.colour);
         }
     }
 
