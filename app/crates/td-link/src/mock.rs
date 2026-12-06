@@ -278,6 +278,31 @@ fn arrived(request: &Map<String, Value>) -> Value {
 }
 
 impl State {
+    fn reboot(&mut self) -> Value {
+        self.reboots += 1;
+        self.shown = self.settings.orientation;
+        self.page = 0;
+        self.booted = Instant::now();
+        self.online_since_hello = false;
+        self.inbound = None;
+        self.outbound = None;
+        self.hello.layout = if self.layouts.contains_key(&self.shown) {
+            "storage".into()
+        } else {
+            "builtin".into()
+        };
+        json!({"cmd": "reboot", "ok": true})
+    }
+
+    fn console_reply(&mut self, command: String, reply: Value) -> Vec<u8> {
+        self.lines.push(command);
+        if self.lose_console_replies > 0 {
+            self.lose_console_replies -= 1;
+            return Vec::new();
+        }
+        format!("@td {reply}\r\ntd> ").into_bytes()
+    }
+
     fn capabilities(&self) -> Value {
         let mut caps = json!({"screen":[1024,600],"grid":[8,8],"pages":8,"tiles":64,
             "layout_bytes":32768,"layout_schemas":[1,2],"free_bytes":asset_space(self).3,"tile_kinds":["static","graph","photo-frame","clock"],
@@ -688,9 +713,15 @@ impl MockDeck {
     /// gone the transport reads end-of-file at once.
     pub fn connect(&self) -> MockTransport {
         self.try_connect().unwrap_or_else(|_| {
-            let (to_deck, _) = mpsc::channel::<Vec<u8>>();
+            let (to_deck, _) = mpsc::channel::<MockInput>();
             let (_, from_deck) = mpsc::channel::<Vec<u8>>();
-            MockTransport { from_deck, to_deck }
+            MockTransport {
+                from_deck,
+                writer: MockWriter {
+                    to_deck,
+                    link: None,
+                },
+            }
         })
     }
     /// Like [`MockDeck::connect`], but fails the way opening a vanished port does.
@@ -730,7 +761,16 @@ impl MockDeck {
     }
 
     fn attach(&self, network: bool) -> MockTransport {
-        let (to_deck, from_host) = mpsc::channel::<Vec<u8>>();
+        let (transport, run) = self.prepare_link(network);
+        thread::spawn(run);
+        transport
+    }
+
+    fn prepare_link(
+        &self,
+        network: bool,
+    ) -> (MockTransport, impl FnOnce() + Send + 'static + use<>) {
+        let (to_deck, from_host) = mpsc::channel::<MockInput>();
         let (to_host, from_deck) = mpsc::channel::<Vec<u8>>();
         let generation = {
             let mut state = self.state();
@@ -741,8 +781,12 @@ impl MockDeck {
             state.generation
         };
         let deck = self.clone();
-        thread::spawn(move || deck.run(&from_host, &to_host, generation));
-        MockTransport { from_deck, to_deck }
+        let run = move || deck.run(&from_host, &to_host, generation);
+        let writer = MockWriter {
+            to_deck,
+            link: Some((self.clone(), generation)),
+        };
+        (MockTransport { from_deck, writer }, run)
     }
 
     /// Whether the USB link is online: a USB host said `hello` and sent a frame within 5 s.
@@ -1527,7 +1571,7 @@ impl MockDeck {
         Ok(fields.as_object().cloned().unwrap_or_default())
     }
 
-    fn run(&self, from_host: &Receiver<Vec<u8>>, to_host: &Sender<Vec<u8>>, generation: u64) {
+    fn run(&self, from_host: &Receiver<MockInput>, to_host: &Sender<Vec<u8>>, generation: u64) {
         let mut decoder = StreamDecoder::default();
         let mut line = Vec::new();
         let mut heartbeat = (Instant::now(), 0u64);
@@ -1536,7 +1580,13 @@ impl MockDeck {
                 return;
             }
             let bytes = match from_host.recv_timeout(READ_TICK) {
-                Ok(bytes) => bytes,
+                Ok(MockInput::Bytes(bytes)) => bytes,
+                Ok(MockInput::RebootReply(out)) => {
+                    if !self.send_reply(to_host, generation, out) {
+                        return;
+                    }
+                    Vec::new()
+                }
                 Err(RecvTimeoutError::Timeout) => Vec::new(),
                 Err(RecvTimeoutError::Disconnected) => return,
             };
@@ -1563,18 +1613,23 @@ impl MockDeck {
                     Item::Frame(frame) => self.answer_frame(frame),
                     Item::Text(text) => self.answer_text(&text, &mut line),
                 };
-                if !out.is_empty() {
-                    let delay = self.state().reply_delay;
-                    thread::sleep(delay);
-                    // A cable pulled while the Device was answering takes the reply with it.
-                    if self.state().generation != generation || to_host.send(out).is_err() {
-                        return;
-                    }
+                if !self.send_reply(to_host, generation, out) {
+                    return;
                 }
             }
             self.pump(to_host);
             self.report_page(to_host);
         }
+    }
+
+    fn send_reply(&self, to_host: &Sender<Vec<u8>>, generation: u64, out: Vec<u8>) -> bool {
+        if out.is_empty() {
+            return true;
+        }
+        let delay = self.state().reply_delay;
+        thread::sleep(delay);
+        // A cable pulled while the Device was answering takes the reply with it.
+        self.state().generation == generation && to_host.send(out).is_ok()
     }
 
     fn answer_text(&self, text: &[u8], line: &mut Vec<u8>) -> Vec<u8> {
@@ -1607,22 +1662,7 @@ impl MockDeck {
                     let hello = self.state().hello.clone();
                     json!({"cmd": "version", "ok": true, "project_name": "touchdeck", "version": hello.version, "elf_sha256": hello.elf_sha256})
                 }
-                "reboot" => {
-                    let mut state = self.state();
-                    state.reboots += 1;
-                    state.shown = state.settings.orientation;
-                    state.page = 0;
-                    state.booted = Instant::now();
-                    state.online_since_hello = false;
-                    state.inbound = None;
-                    state.outbound = None;
-                    state.hello.layout = if state.layouts.contains_key(&state.shown) {
-                        "storage".into()
-                    } else {
-                        "builtin".into()
-                    };
-                    json!({"cmd": "reboot", "ok": true})
-                }
+                "reboot" => self.state().reboot(),
                 "link" => {
                     let mut reply = Map::from_iter([
                         ("cmd".to_owned(), json!("link")),
@@ -1633,15 +1673,7 @@ impl MockDeck {
                 }
                 _ => json!({"cmd": word, "ok": false, "error": "unknown command"}),
             };
-            {
-                let mut state = self.state();
-                state.lines.push(command.clone());
-                if state.lose_console_replies > 0 {
-                    state.lose_console_replies -= 1;
-                    continue;
-                }
-            }
-            out.extend(format!("@td {reply}\r\ntd> ").into_bytes());
+            out.extend(self.state().console_reply(command, reply));
         }
         out
     }
@@ -2652,7 +2684,7 @@ fn icon_id_of(request: &Map<String, Value>) -> Result<String, String> {
 
 pub struct MockTransport {
     from_deck: Receiver<Vec<u8>>,
-    to_deck: Sender<Vec<u8>>,
+    writer: MockWriter,
 }
 
 impl Transport for MockTransport {
@@ -2662,9 +2694,7 @@ impl Transport for MockTransport {
                 from_deck: self.from_deck,
                 held: Vec::new(),
             }),
-            Box::new(MockWriter {
-                to_deck: self.to_deck,
-            }),
+            Box::new(self.writer),
         ))
     }
 }
@@ -2690,14 +2720,38 @@ impl Read for MockReader {
     }
 }
 
+enum MockInput {
+    Bytes(Vec<u8>),
+    RebootReply(Vec<u8>),
+}
+
 struct MockWriter {
-    to_deck: Sender<Vec<u8>>,
+    to_deck: Sender<MockInput>,
+    link: Option<(MockDeck, u64)>,
 }
 
 impl Write for MockWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf == b"reboot\n"
+            && let Some((deck, generation)) = &self.link
+        {
+            let mut state = deck.state();
+            if state.generation != *generation {
+                return Err(ErrorKind::BrokenPipe.into());
+            }
+            if !state.silent {
+                // The USB carrier writes the whole Restart line in one call. Apply it before
+                // accepting the write, since the host may replace this link immediately.
+                let reply = state.reboot();
+                let reply = state.console_reply("reboot".into(), reply);
+                self.to_deck
+                    .send(MockInput::RebootReply(reply))
+                    .map_err(|_| io::Error::from(ErrorKind::BrokenPipe))?;
+                return Ok(buf.len());
+            }
+        }
         self.to_deck
-            .send(buf.to_vec())
+            .send(MockInput::Bytes(buf.to_vec()))
             .map_err(|_| io::Error::from(ErrorKind::BrokenPipe))?;
         Ok(buf.len())
     }
@@ -2712,6 +2766,23 @@ mod tests {
     use super::*;
     use crate::{Session, SessionConfig};
     use td_core::Orientation;
+
+    #[test]
+    fn a_relink_keeps_the_reboot_written_to_the_previous_port() {
+        let deck = MockDeck::new();
+        deck.state().settings.orientation = Orientation::Portrait;
+        // Let the old host write successfully before its worker can read the command.
+        let (old, run_old) = deck.prepare_link(false);
+        let (_reader, mut writer) = Box::new(old).split().unwrap();
+        writer.write_all(b"reboot\n").unwrap();
+
+        let _new = deck.connect();
+        run_old();
+        let state = deck.state();
+        assert_eq!(state.reboots, 1);
+        assert_eq!(state.shown, Orientation::Portrait);
+        assert_eq!(state.lines, ["reboot"]);
+    }
 
     #[test]
     fn layout_state_reports_declared_orientation_for_mismatched_storage_and_builtin() {

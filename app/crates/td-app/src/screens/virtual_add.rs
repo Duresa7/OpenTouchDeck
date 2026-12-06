@@ -424,8 +424,8 @@ impl Screens {
             }
         }
         if let Some(Ok(copies)) = receive(&mut open.copy_read) {
+            // Append new choices so a list the user is already reading keeps its row order.
             open.copies.extend(copies);
-            open.copies.sort_by(|a, b| a.id.cmp(&b.id));
             show_layout_choices(ui, &open.copies);
         }
     }

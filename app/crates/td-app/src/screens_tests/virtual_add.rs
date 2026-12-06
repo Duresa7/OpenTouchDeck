@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use td_companion::{
-    devices::{LayoutSource, VirtualDisplayState},
+    devices::{LayoutSource, LinkState, VirtualDisplayState},
     jobs::JobState,
 };
 use td_core::{Layout, Orientation, settings::VirtualDisplay};
@@ -131,7 +131,7 @@ fn connect_display(rig: &Rig) -> td_virtual::Deck {
     handle.virtual_devices().display_ready(&target).unwrap()
 }
 
-fn starting_layout(rig: &Rig, orientation: Orientation, bluetooth: bool) -> Layout {
+fn starting_layout(rig: &Rig, board: &str, orientation: Orientation, bluetooth: bool) -> Layout {
     let handle = rig.handle();
     let action = if bluetooth {
         json!({"type": "consumer", "usage": 205, "sink": "bluetooth"})
@@ -150,7 +150,7 @@ fn starting_layout(rig: &Rig, orientation: Orientation, bluetooth: bool) -> Layo
     let job = rig
         .runtime
         .block_on(handle.layout_operations().push(
-            "mock0001".into(),
+            board.into(),
             orientation,
             layout.to_canonical_json(),
             None,
@@ -285,36 +285,32 @@ fn adding_blank_sends_one_empty_page() {
 #[test]
 fn adding_a_copy_keeps_the_boards_pages_and_tiles() {
     let rig = start();
-    let deck = rig.ports.board("mock0001", BoardKind::Device);
-    // A relink can finish while the mock's previous USB worker still has reboot queued.
-    // Set up Portrait on a separate link and wait for the reboot before exposing the port.
-    let (session, _messages) = td_link::Session::open(
-        Box::new(deck.connect()),
-        td_link::SessionConfig {
-            ping_every: None,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let saved = session
-        .request(
-            &td_core::Request::SettingsPut(td_core::Settings {
-                orientation: Orientation::Portrait,
-                ..deck.settings()
-            }),
-            Duration::from_secs(2),
-        )
-        .unwrap();
-    assert!(saved.ok);
-    session.send_line("reboot").unwrap();
-    rig.until("the mock board to reboot into Portrait", |_| {
-        deck.reboots() == 1
-    });
-    drop(session);
-
     let board = rig.plug("mock0001", BoardKind::Device);
+    let deck = rig.deck("mock0001");
     let handle = rig.handle();
-    let source = starting_layout(&rig, Orientation::Portrait, false);
+    let LinkState::Connected {
+        since_ms: initial_link,
+        ..
+    } = handle.devices().get(&board).unwrap().link
+    else {
+        unreachable!("the board was connected by plug")
+    };
+    rig.open_device_settings("Mock Device mock0001");
+    rig.one("Portrait", AccessibleRole::RadioButton)
+        .invoke_accessible_default_action();
+    rig.until("the orientation confirmation", |r| r.has("Restart"));
+    rig.press("Restart");
+    rig.until("the board to reboot and reconnect in Portrait", |r| {
+        let page = r.app.ui.get_device_page();
+        deck.reboots() == 1
+            && page.orientation == "portrait"
+            && page.editable
+            && deck.settings().orientation == Orientation::Portrait
+            && handle.devices().get(&board).is_some_and(|d| {
+                matches!(d.link, LinkState::Connected { since_ms, .. } if since_ms != initial_link)
+            })
+    });
+    let source = starting_layout(&rig, "mock0001", Orientation::Portrait, false);
     let shown = deck.layout_state();
     assert_eq!(shown.orientation, Orientation::Portrait);
     assert_eq!(shown.name, source.name);
@@ -350,6 +346,8 @@ fn adding_a_copy_keeps_the_boards_pages_and_tiles() {
 fn an_open_layout_list_offers_a_boards_layout_when_it_arrives() {
     let rig = start();
     let board = rig.plug("mock0001", BoardKind::Device);
+    let first = rig.plug("mock0002", BoardKind::Device);
+    let initial_layout = starting_layout(&rig, "mock0002", Orientation::Landscape, false);
     let handle = rig.handle();
     rig.until("the board's built-in Layout", |_| {
         handle
@@ -358,27 +356,35 @@ fn an_open_layout_list_offers_a_boards_layout_when_it_arrives() {
             .and_then(|device| device.layout)
             .is_some_and(|layout| layout.source == LayoutSource::Builtin)
     });
+    rig.until("the second board's stored Layout", |_| {
+        handle
+            .devices()
+            .get(&first)
+            .and_then(|device| device.layout)
+            .is_some_and(|layout| layout.name == initial_layout.name)
+    });
     rig.until("the Add Virtual Device entry", |r| r.has(ADD));
     rig.press(ADD);
-    let templates = rig.app.ui.get_add_layouts();
     open_choices(&rig, "Layout", "the Layout choices");
-    // The initial lookup publishes a new model even when it finds no board copies.
-    rig.until("the initial copy lookup to finish", |r| {
-        r.app.ui.get_add_layouts() != templates
+    rig.until("the first board copy", |r| {
+        r.has("Copy of Mock Device mock0002")
     });
     assert!(!rig.has("Copy of Mock Device mock0001"));
 
-    starting_layout(&rig, Orientation::Landscape, false);
+    starting_layout(&rig, "mock0001", Orientation::Landscape, false);
     rig.until("the choice \"Copy of Mock Device mock0001\"", |r| {
         r.has("Layout options") && r.has("Copy of Mock Device mock0001")
     });
+    let choices = rig.app.ui.get_add_layouts();
+    assert_eq!(choices.row_data(2).unwrap().value.as_str(), "copy:mock0002");
+    assert_eq!(choices.row_data(3).unwrap().value.as_str(), "copy:mock0001");
 }
 
 #[test]
 fn a_copy_with_bluetooth_tiles_is_kept_but_not_sent() {
     let rig = start();
     rig.plug("mock0001", BoardKind::DeviceRadio);
-    let source = starting_layout(&rig, Orientation::Landscape, true);
+    let source = starting_layout(&rig, "mock0001", Orientation::Landscape, true);
     open_form(&rig);
     choose(&rig, "Layout", "Copy of Mock Device mock0001");
     rig.press(CONFIRM);
