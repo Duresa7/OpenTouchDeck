@@ -159,8 +159,9 @@ pub(crate) struct Screens {
     attached: RefCell<BTreeSet<String>>,
     watched: RefCell<BTreeSet<String>>,
     workers: RefCell<Vec<tokio::task::JoinHandle<()>>>,
-    /// Whether each Device was connected at the last refresh, to read settings when it returns.
-    live: RefCell<BTreeMap<DeviceId, bool>>,
+    settings_loads: RefCell<BTreeMap<DeviceId, settings::SettingsLoad>>,
+    #[cfg(test)]
+    refresh_device_fixture: RefCell<Option<Vec<DeviceSummary>>>,
     /// The open Device page's Bluetooth keyboard.
     keyboard: RefCell<Option<bluetooth::Keyboard>>,
     virtual_page: virtual_page::State,
@@ -221,7 +222,9 @@ impl Screens {
             attached: RefCell::default(),
             watched: RefCell::default(),
             workers: RefCell::default(),
-            live: RefCell::default(),
+            settings_loads: RefCell::default(),
+            #[cfg(test)]
+            refresh_device_fixture: RefCell::default(),
             keyboard: RefCell::default(),
             virtual_page: virtual_page::State::default(),
             start: Arc::new(std::sync::Mutex::new(StartAtSignIn::Reading)),
@@ -413,13 +416,21 @@ impl Screens {
             return;
         }
         let mut devices = self.handle.devices().summaries();
+        #[cfg(test)]
+        if let Some(fixture) = self.refresh_device_fixture.borrow().as_ref() {
+            devices.clone_from(fixture);
+        }
         devices.sort_by(|a, b| a.id.cmp(&b.id));
         let boards = self.handle.devices().new_boards();
         for device in &devices {
             self.attach_job(device);
         }
         self.refresh_setup(&ui, &devices, &boards);
-        self.refresh_virtual_add(&ui, &devices);
+        if self.refresh_virtual_add(&ui, &devices) {
+            // Add can finish after the first snapshot, including the new Device's link.
+            devices = self.handle.devices().summaries();
+            devices.sort_by(|a, b| a.id.cmp(&b.id));
+        }
         self.refresh_settings(&ui, &devices);
         self.refresh_editor(&ui, &devices);
         self.refresh_integrations(&ui);
@@ -427,6 +438,11 @@ impl Screens {
         self.refresh_brandfetch(&ui);
         about::show_update(&ui, &self.handle.updates().snapshot());
         self.refreshing.set(false);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_refresh_device_fixture(&self, devices: Option<Vec<DeviceSummary>>) {
+        *self.refresh_device_fixture.borrow_mut() = devices;
     }
 }
 

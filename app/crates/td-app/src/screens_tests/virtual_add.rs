@@ -1,12 +1,9 @@
 use super::*;
 use serde_json::json;
 use slint::Model;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 use td_companion::{
-    devices::{LayoutSource, LinkState, VirtualDisplayState},
+    devices::{LayoutSource, LinkState},
     jobs::JobState,
 };
 use td_core::{Layout, Orientation, settings::VirtualDisplay};
@@ -113,22 +110,15 @@ fn choose(rig: &Rig, field: &str, label: &str) {
 }
 
 fn connect_display(rig: &Rig) -> td_virtual::Deck {
+    // Subscribe and start the host before Add begins its wait for a connected Device.
     let handle = rig.handle();
-    let mut displays = handle.virtual_devices().observe_display();
-    let target = rig.runtime.block_on(async {
-        let state = tokio::time::timeout(
-            Duration::from_secs(5),
-            displays.wait_for(|state| matches!(state, VirtualDisplayState::OnMonitor(_))),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let VirtualDisplayState::OnMonitor(target) = &*state else {
-            unreachable!()
-        };
-        target.clone()
+    let displays = handle.virtual_devices().observe_display();
+    let host = rig.runtime.spawn(async move {
+        let target = wait_for_monitor(displays, |_| true).await;
+        handle.virtual_devices().display_ready(&target).unwrap()
     });
-    handle.virtual_devices().display_ready(&target).unwrap()
+    rig.press(CONFIRM);
+    rig.runtime.block_on(host).unwrap()
 }
 
 fn starting_layout(rig: &Rig, board: &str, orientation: Orientation, bluetooth: bool) -> Layout {
@@ -181,11 +171,10 @@ fn devices_and_settings_offer_add_virtual_device() {
 
 #[test]
 fn the_add_entry_is_hidden_without_platform_support() {
-    struct Unsupported(Arc<AtomicBool>);
+    struct Unsupported;
 
     impl MonitorSource for Unsupported {
         fn snapshot(&self) -> Result<MonitorSnapshot, MonitorError> {
-            self.0.store(true, Ordering::Release);
             Err(MonitorError::NotSupported)
         }
 
@@ -194,13 +183,15 @@ fn the_add_entry_is_hidden_without_platform_support() {
         }
     }
 
-    let read = Arc::new(AtomicBool::new(false));
     let rig = Rig::start_configured(
         960.0,
-        |config| config.monitors = Arc::new(Unsupported(read.clone())),
+        |config| config.monitors = Arc::new(Unsupported),
         |_| {},
     );
-    rig.until("monitor discovery", |_| read.load(Ordering::Acquire));
+    rig.until("the screen to apply the monitor support result", |r| {
+        r.screens.virtual_add_support() == Some(false)
+    });
+    assert!(!rig.app.ui.get_virtual_add().shown);
     assert!(!rig.has(ADD));
     rig.go(Page::Settings, "");
     rig.until("the Settings list", |r| r.has("Theme"));
@@ -249,10 +240,10 @@ fn the_form_lists_monitors_by_name_and_defaults_off_the_main_display() {
 fn adding_with_the_starter_layout_sends_it() {
     let rig = start();
     open_form(&rig);
-    rig.press(CONFIRM);
     let deck = connect_display(&rig);
-    rig.until("the Virtual Device page and notice", |r| {
+    rig.until("the connected Virtual Device page and notice", |r| {
         r.text_containing(READY)
+            && r.app.ui.get_device_page().status == "Connected · Virtual Device"
     });
     assert_eq!(
         rig.app.ui.get_device_page().status,
@@ -267,11 +258,37 @@ fn adding_with_the_starter_layout_sends_it() {
 }
 
 #[test]
+fn completed_add_opens_the_connected_device_even_with_a_stale_refresh_snapshot() {
+    let rig = start();
+    open_form(&rig);
+    let handle = rig.handle();
+    let before_add = handle.devices().summaries();
+    let _deck = connect_display(&rig);
+    rig.runtime.block_on(async {
+        tokio::time::timeout(TEST_TIMEOUT, rig.screens.await_virtual_add_for_test())
+            .await
+            .unwrap();
+    });
+    let id = handle.virtual_devices().get().unwrap().id;
+    rig.screens.set_refresh_device_fixture(Some(before_add));
+    rig.screens.refresh();
+    rig.screens.set_refresh_device_fixture(None);
+
+    assert_eq!(
+        rig.app.ui.get_settings_device(),
+        id.as_str(),
+        "the first refresh dropped the new page"
+    );
+    let page = rig.app.ui.get_device_page();
+    assert_eq!(page.status, "Connected · Virtual Device");
+    assert_eq!(page.notice, READY);
+}
+
+#[test]
 fn adding_blank_sends_one_empty_page() {
     let rig = start();
     open_form(&rig);
     choose(&rig, "Layout", "Blank");
-    rig.press(CONFIRM);
     let deck = connect_display(&rig);
     rig.until("the Virtual Device page and notice", |r| {
         r.text_containing(READY)
@@ -327,7 +344,6 @@ fn adding_a_copy_keeps_the_boards_pages_and_tiles() {
     rig.go(Page::Devices, "");
     open_form(&rig);
     choose(&rig, "Layout", "Copy of Mock Device mock0001");
-    rig.press(CONFIRM);
     let _deck = connect_display(&rig);
     rig.until("the Virtual Device page and notice", |r| {
         r.text_containing(READY)
@@ -381,13 +397,97 @@ fn an_open_layout_list_offers_a_boards_layout_when_it_arrives() {
 }
 
 #[test]
+fn an_unselected_virtual_add_copy_follows_orientation_and_kind_changes_in_place() {
+    let rig = start();
+    let id = rig.plug("mock0001", BoardKind::Device);
+    let initial = starting_layout(&rig, id.as_str(), Orientation::Landscape, false);
+    let handle = rig.handle();
+    let deck = rig.deck(id.as_str());
+    open_form(&rig);
+    rig.until("the original copy", |r| {
+        r.screens.virtual_add_copy_for_test(&id).as_ref() == Some(&initial)
+    });
+    let mut summaries = handle.devices().summaries();
+    let board = summaries.iter_mut().find(|device| device.id == id).unwrap();
+    let layout = board.layout.as_mut().unwrap();
+    layout.orientation = Orientation::Portrait;
+
+    for (kind, name) in [
+        (LayoutSource::Storage, "Portrait"),
+        (LayoutSource::Builtin, "Built in"),
+    ] {
+        let mut next = initial.clone();
+        next.orientation = Orientation::Portrait;
+        next.name = name.into();
+        deck.seed_layout(Orientation::Portrait, Some(next.to_canonical_json()));
+        let cached = rig
+            .runtime
+            .block_on(
+                handle
+                    .layout_operations()
+                    .read(id.to_string(), Orientation::Portrait),
+            )
+            .unwrap();
+        assert_eq!(cached.layout, next);
+        let report = summaries
+            .iter_mut()
+            .find(|device| device.id == id)
+            .unwrap()
+            .layout
+            .as_mut()
+            .unwrap();
+        report.source = kind;
+        report.name = name.into();
+        rig.screens
+            .set_refresh_device_fixture(Some(summaries.clone()));
+        rig.screens.refresh();
+        assert!(
+            rig.screens.virtual_add_copy_read_pending_for_test()
+                || rig.screens.virtual_add_copy_for_test(&id).as_ref() == Some(&next),
+            "the changed Layout source did not trigger a new copy read: {kind:?}"
+        );
+        rig.until("the refreshed copy", |r| {
+            r.screens.virtual_add_copy_for_test(&id).as_ref() == Some(&next)
+        });
+        let choices = rig.app.ui.get_add_layouts();
+        assert_eq!(choices.row_count(), 3);
+        assert_eq!(choices.row_data(2).unwrap().value, "copy:mock0001");
+    }
+}
+
+#[test]
+fn a_selected_virtual_add_copy_keeps_its_layout_and_follows_the_device_name() {
+    let rig = start();
+    let id = rig.plug("mock0001", BoardKind::Device);
+    let initial = starting_layout(&rig, id.as_str(), Orientation::Landscape, false);
+    open_form(&rig);
+    choose(&rig, "Layout", "Copy of Mock Device mock0001");
+
+    let handle = rig.handle();
+    let mut summaries = handle.devices().summaries();
+    let summary = summaries.iter_mut().find(|device| device.id == id).unwrap();
+    summary.name = Some("Desk keys".into());
+    let report = summary.layout.as_mut().unwrap();
+    report.orientation = Orientation::Portrait;
+    report.source = LayoutSource::Builtin;
+    rig.screens.set_refresh_device_fixture(Some(summaries));
+    rig.screens.refresh();
+    let choices = rig.app.ui.get_add_layouts();
+    let copy = choices.row_data(2).unwrap();
+    assert_eq!(copy.label, "Copy of Desk keys");
+    assert_eq!(copy.value, "copy:mock0001");
+    assert_eq!(rig.app.ui.get_virtual_form().layout, copy.value);
+    assert!(!rig.screens.virtual_add_copy_read_pending_for_test());
+    assert_eq!(rig.screens.virtual_add_copy_for_test(&id), Some(initial));
+}
+
+#[test]
 fn a_copy_with_bluetooth_tiles_is_kept_but_not_sent() {
     let rig = start();
     rig.plug("mock0001", BoardKind::DeviceRadio);
     let source = starting_layout(&rig, "mock0001", Orientation::Landscape, true);
     open_form(&rig);
     choose(&rig, "Layout", "Copy of Mock Device mock0001");
-    rig.press(CONFIRM);
     let deck = connect_display(&rig);
     rig.until("the Bluetooth destination notice", |r| {
         r.text_containing("wasn't sent")
@@ -432,7 +532,6 @@ fn a_bad_name_stops_add() {
 fn one_per_pc_disables_the_entry_and_says_why() {
     let rig = start();
     open_form(&rig);
-    rig.press(CONFIRM);
     let _deck = connect_display(&rig);
     rig.until("the Virtual Device page and notice", |r| {
         r.text_containing(READY)

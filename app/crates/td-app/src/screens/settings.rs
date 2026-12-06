@@ -11,6 +11,7 @@ use td_companion::{
     features::firmware::{JobView, NOT_BUNDLED_TEXT, Source, Target, build_choice},
 };
 use td_core::{Orientation, settings::AppSettings};
+use tokio::sync::oneshot::{self, error::TryRecvError};
 
 /// Asks the person for a folder. Blocking; it runs off the UI thread.
 pub(crate) type FolderPicker = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
@@ -27,6 +28,11 @@ pub(super) enum StartAtSignIn {
 pub(super) enum UpdateChecks {
     Ready { on: bool, problem: Option<String> },
     Unreadable(String),
+}
+
+pub(super) struct SettingsLoad {
+    link: u64,
+    done: oneshot::Receiver<()>,
 }
 
 const START_READ_PROBLEM: &str =
@@ -240,17 +246,35 @@ impl Screens {
 
     pub(super) fn open_device(&self, id: &str) {
         if let Some(device) = self.device(id) {
-            let settings = self.settings(&device.id);
-            let pairings =
-                (device.carrier != Some(Carrier::Virtual)).then(|| self.pairings(&device.id));
-            self.spawn(async move {
-                settings.load().await;
-                if let Some(pairings) = pairings {
-                    pairings.load().await;
-                }
-            });
+            self.load_settings(&device, true);
+            if device.carrier != Some(Carrier::Virtual) {
+                let pairings = self.pairings(&device.id);
+                self.spawn(async move { pairings.load().await });
+            }
         }
         self.refresh();
+    }
+
+    fn load_settings(&self, device: &DeviceSummary, reopened: bool) {
+        let LinkState::Connected { since_ms: link, .. } = device.link else {
+            return;
+        };
+        let mut loads = self.settings_loads.borrow_mut();
+        if loads.get_mut(&device.id).is_some_and(|load| {
+            matches!(load.done.try_recv(), Err(TryRecvError::Empty))
+                || (!reopened && load.link == link)
+        }) {
+            return;
+        }
+        let session = self.settings(&device.id);
+        // Reserve the load before the next UI refresh, even if the runtime hasn't polled it yet.
+        let (finished, done) = oneshot::channel();
+        loads.insert(device.id.clone(), SettingsLoad { link, done });
+        self.spawn(async move {
+            session.load().await;
+            let _ = finished.send(());
+            wake();
+        });
     }
 
     fn photo(&self, change: PhotoFramePatch) {
@@ -301,14 +325,9 @@ impl Screens {
         // A Device that came back gets its settings and Pairings read again.
         for device in devices {
             let live = connected(device);
-            let was = self.live.borrow_mut().insert(device.id.clone(), live);
             let opened = ui.get_settings_device() == device.id.as_str();
             if opened && live {
-                // Read when the page opened before its first read, or when the Device returns.
-                let session = self.settings(&device.id);
-                if was == Some(false) || session.view().load == td_companion::devices::Load::Idle {
-                    self.spawn(async move { session.load().await });
-                }
+                self.load_settings(device, false);
                 if offers_pairings(device) {
                     let pairings = self.pairings(&device.id);
                     if pairings.view().load == td_companion::devices::Load::Idle {

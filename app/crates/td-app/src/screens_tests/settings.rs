@@ -74,7 +74,6 @@ fn mock_page_opens_the_requested_radio_device() {
 #[test]
 fn a_virtual_device_appears_in_home_and_settings_without_a_display() {
     use std::sync::Arc;
-    use td_companion::devices::VirtualDisplayState;
     use td_host::{
         monitors::{Monitor, MonitorId, MonitorSnapshot, Orientation, RectPx},
         testing::FakeMonitorSource,
@@ -121,24 +120,57 @@ fn a_virtual_device_appears_in_home_and_settings_without_a_display() {
         "Virtual Device · No display"
     );
     assert!(!rig.text_containing("Firmware"));
-    let mut displays = devices.observe_display();
-    let target = rig.runtime.block_on(async {
-        let display = tokio::time::timeout(
-            Duration::from_secs(5),
-            displays.wait_for(|state| matches!(state, VirtualDisplayState::OnMonitor(_))),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        match &*display {
-            VirtualDisplayState::OnMonitor(target) => target.clone(),
-            _ => unreachable!(),
-        }
-    });
+    let target = rig
+        .runtime
+        .block_on(wait_for_monitor(devices.observe_display(), |_| true));
     let _deck = devices.display_ready(&target).unwrap();
     rig.until("the display to connect", |r| {
         r.app.ui.get_device_page().status == "Connected · Virtual Device"
     });
+}
+
+#[test]
+fn refreshing_device_settings_before_their_first_read_queues_one_load() {
+    // Keep screen tasks queued until navigation and repeated refreshes have run.
+    let screen_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let rig = Rig::launch(960.0, None, |_| {}, |_| {}, Some(screen_runtime.handle()));
+    let id = rig.plug("mock0001", BoardKind::Device);
+    let handle = rig.handle();
+    let session = handle.device_operations().settings_session(&id);
+    let mut views = session.subscribe();
+    let deck = rig.deck("mock0001");
+    let reads = || {
+        deck.received()
+            .iter()
+            .filter(|request| request["m"] == "settings.get")
+            .count()
+    };
+    let before = reads();
+
+    rig.go(Page::Settings, "device:mock0001");
+    assert_eq!(session.view().load, td_companion::devices::Load::Idle);
+    let queued = screen_runtime.metrics().num_alive_tasks();
+    rig.screens.refresh();
+    rig.screens.refresh();
+    assert_eq!(
+        screen_runtime.metrics().num_alive_tasks(),
+        queued,
+        "refresh queued another Settings load"
+    );
+
+    screen_runtime.block_on(async {
+        tokio::time::timeout(TEST_TIMEOUT, views.wait_for(|view| view.editable()))
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    rig.until("editable Device Settings", |r| {
+        r.app.ui.get_device_page().editable
+    });
+    assert_eq!(reads(), before + 1);
 }
 
 #[test]

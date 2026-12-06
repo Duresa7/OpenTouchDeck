@@ -47,7 +47,7 @@ impl Rig {
         configure: impl FnOnce(&mut Config),
         prepare: impl FnOnce(&td_companion::companion::Handle),
     ) -> Self {
-        Self::launch(width, None, configure, prepare)
+        Self::launch(width, None, configure, prepare, None)
     }
 
     /// As [`Rig::start`], opening `page` (a `TOUCHDECK_MOCK_PAGE` name) before the window connects.
@@ -56,7 +56,7 @@ impl Rig {
         page: Option<&str>,
         prepare: impl FnOnce(&td_companion::companion::Handle),
     ) -> Self {
-        Self::launch(width, page, |_| {}, prepare)
+        Self::launch(width, page, |_| {}, prepare, None)
     }
 
     /// As [`Rig::start`], offering `curated` as the Icon pack list, downloaded through `fetcher`
@@ -78,6 +78,7 @@ impl Rig {
         page: Option<&str>,
         configure: impl FnOnce(&mut Config),
         prepare: impl FnOnce(&td_companion::companion::Handle),
+        screens_runtime: Option<&tokio::runtime::Handle>,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -107,7 +108,7 @@ impl Rig {
         }
         app.ui.window().set_size(LogicalSize::new(width, 2000.0));
         app.ui.show().unwrap();
-        let screens = app.connect(&handle, runtime.handle());
+        let screens = app.connect(&handle, screens_runtime.unwrap_or_else(|| runtime.handle()));
         Self {
             runtime,
             companion: Some(companion),
@@ -126,7 +127,7 @@ impl Rig {
     /// because some conditions change without a view update (an operation's end, a file, the
     /// Companion's state), and its deadline is generous for a loaded CI runner.
     fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + TEST_TIMEOUT;
         loop {
             self.screens.refresh();
             settle(&self.app);
@@ -258,6 +259,30 @@ mod brandfetch;
 mod editor;
 mod editor_approvals;
 mod editor_icons;
+async fn wait_for_monitor(
+    mut displays: tokio::sync::watch::Receiver<td_companion::devices::VirtualDisplayState>,
+    matches_target: impl Fn(&td_companion::devices::VirtualMonitor) -> bool,
+) -> td_companion::devices::VirtualMonitor {
+    use td_companion::devices::VirtualDisplayState::OnMonitor;
+    let target = tokio::time::timeout(
+        TEST_TIMEOUT,
+        displays.wait_for(|state| matches!(state, OnMonitor(target) if matches_target(target))),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .map(|state| match &*state {
+        OnMonitor(target) => target.clone(),
+        _ => unreachable!(),
+    });
+    target.unwrap_or_else(|| {
+        panic!(
+            "the fixture display did not appear; last state: {:?}",
+            *displays.borrow()
+        )
+    })
+}
+
 mod firmware;
 mod icon_packs;
 mod integrations;
