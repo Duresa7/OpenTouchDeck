@@ -17,8 +17,8 @@ use crate::{
 use std::{future::Future, pin::Pin, sync::Arc};
 use td_core::{
     Orientation,
-    editing::{Capabilities, Edit},
-    layout::{Page, Tile},
+    editing::{Capabilities, Edit, EditError, Problem},
+    layout::{Action, Modifier, Page, Tile},
 };
 use td_host::integrations::{DataStream, PresetTile};
 use tokio::sync::{mpsc, watch};
@@ -33,6 +33,11 @@ pub enum Command {
     /// Shows the draft for `orientation`, then reads the Device's Layout for it.
     Orientation(Orientation),
     Edit(Edit),
+    /// Changes one action field in the worker's current draft.
+    EditAction {
+        tile: String,
+        field: ActionField,
+    },
     /// Drops the draft's refused Label and Action values.
     DiscardRejected,
     Add {
@@ -66,6 +71,73 @@ pub enum Command {
     Export,
     Load,
 }
+
+/// A single field of a Tile's action, parsed by the caller.
+pub enum ActionField {
+    KeyUsage(u8),
+    ConsumerUsage(u16),
+    Modifiers(Vec<Modifier>),
+    Modifier(Modifier),
+    Page(String),
+    Path(String),
+    Program(String),
+    Args(Vec<String>),
+    Cwd(String),
+    Shell(bool),
+    Target(String),
+    Source(String),
+    Field(String),
+    Account(String),
+}
+
+impl ActionField {
+    fn apply(self, action: &mut Action) -> Result<(), EditorError> {
+        match (self, action) {
+            (Self::KeyUsage(value), Action::Key { usage, .. }) => *usage = value,
+            (Self::ConsumerUsage(value), Action::Consumer { usage, .. }) => *usage = value,
+            (Self::Modifiers(value), Action::Key { mods, .. }) => *mods = value,
+            (Self::Modifier(value), Action::Mod { modifier }) => *modifier = value,
+            (Self::Page(value), Action::Page { page }) => *page = value,
+            (Self::Path(value), Action::Launch { path, .. }) => *path = value,
+            (Self::Program(value), Action::Command { program, .. }) => *program = value,
+            (Self::Args(value), Action::Launch { args, .. } | Action::Command { args, .. }) => {
+                *args = value
+            }
+            (Self::Cwd(value), Action::Launch { cwd, .. } | Action::Command { cwd, .. }) => {
+                *cwd = value
+            }
+            (Self::Shell(value), Action::Command { shell, .. }) => *shell = value,
+            (Self::Target(value), Action::Open { target }) => *target = value,
+            (Self::Source(value), Action::Widget { source, .. }) => *source = value,
+            (Self::Field(value), Action::Widget { field, .. }) => *field = value,
+            (Self::Account(value), Action::Widget { account, .. }) => *account = value,
+            _ => {
+                return Err(EditError::Invalid(vec![Problem {
+                    rule: "action.type".into(),
+                    path: "/action".into(),
+                    message: "This field doesn't apply to the selected Tile.".into(),
+                }])
+                .into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn edit_action(
+    session: &mut Session,
+    tile: String,
+    field: ActionField,
+) -> Result<Done, EditorError> {
+    let draft = session.draft().ok_or(EditorError::NoDraft)?;
+    let mut action = draft
+        .effective_tile(&tile)
+        .ok_or_else(|| EditError::MissingTile(tile.clone()))?
+        .action;
+    field.apply(&mut action)?;
+    session.edit(Edit::Action { tile, action })?;
+    Ok(Done::Changed)
+}
 /// Which command an [`Outcome`] answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandKind {
@@ -89,7 +161,7 @@ impl Command {
         match self {
             Self::Select { .. } => CommandKind::Select,
             Self::Orientation(_) => CommandKind::Orientation,
-            Self::Edit(_) => CommandKind::Edit,
+            Self::Edit(_) | Self::EditAction { .. } => CommandKind::Edit,
             Self::DiscardRejected => CommandKind::DiscardRejected,
             Self::Add { .. } => CommandKind::Add,
             Self::AddGif { .. } => CommandKind::AddGif,
@@ -413,6 +485,9 @@ impl Loop {
                 .edit(edit)
                 .map(|tile| tile.map_or(Done::Changed, Done::Tile))
                 .map_err(Into::into),
+            Command::EditAction { tile, field } => {
+                edit_action(session, tile, field).map_err(Into::into)
+            }
             Command::DiscardRejected => session
                 .discard_rejected()
                 .map(|()| Done::Changed)

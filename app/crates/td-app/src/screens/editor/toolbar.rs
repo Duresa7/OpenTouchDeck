@@ -4,13 +4,13 @@ use crate::{EditorField, EditorTools, GifSupport, PresetChoice, ToolbarState};
 use slint::ComponentHandle;
 use td_companion::{
     devices::{ControlLayout, ControlLayoutUnavailable},
-    editor::{GifEdit, GifWork},
+    editor::{ActionField, GifEdit, GifWork},
     features::assets::Fit,
 };
 use td_core::{
     Orientation,
     editing::Appearance,
-    layout::{Action, ActionSink, Tile, TileRender},
+    layout::{Action, ActionSink, TileRender},
 };
 
 impl Screens {
@@ -704,50 +704,50 @@ pub(super) fn command(view: &EditorView, key: &str, value: &str) -> Result<Comma
                         asset: None,
                     },
                 },
-                _ => Edit::Action {
-                    tile,
-                    action: change_action(t, key, value)?,
-                },
+                _ => {
+                    return Ok(Command::EditAction {
+                        tile,
+                        field: action_field(&t.action, key, value)?,
+                    });
+                }
             }
         }
     };
     Ok(Command::Edit(edit))
 }
-fn change_action(tile: &Tile, key: &str, value: &str) -> Result<Action, &'static str> {
-    let mut action = tile.action.clone();
+fn action_field(action: &Action, key: &str, value: &str) -> Result<ActionField, &'static str> {
     let modifier = |text: &str| {
         serde_json::from_value(serde_json::Value::String(text.trim().to_lowercase()))
             .map_err(|_| "Use ctrl, shift, alt or win.")
     };
-    match (&mut action, key) {
-        (Action::Key { usage, .. }, "usage") => *usage = number(value)?,
-        (Action::Consumer { usage, .. }, "usage") => {
-            *usage = value
+    Ok(match (action, key) {
+        (Action::Key { .. }, "usage") => ActionField::KeyUsage(number(value)?),
+        (Action::Consumer { .. }, "usage") => ActionField::ConsumerUsage(
+            value
                 .parse()
-                .map_err(|_| "Enter a media usage from 0 to 65535.")?
-        }
-        (Action::Key { mods, .. }, "mods") => {
-            *mods = value
+                .map_err(|_| "Enter a media usage from 0 to 65535.")?,
+        ),
+        (Action::Key { .. }, "mods") => ActionField::Modifiers(
+            value
                 .split(',')
                 .filter(|s| !s.trim().is_empty())
                 .map(modifier)
-                .collect::<Result<_, _>>()?
-        }
-        (Action::Mod { modifier: m }, "mod") => *m = modifier(value)?,
-        (Action::Page { page }, "target-page") => *page = value.into(),
-        (Action::Launch { path, .. }, "path") => *path = value.into(),
-        (Action::Command { program, .. }, "program") => *program = value.into(),
-        (Action::Launch { args, .. } | Action::Command { args, .. }, "args") => {
-            *args = serde_json::from_str(value)
-                .map_err(|_| "Enter a JSON array of separate argument strings.")?
-        }
-        (Action::Launch { cwd, .. } | Action::Command { cwd, .. }, "cwd") => *cwd = value.into(),
-        (Action::Command { shell, .. }, "shell") => *shell = flag(value)?,
-        (Action::Open { target }, "target") => *target = value.into(),
-        (Action::Widget { source, .. }, "source") => *source = value.into(),
-        (Action::Widget { field, .. }, "field") => *field = value.into(),
-        (Action::Widget { account, .. }, "account") => *account = value.into(),
+                .collect::<Result<_, _>>()?,
+        ),
+        (Action::Mod { .. }, "mod") => ActionField::Modifier(modifier(value)?),
+        (Action::Page { .. }, "target-page") => ActionField::Page(value.into()),
+        (Action::Launch { .. }, "path") => ActionField::Path(value.into()),
+        (Action::Command { .. }, "program") => ActionField::Program(value.into()),
+        (Action::Launch { .. } | Action::Command { .. }, "args") => ActionField::Args(
+            serde_json::from_str(value)
+                .map_err(|_| "Enter a JSON array of separate argument strings.")?,
+        ),
+        (Action::Launch { .. } | Action::Command { .. }, "cwd") => ActionField::Cwd(value.into()),
+        (Action::Command { .. }, "shell") => ActionField::Shell(flag(value)?),
+        (Action::Open { .. }, "target") => ActionField::Target(value.into()),
+        (Action::Widget { .. }, "source") => ActionField::Source(value.into()),
+        (Action::Widget { .. }, "field") => ActionField::Field(value.into()),
+        (Action::Widget { .. }, "account") => ActionField::Account(value.into()),
         _ => return Err("This field doesn't apply to the selected Tile."),
-    }
-    Ok(action)
+    })
 }

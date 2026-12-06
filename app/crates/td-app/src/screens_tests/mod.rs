@@ -19,6 +19,8 @@ use td_companion::{
     features::firmware::ConsentAnswer,
 };
 
+const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 struct Rig {
     runtime: tokio::runtime::Runtime,
     companion: Option<Companion>,
