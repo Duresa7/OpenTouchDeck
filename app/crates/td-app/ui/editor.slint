@@ -255,6 +255,9 @@ component Filmstrip inherits Rectangle {
         ScrollView {
             VerticalLayout {
                 padding: 12px;
+                // The Pages start on the editor's edge, with its bar and toolbar.
+                padding-left: 16px;
+                padding-right: 8px;
                 padding-top: 4px;
                 spacing: 8px;
                 alignment: start;
@@ -1009,9 +1012,10 @@ export component EditorScreen inherits Rectangle {
     VerticalLayout {
         header := VerticalLayout {
             padding: 12px;
-            // On the page edge, with the headings of the other pages.
-            padding-left: Theme.page-margin;
-            padding-right: Theme.page-margin;
+            // The open editor is a workspace: its bar, Pages and toolbar share a 16 px edge, as in
+            // the prototype. With no Layout it is a page, on the page edge with its heading.
+            padding-left: root.ready ? 16px : Theme.page-margin;
+            padding-right: root.ready ? 16px : Theme.page-margin;
             spacing: 8px;
 
             HorizontalLayout {
@@ -1353,8 +1357,8 @@ export component EditorScreen inherits Rectangle {
 
     if root.ready && root.cover-picker && EditorTools.picker != "": TilePicker {
         cover: true;
-        // Its words start on the page edge, under the header's.
-        x: Theme.page-margin - 12px;
+        // On the editor's edge, with its bar and toolbar.
+        x: 16px;
         y: header.height;
         width: root.width - 2 * self.x;
         height: root.height - header.height - 12px;
@@ -1363,7 +1367,7 @@ export component EditorScreen inherits Rectangle {
     if root.device-menu: MenuPanel {
         label: "Devices";
         // Under the picker that opens it.
-        x: Theme.page-margin;
+        x: root.ready ? 16px : Theme.page-margin;
         y: header.height - 4px;
         width: min(root.width - 32px, 280px * Theme.text-scale);
         close => {

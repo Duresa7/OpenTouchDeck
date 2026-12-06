@@ -673,7 +673,8 @@ export component TextField inherits Rectangle {
         background: Theme.accent;
     }
 
-    if input.text == "" && !input.has-focus: Text {
+    // As in WinUI, the hint stays until something is typed, also while the field has focus.
+    if input.text == "": Text {
         x: 11px;
         y: root.multi-line ? 6px : 0;
         accessible-role: none;
