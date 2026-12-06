@@ -444,7 +444,7 @@ fn leaving_settings_stops_polling_and_returning_reads_fresh() {
         .invoke_accessible_default_action();
     slint::platform::update_timers_and_animations();
     settle(&rig.app);
-    assert_eq!(rig.app.ui.get_page(), Page::Home);
+    assert_eq!(rig.app.ui.get_page(), Page::Devices);
     assert_eq!(rig.app.ui.get_settings_device(), "mock0001");
     assert!(
         !keyboard(&rig).shown,
@@ -626,7 +626,7 @@ fn usb_only_and_every_keyboard_state_fit_at_the_largest_text_size() {
             ..Default::default()
         },
     );
-    rig.app.ui.set_page(Page::Settings);
+    rig.go(Page::Settings, "");
     slint::platform::update_timers_and_animations();
     rig.app.ui.set_settings_device("mock0001".into());
     rig.app.ui.set_device_page(DevicePage {

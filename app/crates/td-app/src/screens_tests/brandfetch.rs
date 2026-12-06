@@ -32,7 +32,7 @@ fn switched_on(rig: &Rig) -> bool {
 }
 
 fn open_list(rig: &Rig) {
-    rig.app.ui.set_page(Page::Integrations);
+    rig.go(Page::Plugins, "");
     rig.until("the Integrations list", |r| r.has("Open Brandfetch logos"));
 }
 

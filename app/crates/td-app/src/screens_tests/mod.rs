@@ -212,8 +212,13 @@ impl Rig {
         });
     }
 
+    /// Goes where the window's `navigate(page, sub)` would.
+    fn go(&self, page: Page, sub: &str) {
+        self.screens.navigate(crate::screens::tab_of(page), sub);
+    }
+
     fn open_device_settings(&self, name: &str) {
-        self.app.ui.set_page(Page::Settings);
+        self.go(Page::Settings, "");
         self.until("the Device in Settings", |r| r.has(name));
         self.one(name, AccessibleRole::Button)
             .invoke_accessible_default_action();
@@ -299,7 +304,7 @@ fn at_the_largest_text_size_setup_and_settings_fit_the_narrowest_window() {
         .add_net_pairing([0x21; 16], "Laptop");
     rig.plug("mock0001", BoardKind::DeviceRadio);
     rig.ports.plug("mock0009", BoardKind::Silent);
-    rig.app.ui.set_page(Page::Setup);
+    rig.go(Page::Devices, "");
     rig.until("the New board card", |r| r.has("Install Firmware"));
     assert_fits(&rig, 500.0, "Setup");
 

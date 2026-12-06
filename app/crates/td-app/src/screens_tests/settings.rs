@@ -53,7 +53,7 @@ fn a_virtual_device_appears_in_home_and_settings_without_a_display() {
         "Virtual Device · No display"
     );
 
-    rig.app.ui.set_page(Page::Settings);
+    rig.go(Page::Settings, "");
     rig.until("the Virtual Device in Settings", |r| r.has("Desk display"));
     rig.press("Desk display");
     rig.until("its Settings page", |r| {
@@ -238,7 +238,7 @@ fn the_photo_frame_switch_and_folder_reach_the_device() {
 #[test]
 fn pc_settings_keep_the_update_switch_and_appearance() {
     let rig = Rig::start(960.0);
-    rig.app.ui.set_page(Page::Settings);
+    rig.go(Page::Settings, "");
     rig.until("the switches", |r| r.has("Check for updates"));
     let updates = rig.one("Check for updates", AccessibleRole::Switch);
     assert_eq!(updates.accessible_checked(), Some(true));
@@ -328,7 +328,7 @@ fn at_the_largest_text_size_every_device_settings_state_fits() {
             ..Default::default()
         },
     );
-    rig.app.ui.set_page(Page::Settings);
+    rig.go(Page::Settings, "");
     rig.app.ui.set_settings_device("mock0001".into());
     rig.app
         .ui

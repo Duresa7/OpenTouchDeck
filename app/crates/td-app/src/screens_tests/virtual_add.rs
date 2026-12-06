@@ -120,8 +120,8 @@ fn starting_layout(rig: &Rig, orientation: Orientation, bluetooth: bool) -> Layo
 #[test]
 fn home_and_settings_offer_add_virtual_device() {
     let rig = start();
-    for page in [Page::Home, Page::Settings] {
-        rig.app.ui.set_page(page);
+    for page in [Page::Devices, Page::Settings] {
+        rig.go(page, "");
         rig.until("the Add Virtual Device entry", |r| r.has(ADD));
         let button = rig.one(ADD, AccessibleRole::Button);
         assert_eq!(button.accessible_enabled(), Some(true));
@@ -152,7 +152,7 @@ fn the_add_entry_is_hidden_without_platform_support() {
     );
     rig.until("monitor discovery", |_| read.load(Ordering::Acquire));
     assert!(!rig.has(ADD));
-    rig.app.ui.set_page(Page::Settings);
+    rig.go(Page::Settings, "");
     rig.until("the Settings list", |r| r.has("Appearance"));
     assert!(!rig.has(ADD));
 }
@@ -251,7 +251,7 @@ fn adding_a_copy_keeps_the_boards_pages_and_tiles() {
             })
     });
     let source = starting_layout(&rig, Orientation::Portrait, false);
-    rig.app.ui.set_page(Page::Home);
+    rig.go(Page::Devices, "");
     open_form(&rig);
     rig.until("the board's Layout choice", |r| {
         r.has("Copy of Mock Device mock0001")
@@ -333,8 +333,8 @@ fn one_per_pc_disables_the_entry_and_says_why() {
         r.text_containing(READY)
     });
     rig.press("Settings");
-    for page in [Page::Settings, Page::Home] {
-        rig.app.ui.set_page(page);
+    for page in [Page::Settings, Page::Devices] {
+        rig.go(page, "");
         rig.until("the one-per-PC note", |r| r.text_containing(ONE_EXISTS));
         let button = rig.one(ADD, AccessibleRole::Button);
         assert_eq!(button.accessible_enabled(), Some(false));
@@ -345,8 +345,8 @@ fn one_per_pc_disables_the_entry_and_says_why() {
 #[test]
 fn cancel_returns_to_where_add_was_opened() {
     let rig = start();
-    for page in [Page::Home, Page::Settings] {
-        rig.app.ui.set_page(page);
+    for page in [Page::Devices, Page::Settings] {
+        rig.go(page, "");
         for exit in ["Cancel", "Settings"] {
             open_form(&rig);
             rig.press(exit);
@@ -370,7 +370,7 @@ fn the_form_opens_fresh_after_leaving_through_navigation() {
         .invoke_accessible_default_action();
     slint::platform::update_timers_and_animations();
     settle(&rig.app);
-    assert_eq!(rig.app.ui.get_page(), Page::Home);
+    assert_eq!(rig.app.ui.get_page(), Page::Devices);
     assert!(!rig.app.ui.get_adding_virtual());
 
     open_form(&rig);
@@ -391,8 +391,8 @@ fn at_the_largest_text_size_the_add_form_fits() {
             ..Default::default()
         },
     );
-    for page in [Page::Home, Page::Settings] {
-        rig.app.ui.set_page(page);
+    for page in [Page::Devices, Page::Settings] {
+        rig.go(page, "");
         rig.until("the Add Virtual Device entry", |r| r.has(ADD));
         assert_fits(&rig, 500.0, "Add Virtual Device entry");
     }
@@ -412,8 +412,8 @@ fn at_the_largest_text_size_the_add_form_fits() {
         .virtual_devices()
         .add("Existing", VirtualDisplay::Primary)
         .unwrap();
-    for page in [Page::Settings, Page::Home] {
-        rig.app.ui.set_page(page);
+    for page in [Page::Settings, Page::Devices] {
+        rig.go(page, "");
         rig.until("the one-per-PC note", |r| r.text_containing(ONE_EXISTS));
         assert_fits(&rig, 500.0, "Disabled Add Virtual Device entry");
     }

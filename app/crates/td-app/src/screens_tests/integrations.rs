@@ -53,7 +53,7 @@ fn checked(rig: &Rig, name: &str) -> bool {
 }
 
 fn open_list(rig: &Rig) {
-    rig.app.ui.set_page(Page::Integrations);
+    rig.go(Page::Plugins, "");
     rig.until("the Integrations list", |r| {
         r.has("CLIProxyAPI settings") && r.has("Custom settings")
     });
@@ -70,7 +70,7 @@ fn mock_startup_opens_the_requested_integrations_page() {
         ("integration:brandfetch", "brandfetch", "Brandfetch logos"),
     ] {
         let rig = Rig::start_at(960.0, Some(requested), |_| {});
-        assert_eq!(rig.app.ui.get_page(), Page::Integrations, "{requested}");
+        assert_eq!(rig.app.ui.get_page(), Page::Plugins, "{requested}");
         rig.until(requested, |r| page_id(r) == id && r.has(label));
     }
 }
@@ -114,7 +114,7 @@ fn the_rail_opens_integrations_between_settings_and_about() {
     );
     rig.one("Integrations", AccessibleRole::Tab)
         .invoke_accessible_default_action();
-    assert_eq!(rig.app.ui.get_page(), Page::Integrations);
+    assert_eq!(rig.app.ui.get_page(), Page::Plugins);
     rig.until("the list", |r| r.has("CLIProxyAPI"));
 
     // The five Integrations, then the icon sources.

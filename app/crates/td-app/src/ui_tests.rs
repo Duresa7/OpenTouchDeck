@@ -85,7 +85,7 @@ fn home_with_no_devices_asks_for_one() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
     home::show(&app.ui, &[]);
-    assert_eq!(app.ui.get_page(), Page::Home);
+    assert_eq!(app.ui.get_page(), Page::Devices);
     one(&app.ui, "Plug in your Device");
     assert!(text_containing(&app.ui, "with a USB data cable"));
     assert!(labelled(&app.ui, "Devices").is_empty(), "no empty list");
@@ -100,8 +100,9 @@ fn home_lists_a_connected_device() {
     let list = with_role(&app.ui, "Devices", AccessibleRole::List);
     assert_eq!(list.accessible_item_count(), Some(1));
     let card = with_role(&app.ui, "Desk Deck", AccessibleRole::ListItem);
-    assert_eq!(card.accessible_description().unwrap(), "Connected over USB");
+    assert_eq!(card.accessible_description().unwrap(), "Connected · USB");
     assert!(labelled(&app.ui, "Plug in your Device").is_empty());
+    assert_eq!(app.ui.get_connected_count(), 1, "the tab bar's chip");
 }
 
 #[test]
@@ -128,24 +129,81 @@ fn home_follows_a_device_as_it_disconnects() {
     );
     let card = with_role(&app.ui, "Desk Deck", AccessibleRole::ListItem);
     assert_eq!(card.accessible_description().unwrap(), "Not connected");
+    assert_eq!(app.ui.get_connected_count(), 0);
 }
 
 #[test]
-fn the_navigation_pane_opens_about_and_home() {
+fn the_top_tabs_switch_pages_and_clear_the_trail() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
-    let about = with_role(&app.ui, "About", AccessibleRole::Tab);
-    let home_tab = with_role(&app.ui, "Home", AccessibleRole::Tab);
-    assert_eq!(home_tab.accessible_item_selected(), Some(true));
-    assert_eq!(about.accessible_item_selected(), Some(false));
+    let devices = with_role(&app.ui, "Devices", AccessibleRole::Tab);
+    let settings = with_role(&app.ui, "Settings", AccessibleRole::Tab);
+    assert_eq!(devices.accessible_item_selected(), Some(true));
+    assert_eq!(settings.accessible_item_selected(), Some(false));
 
-    about.invoke_accessible_default_action();
-    assert_eq!(app.ui.get_page(), Page::About);
-    assert_eq!(about.accessible_item_selected(), Some(true));
-    with_role(&app.ui, "About", AccessibleRole::TabPanel);
+    settings.invoke_accessible_default_action();
+    assert_eq!(app.ui.get_page(), Page::Settings);
+    assert_eq!(settings.accessible_item_selected(), Some(true));
+    assert_eq!(app.ui.get_back_label(), "");
 
-    home_tab.invoke_accessible_default_action();
-    assert_eq!(app.ui.get_page(), Page::Home);
+    // About and Licences are sub-pages of Settings; back goes the way it came.
+    app.ui.invoke_navigate(Page::Settings, "about".into());
+    assert_eq!(app.ui.get_sub(), "about");
+    assert_eq!(app.ui.get_back_label(), "Settings");
+    app.ui.invoke_navigate(Page::Settings, "licences".into());
+    assert_eq!(app.ui.get_back_label(), "About");
+    app.ui.invoke_go_back();
+    assert_eq!(app.ui.get_sub(), "about");
+    assert_eq!(app.ui.get_back_label(), "Settings");
+
+    // A tab click clears the trail.
+    devices.invoke_accessible_default_action();
+    assert_eq!(app.ui.get_page(), Page::Devices);
+    assert_eq!(app.ui.get_sub(), "");
+    assert_eq!(app.ui.get_back_label(), "");
+    app.ui.invoke_go_back();
+    assert_eq!(app.ui.get_page(), Page::Devices, "nothing behind a tab");
+}
+
+#[test]
+fn old_page_names_still_open_their_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), false);
+    for (name, page, sub, back) in [
+        ("home", Page::Devices, "", ""),
+        ("setup", Page::Devices, "", ""),
+        ("integrations", Page::Plugins, "", ""),
+        ("about", Page::Settings, "about", "Settings"),
+        ("licences", Page::Settings, "licences", "About"),
+        ("integration:this_pc", Page::Plugins, "plugin:pc", "Plugins"),
+        (
+            "plugin:cliproxy",
+            Page::Plugins,
+            "plugin:cliproxy",
+            "Plugins",
+        ),
+        ("device:a1", Page::Devices, "device:a1", "Devices"),
+    ] {
+        app.open_page(name);
+        assert_eq!(app.ui.get_page(), page, "{name}");
+        assert_eq!(app.ui.get_sub(), sub, "{name}");
+        assert_eq!(app.ui.get_back_label(), back, "{name}");
+    }
+}
+
+#[test]
+fn theme_os_names_the_running_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), false);
+    let os = app.ui.global::<Theme>().get_os();
+    let expected = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    assert_eq!(os, expected);
 }
 
 #[test]
@@ -153,7 +211,7 @@ fn about_offers_install_for_staged_updates_and_explains_verification_failure() {
     use td_companion::updates::Status;
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
-    app.ui.set_page(Page::About);
+    app.open_page("about");
     app.ui.show().unwrap();
     let requested = Rc::new(std::cell::Cell::new(false));
     let clicked = requested.clone();
@@ -165,10 +223,7 @@ fn about_offers_install_for_staged_updates_and_explains_verification_failure() {
         },
     );
     settle(&app.ui);
-    assert!(text_containing(
-        &app.ui,
-        "Version 2.1.0 is downloaded and verified"
-    ));
+    assert!(text_containing(&app.ui, "2.1.0 ready"));
     with_role(&app.ui, "Install and restart", AccessibleRole::Button)
         .invoke_accessible_default_action();
     assert!(requested.get());
@@ -202,8 +257,7 @@ fn one_click_opens_a_page_or_a_link() {
     app.ui.show().unwrap();
     settle(&app.ui);
 
-    with_role(&app.ui, "About", AccessibleRole::Tab).mock_single_click(PointerEventButton::Left);
-    assert_eq!(app.ui.get_page(), Page::About);
+    app.open_page("about");
     settle(&app.ui);
     with_role(&app.ui, "Get the source code", AccessibleRole::Button)
         .mock_single_click(PointerEventButton::Left);
@@ -211,56 +265,53 @@ fn one_click_opens_a_page_or_a_link() {
         *opened.borrow(),
         ["https://github.com/Duresa7/OpenTouchDeck"]
     );
-    with_role(&app.ui, "Home", AccessibleRole::Tab).mock_single_click(PointerEventButton::Left);
-    assert_eq!(app.ui.get_page(), Page::Home);
+    with_role(&app.ui, "Devices", AccessibleRole::Tab).mock_single_click(PointerEventButton::Left);
+    assert_eq!(app.ui.get_page(), Page::Devices);
 }
 
 #[test]
-fn about_shows_the_version_licence_slint_credit_and_components() {
+fn about_shows_the_version_and_licences_lists_crates_fonts_and_trademarks() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
     let opened = Rc::new(RefCell::new(Vec::<String>::new()));
     let record = opened.clone();
     app.ui
         .on_open_url(move |url| record.borrow_mut().push(url.into()));
-    app.ui.set_page(Page::About);
+    app.open_page("about");
     // Like rendering, the search skips what is scrolled out of view, so show the whole page.
     app.ui.window().set_size(LogicalSize::new(800.0, 6000.0));
     app.ui.show().unwrap();
     settle(&app.ui);
+    one(&app.ui, env!("CARGO_PKG_VERSION"));
+    assert!(labelled(&app.ui, "Made with Slint").is_empty());
 
-    one(&app.ui, &format!("Version {}", env!("CARGO_PKG_VERSION")));
-    one(&app.ui, "Copyright Duresa Kadi");
+    app.open_page("licences");
+    settle(&app.ui);
     assert!(text_containing(
         &app.ui,
         "GNU General Public License, version 3 (GPL-3.0)"
     ));
     assert!(text_containing(&app.ui, "no warranty"));
-    assert!(text_containing(&app.ui, "Apache License 2.0"));
-    assert!(text_containing(&app.ui, "built with Slint"));
-
-    for link in [
+    assert!(text_containing(&app.ui, "Trademarks"));
+    with_role(
+        &app.ui,
         "Read the GNU General Public License",
-        "Get the source code",
-        "slint.dev",
-    ] {
-        with_role(&app.ui, link, AccessibleRole::Button).invoke_accessible_default_action();
-    }
+        AccessibleRole::Button,
+    )
+    .invoke_accessible_default_action();
     assert_eq!(
         *opened.borrow(),
-        [
-            "https://www.gnu.org/licenses/gpl-3.0.html",
-            "https://github.com/Duresa7/OpenTouchDeck",
-            "https://slint.dev",
-        ]
+        ["https://www.gnu.org/licenses/gpl-3.0.html"]
     );
 
-    let list = with_role(&app.ui, "Components", AccessibleRole::List);
+    let list = with_role(&app.ui, "Third-party software", AccessibleRole::List);
     assert_eq!(list.accessible_item_count(), Some(about::COMPONENTS.len()));
     let slint = with_role(&app.ui, "slint", AccessibleRole::ListItem);
     assert_eq!(slint.accessible_description().unwrap(), "GPL-3.0-only");
     let tokio = with_role(&app.ui, "tokio", AccessibleRole::ListItem);
     assert_eq!(tokio.accessible_description().unwrap(), "MIT");
+    let font = with_role(&app.ui, "Bebas Neue (font)", AccessibleRole::ListItem);
+    assert_eq!(font.accessible_description().unwrap(), "OFL-1.1");
 }
 
 #[test]
@@ -405,7 +456,7 @@ fn at_the_largest_text_size_every_control_fits_the_narrowest_window() {
     home::show(&app.ui, &[device("a1", Some("Desk Deck"), connected())]);
     assert_controls_fit(&app.ui, 500.0, "Home");
 
-    app.ui.set_page(Page::About);
+    app.open_page("about");
     assert_controls_fit(&app.ui, 500.0, "About");
     about::show_update(
         &app.ui,

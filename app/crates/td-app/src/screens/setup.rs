@@ -1,5 +1,5 @@
 use super::{Screens, called, connected, needs_firmware_text, opening, shown_name, sync};
-use crate::{AppWindow, BoardCard, Page, SetupLater, Wizard, home};
+use crate::{AppWindow, BoardCard, SetupLater, Wizard, home, nav::Tab};
 use slint::SharedString;
 use std::rc::Rc;
 use td_companion::{
@@ -98,13 +98,14 @@ impl Screens {
             session.subscribe(),
         );
         *self.setup.borrow_mut() = Some(session);
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_page(Page::Setup);
+        // Set up opens over Devices, where the New board banner is.
+        if self.here().tab != Tab::Devices {
+            self.navigate(Tab::Devices, "");
         }
         self.refresh();
     }
 
-    fn close_setup(&self) {
+    pub(super) fn close_setup(&self) {
         let Some(setup) = self.setup.borrow_mut().take() else {
             return;
         };

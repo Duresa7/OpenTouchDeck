@@ -70,8 +70,12 @@ pub const COMPONENTS: &[(&str, &str)] = &[
 /// The licence Open TouchDeck takes Slint under.
 const SLINT_LICENSE: &str = "GPL-3.0-only";
 
+/// Licences' Trademarks line. The marks it names are in `ui/marks` (see its README).
+pub const TRADEMARKS: &str = "Windows is a trademark of Microsoft. Linux is a trademark of Linus Torvalds. macOS is a trademark of Apple. Other names and logos belong to their owners. Showing them doesn't mean they endorse Open TouchDeck.";
+
 pub(crate) fn fill(ui: &AppWindow) {
     ui.set_version(VERSION.into());
+    // Licences' Third-party software. The bundled clock fonts have their own card there.
     let components: Vec<_> = COMPONENTS
         .iter()
         .map(|(name, license)| Component {
@@ -80,6 +84,7 @@ pub(crate) fn fill(ui: &AppWindow) {
         })
         .collect();
     ui.set_components(ModelRc::from(Rc::new(VecModel::from(components))));
+    ui.set_trademarks(TRADEMARKS.into());
     show_update(ui, &td_companion::updates::Status::Idle);
 }
 
@@ -87,20 +92,18 @@ pub(crate) fn show_update(ui: &AppWindow, status: &td_companion::updates::Status
     use td_companion::updates::Status;
     ui.set_update_ready(matches!(status, Status::Ready { .. }));
     ui.set_update_installing(matches!(status, Status::Installing));
+    ui.set_update_checking(matches!(status, Status::Checking));
+    // Status only: the Updates row's button and switch say the rest.
     let message = match status {
-        Status::Idle if !cfg!(windows) => {
-            "Automatic app updates are available on Windows. Update this source build manually."
-                .into()
+        Status::Idle if !cfg!(windows) => "Automatic on Windows only".into(),
+        Status::Idle => "Not checked yet".into(),
+        Status::UpToDate => "Up to date".into(),
+        Status::Ready { version } => {
+            format!("{version} ready. Installing restarts Open TouchDeck.")
         }
-        Status::Idle => {
-            "No update is staged. Automatic checks can be changed in Settings > This PC.".into()
-        }
-        Status::UpToDate => "You're up to date.".into(),
-        Status::Ready { version } => format!(
-            "Version {version} is downloaded and verified. Finish any Device transfer before installing. Open TouchDeck will close and reopen after installation."
-        ),
-        Status::Installing => "Checking the update and starting Windows Installer…".into(),
-        Status::Failed { message } => format!("Update unavailable. {message}"),
+        Status::Installing => "Installing…".into(),
+        Status::Checking => "Checking…".into(),
+        Status::Failed { message } => format!("Couldn't update. {message}"),
     };
     ui.set_update_status(message.into());
 }

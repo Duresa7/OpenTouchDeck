@@ -1,6 +1,6 @@
 //! The Add Virtual Device form and its background work.
 use super::{Screens, connected, shown_name, wake};
-use crate::{AppWindow, Choice, DevicePage, Page, VirtualAdd, VirtualForm};
+use crate::{AppWindow, Choice, DevicePage, VirtualAdd, VirtualForm, nav::Place};
 use slint::{ModelRc, SharedString, VecModel};
 use std::{collections::BTreeMap, rc::Rc, time::Duration};
 use td_companion::{
@@ -134,7 +134,8 @@ fn choice(value: &str, label: &str, hint: &str) -> Choice {
 }
 
 struct OpenForm {
-    return_page: Page,
+    /// Where the window was when the form opened; moving away closes it.
+    from: Place,
     monitors: Option<Monitors>,
     monitor_read: Option<Receiver<Monitors>>,
     copies: Vec<CopyLayout>,
@@ -198,7 +199,7 @@ impl Screens {
             if let Some(ui) = s.ui.upgrade()
                 && !ui.get_virtual_form().busy
             {
-                s.close_virtual_add(&ui, None);
+                s.close_virtual_add(&ui);
             }
         });
     }
@@ -228,7 +229,7 @@ impl Screens {
         });
         let (send, recv) = oneshot::channel();
         state.open = Some(OpenForm {
-            return_page: ui.get_page(),
+            from: self.here(),
             monitors: None,
             monitor_read: Some(self.read_virtual_add_monitors()),
             copies: vec![],
@@ -237,9 +238,7 @@ impl Screens {
         });
         state.notice = None;
         drop(state);
-        ui.set_settings_device(SharedString::new());
         ui.set_adding_virtual(true);
-        ui.set_page(Page::Settings);
 
         let handle = self.handle.clone();
         self.spawn(async move {
@@ -307,22 +306,26 @@ impl Screens {
         });
     }
 
+    /// Closes the form once the window moves somewhere else, unless it is adding.
     pub(super) fn leave_virtual_add(&self, ui: &AppWindow) {
-        let page = ui.get_page();
-        if page != Page::Settings && !ui.get_virtual_form().busy {
-            self.close_virtual_add(ui, Some(page));
+        if !self.virtual_add_moved_away() || ui.get_virtual_form().busy {
+            return;
         }
+        self.close_virtual_add(ui);
     }
 
-    fn close_virtual_add(&self, ui: &AppWindow, to: Option<Page>) {
-        let open = self.virtual_add.borrow_mut().open.take();
-        if let Some(open) = open {
+    fn virtual_add_moved_away(&self) -> bool {
+        let here = self.here();
+        self.virtual_add
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.from != here)
+    }
+
+    pub(super) fn close_virtual_add(&self, ui: &AppWindow) {
+        if self.virtual_add.borrow_mut().open.take().is_some() {
             ui.set_adding_virtual(false);
-            ui.set_settings_device(SharedString::new());
-            let page = to.unwrap_or(open.return_page);
-            if ui.get_page() != page {
-                ui.set_page(page);
-            }
         }
     }
 
@@ -338,18 +341,21 @@ impl Screens {
             shown: state.supported,
             enabled: state.supported && !exists,
             note: if exists {
-                "This PC already has a Virtual Device. You can have one per PC."
+                "This PC already has one. One per PC."
             } else {
-                "Use a touchscreen monitor on this PC as a Device."
+                // Add Virtual Device's ⓘ.
+                "A Device this PC draws on a touchscreen monitor. One per PC."
             }
             .into(),
         };
         if ui.get_virtual_add() != entry {
             ui.set_virtual_add(entry);
         }
-        if state.notice.as_ref().is_some_and(|added| {
-            ui.get_page() != Page::Settings || ui.get_settings_device() != added.id.as_str()
-        }) {
+        if state
+            .notice
+            .as_ref()
+            .is_some_and(|added| ui.get_settings_device() != added.id.as_str())
+        {
             state.notice = None;
         }
         let Some(open) = state.open.as_mut() else {
@@ -370,7 +376,7 @@ impl Screens {
         let external_add = exists && open.adding.is_none() && result.is_none();
         drop(state);
         if external_add {
-            self.close_virtual_add(ui, None);
+            self.close_virtual_add(ui);
         }
         if let Some(result) = result {
             self.finish_virtual_add(
@@ -383,20 +389,21 @@ impl Screens {
     fn finish_virtual_add(&self, ui: &AppWindow, result: AddResult) {
         let mut form = ui.get_virtual_form();
         form.busy = false;
-        let page = ui.get_page();
-        if page != Page::Settings {
-            self.close_virtual_add(ui, Some(page));
+        if self.virtual_add_moved_away() {
+            self.close_virtual_add(ui);
             ui.set_virtual_form(form);
             return;
         }
         match result {
             AddResult::Added(added) => {
-                self.close_virtual_add(ui, Some(Page::Settings));
-                ui.set_settings_device(added.id.as_str().into());
-                ui.invoke_open_device(added.id.as_str().into());
+                // The new Device's page opens on this tab; back returns here.
+                self.close_virtual_add(ui);
+                let sub = format!("device:{}", added.id);
                 self.virtual_add.borrow_mut().notice = Some(added);
+                let tab = self.here().tab;
+                self.navigate(tab, &sub);
             }
-            AddResult::AlreadyConfigured => self.close_virtual_add(ui, Some(Page::Settings)),
+            AddResult::AlreadyConfigured => self.close_virtual_add(ui),
             AddResult::MonitorGone(monitors) => {
                 monitors.show(ui, &mut form);
                 form.error = MONITOR_GONE.into();

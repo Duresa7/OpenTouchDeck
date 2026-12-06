@@ -114,9 +114,14 @@ impl Screens {
                 session.flip(&id, on).await;
             });
         });
-        on!(self, page, on_open, |s, id: SharedString| s
-            .open_integration(&id));
-        on!(self, page, on_close, |s| s.close_integration());
+        // The list's rows open their page through the trail, so back returns to the list.
+        on!(self, page, on_open, |s, id: SharedString| s.navigate(
+            crate::nav::Tab::Plugins,
+            &format!("plugin:{}", crate::nav::plugin_id(&id))
+        ));
+        on!(self, page, on_close, |s| {
+            s.go_back();
+        });
         on!(
             self,
             page,
@@ -188,7 +193,7 @@ impl Screens {
         IntegrationsSession::new(handle.clone())
     }
 
-    fn open_integration(&self, id: &str) {
+    pub(super) fn open_integration(&self, id: &str) {
         self.replacing.borrow_mut().clear();
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<Integrations>()
@@ -215,7 +220,7 @@ impl Screens {
         });
     }
 
-    fn close_integration(&self) {
+    pub(super) fn close_integration(&self) {
         self.integrations.close();
         self.replacing.borrow_mut().clear();
         if let Some(ui) = self.ui.upgrade() {
@@ -288,6 +293,13 @@ impl Screens {
             None => {
                 if shown != ICON_PACKS && shown != BRANDFETCH && !shown.is_empty() {
                     page.set_page_id(SharedString::new());
+                    // The session closed the page itself: leave it on the trail too.
+                    let moved = self.window.trail.borrow_mut().leave(|p| {
+                        p.sub() == crate::nav::Sub::Plugin(crate::nav::plugin_id(&shown))
+                    });
+                    if moved.is_some() {
+                        self.show_place(ui);
+                    }
                 }
                 sync(&self.models.fields, Vec::new());
                 sync(&self.models.secrets, Vec::new());

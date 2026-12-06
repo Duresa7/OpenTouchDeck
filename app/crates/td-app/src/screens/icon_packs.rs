@@ -172,8 +172,33 @@ fn problem(view: &IconPacksView) -> (String, String) {
 
 /// Append the prefix if the name matches another pack's name or its name followed by its prefix.
 /// Prefixes are unique and contain no parentheses, so suffixed names can't collide.
-fn shown_name<'a>(pack: &PackInfo, mut packs: impl Iterator<Item = &'a PackInfo>) -> String {
+/// A curated pack's name as the Icons list shows it: the word "Icons" and a version number
+/// repeat nothing there. "Tabler Icons" → "Tabler", "Font Awesome 6 Brands" → "Font Awesome
+/// Brands". An imported pack keeps its own name.
+fn short_name(pack: &PackInfo) -> String {
     let name = pack.name.trim();
+    if pack.origin != PackOrigin::Curated {
+        return name.to_owned();
+    }
+    let words: Vec<&str> = name
+        .split_whitespace()
+        .filter(|w| !w.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    let words = match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() && last.eq_ignore_ascii_case("icons") => rest,
+        _ => &words[..],
+    };
+    let short = words.join(" ");
+    if short.is_empty() {
+        name.to_owned()
+    } else {
+        short
+    }
+}
+
+fn shown_name<'a>(pack: &PackInfo, mut packs: impl Iterator<Item = &'a PackInfo>) -> String {
+    let short = short_name(pack);
+    let name = short.as_str();
     let suffix = name.strip_suffix(')').and_then(|s| s.rsplit_once(" ("));
     let shared = packs.any(|other| {
         let other_name = other.name.trim();
@@ -266,6 +291,21 @@ impl Screens {
         });
     }
 
+    /// Opens one Icon pack's page: the packs are read as the old Icon packs page read them.
+    pub(super) fn open_pack(&self, ui: &AppWindow, prefix: &str) {
+        let _ = (ui, prefix); // The page reads its pack from the window's `sub` ("pack:<prefix>").
+        self.open_integration(super::integrations::ICON_PACKS);
+    }
+
+    /// A pack's name for the back arrow, once the list is read.
+    pub(super) fn pack_name(&self, prefix: &str) -> Option<String> {
+        let view = self.icon_packs.session.view();
+        view.packs
+            .iter()
+            .find(|p| p.prefix == prefix)
+            .map(|p| shown_name(p, view.packs.iter()))
+    }
+
     #[cfg(test)]
     pub(crate) fn set_pack_picker(&self, picker: Picker) {
         *self.icon_packs.picker.borrow_mut() = picker;
@@ -326,6 +366,26 @@ mod tests {
             palette: false,
             samples: Vec::new(),
         }
+    }
+
+    #[test]
+    fn curated_names_drop_icons_and_versions() {
+        let named = |name: &str, origin| {
+            let mut p = pack("x", name, false);
+            p.origin = origin;
+            short_name(&p)
+        };
+        assert_eq!(named("Tabler Icons", PackOrigin::Curated), "Tabler");
+        assert_eq!(
+            named("Material Design Icons", PackOrigin::Curated),
+            "Material Design"
+        );
+        assert_eq!(
+            named("Font Awesome 6 Brands", PackOrigin::Curated),
+            "Font Awesome Brands"
+        );
+        assert_eq!(named("Icons", PackOrigin::Curated), "Icons");
+        assert_eq!(named("Tabler Icons", PackOrigin::Imported), "Tabler Icons");
     }
 
     #[test]

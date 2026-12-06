@@ -4,7 +4,7 @@ use super::*;
 fn a_new_board_installs_and_setup_names_and_turns_it() {
     let rig = Rig::start(960.0);
     rig.ports.plug("mock0009", BoardKind::Silent);
-    rig.app.ui.set_page(Page::Setup);
+    rig.go(Page::Devices, "");
     rig.until("the New board card", |r| r.has("New board found"));
     assert!(rig.text_containing("doesn't run Open TouchDeck Firmware yet"));
     assert_eq!(rig.app.ui.get_setup_count(), 1);
@@ -12,7 +12,7 @@ fn a_new_board_installs_and_setup_names_and_turns_it() {
     rig.press("Install Firmware");
     // Setup opens by itself once the board is a Device.
     rig.until("setup to open", |r| r.app.ui.get_wizard_open());
-    assert_eq!(rig.app.ui.get_page(), Page::Setup);
+    assert_eq!(rig.app.ui.get_page(), Page::Devices);
     rig.one("Set up Open TouchDeck", AccessibleRole::Groupbox);
     assert!(rig.has("Step 1 of 3"));
 
@@ -69,7 +69,7 @@ fn a_new_board_installs_and_setup_names_and_turns_it() {
 fn closing_setup_skips_it_until_it_is_opened_again() {
     let rig = Rig::start(960.0);
     rig.ports.plug("mock0009", BoardKind::Silent);
-    rig.app.ui.set_page(Page::Setup);
+    rig.go(Page::Devices, "");
     rig.until("the New board card", |r| r.has("Install Firmware"));
     rig.press("Install Firmware");
     rig.until("setup to open", |r| r.app.ui.get_wizard_open());
@@ -109,7 +109,7 @@ fn a_reinstall_asks_for_setup_again_even_when_its_changes_arrive_together() {
     // Setup was closed for this board before.
     rig.handle().setup_skips().skip(&id);
     rig.ports.plug("mock0009", BoardKind::Silent);
-    rig.app.ui.set_page(Page::Setup);
+    rig.go(Page::Devices, "");
     rig.until("the New board card", |r| r.has("Install Firmware"));
     rig.press("Install Firmware");
     // The window sees nothing until the board is a Device: the install's "done" and the new
@@ -133,7 +133,7 @@ fn a_reinstall_asks_for_setup_again_even_when_its_changes_arrive_together() {
 fn an_ignored_board_waits_in_its_own_list() {
     let rig = Rig::start(960.0);
     rig.ports.plug("mock0009", BoardKind::Silent);
-    rig.app.ui.set_page(Page::Setup);
+    rig.go(Page::Devices, "");
     rig.until("the New board card", |r| r.has("Ignore"));
     rig.press("Ignore");
     rig.until("the ignored list", |r| r.has("New board on mock0009"));
@@ -157,7 +157,7 @@ fn at_the_largest_text_size_every_setup_step_and_button_state_fits() {
             ..Default::default()
         },
     );
-    rig.app.ui.set_page(Page::Setup);
+    rig.go(Page::Devices, "");
     let wizard = |step: &str, firmware: &str| Wizard {
         id: "mock0009".into(),
         device_name: "Desk".into(),

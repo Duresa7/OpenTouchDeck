@@ -46,6 +46,8 @@ pub(crate) struct State {
     unavailable: RefCell<Option<Box<dyn Fn()>>>,
     #[cfg(windows)]
     reveal: RefCell<Option<RevealHook>>,
+    /// The tab, sub-page and trail back (`crate::nav`).
+    pub(crate) trail: RefCell<crate::nav::Trail>,
 }
 impl State {
     pub(crate) fn on_unavailable(&self, callback: impl Fn() + 'static) {
@@ -214,6 +216,7 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         unavailable: Default::default(),
         #[cfg(windows)]
         reveal: Default::default(),
+        trail: Default::default(),
     });
     STATE.with(|current| *current.borrow_mut() = Rc::downgrade(&state));
 
@@ -296,7 +299,23 @@ pub(crate) fn shown(ui: &AppWindow, state: &Rc<State>) {
     let weak = Rc::downgrade(state);
     #[cfg(windows)]
     let minimized = Cell::new(false);
+    let back = ui.as_weak();
     window.on_winit_window_event(move |window, event| {
+        // The mouse's back button goes back wherever it lands, even over a control that
+        // would otherwise take the press.
+        if let winit::event::WindowEvent::MouseInput {
+            state: pressed,
+            button: winit::event::MouseButton::Back,
+            ..
+        } = event
+        {
+            if *pressed == winit::event::ElementState::Released
+                && let Some(ui) = back.upgrade()
+            {
+                ui.invoke_mouse_back();
+            }
+            return EventResult::PreventDefault;
+        }
         if let (
             Some(state),
             winit::event::WindowEvent::Moved(_) | winit::event::WindowEvent::Resized(_),

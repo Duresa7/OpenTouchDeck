@@ -106,7 +106,7 @@ fn disabled(rig: &Rig, label: &str) -> bool {
 }
 
 fn open_page(rig: &Rig) {
-    rig.app.ui.set_page(Page::Integrations);
+    rig.go(Page::Plugins, "");
     rig.until("the Icon packs row", |r| r.has("Open Icon packs"));
     rig.press("Open Icon packs");
     // Opening reads the list again; the buttons wait for it.
@@ -141,7 +141,7 @@ fn a_pack_downloads_with_its_steps_and_is_removed_through_the_page() {
             release: Mutex::new(held),
         }),
     );
-    rig.app.ui.set_page(Page::Integrations);
+    rig.go(Page::Plugins, "");
     rig.until("the row to read the list", |r| {
         line(r).starts_with("None installed.")
     });
@@ -422,7 +422,7 @@ fn at_the_largest_text_size_the_page_fits_the_narrowest_window() {
             ..Default::default()
         },
     );
-    rig.app.ui.set_page(Page::Integrations);
+    rig.go(Page::Plugins, "");
     rig.until("the Icon packs row", |r| r.has("Open Icon packs"));
     assert_fits(&rig, 500.0, "Integrations");
     open_page(&rig);
