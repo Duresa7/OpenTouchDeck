@@ -1,7 +1,13 @@
 use super::{Screens, connected, needs_firmware_text, shown_name, sync, wake};
 use crate::{AppWindow, DeviceEntry, DevicePage, PairedApp, PcSettings, home, prefs::Appearance};
 use slint::SharedString;
-use std::{rc::Rc, sync::Arc};
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 use td_companion::{
     devices::{
         Carrier, DeviceId, DeviceSummary, Forgetting, LinkState, NoticeKind, PairingsSession,
@@ -33,7 +39,14 @@ pub(super) enum UpdateChecks {
 pub(super) struct SettingsLoad {
     link: u64,
     done: oneshot::Receiver<()>,
+    /// Whether Pairings are read after the load. Opening the page again during the load asks
+    /// for them, until the load has decided.
+    pairings: Arc<AtomicU8>,
 }
+
+const PAIRINGS_SKIP: u8 = 0;
+const PAIRINGS_READ: u8 = 1;
+const PAIRINGS_DECIDED: u8 = 2;
 
 const START_READ_PROBLEM: &str =
     "Couldn't read Start at sign-in. Restart Open TouchDeck, then retry.";
@@ -255,25 +268,53 @@ impl Screens {
         let LinkState::Connected { since_ms: link, .. } = device.link else {
             return;
         };
+        let read_pairings = reopened && device.carrier != Some(Carrier::Virtual);
         let mut loads = self.settings_loads.borrow_mut();
-        if loads.get_mut(&device.id).is_some_and(|load| {
-            matches!(load.done.try_recv(), Err(TryRecvError::Empty))
-                || (!reopened && load.link == link)
-        }) {
-            return;
+        if let Some(load) = loads.get_mut(&device.id) {
+            if matches!(load.done.try_recv(), Err(TryRecvError::Empty)) {
+                if !read_pairings {
+                    return;
+                }
+                // Ask the running load to read Pairings next, unless it already decided.
+                match load.pairings.compare_exchange(
+                    PAIRINGS_SKIP,
+                    PAIRINGS_READ,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) | Err(PAIRINGS_READ) => return,
+                    Err(_) => {}
+                }
+            } else if !reopened && load.link == link {
+                return;
+            }
         }
         let session = self.settings(&device.id);
-        let pairings = (reopened && device.carrier != Some(Carrier::Virtual))
-            .then(|| self.pairings(&device.id));
+        let pairings_session =
+            (device.carrier != Some(Carrier::Virtual)).then(|| self.pairings(&device.id));
+        let pairings = Arc::new(AtomicU8::new(if read_pairings {
+            PAIRINGS_READ
+        } else {
+            PAIRINGS_SKIP
+        }));
         // Reserve the load before the next UI refresh, even if the runtime hasn't polled it yet.
         let (finished, done) = oneshot::channel();
-        loads.insert(device.id.clone(), SettingsLoad { link, done });
+        loads.insert(
+            device.id.clone(),
+            SettingsLoad {
+                link,
+                done,
+                pairings: pairings.clone(),
+            },
+        );
         self.spawn(async move {
             session.load().await;
             let _ = finished.send(());
             wake();
-            if let Some(pairings) = pairings {
-                pairings.load().await;
+            if let Some(session) = pairings_session
+                && pairings.swap(PAIRINGS_DECIDED, Ordering::AcqRel) == PAIRINGS_READ
+            {
+                session.load().await;
             }
         });
     }
