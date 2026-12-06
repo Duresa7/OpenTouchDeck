@@ -3,7 +3,7 @@ use crate::{AppWindow, Choice, DevicePage, home};
 use parking_lot::Mutex;
 use slint::{ModelRc, SharedString, VecModel};
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
     sync::Arc,
 };
@@ -22,10 +22,43 @@ const BRIGHTNESS: [u8; 10] = [100, 90, 80, 70, 60, 50, 40, 30, 20, 10];
 const SLEEP: [u32; 6] = [0, 300, 900, 1800, 3600, 7200];
 const MISSING: &str = "missing";
 
+/// View state for the Virtual Device page's global shortcut row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ShortcutView {
+    pub(crate) text: String,
+    pub(crate) error: String,
+    pub(crate) recording: bool,
+}
+
+/// Actions raised by the Virtual Device page's global shortcut row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutAction {
+    Change,
+    Recorded {
+        key: String,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        meta: bool,
+    },
+    Cancel,
+    Reset,
+}
+
+type ShowVirtualHandler = Rc<dyn Fn()>;
+type ShortcutHandler = Rc<dyn Fn(ShortcutAction)>;
+
 #[derive(Default)]
 pub(super) struct State {
+    wired: Cell<bool>,
     display: RefCell<Option<watch::Receiver<VirtualDisplayState>>>,
     monitors: RefCell<Option<watch::Receiver<u64>>>,
+    hidden: RefCell<Option<watch::Receiver<bool>>>,
+    hidden_watcher: RefCell<Option<tokio::task::JoinHandle<()>>>,
+    show_virtual: RefCell<Option<ShowVirtualHandler>>,
+    shortcut: RefCell<Option<watch::Receiver<ShortcutView>>>,
+    shortcut_watcher: RefCell<Option<tokio::task::JoinHandle<()>>>,
+    on_shortcut: RefCell<Option<ShortcutHandler>>,
     work: OnceCell<mpsc::UnboundedSender<Request>>,
     data: Arc<Mutex<Data>>,
     open: RefCell<Option<DeviceId>>,
@@ -36,6 +69,17 @@ pub(super) struct State {
     brightness_values: RefCell<Vec<u8>>,
     after_values: RefCell<Vec<u32>>,
     sleep_values: RefCell<Vec<u32>>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        if let Some(watcher) = self.hidden_watcher.get_mut().take() {
+            watcher.abort();
+        }
+        if let Some(watcher) = self.shortcut_watcher.get_mut().take() {
+            watcher.abort();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -100,9 +144,66 @@ impl Screens {
         self.workers.borrow_mut().push(worker);
         state.send(Request::Read);
 
+        let (hidden_tx, hidden_rx) = watch::channel(false);
+        self.bind_virtual_hidden(hidden_rx, move || {
+            let _ = hidden_tx.send(false);
+        });
+        let (shortcut_tx, shortcut_rx) = watch::channel(ShortcutView::default());
+        self.bind_virtual_shortcut(shortcut_rx, move |action| {
+            let mut next = shortcut_tx.borrow().clone();
+            match action {
+                ShortcutAction::Change => {
+                    next.recording = true;
+                    next.error.clear();
+                }
+                ShortcutAction::Recorded {
+                    key: _,
+                    ctrl: _,
+                    alt: _,
+                    shift: _,
+                    meta: _,
+                }
+                | ShortcutAction::Cancel
+                | ShortcutAction::Reset => {
+                    next.recording = false;
+                }
+            }
+            let _ = shortcut_tx.send(next);
+        });
+        state.wired.set(true);
+
         ui.set_device_displays(ModelRc::from(state.displays.clone()));
         ui.set_brightness_choices(ModelRc::from(state.brightness.clone()));
         ui.set_sleep_choices(ModelRc::from(state.sleeps.clone()));
+        on!(self, ui, on_show_virtual_device, |s| {
+            let show = s.virtual_page.show_virtual.borrow().clone();
+            if let Some(show) = show {
+                show();
+            }
+        });
+        on!(self, ui, on_shortcut_change, |s| {
+            s.dispatch_shortcut(ShortcutAction::Change);
+        });
+        on!(
+            self,
+            ui,
+            on_shortcut_recorded,
+            |s, key: SharedString, ctrl: bool, alt: bool, shift: bool, meta: bool| {
+                s.dispatch_shortcut(ShortcutAction::Recorded {
+                    key: key.into(),
+                    ctrl,
+                    alt,
+                    shift,
+                    meta,
+                });
+            }
+        );
+        on!(self, ui, on_shortcut_cancel, |s| {
+            s.dispatch_shortcut(ShortcutAction::Cancel);
+        });
+        on!(self, ui, on_shortcut_reset, |s| {
+            s.dispatch_shortcut(ShortcutAction::Reset);
+        });
         on!(self, ui, on_set_display, |s, value: SharedString| {
             let display = if value == "floating" {
                 Some(VirtualDisplay::Floating)
@@ -149,6 +250,58 @@ impl Screens {
         });
     }
 
+    /// Connects the Virtual Device page's hidden banner and Show button to a `watch` channel and
+    /// callback.
+    pub(crate) fn bind_virtual_hidden(
+        &self,
+        hidden: watch::Receiver<bool>,
+        on_show: impl Fn() + 'static,
+    ) {
+        let watcher = self.watch_view(hidden.clone());
+        if let Some(previous) = self
+            .virtual_page
+            .hidden_watcher
+            .borrow_mut()
+            .replace(watcher)
+        {
+            previous.abort();
+        }
+        *self.virtual_page.hidden.borrow_mut() = Some(hidden);
+        *self.virtual_page.show_virtual.borrow_mut() = Some(Rc::new(on_show));
+        if self.virtual_page.wired.get() {
+            self.refresh();
+        }
+    }
+
+    /// Connects the Virtual Device page's shortcut row to a `watch` channel and action callback.
+    pub(crate) fn bind_virtual_shortcut(
+        &self,
+        view: watch::Receiver<ShortcutView>,
+        on_action: impl Fn(ShortcutAction) + 'static,
+    ) {
+        let watcher = self.watch_view(view.clone());
+        if let Some(previous) = self
+            .virtual_page
+            .shortcut_watcher
+            .borrow_mut()
+            .replace(watcher)
+        {
+            previous.abort();
+        }
+        *self.virtual_page.shortcut.borrow_mut() = Some(view);
+        *self.virtual_page.on_shortcut.borrow_mut() = Some(Rc::new(on_action));
+        if self.virtual_page.wired.get() {
+            self.refresh();
+        }
+    }
+
+    fn dispatch_shortcut(&self, action: ShortcutAction) {
+        let callback = self.virtual_page.on_shortcut.borrow().clone();
+        if let Some(callback) = callback {
+            callback(action);
+        }
+    }
+
     fn selected_virtual(&self) -> Option<DeviceSummary> {
         self.selected()
             .filter(|d| d.carrier == Some(Carrier::Virtual))
@@ -189,6 +342,29 @@ impl Screens {
         if opened {
             *state.open.borrow_mut() = id;
             ui.set_confirming_remove(false);
+        }
+
+        let hidden = state
+            .hidden
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|receiver| *receiver.borrow_and_update());
+        ui.set_virtual_hidden(device.is_some() && hidden);
+
+        let shortcut = state
+            .shortcut
+            .borrow_mut()
+            .as_mut()
+            .map(|receiver| receiver.borrow_and_update().clone())
+            .unwrap_or_default();
+        if device.is_some() {
+            ui.set_shortcut_text(shortcut.text.into());
+            ui.set_shortcut_error(shortcut.error.into());
+            ui.set_shortcut_recording(shortcut.recording);
+        } else {
+            ui.set_shortcut_text(SharedString::new());
+            ui.set_shortcut_error(SharedString::new());
+            ui.set_shortcut_recording(false);
         }
 
         let device = device?;

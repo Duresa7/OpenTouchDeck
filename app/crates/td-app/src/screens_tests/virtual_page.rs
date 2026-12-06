@@ -394,4 +394,164 @@ fn at_the_largest_text_size_the_virtual_device_page_fits() {
     settle(&rig.app);
     assert!(rig.has("Removing…"));
     assert_fits(&rig, 500.0, "Removing a Virtual Device");
+
+    rig.app.ui.set_virtual_hidden(true);
+    rig.app.ui.set_shortcut_text("Ctrl+Alt+Shift+D".into());
+    rig.app
+        .ui
+        .set_shortcut_error("Shortcut in use by another app".into());
+    settle(&rig.app);
+    assert!(rig.has("Hidden"));
+    assert!(rig.has("Show"));
+    assert!(rig.has("Change"));
+    assert!(rig.has("Reset to default"));
+    assert_fits(&rig, 500.0, "Hidden Virtual Device with Shortcut");
+}
+
+#[test]
+fn hidden_virtual_device_shows_note_and_show_button_at_startup_and_clears_on_show() {
+    let (rig, _, _, _) = virtual_rig(960.0);
+    // Start already hidden (persisted across restart).
+    let (hidden_tx, hidden_rx) = tokio::sync::watch::channel(true);
+    let shown = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    rig.screens.bind_virtual_hidden(hidden_rx, {
+        let hidden_tx = hidden_tx.clone();
+        let shown = shown.clone();
+        move || {
+            shown.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let _ = hidden_tx.send(false);
+        }
+    });
+
+    rig.open_device_settings(NAME);
+    rig.until("the Hidden note and Show button at startup", |r| {
+        r.has("Hidden") && r.has("Show")
+    });
+    assert!(rig.text_containing("Desk deck is hidden."));
+    rig.one("Hidden", AccessibleRole::Groupbox);
+    rig.press("Show");
+    assert_eq!(shown.load(std::sync::atomic::Ordering::Relaxed), 1);
+    rig.until("the Hidden note to clear", |r| {
+        !r.has("Hidden") && !r.has("Show")
+    });
+}
+
+#[test]
+fn shortcut_row_shows_text_error_records_modifiers_cancels_and_resets() {
+    use crate::screens::virtual_page::{ShortcutAction, ShortcutView};
+    use std::cell::RefCell;
+
+    let (rig, _, _, _) = virtual_rig(960.0);
+    let (tx, rx) = tokio::sync::watch::channel(ShortcutView {
+        text: "Ctrl+Alt+Shift+D".into(),
+        error: "Shortcut in use by another app".into(),
+        recording: false,
+    });
+    let actions = Rc::new(RefCell::new(Vec::<ShortcutAction>::new()));
+    rig.screens.bind_virtual_shortcut(rx, {
+        let tx = tx.clone();
+        let actions = actions.clone();
+        move |action| {
+            actions.borrow_mut().push(action.clone());
+            let mut next = tx.borrow().clone();
+            match action {
+                ShortcutAction::Change => {
+                    next.recording = true;
+                    next.error.clear();
+                }
+                ShortcutAction::Cancel
+                | ShortcutAction::Reset
+                | ShortcutAction::Recorded { .. } => {
+                    next.recording = false;
+                }
+            }
+            let _ = tx.send(next);
+        }
+    });
+
+    rig.open_device_settings(NAME);
+    rig.until("the Shortcut row", |r| {
+        r.has("Ctrl+Alt+Shift+D") && r.has("Shortcut in use by another app")
+    });
+
+    // Change enters recording mode and shows the prompt.
+    rig.press("Change");
+    rig.until("recording state", |r| {
+        r.app.ui.get_shortcut_recording() && r.text_containing("Press a shortcut…")
+    });
+    assert_eq!(*actions.borrow(), [ShortcutAction::Change]);
+
+    // Lone modifier presses do not raise shortcut-recorded.
+    actions.borrow_mut().clear();
+    let window = rig.app.ui.window();
+    for modifier in [
+        Key::Control,
+        Key::ControlR,
+        Key::Alt,
+        Key::AltGr,
+        Key::Shift,
+        Key::ShiftR,
+        Key::Meta,
+        Key::MetaR,
+    ] {
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: modifier.into(),
+        });
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: modifier.into(),
+        });
+    }
+    assert!(
+        actions.borrow().is_empty(),
+        "lone modifiers must not record: {:?}",
+        *actions.borrow()
+    );
+
+    // Pressing Ctrl+Alt+Shift+k raises shortcut-recorded with the exact modifier flags.
+    for modifier in [Key::Control, Key::Alt, Key::Shift] {
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: modifier.into(),
+        });
+    }
+    window.dispatch_event(WindowEvent::KeyPressed { text: "k".into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: "k".into() });
+    for modifier in [Key::Shift, Key::Alt, Key::Control] {
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: modifier.into(),
+        });
+    }
+    assert_eq!(
+        *actions.borrow(),
+        [ShortcutAction::Recorded {
+            key: "k".into(),
+            ctrl: true,
+            alt: true,
+            shift: true,
+            meta: false,
+        }]
+    );
+    rig.until("recording to end", |r| !r.app.ui.get_shortcut_recording());
+
+    // Entering recording again and pressing Esc raises shortcut-cancel.
+    actions.borrow_mut().clear();
+    rig.press("Change");
+    rig.until("recording state again", |r| {
+        r.app.ui.get_shortcut_recording()
+    });
+    actions.borrow_mut().clear();
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    window.dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Escape.into(),
+    });
+    assert_eq!(*actions.borrow(), [ShortcutAction::Cancel]);
+    rig.until("recording to cancel", |r| {
+        !r.app.ui.get_shortcut_recording()
+    });
+
+    // Reset to default raises shortcut-reset.
+    actions.borrow_mut().clear();
+    rig.press("Reset to default");
+    assert_eq!(*actions.borrow(), [ShortcutAction::Reset]);
 }

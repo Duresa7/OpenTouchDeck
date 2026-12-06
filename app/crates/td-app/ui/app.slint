@@ -85,6 +85,10 @@ export component AppWindow inherits Window {
     in property <[Choice]> device-displays;
     in property <[string]> brightness-choices;
     in property <[string]> sleep-choices;
+    in property <bool> virtual-hidden;
+    in property <string> shortcut-text;
+    in property <string> shortcut-error;
+    in property <bool> shortcut-recording;
     in-out property <bool> confirming-remove;
     in-out property <bool> confirming-forget-all;
     in-out property <bool> confirming-build;
@@ -103,6 +107,11 @@ export component AppWindow inherits Window {
     callback set-brightness(int);
     callback set-sleep(int);
     callback remove-virtual();
+    callback show-virtual-device();
+    callback shortcut-change();
+    callback shortcut-recorded(string, bool, bool, bool, bool);
+    callback shortcut-cancel();
+    callback shortcut-reset();
     callback forget-app(string);
     callback forget-all();
     callback update-firmware();
@@ -400,6 +409,10 @@ export component AppWindow inherits Window {
                 device-displays: root.device-displays;
                 brightness-choices: root.brightness-choices;
                 sleep-choices: root.sleep-choices;
+                virtual-hidden: root.virtual-hidden;
+                shortcut-text: root.shortcut-text;
+                shortcut-error: root.shortcut-error;
+                shortcut-recording: root.shortcut-recording;
                 confirming-remove <=> root.confirming-remove;
                 confirming-forget-all <=> root.confirming-forget-all;
                 confirming-build <=> root.confirming-build;
@@ -454,6 +467,21 @@ export component AppWindow inherits Window {
                 }
                 remove-virtual => {
                     root.remove-virtual();
+                }
+                show-virtual-device => {
+                    root.show-virtual-device();
+                }
+                shortcut-change => {
+                    root.shortcut-change();
+                }
+                shortcut-recorded(key, ctrl, alt, shift, meta) => {
+                    root.shortcut-recorded(key, ctrl, alt, shift, meta);
+                }
+                shortcut-cancel => {
+                    root.shortcut-cancel();
+                }
+                shortcut-reset => {
+                    root.shortcut-reset();
                 }
                 forget(app) => {
                     root.forget-app(app);
