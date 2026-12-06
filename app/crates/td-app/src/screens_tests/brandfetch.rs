@@ -158,12 +158,8 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
             .unwrap(),
         "You use your own Brandfetch account. A free one allows 100 requests in total."
     );
-    assert!(
-        rig.one("About API key", AccessibleRole::Button)
-            .accessible_description()
-            .unwrap()
-            .starts_with("Stored in ")
-    );
+    // naming.md keeps one info icon on Brandfetch, on Keys.
+    assert!(!rig.has("About API key"));
 
     // The client ID: Enter saves it, and the field shows it, as it isn't a secret.
     rig.type_and_enter("Client ID", CLIENT_ID);
