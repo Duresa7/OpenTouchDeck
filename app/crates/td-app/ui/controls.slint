@@ -330,7 +330,9 @@ export component ToggleSwitch inherits Rectangle {
     forward-focus: keys;
     horizontal-stretch: 0;
     min-width: track.width + words.preferred-width + 12px;
-    min-height: max(32px, words.preferred-height);
+    min-height: max(32px, max(words.preferred-height, track.height));
+    // The switch grows with the text, up to twice its size, as the icons do.
+    property <float> s: Theme.icon-scale;
 
     HorizontalLayout {
         spacing: 12px;
@@ -346,18 +348,18 @@ export component ToggleSwitch inherits Rectangle {
         VerticalLayout {
             alignment: center;
             track := Rectangle {
-                width: 40px;
-                height: 20px;
-                border-radius: 10px;
+                width: 40px * root.s;
+                height: 20px * root.s;
+                border-radius: self.height / 2;
                 border-width: root.checked && !Theme.high-contrast ? 0 : 1px;
                 border-color: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text) : Theme.secondary-text;
                 background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill) : Theme.high-contrast ? Theme.contrast.window : transparent;
                 knob := Rectangle {
-                    width: touch.pressed ? 17px : 12px;
-                    height: 12px;
-                    border-radius: 6px;
-                    y: 4px;
-                    x: root.checked ? parent.width - self.width - 4px : 4px;
+                    width: (touch.pressed ? 17px : 12px) * root.s;
+                    height: 12px * root.s;
+                    border-radius: self.height / 2;
+                    y: 4px * root.s;
+                    x: root.checked ? parent.width - self.width - 4px * root.s : 4px * root.s;
                     background: root.checked ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text) : !root.enabled ? Theme.disabled-text : Theme.secondary-text;
                     animate x, width {
                         duration: Theme.move(150ms);
@@ -750,14 +752,34 @@ export component Details inherits VerticalLayout {
             }
             forward-focus: keys;
             min-height: max(24px, words.preferred-height + 4px);
+            // The word starts on the page edge; the chevron after it points down when open.
             HorizontalLayout {
-                spacing: 6px;
+                spacing: 4px;
                 words := Text {
                     accessible-role: none;
-                    text: (root.open ? "▾ " : "▸ ") + "Details";
+                    text: "Details";
                     font-size: Theme.body;
                     color: Theme.link;
                     vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    // The `Glyph` chevron, drawn here because `Glyph` comes later in the file.
+                    Path {
+                        width: 12px * Theme.icon-scale;
+                        height: self.width;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M9 18l6-6-6-6";
+                        stroke: Theme.link;
+                        stroke-width: self.width * 0.14;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                        transform-rotation: root.open ? 90deg : 0deg;
+                    }
                 }
             }
 
@@ -1930,8 +1952,9 @@ export component FluentCard inherits Rectangle {
 }
 
 // One setting in a `FluentCard`: its name on the left, an optional info button after the name, and
-// the control (the children) on the right. From text size 1.5 up, or in a narrow card, the
-// control moves under the name. `first` drops the line above the row. `indent` nests it.
+// the control (the children) on the right. When the name and the control don't both fit on one
+// line, at any text size, the control moves under the name. `first` drops the line above the row.
+// `indent` nests it.
 export component SettingRow inherits Rectangle {
     in property <string> label;
     // What the info button says; "" leaves the button out.
@@ -1941,8 +1964,11 @@ export component SettingRow inherits Rectangle {
     in property <bool> first;
     in property <bool> enabled: true;
     in property <length> indent;
-    out property <bool> stacked: Theme.stack-rows || self.width < 320px;
+    // The row decides by its own width, so large text stays on one line where there is room.
+    out property <bool> stacked: self.width < 320px || head.preferred-width + 16px + self.inline-width > self.room;
     property <length> room: self.width - self.indent;
+    // The control's width when it sits beside the name.
+    property <length> inline-width: max(control.min-width, min(control.preferred-width, self.room * 0.7));
 
     min-height: self.stacked ? 8px + names.height + 8px + control.height + 8px : max(Theme.row-height, max(names.height, control.height) + 16px);
 
@@ -1958,7 +1984,7 @@ export component SettingRow inherits Rectangle {
         width: root.stacked ? root.room : max(0px, root.room - control.width - 16px);
         height: self.preferred-height;
         spacing: 2px;
-        HorizontalLayout {
+        head := HorizontalLayout {
             alignment: start;
             // 8 px between the name and the info button's box, 12 px at the largest text.
             spacing: Theme.text-scale >= 2 ? 12px : 8px;
