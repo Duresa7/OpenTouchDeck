@@ -730,23 +730,25 @@ component DeviceCard inherits Card {
                 }
             }
 
+            // The two buttons hug their words, the same width each, from the card's left edge.
             if !root.vertical-buttons: HorizontalLayout {
                 spacing: Theme.space-2;
+                alignment: start;
                 edit-button := ActionButton {
                     text: "Edit Layout";
                     label: "Edit Layout for " + root.device.name;
                     primary: true;
-                    horizontal-stretch: 1;
+                    horizontal-stretch: 0;
                     clicked => {
                         root.edit-layout();
                     }
                 }
 
-                // Asks for what Edit Layout, the longer name, asks for, so the two split the row evenly.
+                // Asks for what Edit Layout, the longer name, asks for, so the two match.
                 ActionButton {
                     text: "Settings";
                     label: root.device.name + " settings";
-                    horizontal-stretch: 1;
+                    horizontal-stretch: 0;
                     min-width: edit-button.min-width;
                     preferred-width: edit-button.preferred-width;
                     clicked => {
@@ -877,41 +879,48 @@ component AddVirtualCard inherits Rectangle {
 
     property <string> tip-text: "A Device this PC draws on a touchscreen monitor. One per PC.";
 
+    // It takes a grid cell like a Device card, but its dashed frame hugs the button, on the
+    // cell's left edge, so it never draws a long empty box.
     horizontal-stretch: 1;
-    min-width: 0px;
+    min-width: frame.width;
     preferred-width: 0px;
-    // A Device card's height, so it sits in the grid beside one.
-    min-height: 108px;
+    min-height: frame.height;
     background: transparent;
 
-    DashedFrame {
-        ink: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
-        radius: Theme.radius-card;
-    }
+    frame := Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: row.preferred-width;
+        height: row.preferred-height;
 
-    HorizontalLayout {
-        padding: Theme.space-4;
-        spacing: Theme.space-2;
-        alignment: center;
-
-        VerticalLayout {
-            alignment: center;
-            ActionButton {
-                text: "+ Add Virtual Device";
-                label: "Add Virtual Device";
-                description: root.tip-text;
-                enabled: root.enabled;
-                clicked => {
-                    root.add-virtual();
-                }
-            }
+        DashedFrame {
+            ink: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+            radius: Theme.radius-card;
         }
 
-        VerticalLayout {
-            alignment: center;
-            InfoTip {
-                label: "Virtual Device";
-                text: root.tip-text;
+        row := HorizontalLayout {
+            padding: Theme.space-3;
+            spacing: Theme.space-2;
+
+            VerticalLayout {
+                alignment: center;
+                ActionButton {
+                    text: "+ Add Virtual Device";
+                    label: "Add Virtual Device";
+                    description: root.tip-text;
+                    enabled: root.enabled;
+                    clicked => {
+                        root.add-virtual();
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                InfoTip {
+                    label: "Virtual Device";
+                    text: root.tip-text;
+                }
             }
         }
     }
@@ -980,17 +989,21 @@ export component HomePage inherits ScrollingPage {
         }
     }
 
-    if root.devices.length == 0: empty := Card {
-        VerticalLayout {
-            padding: Theme.space-5;
-            spacing: Theme.space-2;
-            SectionTitle {
-                text: "Plug in your Device";
-            }
+    // The card hugs its two lines instead of running the column's width.
+    if root.devices.length == 0: HorizontalLayout {
+        alignment: start;
+        empty := Card {
+            VerticalLayout {
+                padding: Theme.space-5;
+                spacing: Theme.space-2;
+                SectionTitle {
+                    text: "Plug in your Device";
+                }
 
-            Body {
-                text: "Connect an Open TouchDeck with a USB data cable.";
-                color: Theme.secondary-text;
+                Body {
+                    text: "Connect an Open TouchDeck with a USB data cable.";
+                    color: Theme.secondary-text;
+                }
             }
         }
     }

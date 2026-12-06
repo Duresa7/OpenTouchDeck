@@ -61,12 +61,22 @@ export global Theme {
     out property <brush> accent: high-contrast ? contrast.highlight : Palette.accent-background;
     out property <brush> accent-text: high-contrast ? contrast.highlight-text : Palette.accent-foreground;
     out property <brush> link: high-contrast ? contrast.hotlight : Palette.accent-background;
+    // About a colour's relative luminance (gamma 2 in place of the sRGB curve): 0 black, 1 white.
+    // HSV value can't stand in: navy (#00008b) has value 0.55 yet sits at 1.2:1 on the canvas.
+    public pure function luminance(c: color) -> float {
+        return 0.2126 * (c.red / 255) * (c.red / 255) + 0.7152 * (c.green / 255) * (c.green / 255) + 0.0722 * (c.blue / 255) * (c.blue / 255);
+    }
+    // Shows at 3:1 or better on the dark Device canvas (#161616, luminance about 0.008).
+    public pure function shows-on-canvas(c: color) -> bool {
+        return luminance(c) >= 0.13;
+    }
     // A selection on the Device canvas, which stays dark in every theme: in a contrast theme the
-    // highlight when it shows on dark, else the highlight's own text colour (white on navy).
-    out property <brush> canvas-mark: !high-contrast ? accent : contrast.highlight.to-hsv().value >= 0.5 ? contrast.highlight : contrast.highlight-text;
+    // highlight when it shows on that dark, else the highlight's own text colour (white on navy),
+    // else white.
+    out property <brush> canvas-mark: !high-contrast ? accent : shows-on-canvas(contrast.highlight) ? contrast.highlight : shows-on-canvas(contrast.highlight-text) ? contrast.highlight-text : #ffffff;
     // A Tile's edge on that canvas in a contrast theme: whichever of the theme's text and window
     // colours is light.
-    out property <brush> canvas-line: contrast.window-text.to-hsv().value >= 0.5 ? contrast.window-text : contrast.window;
+    out property <brush> canvas-line: luminance(contrast.window-text) >= luminance(contrast.window) ? contrast.window-text : contrast.window;
     // The keyboard ring on that canvas: white, as on a dark theme, or the canvas highlight.
     out property <brush> canvas-focus: high-contrast ? canvas-mark : #ffffff;
     out property <brush> card: high-contrast ? contrast.window : dark ? #ffffff0d : #ffffffb3;
@@ -125,11 +135,11 @@ export global Theme {
     out property <length> row-height: self.control-height + 16px;
     // Every page starts 32 px in, so titles and the back arrow never jump between screens.
     out property <length> page-margin: 32px;
-    // The reading column of a detail or settings page, left-aligned. It grows with the text, so a
-    // page never stretches across a wide monitor.
-    out property <length> column: 760px * max(1, text-scale);
+    // The reading column of a detail or settings page, left-aligned: wider at large text, but
+    // capped, so a page never stretches across a wide monitor.
+    out property <length> column: text-scale >= 1.5 ? 1160px : 760px;
     // The widest a page of cards or tiles gets; past it the window stays empty.
-    out property <length> wide-column: 1200px * max(1, text-scale);
+    out property <length> wide-column: 1200px;
     // A row's control wraps under its label from this text size on.
     out property <bool> stack-rows: text-scale >= 1.5;
 

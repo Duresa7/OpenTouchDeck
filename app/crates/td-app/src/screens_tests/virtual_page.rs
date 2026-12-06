@@ -612,6 +612,9 @@ fn hidden_virtual_device_shows_note_and_show_button_at_startup_and_clears_on_sho
         r.has("Hidden") && r.has("Show")
     });
     assert!(rig.text_containing("Desk deck is hidden."));
+    // The page's header agrees with its Devices card: hidden, not "Connected".
+    assert!(rig.text_containing("Hidden · Virtual Device"));
+    assert!(!rig.text_containing("Connected · Virtual Device"));
     // The Devices card hears it too, off this page.
     assert!(rig.app.ui.get_virtual_device_hidden());
     rig.one("Hidden", AccessibleRole::Groupbox);
@@ -620,6 +623,7 @@ fn hidden_virtual_device_shows_note_and_show_button_at_startup_and_clears_on_sho
     rig.until("the Hidden note to clear", |r| {
         !r.has("Hidden") && !r.has("Show")
     });
+    assert!(rig.text_containing("Connected · Virtual Device"));
     assert!(!rig.app.ui.get_virtual_device_hidden());
 }
 

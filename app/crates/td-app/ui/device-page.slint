@@ -1777,9 +1777,11 @@ export component DeviceSettingsContent inherits VerticalLayout {
                     }
                 }
 
+                // A hidden Virtual Device reads "Hidden", as on its Devices card, not "Connected".
                 StatusDot {
-                    tone: root.device.offline == "" ? "good" : "idle";
-                    word: root.device.status;
+                    property <bool> hidden: root.device.virtual-device && root.virtual-hidden && root.device.offline == "";
+                    tone: self.hidden ? "idle" : root.device.offline == "" ? "good" : "idle";
+                    word: self.hidden ? "Hidden · Virtual Device" : root.device.status;
                 }
             }
         }

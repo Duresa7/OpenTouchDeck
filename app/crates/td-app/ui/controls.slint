@@ -126,6 +126,8 @@ export component ActionButton inherits Rectangle {
     in property <bool> compact;
     // It opens a menu: a chevron follows the words.
     in property <bool> menu;
+    // The words stay on one line and end in "…" when the button is narrower than they are.
+    in property <bool> one-line;
     // A status dot before the words ("good", "idle"), or "" for none. Say it in `description`.
     in property <string> status;
     // An icon before the words: stroked path commands on a 24 px grid. With no words the button
@@ -189,6 +191,9 @@ export component ActionButton inherits Rectangle {
     property <brush> ink: !root.enabled ? Theme.disabled-text : root.primary ? Theme.accent-text : touch.pressed && !Theme.high-contrast ? Theme.secondary-text : Theme.control-text;
 
     content := HorizontalLayout {
+        // Icon, word and chevron stay together, centred as one, when the button is given more
+        // width than they need (a fixed-width Send or Preview), instead of the word drifting off.
+        alignment: center;
         // The icon alone sits in a 32 px square.
         padding-left: root.text == "" ? 8px : 12px;
         padding-right: root.text == "" ? 8px : 12px;
@@ -285,7 +290,8 @@ export component ActionButton inherits Rectangle {
             color: root.ink;
             horizontal-alignment: center;
             vertical-alignment: center;
-            wrap: word-wrap;
+            wrap: root.one-line ? TextWrap.no-wrap : TextWrap.word-wrap;
+            overflow: elide;
         }
 
         if root.menu: VerticalLayout {
