@@ -131,6 +131,8 @@ pub struct View {
     pub screen: ScreenSize,
     pub online: bool,
     pub page: PageView,
+    /// Advances once per opening swipe. Compare with the preceding View for this Deck.
+    pub controls: u32,
     pub tiles: Vec<TileView>,
     /// Modifier Tile states in HID bit order: Ctrl, Shift, Alt, Win.
     pub modifiers: [ModState; 4],
@@ -255,6 +257,7 @@ impl Deck {
                     full_screen: false,
                     bounce: 0,
                 },
+                controls: 0,
                 tiles: Vec::new(),
                 modifiers: [ModState::Off; 4],
                 overlay: idle.view(),
@@ -264,6 +267,9 @@ impl Deck {
             bar: None,
             input: live::InputMailbox::default(),
             pager: pages::Pager::new(pages::Config::for_screen(screen), 1),
+            edge_swipe: true,
+            edge_swipe_offset: 0,
+            controls: 0,
             layout_generation: 0,
             clock,
             slide_until: None,
@@ -305,6 +311,17 @@ impl Deck {
         self.0.state.lock().set_sleep_after(seconds);
     }
 
+    /// Enables or disables the top-edge swipe for subsequent presses. Enabled by default.
+    pub fn set_edge_swipe(&self, enabled: bool) {
+        self.0.state.lock().edge_swipe = enabled;
+    }
+
+    /// Moves the band's start down by this many design pixels on the 600 px short-side scale.
+    /// The default is zero, and the first 12 design pixels of the band take priority over bars.
+    pub fn set_edge_swipe_offset(&self, design_px: u16) {
+        self.0.state.lock().edge_swipe_offset = design_px;
+    }
+
     /// Returns shared encoded bytes for a `sha256:` Asset or a legacy `file:` icon.
     pub fn asset(&self, reference: &str) -> Option<Arc<[u8]>> {
         let assets = self.0.state.lock().assets.clone();
@@ -324,18 +341,30 @@ impl Deck {
             state.publish_view();
             return;
         }
-        state.pager.press(x, y);
+        let start = if state.edge_swipe {
+            pages::edge_swipe_start(
+                state.screen,
+                state.layout().full_screen,
+                state.edge_swipe_offset,
+                y,
+            )
+        } else {
+            pages::EdgeSwipeStart::Outside
+        };
         state.target = if caught { None } else { state.hit(x, y) };
-        if let Some(tile) = state.target
+        if start != pages::EdgeSwipeStart::Reserved
+            && let Some(tile) = state.target
             && let Some(live::Hit::Bar(bar)) = state.live_hit(tile, (x, y))
         {
             state.bar = Some(bar);
             state.target = None;
         }
+        let edge_swipe = start != pages::EdgeSwipeStart::Outside && state.bar.is_none();
+        state.pager.press(x, y, edge_swipe);
         state.publish_view();
     }
 
-    /// Updates the captured bar drag or passes the movement to the Page's pager.
+    /// Updates the captured bar drag, the Page swipe or the swipe to open controls.
     pub fn pointer_move(&self, x: i32, y: i32) {
         let mut state = self.0.state.lock();
         if state.bar.is_some() {
@@ -350,7 +379,7 @@ impl Deck {
             }
             return;
         }
-        state.pointer_move(x, y);
+        state.pointer_move(x, y, true);
     }
 
     pub fn pointer_cancel(&self) {
@@ -377,7 +406,7 @@ impl Deck {
             return;
         }
         // The lift point counts as the last move, so a drag whose moves were missed is no tap.
-        state.pointer_move(x, y);
+        state.pointer_move(x, y, false);
         let tap = state.pager.release();
         let Some(target) = state.target.take() else {
             return;
@@ -466,6 +495,9 @@ struct State {
     bar: Option<live::BarDrag>,
     input: live::InputMailbox,
     pager: pages::Pager,
+    edge_swipe: bool,
+    edge_swipe_offset: u16,
+    controls: u32,
     layout_generation: u32,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
     slide_until: Option<Instant>,
@@ -576,9 +608,14 @@ impl State {
         }
     }
 
-    fn pointer_move(&mut self, x: i32, y: i32) {
+    fn pointer_move(&mut self, x: i32, y: i32, allow_controls: bool) {
         let moved = self.pager.move_to(x, y);
-        if moved.changed.is_some() {
+        if allow_controls && moved.controls {
+            self.pager.release();
+            self.target = None;
+            self.controls = self.controls.wrapping_add(1);
+            self.publish_view();
+        } else if moved.changed.is_some() {
             self.page_changed();
         } else if moved.blocked != 0 {
             self.target = None;
@@ -676,6 +713,7 @@ impl State {
                 full_screen: layout.full_screen,
                 bounce: self.bounce,
             },
+            controls: self.controls,
             tiles,
             modifiers: self.modifiers(),
             overlay: self.idle.view(),

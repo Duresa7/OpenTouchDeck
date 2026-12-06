@@ -179,6 +179,7 @@ mod tests {
                 full_screen: false,
                 bounce: 0,
             },
+            controls: 0,
             tiles,
             modifiers: [ModState::Off; 4],
             overlay: Overlay {
