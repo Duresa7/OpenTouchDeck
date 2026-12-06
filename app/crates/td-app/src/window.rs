@@ -44,7 +44,7 @@ enum Report {
 
 /// Off Windows: whether the window is out of sight, from what the platform says and from what the
 /// app did, so each minimise or cover reports `unavailable` once and each restore `available` once.
-/// Windows reports its restore as a move instead (in `shown`), so there nothing reads it.
+/// Windows reports its restore as a move instead (in `shown`), so there nothing acts on it.
 #[derive(Debug, Default)]
 struct Presence {
     /// Hidden to the tray.
@@ -63,6 +63,10 @@ impl Presence {
     /// The platform's view after one of its window events. `None` is something it can't tell,
     /// such as whether a Wayland window is minimised, or a part the event didn't cover.
     fn seen(&mut self, minimized: Option<bool>, occluded: Option<bool>) {
+        // A window reported visible isn't minimised. An X11 window manager can say it's
+        // visible before it clears its hidden state, and a stale "minimised" then would
+        // report the window gone just after a reveal.
+        let minimized = minimized.filter(|&minimized| !(minimized && occluded == Some(false)));
         if let Some(minimized) = minimized {
             self.minimized = minimized;
         }
@@ -967,6 +971,33 @@ mod tests {
         }
         expected.push((Report::Available, cfg!(windows)));
         assert_eq!(*log.borrow(), expected);
+    }
+
+    #[test]
+    fn hiding_a_window_on_screen_to_the_tray_reports_unavailable_then_available_on_reveal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, state, log) = reported(dir.path());
+        ui.show().unwrap();
+        ui.invoke_keep_running();
+        slint::platform::update_timers_and_animations();
+        reveal(&ui);
+        state.seen(Some(false), Some(false));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(
+            *log.borrow(),
+            [(Report::Unavailable, false), (Report::Available, false)]
+        );
+    }
+
+    #[test]
+    fn a_stale_minimised_state_beside_a_visible_window_is_ignored() {
+        let mut presence = Presence::default();
+        // An X11 window manager says the revealed window is visible before it clears "hidden".
+        presence.seen(Some(true), Some(false));
+        assert_eq!(presence.report(), None);
+        // Without the visibility, a minimise still counts.
+        presence.seen(Some(true), None);
+        assert_eq!(presence.report(), Some(Report::Unavailable));
     }
 
     #[test]
