@@ -508,6 +508,41 @@ fn shrinks_for_byte_and_pixel_budgets_and_reports_the_smallest_attempt() {
 }
 
 #[test]
+fn a_byte_budget_retry_recrops_when_the_canvas_aspect_ratio_changes() {
+    let mut striped = frame(128, 128, 0, 10);
+    let mut indices = noise(128 * 128, 7, 3);
+    indices[127 * 128..].fill(3);
+    striped.buffer = Cow::Owned(indices);
+    let input = source(128, 128, &[striped]);
+    let requested = Target {
+        width: 65,
+        height: 64,
+        fit: Fit::Cover,
+    };
+    let smaller = normalize_gif(
+        &input,
+        Target {
+            width: 56,
+            height: 56,
+            ..requested
+        },
+        &limits(),
+    )
+    .unwrap();
+    let output = normalize_gif(
+        &input,
+        requested,
+        &AnimLimits {
+            max_bytes: smaller.bytes.len(),
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!((output.width, output.height), (56, 56));
+    assert_eq!(output.bytes, smaller.bytes);
+}
+
+#[test]
 fn stops_shrinking_at_the_floor() {
     let mut noise = frame(128, 128, 0, 10);
     noise.palette = Some(

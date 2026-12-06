@@ -226,7 +226,7 @@ fn the_switch_is_stored_and_the_row_says_when_it_is_off() {
 
     switch().invoke_accessible_default_action();
     rig.until("the switch to turn off", |_| {
-        switch().accessible_checked() == Some(false)
+        switch().accessible_checked() == Some(false) && switch().accessible_enabled() == Some(true)
     });
     assert!(!enabled(&rig), "stored in the app preferences");
     assert!(line(&rig).starts_with("Off. None installed."));

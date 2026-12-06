@@ -205,12 +205,10 @@ fn an_orientation_asks_first_then_restarts_the_device() {
     rig.press("Restart");
     rig.until("the restart and the new orientation", |r| {
         let page = r.app.ui.get_device_page();
-        page.orientation == "portrait" && page.editable
+        page.orientation == "portrait"
+            && page.editable
+            && r.deck("mock0001").settings().orientation == td_core::Orientation::Portrait
     });
-    assert_eq!(
-        rig.deck("mock0001").settings().orientation,
-        td_core::Orientation::Portrait
-    );
 }
 
 #[test]
@@ -286,10 +284,9 @@ fn the_photo_frame_switch_and_folder_reach_the_device() {
     rig.device_tab("Screen");
     rig.one("Photos", AccessibleRole::RadioButton)
         .invoke_accessible_default_action();
-    rig.until("the photo frame on", |r| {
-        r.app.ui.get_device_page().photo_on
+    rig.until("the photo frame on in the app and on the Device", |r| {
+        r.app.ui.get_device_page().photo_on && r.deck("mock0001").idle_settings().enabled
     });
-    assert!(rig.deck("mock0001").idle_settings().enabled);
     rig.press("Choose photo folder");
     let expected = folder.path().to_str().unwrap().to_owned();
     rig.until("the folder", move |r| {

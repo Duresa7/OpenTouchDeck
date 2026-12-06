@@ -64,6 +64,7 @@ export component VirtualWindow inherits Window {
         count: root.page-count;
         current: root.page-index;
         unit: root.unit;
+        reduce-motion: root.reduce-motion;
     }
 
     in property <int> page-bounce;
@@ -79,6 +80,7 @@ export component VirtualWindow inherits Window {
         touch-pressed: touch.pressed;
         bounce: root.page-bounce;
         unit: root.unit;
+        reduce-motion: root.reduce-motion;
         slide-finished => { root.page-slide-finished(); }
 
         for tile[index] in root.tiles: DeckTileView {

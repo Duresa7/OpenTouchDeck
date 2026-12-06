@@ -171,18 +171,21 @@ impl Rig {
         found.into_iter().next().unwrap()
     }
 
+    /// Presses a button once it takes input: right after an operation ends, it can still be disabled.
     fn press(&self, label: &str) {
-        self.one(label, AccessibleRole::Button)
-            .invoke_accessible_default_action();
+        let mut button = self.one(label, AccessibleRole::Button);
+        if button.accessible_enabled() == Some(false) {
+            self.until(&format!("{label:?} to be enabled"), |r| {
+                r.one(label, AccessibleRole::Button)
+                    .accessible_enabled()
+                    .unwrap_or(true)
+            });
+            button = self.one(label, AccessibleRole::Button);
+        }
+        button.invoke_accessible_default_action();
     }
 
-    /// Presses a button once it takes input: right after an operation ends, it can still be disabled.
     fn press_when_enabled(&self, label: &str) {
-        self.until(&format!("{label:?} to be enabled"), |r| {
-            r.one(label, AccessibleRole::Button)
-                .accessible_enabled()
-                .unwrap_or(true)
-        });
         self.press(label);
     }
 
