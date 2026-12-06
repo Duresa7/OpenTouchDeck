@@ -936,6 +936,9 @@ fn tile_toolbar_edits_label_action_sink_geometry_duplicate_and_remove() {
     );
     rig.press("Close");
     rig.press("More");
+    // Closing the picker moves the toolbar under the bezel; the popover follows the toolbar's
+    // reported place on the next pass, as it would before a person's next click.
+    settle(&rig.app);
     rig.type_and_enter("Column", "2");
     rig.until("column two", |r| tools(r).col == 2);
     rig.type_and_enter("Row", "2");
@@ -1320,6 +1323,10 @@ fn the_editor_disables_gif_actions_with_a_reason_when_the_device_lacks_gif_suppo
     rig.until("the selected key Tile", |r| {
         r.app.ui.get_editor().tile_selected
     });
+    // With the picker docked, the toolbar under the bezel is short of room: Style is in More.
+    if !rig.has("Style") {
+        rig.press("More");
+    }
     rig.press("Style");
     rig.until("Tile style", |r| r.has("Tile style"));
     let choose_gif = rig.one("Choose GIF", AccessibleRole::Button);
@@ -1379,6 +1386,10 @@ fn the_editor_enables_gif_actions_on_a_gif_capable_device() {
     rig.until("the selected key Tile", |r| {
         r.app.ui.get_editor().tile_selected
     });
+    // With the picker docked, the toolbar under the bezel is short of room: Style is in More.
+    if !rig.has("Style") {
+        rig.press("More");
+    }
     rig.press("Style");
     rig.until("Tile style", |r| r.has("Tile style"));
     let choose_gif = rig.one("Choose GIF", AccessibleRole::Button);

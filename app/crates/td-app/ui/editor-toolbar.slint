@@ -58,6 +58,13 @@ export global EditorTools {
     in-out property <string> error;
     in-out property <bool> preview;
     in-out property <length> toolbar-height: 52px;
+    // Where the toolbar's top-left corner is in the window, so popovers open above it wherever
+    // it sits (under the bezel, or at the page's foot).
+    in-out property <length> toolbar-x;
+    in-out property <length> toolbar-y;
+    // The width the toolbar sizes its controls by, so its menu offers exactly what the toolbar
+    // left out (Action, Style, Duplicate, Remove Tile).
+    in-out property <length> toolbar-room: 100000px;
     callback edit(string, string);
     callback add(string);
     callback preset(string, string);
@@ -194,8 +201,18 @@ export component EditorToolbar inherits Rectangle {
     border-width: 1px;
     border-color: Theme.card-stroke;
     height: rows.preferred-height;
-    init => { EditorTools.toolbar-height = self.height; }
+    property <length> at-x: self.absolute-position.x;
+    property <length> at-y: self.absolute-position.y;
+    changed window-width => { EditorTools.toolbar-room = self.window-width; }
+    init => {
+        EditorTools.toolbar-room = self.window-width;
+        EditorTools.toolbar-height = self.height;
+        EditorTools.toolbar-x = self.at-x;
+        EditorTools.toolbar-y = self.at-y;
+    }
     changed height => { EditorTools.toolbar-height = self.height; }
+    changed at-x => { EditorTools.toolbar-x = self.at-x; }
+    changed at-y => { EditorTools.toolbar-y = self.at-y; }
     property <string> popup: EditorTools.popup;
     changed popup => { if root.popup == "" && !EditorTools.preview { keys.focus(); } }
     keys := FocusScope {
@@ -341,7 +358,8 @@ export component EditorToolbar inherits Rectangle {
     }
 }
 
-// One shared popover avoids hidden focusable controls. The caller places it above the toolbar.
+// One shared popover avoids hidden focusable controls. The caller places it above the toolbar,
+// or below it when there is more room there.
 export component EditorPopover inherits Rectangle {
     in property <length> window-width;
     accessible-role: groupbox;

@@ -444,6 +444,8 @@ component DeviceCanvas inherits Rectangle {
     property <float> aspect: max(0.1, root.editor.aspect);
     property <length> sw: max(0px, min(root.width - 52px, (root.height - 52px) * self.aspect));
     property <length> sh: self.sw / self.aspect;
+    // The bezel's width, so the toolbar under it can share its edges.
+    out property <length> bezel-width: self.sw + 20px;
     // The Device's pixels to the canvas's, so text keeps the Device's proportions.
     property <float> scale: min(self.sw, self.sh) / 600px;
 
@@ -696,6 +698,18 @@ component DeviceCanvas inherits Rectangle {
                     background: tile.selected && !root.preview ? Device.tile-selected : Device.tile;
                     border-width: tile.selected && !root.preview ? 2px : Theme.high-contrast ? 1px : 0;
                     border-color: tile.selected ? Theme.canvas-mark : Theme.canvas-line;
+
+                    // In a contrast theme the selection is two-tone: the light mark, then a black
+                    // line inside it, so it reads on the Tile's fill and on the canvas alike.
+                    if Theme.high-contrast && tile.selected && !root.preview: Rectangle {
+                        x: 2px;
+                        y: 2px;
+                        width: parent.width - 4px;
+                        height: parent.height - 4px;
+                        border-radius: max(0px, 8px * root.scale - 2px);
+                        border-width: 1px;
+                        border-color: Device.bezel;
+                    }
 
                     property <length> caption-height: tile.label == "" ? 0px : min(self.height * 0.4, caption.preferred-height);
                     property <length> icon-gap: tile.label == "" ? 0px : min(self.height * 0.1, DeckTheme.media-gap * 1px * root.scale);
@@ -1212,9 +1226,12 @@ export component EditorScreen inherits Rectangle {
     property <bool> ready: root.editor.state == "ready";
     // At large text or in a narrow window the picker covers the canvas instead of docking.
     property <bool> cover-picker: Theme.text-scale >= 1.5 || root.width < 860px;
-    // An open Layout keeps its bar, Pages, canvas and toolbar within 1,600 px (more at large
-    // text), centred, so nothing pins to the far edges of a wide monitor.
-    property <length> work-width: root.ready ? min(root.width, 1600px * max(1, Theme.text-scale)) : root.width;
+    // The toolbar sits under the bezel, in the canvas column, at every text size; only a
+    // narrow window with the Pages rail open keeps it at the page's foot.
+    property <bool> toolbar-under: !root.narrow || root.folded;
+    // An open Layout keeps its bar, Pages, canvas and toolbar within 1,600 px at every text size,
+    // centred, so nothing pins to the far edges of a wide monitor.
+    property <length> work-width: root.ready ? min(root.width, 1600px) : root.width;
     property <length> edge: (root.width - root.work-width) / 2;
     // Where the Device picker that opened the menu sits, so the menu opens under it.
     property <length> device-menu-x;
@@ -1276,7 +1293,8 @@ export component EditorScreen inherits Rectangle {
             // the Device, the views and Send move to a second line.
             if root.ready: bar := Rectangle {
                 property <length> gap: 12px;
-                property <length> pick-w: min(pick.preferred-width, self.width * 0.44);
+                // The Device's name takes at most 40 % of the bar, on one line.
+                property <length> pick-w: min(pick.preferred-width, self.width * 0.4);
                 property <length> side: (self.width - self.pick-w) / 2 - self.gap;
                 // Measure the widest left save-state and right preview label once so save-state
                 // changes and Preview/End preview never move the Device picker or flip one-line.
@@ -1378,6 +1396,7 @@ export component EditorScreen inherits Rectangle {
                         text: root.editor.device-name;
                         label: "Device";
                         menu: true;
+                        one-line: true;
                         // No dot: a screen reader still hears whether a Send reaches it.
                         description: root.editor.device-id == "" ? "" : root.editor.connected ? "Connected" : "Not connected";
                         changed has-focus => {
@@ -1504,8 +1523,11 @@ export component EditorScreen inherits Rectangle {
                     details: root.editor.notice-detail;
                     severity: Severity.error;
                 }
-                DeviceCanvas {
+                canvas := DeviceCanvas {
                     vertical-stretch: 1;
+                    // No taller than the Device needs, so the bezel sits under the bar and the
+                    // toolbar right under the bezel instead of at the window's foot.
+                    max-height: root.toolbar-under ? max(120px, (self.width - 52px) / max(0.1, root.editor.aspect) + 52px) : 100000px;
                     editor: root.editor;
                     tiles: root.tiles;
                     cells: root.cells;
@@ -1545,6 +1567,33 @@ export component EditorScreen inherits Rectangle {
                         return root.drop-target(id, px, py, x, y, resize);
                     }
                 }
+                // Right under the bezel and as wide as it, from the toolbar's own minimum to
+                // 1,240 px. The slot's height comes from the toolbar's last height (it reports
+                // it), not a binding, so the bezel can follow the canvas without a layout loop.
+                // Its controls go compact by the room it has here: the window's width less what
+                // the bezel takes from the room the toolbar would have at the page's foot, so the
+                // calibrated window-width steps still apply.
+                if root.toolbar-under: Rectangle {
+                    property <length> under-w: min(1240px, canvas.bezel-width);
+                    property <length> foot-w: min(1240px, canvas.width + dock.width - 32px);
+                    // The slot takes the column's width; without these the toolbar's own width
+                    // becomes the column's maximum and shrinks the canvas to it.
+                    min-width: 0px;
+                    max-width: 100000px;
+                    horizontal-stretch: 1;
+                    height: EditorTools.toolbar-height;
+                    under := EditorToolbar {
+                        width: min(parent.width, max(self.min-width, parent.under-w));
+                        x: (parent.width - self.width) / 2;
+                        y: 0;
+                        window-width: root.window-width - max(0px, parent.foot-w - parent.under-w);
+                    }
+                }
+                // Takes only the height the canvas can't use (past its aspect cap); an equal
+                // stretch would split the room in half and shrink the Device.
+                if root.toolbar-under: Rectangle {
+                    vertical-stretch: 0.001;
+                }
             }
 
             // The docked Tile action panel. The slot takes its width at once, so the canvas
@@ -1576,11 +1625,15 @@ export component EditorScreen inherits Rectangle {
           }
           // The toolbar runs under the canvas and the panel, so the Tile and its controls
           // stay in one place while the panel opens.
-          if !root.narrow || root.folded: HorizontalLayout {
+          // At large text the toolbar needs the room: it stays at the foot, up to 1,240 px wide.
+          if (!root.narrow || root.folded) && !root.toolbar-under: HorizontalLayout {
               padding-left: 16px;
               padding-right: 16px;
               padding-bottom: 12px;
+              alignment: center;
               EditorToolbar {
+                  horizontal-stretch: 1;
+                  max-width: 1240px;
                   window-width: root.window-width;
               }
           }
@@ -1631,11 +1684,21 @@ export component EditorScreen inherits Rectangle {
         clicked => { EditorTools.close(); }
     }
     if root.ready && EditorTools.popup != "": EditorPopover {
-        window-width: root.window-width;
-        x: root.edge + (root.folded ? 16px : 160px * min(1.4, Theme.text-scale) + 4px);
+        // Sized by the toolbar's room, so its menu holds what the toolbar left out.
+        window-width: EditorTools.toolbar-room;
+        // Above the toolbar, from its left edge (or past the Pages rail when the toolbar runs
+        // under it at the foot). Below it instead when the room above is short of a full
+        // popover and there is more below, as under the bezel in a tall window.
+        property <length> tool-x: EditorTools.toolbar-x - root.absolute-position.x;
+        property <length> tool-top: EditorTools.toolbar-y - root.absolute-position.y;
+        property <length> want: min(430px, root.height * 0.6);
+        property <length> above: self.tool-top - header.height - 16px;
+        property <length> below: root.height - self.tool-top - EditorTools.toolbar-height - 16px;
+        property <bool> drop: self.above < self.want && self.below > self.above;
+        x: max(self.tool-x, root.edge + (root.folded ? 16px : 160px * min(1.4, Theme.text-scale) + 4px));
         width: min(root.edge + root.work-width - self.x - 16px, 440px * Theme.text-scale);
-        height: min(430px, min(root.height * 0.6, max(80px, root.height - header.height - EditorTools.toolbar-height - 32px)));
-        y: max(8px, root.height - self.height - EditorTools.toolbar-height - 32px);
+        height: min(self.want, max(80px, self.drop ? self.below : self.above));
+        y: self.drop ? self.tool-top + EditorTools.toolbar-height + 8px : max(8px, self.tool-top - self.height - 8px);
     }
 
     if root.ready && root.cover-picker && EditorTools.picker != "": TilePicker {
