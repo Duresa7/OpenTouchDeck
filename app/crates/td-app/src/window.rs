@@ -44,6 +44,7 @@ pub(crate) struct State {
     save_soon: Timer,
     quit_requested: Cell<bool>,
     unavailable: RefCell<Option<Box<dyn Fn()>>>,
+    focus_lost: RefCell<Option<Box<dyn Fn()>>>,
     #[cfg(windows)]
     reveal: RefCell<Option<RevealHook>>,
     /// Runs after the window comes back from minimised or settles after a move.
@@ -60,6 +61,17 @@ impl State {
 
     fn unavailable(&self) {
         if let Some(callback) = self.unavailable.borrow().as_ref() {
+            callback();
+        }
+    }
+
+    /// Called when another window takes the keyboard focus from the main window.
+    pub(crate) fn on_focus_lost(&self, callback: impl Fn() + 'static) {
+        self.focus_lost.replace(Some(Box::new(callback)));
+    }
+
+    pub(crate) fn focus_lost(&self) {
+        if let Some(callback) = self.focus_lost.borrow().as_ref() {
             callback();
         }
     }
@@ -231,6 +243,7 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         save_soon: Timer::default(),
         quit_requested: Cell::new(false),
         unavailable: Default::default(),
+        focus_lost: Default::default(),
         #[cfg(windows)]
         reveal: Default::default(),
         #[cfg(windows)]
@@ -322,6 +335,9 @@ pub(crate) fn shown(ui: &AppWindow, state: &Rc<State>) {
     #[cfg(windows)]
     let app = ui.as_weak();
     window.on_winit_window_event(move |window, event| {
+        if let (Some(state), winit::event::WindowEvent::Focused(false)) = (weak.upgrade(), event) {
+            state.focus_lost();
+        }
         if let (
             Some(state),
             winit::event::WindowEvent::Moved(_) | winit::event::WindowEvent::Resized(_),

@@ -559,6 +559,18 @@ fn shortcut_row_shows_text_error_records_modifiers_cancels_and_resets() {
     rig.until("the shortcut row to return", |r| r.has("Change"));
     assert!(!rig.app.ui.get_shortcut_recording());
 
+    // Another window taking the focus cancels too: its keys can't reach the recorder.
+    rig.press("Change");
+    rig.until("recording before losing focus", |r| {
+        r.app.ui.get_shortcut_recording()
+    });
+    actions.borrow_mut().clear();
+    rig.app.state.focus_lost();
+    rig.until("recording to cancel after losing focus", |r| {
+        !r.app.ui.get_shortcut_recording()
+    });
+    assert_eq!(*actions.borrow(), [ShortcutAction::Cancel]);
+
     // Reset to default raises shortcut-reset.
     actions.borrow_mut().clear();
     rig.press("Reset to default");
