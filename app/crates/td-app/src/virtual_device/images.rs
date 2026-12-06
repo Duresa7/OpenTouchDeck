@@ -37,7 +37,17 @@ enum Decoded {
 
 fn decode(source: &Source, bytes: &[u8]) -> Option<Decoded> {
     if source.gif {
-        let gif = decode_gif(bytes, td_virtual::gif_decode_limits()).ok()?;
+        let gif = match decode_gif(bytes, td_virtual::gif_decode_limits()) {
+            Ok(gif) => gif,
+            Err(error) => {
+                // The Tile then shows its label, as the Firmware does; say why in the log.
+                eprintln!(
+                    "Virtual Device: couldn't play GIF {}: {error}",
+                    source.reference
+                );
+                return None;
+            }
+        };
         return Some(Decoded::Gif {
             frames: gif
                 .frames()
