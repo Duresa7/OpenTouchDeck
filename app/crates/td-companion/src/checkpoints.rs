@@ -12,6 +12,9 @@ pub enum Checkpoint {
     BeforeEditorReadback,
     /// A native editor Load is about to read the Device's Layout.
     BeforeEditorLoad,
+    /// A Device settings read is about to wait for the Device's settings gate and ask it. With
+    /// the fail flag, the read fails as a Device that didn't reply in time.
+    BeforeSettingsRead,
     /// An orientation change is about to send `SettingsPut`.
     BeforeOrientationPut,
     /// An orientation change sent `SettingsPut` and has more steps to run.

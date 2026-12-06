@@ -168,6 +168,18 @@ fn idle_patch(current: IdleSettings, patch: &PhotoFramePatch) -> IdleSettings {
 }
 impl Operations {
     pub async fn settings_get(&self, id: &DeviceId) -> Result<DeviceSettings, DeviceError> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            let checkpoints = self.checkpoints.clone();
+            tokio::task::spawn_blocking(move || {
+                checkpoints.pass(crate::checkpoints::Checkpoint::BeforeSettingsRead)
+            })
+            .await
+            .map_err(|error| DeviceError::Link {
+                reason: error.to_string(),
+            })?
+            .map_err(|()| DeviceError::Timeout)?;
+        }
         let _guard = self.settings_guard(id).await;
         let ctx = self;
         let id = id.clone();
