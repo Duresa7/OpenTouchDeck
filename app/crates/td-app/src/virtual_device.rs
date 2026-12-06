@@ -64,6 +64,13 @@ impl Host {
                 crate::window::reveal(ui);
             }
         });
+        let actions = self.actions.clone();
+        state.on_placed(move |ui| {
+            use slint::ComponentHandle;
+            // A full queue already holds work that re-reads the window; the next move or
+            // restore re-checks again.
+            let _ = actions.try_send(windows::WindowAction::RecheckCover(ui.as_weak()));
+        });
     }
 }
 

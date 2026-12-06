@@ -258,6 +258,14 @@ impl Screens {
                 screens.handle.virtual_devices().clear_main_window_cover();
             }
         });
+        // Keys pressed in another window can't reach the recorder, so recording stops rather
+        // than waiting with a prompt nobody can answer.
+        let weak = Rc::downgrade(&screens);
+        screens.window.on_focus_lost(move || {
+            if let Some(screens) = weak.upgrade() {
+                screens.abandon_virtual_shortcut();
+            }
+        });
         #[cfg(windows)]
         on!(&screens, ui, on_install_update, |screens| {
             let handle = screens.handle.clone();

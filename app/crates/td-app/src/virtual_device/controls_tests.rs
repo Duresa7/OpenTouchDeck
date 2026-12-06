@@ -528,7 +528,8 @@ fn fallback_handle_shows_only_with_show_handle_and_requests_controls() {
     settle(&ui);
 
     let handle = button(&ui, "Show controls");
-    // 96×40 design px at 800×480 (unit = 0.8 px) => 76.8 × 32.0 px, centred on top edge.
+    // 96 design px wide at 800×480 (unit = 0.8 px) => 76.8 px, centred on the top edge, and
+    // at least 40 design px tall.
     let unit = 480.0 / 600.0;
     assert!(
         handle.size().width + 0.5 >= 96.0 * unit,
@@ -583,6 +584,113 @@ fn fallback_handle_shows_only_with_show_handle_and_requests_controls() {
     ui.set_show_handle(false);
     settle(&ui);
     assert!(labelled(&ui, "Show controls").is_empty());
+}
+
+/// Windows keeps touches in about the top 28 px of a full-screen window for its edge gestures.
+const WINDOWS_EDGE_BAND: f32 = 28.0;
+
+#[test]
+fn the_tab_reaches_well_below_the_windows_edge_band_on_small_panels() {
+    for (w, h) in [(1024, 600), (800, 480), (1920, 1080)] {
+        let ui = deck_window(w, h);
+        ui.set_show_handle(true);
+        ui.set_hint_visible(true);
+        settle(&ui);
+        advance(&ui, 250);
+        let unit = f32::from(h) / 600.0;
+
+        let handle = button(&ui, "Show controls");
+        let bottom = handle.absolute_position().y + handle.size().height;
+        assert!(
+            bottom + 0.5 >= 64.0_f32.max(40.0 * unit),
+            "{w}×{h}: tab bottom {bottom}"
+        );
+        assert!(
+            bottom - WINDOWS_EDGE_BAND >= 36.0 - 0.5,
+            "{w}×{h}: only {} px of the tab sits below the edge band",
+            bottom - WINDOWS_EDGE_BAND
+        );
+
+        // The visible pill keeps its size and place.
+        let pill = ElementHandle::find_by_element_id(&ui, "DeckControls::handle-pill")
+            .next()
+            .expect("visible handle pill");
+        assert!((pill.absolute_position().y - 8.0 * unit).abs() <= 0.5);
+        assert!((pill.size().height - 5.0 * unit).abs() <= 0.5);
+        assert!((pill.size().width - 36.0 * unit).abs() <= 0.5);
+
+        // The hint moves down with the taller target.
+        let hint = ElementHandle::find_by_element_id(&ui, "DeckControls::hint")
+            .next()
+            .expect("hint container");
+        assert!(
+            hint.absolute_position().y >= bottom,
+            "{w}×{h}: hint y {} above tab bottom {bottom}",
+            hint.absolute_position().y
+        );
+    }
+}
+
+#[test]
+fn a_downward_swipe_from_the_tab_opens_the_controls_once_and_a_tap_still_does() {
+    let ui = deck_window(800, 480);
+    let requested = Rc::new(Cell::new(0usize));
+    let touch_downs = Rc::new(Cell::new(0usize));
+    ui.on_controls_requested({
+        let requested = requested.clone();
+        move || requested.set(requested.get() + 1)
+    });
+    ui.on_touch_down({
+        let touch_downs = touch_downs.clone();
+        move |_, _| touch_downs.set(touch_downs.get() + 1)
+    });
+    ui.set_show_handle(true);
+    settle(&ui);
+    let handle = button(&ui, "Show controls");
+    let x = center(&handle).x;
+    let top = handle.absolute_position().y;
+    let window = ui.window();
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: LogicalPosition::new(from.0, from.1),
+            button: PointerEventButton::Left,
+        });
+        for step in 1..=6u8 {
+            let t = f32::from(step) / 6.0;
+            window.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(
+                    from.0 + (to.0 - from.0) * t,
+                    from.1 + (to.1 - from.1) * t,
+                ),
+            });
+        }
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(to.0, to.1),
+            button: PointerEventButton::Left,
+        });
+        window.dispatch_event(WindowEvent::PointerExited);
+    };
+
+    // A swipe that ends inside the tab opens once: its release isn't a second tap.
+    drag((x, top + 10.0), (x, top + 40.0));
+    assert_eq!(requested.get(), 1, "swipe within the tab");
+
+    // A swipe that carries on over the Tiles opens too.
+    drag((x, top + 10.0), (x, 300.0));
+    assert_eq!(requested.get(), 2, "swipe past the tab");
+
+    // A little finger jitter is still a tap.
+    drag((x, top + 20.0), (x + 3.0, top + 24.0));
+    assert_eq!(requested.get(), 3, "tap with jitter");
+
+    // A drag sideways off the tab is neither a swipe down nor a tap.
+    drag((x, top + 20.0), (x + 200.0, top + 20.0));
+    assert_eq!(requested.get(), 3, "sideways drag");
+
+    // A mostly sideways drag that drifts down past the swipe distance still isn't a swipe down.
+    drag((x - 20.0, top + 10.0), (x + 180.0, top + 60.0));
+    assert_eq!(requested.get(), 3, "diagonal drag that is mostly sideways");
+    assert_eq!(touch_downs.get(), 0, "nothing reaches the deck");
 }
 
 #[test]

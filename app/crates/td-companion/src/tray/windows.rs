@@ -20,7 +20,7 @@ use td_core::settings::{Shortcut, VirtualDisplay};
 use windows_sys::{
     Win32::{
         Foundation::*,
-        System::LibraryLoader::GetModuleHandleW,
+        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
         UI::{
             Controls::{LIM_SMALL, LoadIconMetric},
             Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
@@ -254,10 +254,56 @@ fn identity_flags(icon: &NOTIFYICONDATAW) -> u32 {
     if same { NIF_GUID } else { 0 }
 }
 
+/// True when no other live instance of the app holds the tray, so an icon already registered
+/// under the GUID was left by one that crashed. The first call, made before the first
+/// `NIM_ADD`, claims a named mutex that the owning process holds until it exits; Windows
+/// releases it if the process crashes. A process that finds it taken closes its handle, so the
+/// mutex goes away with the owner.
+fn sole_tray_owner() -> bool {
+    static SOLE: OnceLock<bool> = OnceLock::new();
+    *SOLE.get_or_init(|| {
+        let name = wide(r"Local\OpenTouchDeck.TrayIcon");
+        // SAFETY: `name` is a live nul-terminated string. The owner deliberately keeps its
+        // handle open for the life of the process, which is what marks this instance as live.
+        // A non-owner closes the handle it was given.
+        unsafe {
+            let mutex = CreateMutexW(null(), 0, name.as_ptr());
+            if mutex.is_null() {
+                return false;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(mutex);
+                return false;
+            }
+            // The handle is leaked on purpose: holding it until exit is what marks this
+            // instance as the live tray owner. Don't close it.
+            true
+        }
+    })
+}
+
 fn add_icon(icon: &mut NOTIFYICONDATAW) {
+    // Claim tray ownership before the first add, so a later instance can never mistake this
+    // live icon for one a crashed instance left behind.
+    let sole = sole_tray_owner();
     icon.uFlags = identity_flags(icon) | NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     // SAFETY: The tray thread owns the window and icon and passes initialized icon data.
     let mut added = unsafe { Shell_NotifyIconW(NIM_ADD, icon) } != 0;
+    if !added && icon.uFlags & NIF_GUID != 0 {
+        // Explorer may not have been ready a moment ago, and a crashed instance can leave its
+        // icon registered under the GUID. Try the GUID once more, clearing that stale icon
+        // first unless another live instance owns it.
+        // SAFETY: The same live notification data identifies the icon by its GUID.
+        unsafe {
+            if sole {
+                Shell_NotifyIconW(NIM_DELETE, icon);
+            }
+            added = Shell_NotifyIconW(NIM_ADD, icon) != 0;
+        }
+        if added {
+            eprintln!("Registered the tray icon by GUID on the second try.");
+        }
+    }
     if !added && icon.uFlags & NIF_GUID != 0 {
         // Explorer associates the GUID with the original executable path. A build
         // launched from a different path can still use its own HWND and icon ID.

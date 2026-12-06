@@ -114,6 +114,77 @@ async fn main_window_cover_is_temporary_and_show_clears_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_display_change_uncovers_the_deck_but_keeps_a_saved_hide() {
+    let first = monitor("fixture-primary", 1, 1920, 1080);
+    let second = monitor("fixture-deck", 2, 1280, 720);
+    let source = FakeMonitorSource::new(MonitorSnapshot(vec![first.clone(), second.clone()]));
+    let companion = TestCompanion::start_with_monitors(source).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let config = devices
+        .add("Desk", VirtualDisplay::Monitor(first.id.clone()))
+        .unwrap();
+    let hidden = devices.observe_hidden();
+
+    // Open app covered the deck; choosing Floating must bring it back.
+    devices.cover_by_main_window(&target(devices).await.device_id);
+    assert!(*hidden.borrow());
+    devices.float(&config.id).unwrap();
+    assert!(!*hidden.borrow(), "Floating shows a covered deck");
+
+    // The same on a move to another monitor.
+    devices.full_screen(&config.id).unwrap();
+    devices.cover_by_main_window(&target(devices).await.device_id);
+    assert!(*hidden.borrow());
+    devices
+        .set_display(&config.id, VirtualDisplay::Monitor(second.id.clone()))
+        .unwrap();
+    assert!(!*hidden.borrow(), "another monitor shows a covered deck");
+
+    // A saved Hide outlives both the cover and the display change.
+    devices.set_hidden(true).unwrap();
+    devices.cover_by_main_window(&target(devices).await.device_id);
+    devices.float(&config.id).unwrap();
+    assert!(*hidden.borrow(), "the saved Hide stays");
+    assert!(devices.get().unwrap().hidden);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restoring_or_moving_the_main_window_rechecks_open_apps_cover() {
+    let companion = TestCompanion::start_with_monitors(primary(1920, 1080)).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    devices.add("Desk", VirtualDisplay::Primary).unwrap();
+    let id = target(devices).await.device_id;
+    let hidden = devices.observe_hidden();
+
+    devices.recheck_main_window_cover(&id, true);
+    assert!(!*hidden.borrow(), "only Open app's cover is re-applied");
+
+    devices.cover_by_main_window(&id);
+    devices.clear_main_window_cover();
+    assert!(!*hidden.borrow(), "minimized");
+    devices.recheck_main_window_cover(&id, true);
+    assert!(*hidden.borrow(), "restored on the deck's monitor");
+    devices.recheck_main_window_cover(&id, false);
+    assert!(!*hidden.borrow(), "moved off the deck's monitor");
+    devices.recheck_main_window_cover(&id, true);
+    assert!(
+        !*hidden.borrow(),
+        "moving back doesn't cover without Open app"
+    );
+
+    devices.cover_by_main_window(&id);
+    devices.toggle_hidden().unwrap();
+    assert!(!*hidden.borrow(), "Show ends the cover");
+    devices.recheck_main_window_cover(&id, true);
+    assert!(
+        !*hidden.borrow(),
+        "and a later restore doesn't bring it back"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_hidden_device_and_its_shortcut_survive_restart_until_shown() {
     let data = tempfile::tempdir().unwrap();
     let source = primary(1920, 1080);

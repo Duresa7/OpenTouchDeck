@@ -14,7 +14,13 @@ use crate::icon_pack;
 
 const SOURCE_BYTES: usize = 16 << 20;
 const SOURCE_SIDE: usize = 4096;
-const SOURCE_FRAMES: usize = 300;
+/// Bomb guard on the input: frames beyond this are refused, not dropped.
+const SOURCE_FRAMES: usize = 2000;
+/// Frames a normalized (stored) GIF may hold; store admission, not the source.
+const STORED_FRAMES: usize = 300;
+/// Bound on decoded RGBA kept while normalizing: the working canvas and the canvas saved
+/// for disposal 3. Fitted output frames are bounded by the Device budget and by
+/// `SOURCE_RGBA / 4` pixels in total.
 const SOURCE_RGBA: usize = 64 << 20;
 const MAX_DELAY_CS: u32 = u16::MAX as u32;
 const MIN_SIDE: u16 = 32;
@@ -49,6 +55,9 @@ pub struct NormalizedGif {
     pub frames: usize,
     pub delays_ms: Vec<u32>,
     pub fps_shown: f64,
+    /// Most decoded RGBA bytes held at once: the source canvases plus the fitted
+    /// output frames. It scales with the output, not with the source frame count.
+    pub peak_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,12 +117,21 @@ impl fmt::Display for GifError {
 }
 impl std::error::Error for GifError {}
 
-struct Composed {
-    pixels: RgbaImage,
-    delay_cs: u32,
+/// What a cheap first pass learns about the source without decoding pixels.
+struct Scan {
+    width: u32,
+    height: u32,
+    delays_cs: Vec<u32>,
+    /// Some frame uses disposal 3, so a second canvas is kept.
+    restores: bool,
 }
 
 /// Fits a GIF to a Tile and Device budget without truncating its loop.
+/// It streams: each source frame is composited onto one canvas and only the frames
+/// it keeps are fitted to the output size, so memory scales with the output.
+/// Frames shorter than the minimum delay merge with the frames after them; if the
+/// loop still has more frames than the Device allows, evenly spaced frames are kept
+/// and each lasts until the next kept one, so the loop length is unchanged.
 /// Source delays below 20 ms become 100 ms, matching browser playback.
 /// Contain centres on a transparent canvas; cover crops the centre. Alpha is
 /// thresholded at 128 for GIF's binary transparency. Background disposal clears
@@ -163,22 +181,18 @@ pub fn normalize_gif_until(
     {
         return Err(GifError::InvalidLimits);
     }
-    let source = decode(bytes, &stop)?;
-    let timeline = resample(&source, limits)?;
+    let source = scan(bytes, &stop)?;
+    let timeline = resample(&source.delays_cs, limits)?;
     let mut width = target.width.min(limits.image.0).min(SOURCE_SIDE as u16);
     let mut height = target.height.min(limits.image.1).min(SOURCE_SIDE as u16);
     let mut smallest = usize::MAX;
+    let mut peak_bytes = 0;
     loop {
         stop.check()?;
         let pixels = usize::from(width) * usize::from(height) * timeline.len();
         if pixels <= limits.max_frame_pixels_total && pixels <= SOURCE_RGBA / 4 {
-            let fitted = timeline
-                .iter()
-                .map(|&(i, _)| {
-                    stop.check()?;
-                    Ok(fit(&source[i].pixels, width, height, target.fit))
-                })
-                .collect::<Result<Vec<_>, GifError>>()?;
+            let size = (width, height, target.fit);
+            let fitted = render(bytes, &source, &timeline, size, &stop, &mut peak_bytes)?;
             let bytes = encode(&fitted, &timeline, width, height, background, &stop)?;
             stop.check()?;
             smallest = smallest.min(bytes.len());
@@ -192,6 +206,7 @@ pub fn normalize_gif_until(
                     frames: timeline.len(),
                     fps_shown: timeline.len() as f64 * 1000.0 / f64::from(duration),
                     delays_ms,
+                    peak_bytes,
                 });
             }
         }
@@ -228,61 +243,128 @@ fn bound(kind: SourceLimit, actual: usize, limit: usize) -> Result<(), GifError>
     }
 }
 
-fn decode(bytes: &[u8], stop: &Stop) -> Result<Vec<Composed>, GifError> {
+fn header(bytes: &[u8], skip: bool) -> Result<gif::Decoder<&[u8]>, GifError> {
     bound(SourceLimit::Bytes, bytes.len(), SOURCE_BYTES)?;
     if !bytes.starts_with(b"GIF87a") && !bytes.starts_with(b"GIF89a") {
         return Err(GifError::NotGif);
     }
     let mut options = DecodeOptions::new();
     options.set_color_output(ColorOutput::RGBA);
-    let mut decoder = options.read_info(bytes).map_err(|_| GifError::Corrupt)?;
+    options.skip_frame_decoding(skip);
+    options.read_info(bytes).map_err(|_| GifError::Corrupt)
+}
+
+/// First pass: checks every source limit and reads the delays, skipping LZW decoding,
+/// so the frames to keep are known before any pixel is decoded.
+fn scan(bytes: &[u8], stop: &Stop) -> Result<Scan, GifError> {
+    let mut decoder = header(bytes, true)?;
     let (w, h) = (usize::from(decoder.width()), usize::from(decoder.height()));
     bound(SourceLimit::Width, w, SOURCE_SIDE)?;
     bound(SourceLimit::Height, h, SOURCE_SIDE)?;
     if w == 0 || h == 0 {
         return Err(GifError::Corrupt);
     }
-    let mut canvas = RgbaImage::new(w as u32, h as u32);
-    let mut frames = Vec::new();
-    while let Some(info) = decoder.next_frame_info().map_err(|_| GifError::Corrupt)? {
+    let canvas = w * h * 4;
+    bound(SourceLimit::DecodedRgba, canvas, SOURCE_RGBA)?;
+    let mut scan = Scan {
+        width: u32::from(decoder.width()),
+        height: u32::from(decoder.height()),
+        delays_cs: Vec::new(),
+        restores: false,
+    };
+    while let Some(info) = decoder.read_next_frame().map_err(|_| GifError::Corrupt)? {
         stop.check()?;
-        bound(SourceLimit::Frames, frames.len() + 1, SOURCE_FRAMES)?;
+        bound(SourceLimit::Frames, scan.delays_cs.len() + 1, SOURCE_FRAMES)?;
         bound(SourceLimit::Width, usize::from(info.width), SOURCE_SIDE)?;
         bound(SourceLimit::Height, usize::from(info.height), SOURCE_SIDE)?;
-        bound(
-            SourceLimit::DecodedRgba,
-            (frames.len() + 1) * w * h * 4,
-            SOURCE_RGBA,
-        )?;
-        let (left, top, fw, fh, dispose, delay) = (
+        if info.dispose == DisposalMethod::Previous && !scan.restores {
+            bound(SourceLimit::DecodedRgba, 2 * canvas, SOURCE_RGBA)?;
+            scan.restores = true;
+        }
+        let (left, top) = (u32::from(info.left), u32::from(info.top));
+        let (fw, fh) = (u32::from(info.width), u32::from(info.height));
+        if fw == 0 || fh == 0 || left + fw > scan.width || top + fh > scan.height {
+            return Err(GifError::Corrupt);
+        }
+        scan.delays_cs.push(if info.delay < 2 {
+            10
+        } else {
+            u32::from(info.delay)
+        });
+    }
+    if scan.delays_cs.is_empty() {
+        return Err(GifError::Corrupt);
+    }
+    Ok(scan)
+}
+
+/// Second pass: composites every source frame onto one canvas, honouring disposal
+/// and transparency, and fits the canvas to `size` right after each frame the
+/// timeline keeps. `peak` records the most decoded bytes held at once.
+fn render(
+    bytes: &[u8],
+    source: &Scan,
+    timeline: &[(usize, u32)],
+    (w, h, mode): (u16, u16, Fit),
+    stop: &Stop,
+    peak: &mut usize,
+) -> Result<Vec<RgbaImage>, GifError> {
+    let mut decoder = header(bytes, false)?;
+    let mut canvas = RgbaImage::new(source.width, source.height);
+    let canvas_bytes = canvas.as_raw().len();
+    let mut saved = source
+        .restores
+        .then(|| RgbaImage::new(source.width, source.height));
+    let canvases = canvas_bytes * if saved.is_some() { 2 } else { 1 };
+    let frame_bytes = usize::from(w) * usize::from(h) * 4;
+    let mut fitted: Vec<RgbaImage> = Vec::with_capacity(timeline.len());
+    let mut kept = timeline.iter().map(|&(index, _)| index).peekable();
+    let mut rgba = Vec::new();
+    let mut index = 0;
+    *peak = (*peak).max(canvases);
+    while let Some(info) = decoder.next_frame_info().map_err(|_| GifError::Corrupt)? {
+        stop.check()?;
+        let (left, top, fw, dispose) = (
             u32::from(info.left),
             u32::from(info.top),
             u32::from(info.width),
-            u32::from(info.height),
             info.dispose,
-            info.delay,
         );
-        if fw == 0 || fh == 0 || left + fw > w as u32 || top + fh > h as u32 {
+        let fh = u32::from(info.height);
+        // The scan pass checked these on the same bytes; recheck so a mismatch can't panic.
+        if index >= source.delays_cs.len()
+            || fw == 0
+            || left + fw > source.width
+            || top + fh > source.height
+        {
             return Err(GifError::Corrupt);
         }
-        let previous = (dispose == DisposalMethod::Previous).then(|| canvas.clone());
-        let mut rgba = vec![0; decoder.buffer_size()];
+        if dispose == DisposalMethod::Previous {
+            saved
+                .as_mut()
+                .ok_or(GifError::Corrupt)?
+                .copy_from_slice(&canvas);
+        }
+        rgba.resize(decoder.buffer_size(), 0);
         decoder
             .read_into_buffer(&mut rgba)
             .map_err(|_| GifError::Corrupt)?;
-        for (i, p) in rgba.as_chunks::<4>().0.iter().enumerate() {
-            if p[3] != 0 {
-                canvas.put_pixel(
-                    left + i as u32 % fw,
-                    top + i as u32 / fw,
-                    Rgba([p[0], p[1], p[2], p[3]]),
-                );
+        for (y, row) in (top..).zip(rgba.chunks_exact(fw as usize * 4)) {
+            for (x, p) in (left..).zip(row.as_chunks::<4>().0) {
+                if p[3] != 0 {
+                    canvas.put_pixel(x, y, Rgba(*p));
+                }
             }
         }
-        frames.push(Composed {
-            pixels: canvas.clone(),
-            delay_cs: if delay < 2 { 10 } else { u32::from(delay) },
-        });
+        if kept.peek() == Some(&index) {
+            stop.check()?;
+            let image = fit(&canvas, w, h, mode);
+            // A delay longer than one GIF frame can hold repeats its frame.
+            while kept.next_if_eq(&index).is_some() {
+                fitted.push(image.clone());
+            }
+            *peak = (*peak).max(canvases + fitted.len() * frame_bytes);
+        }
         match dispose {
             DisposalMethod::Background => {
                 for y in top..top + fh {
@@ -291,20 +373,26 @@ fn decode(bytes: &[u8], stop: &Stop) -> Result<Vec<Composed>, GifError> {
                     }
                 }
             }
-            DisposalMethod::Previous => canvas = previous.ok_or(GifError::Corrupt)?,
+            DisposalMethod::Previous => {
+                canvas.copy_from_slice(saved.as_ref().ok_or(GifError::Corrupt)?);
+            }
             _ => {}
         }
+        index += 1;
     }
-    if frames.is_empty() {
+    if index != source.delays_cs.len() || fitted.len() != timeline.len() {
         return Err(GifError::Corrupt);
     }
-    Ok(frames)
+    Ok(fitted)
 }
 
-fn resample(source: &[Composed], limits: &AnimLimits) -> Result<Vec<(usize, u32)>, GifError> {
+/// Merges frames shorter than the minimum delay into the frames after them, then
+/// keeps evenly spaced frames if the loop has more than the Device allows. Each
+/// entry is a source frame index and how long it shows, in 10 ms units.
+fn resample(delays_cs: &[u32], limits: &AnimLimits) -> Result<Vec<(usize, u32)>, GifError> {
     let min_cs = limits.min_delay_ms.div_ceil(10);
-    let total: u32 = source.iter().map(|f| f.delay_cs).sum();
-    if source.len() == 1 {
+    let total: u32 = delays_cs.iter().sum();
+    if delays_cs.len() == 1 {
         return within_frame_budget(vec![(0, total.max(min_cs))], limits);
     }
     if total < min_cs {
@@ -315,8 +403,8 @@ fn resample(source: &[Composed], limits: &AnimLimits) -> Result<Vec<(usize, u32)
     }
     let mut groups = Vec::new();
     let (mut first, mut elapsed) = (0, 0);
-    for (index, frame) in source.iter().enumerate() {
-        elapsed += frame.delay_cs;
+    for (index, &delay) in delays_cs.iter().enumerate() {
+        elapsed += delay;
         if elapsed >= min_cs {
             groups.push((first, elapsed));
             first = index + 1;
@@ -326,8 +414,38 @@ fn resample(source: &[Composed], limits: &AnimLimits) -> Result<Vec<(usize, u32)
     if elapsed != 0 {
         groups.last_mut().ok_or(GifError::Corrupt)?.1 += elapsed;
     }
+    let mut keep = groups.len().min(limits.max_frames).max(1);
+    loop {
+        let timeline = split_long_delays(&spread(&groups, keep), min_cs)?;
+        if timeline.len() <= limits.max_frames || keep == 1 {
+            return within_frame_budget(timeline, limits);
+        }
+        keep -= 1;
+    }
+}
+
+/// Keeps `keep` evenly spaced groups; each kept group lasts until the next kept one.
+fn spread(groups: &[(usize, u32)], keep: usize) -> Vec<(usize, u32)> {
+    if keep >= groups.len() {
+        return groups.to_vec();
+    }
+    let starts: Vec<usize> = (0..keep).map(|j| j * groups.len() / keep).collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(j, &start)| {
+            let end = starts.get(j + 1).copied().unwrap_or(groups.len());
+            (
+                groups[start].0,
+                groups[start..end].iter().map(|g| g.1).sum(),
+            )
+        })
+        .collect()
+}
+
+fn split_long_delays(groups: &[(usize, u32)], min_cs: u32) -> Result<Vec<(usize, u32)>, GifError> {
     let mut timeline = Vec::new();
-    for (index, duration) in groups {
+    for &(index, duration) in groups {
         let parts = duration.div_ceil(MAX_DELAY_CS);
         for part in 0..parts {
             let delay = duration * (part + 1) / parts - duration * part / parts;
@@ -337,7 +455,7 @@ fn resample(source: &[Composed], limits: &AnimLimits) -> Result<Vec<(usize, u32)
             timeline.push((index, delay));
         }
     }
-    within_frame_budget(timeline, limits)
+    Ok(timeline)
 }
 
 fn within_frame_budget(
@@ -558,7 +676,7 @@ pub fn inspect_normalized(bytes: &[u8]) -> Result<GifInfo, GifError> {
     };
     while let Some(frame) = decoder.next_frame_info().map_err(|_| GifError::Corrupt)? {
         info.frames += 1;
-        bound(SourceLimit::Frames, info.frames, SOURCE_FRAMES)?;
+        bound(SourceLimit::Frames, info.frames, STORED_FRAMES)?;
         bound(
             SourceLimit::DecodedRgba,
             info.frames * usize::from(width) * usize::from(height) * 4,

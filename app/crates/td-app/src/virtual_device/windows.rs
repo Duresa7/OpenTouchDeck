@@ -1,7 +1,7 @@
 use super::{
     Handle,
     control_state::{
-        CaptureLoss, Controls, PrimaryTouch, TouchPhase, can_take_foreground, overlaps,
+        CaptureLoss, Controls, PrimaryTouch, TouchPhase, TouchStep, can_take_foreground, overlaps,
         restore_focus,
     },
     floating::{Hit, floating_hit, minimum_size, place_on_screen},
@@ -236,6 +236,8 @@ pub(super) async fn run(
 
 pub(super) enum WindowAction {
     OpenApp(slint::Weak<AppWindow>),
+    /// The main window came back from minimised or moved: re-check Open app's cover.
+    RecheckCover(slint::Weak<AppWindow>),
     Change(td_companion::devices::DeviceId, DisplayAction),
 }
 
@@ -276,12 +278,17 @@ fn perform_action(
                 runtime,
             );
         }
+        WindowAction::RecheckCover(weak) => {
+            if let Some(ui) = weak.upgrade() {
+                recheck_cover(companion, current, &ui);
+            }
+        }
         WindowAction::OpenApp(weak) => {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
             main_window::restore_reveal(&ui, !ui.window().is_visible());
-            let bounds = restored_app_bounds(&ui);
+            let bounds = app_bounds(&ui, true);
             if let Some(current) = current
                 && !current.placement.floating
                 && !current.placement.hidden()
@@ -297,10 +304,27 @@ fn perform_action(
                 main_window::focus(&ui);
             }
             if let Some(current) = current {
-                current.placement.close_controls(current.hwnd, true);
+                // The main window takes the focus, so the app that had it before the controls
+                // opened doesn't get it back.
+                current.placement.close_controls(current.hwnd, false);
                 release_foreground(current.hwnd, HWND::default());
             }
         }
+    }
+}
+
+fn recheck_cover(companion: &Handle, current: Option<&MonitorWindow>, ui: &AppWindow) {
+    let Some(current) = current.filter(|current| !current.placement.floating) else {
+        return;
+    };
+    if !ui.window().is_visible() {
+        return;
+    }
+    if let Some(bounds) = app_bounds(ui, false) {
+        companion.virtual_devices().recheck_main_window_cover(
+            &current.target.device_id,
+            overlaps(bounds, current.target.bounds_px()),
+        );
     }
 }
 
@@ -312,7 +336,9 @@ fn report_change(result: Result<Result<(), VirtualDeviceError>, JoinError>) {
     }
 }
 
-fn restored_app_bounds(ui: &AppWindow) -> Option<RectPx> {
+/// The main window's bounds. With `restore`, a minimised window is first restored without
+/// activating it; without, a minimised window has none.
+fn app_bounds(ui: &AppWindow, restore: bool) -> Option<RectPx> {
     ui.window()
         .with_winit_window(|window| {
             let raw = window.window_handle().ok()?.as_raw();
@@ -324,6 +350,9 @@ fn restored_app_bounds(ui: &AppWindow) -> Option<RectPx> {
             // bounds without activating it while the deck may still cover that monitor.
             unsafe {
                 if IsIconic(hwnd).as_bool() {
+                    if !restore {
+                        return None;
+                    }
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
             }
@@ -424,7 +453,7 @@ impl MonitorWindow {
         let weak = Rc::downgrade(&placement);
         ui.window().on_winit_window_event(move |window, event| {
             if let (Some(placement), WinitEvent::Touch(touch)) = (weak.upgrade(), event) {
-                placement.touch(window, touch);
+                placement.touch(hwnd, window, touch);
                 EventResult::PreventDefault
             } else {
                 EventResult::Propagate
@@ -1072,7 +1101,7 @@ impl Placement {
         self.finish_interruption(hwnd, true);
     }
 
-    fn touch(&self, window: &slint::Window, touch: &Touch) {
+    fn touch(&self, hwnd: HWND, window: &slint::Window, touch: &Touch) {
         let point = touch
             .location
             .to_logical::<f32>(f64::from(window.scale_factor()));
@@ -1091,8 +1120,22 @@ impl Placement {
             WinitTouchPhase::Cancelled => TouchPhase::Cancelled,
         };
         let step = self.touch.borrow_mut().touch(touch.id, phase);
-        if let (Some(step), Some(ui)) = (step, self.ui.upgrade()) {
-            super::forward_touch(&ui, step, LogicalPosition::new(point.x, point.y));
+        let (Some(step), Some(ui)) = (step, self.ui.upgrade()) else {
+            return;
+        };
+        let position = LogicalPosition::new(point.x, point.y);
+        if step == TouchStep::CancelAndPress {
+            // End the lost contact the way a posted interruption does, controls included,
+            // before the new contact presses. While the controls were open, the new press only
+            // dismisses them: forwarding it would let it fall through to the Tile underneath.
+            let controls_were_open = ui.get_controls_open();
+            super::forward_touch(&ui, TouchStep::Cancel, position);
+            self.close_controls(hwnd, true);
+            if !controls_were_open {
+                super::forward_touch(&ui, TouchStep::Press, position);
+            }
+        } else {
+            super::forward_touch(&ui, step, position);
         }
     }
 
@@ -1118,8 +1161,10 @@ impl Placement {
 
     /// Runs behind the queued input, outside the message that reported the interruption.
     fn finish_interruption(&self, hwnd: HWND, cancel_all: bool) {
-        let touch = self.touch.borrow_mut().finish(cancel_all);
         let mouse = self.capture.borrow_mut().interrupted();
+        // The deck's touch contact is Slint's left-button grab, so losing mouse capture ends
+        // the contact too; otherwise its later moves and release would act on a dead press.
+        let touch = self.touch.borrow_mut().finish(cancel_all || mouse);
         if !touch && !mouse {
             return;
         }
@@ -1347,7 +1392,8 @@ unsafe extern "system" fn deck_proc(
                 .companion
                 .virtual_devices()
                 .report_floating_size(&placement.target.borrow(), None);
-            placement.cancel_press(hwnd);
+            // Cancel behind the queued input rather than inside the move loop's entry.
+            placement.post_interruption(hwnd, Interruption::All);
         }
         WM_EXITSIZEMOVE if placement.floating => placement.finish_drag(hwnd),
         WM_SIZE if placement.floating && placement.drag_origin.get().is_none() => {

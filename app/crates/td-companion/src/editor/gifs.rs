@@ -492,7 +492,7 @@ impl Session {
         let large = || format!("This GIF is too large for {device}. Choose a smaller GIF.");
         let text = match error.code.as_str() {
             "asset.too_large" if matches!(field, Some("gif_frames" | "source_frames")) => format!("This GIF is too long for {device}. Choose a shorter GIF."),
-            "asset.too_large" if field == Some("decoded_rgba") => "This GIF needs more than 64 MiB to decode all its frames. Choose a smaller or shorter GIF.".into(),
+            "asset.too_large" if field == Some("decoded_rgba") => "This GIF needs more than 64 MiB to decode. Choose a smaller GIF.".into(),
             "asset.too_large" => large(),
             "asset.too_short" => format!("This GIF is too short for {device}. Choose a GIF that plays for at least {} ms.", details.and_then(|d| d.get("limit")).and_then(|v| v.as_u64()).unwrap_or(100)),
             "asset.render_failed" => "Couldn't prepare this GIF. Choose another GIF.".into(),

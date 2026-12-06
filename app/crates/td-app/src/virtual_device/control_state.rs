@@ -157,6 +157,9 @@ impl PrimaryTouch {
             TouchPhase::Started => match self.contact {
                 None => TouchStep::Press,
                 Some(contact) if contact.interrupted => TouchStep::CancelAndPress,
+                // The same id starting again means Windows lost this contact's end, so the
+                // stuck press is cancelled rather than left holding every later touch off.
+                Some(contact) if contact.id == id => TouchStep::CancelAndPress,
                 Some(_) => return None,
             },
             TouchPhase::Moved if active => return Some(TouchStep::Move),
@@ -316,6 +319,31 @@ mod tests {
             "the late check leaves the new contact alone"
         );
         assert_eq!(touch.touch(2, Ended), Some(TouchStep::Release));
+    }
+
+    #[test]
+    fn a_contact_whose_end_was_lost_is_cancelled_when_its_id_starts_again() {
+        use TouchPhase::*;
+        let mut touch = PrimaryTouch::default();
+        assert_eq!(touch.touch(9, Started), Some(TouchStep::Press));
+        assert_eq!(touch.touch(9, Started), Some(TouchStep::CancelAndPress));
+        assert_eq!(touch.touch(9, Moved), Some(TouchStep::Move));
+        assert_eq!(touch.touch(9, Ended), Some(TouchStep::Release));
+        assert_eq!(touch.touch(10, Started), Some(TouchStep::Press));
+    }
+
+    #[test]
+    fn a_finished_grab_frees_the_contact_for_the_next_touch() {
+        use TouchPhase::*;
+        let mut touch = PrimaryTouch::default();
+        assert_eq!(touch.touch(4, Started), Some(TouchStep::Press));
+        assert!(touch.finish(true), "capture loss ends the contact");
+        assert_eq!(
+            touch.touch(4, Ended),
+            None,
+            "no release after the grab ended"
+        );
+        assert_eq!(touch.touch(5, Started), Some(TouchStep::Press));
     }
 
     #[test]

@@ -116,7 +116,18 @@ struct Visibility {
 struct VisibilityState {
     device: Option<DeviceId>,
     saved: bool,
+    /// The main window sits on the deck's monitor right now.
     covered: bool,
+    /// Open app put the main window on the deck's monitor, and nothing has shown the deck or
+    /// moved it since, so restoring or moving the main window re-checks the cover.
+    cover_owned: bool,
+}
+
+impl VisibilityState {
+    fn uncover(&mut self) {
+        self.covered = false;
+        self.cover_owned = false;
+    }
 }
 
 impl Visibility {
@@ -133,7 +144,7 @@ impl Visibility {
             *state = VisibilityState {
                 device,
                 saved,
-                covered: false,
+                ..VisibilityState::default()
             };
         });
     }
@@ -234,7 +245,7 @@ impl VirtualDevices {
         }
         self.visibility.update(|state| {
             state.saved = hidden;
-            state.covered = false;
+            state.uncover();
         });
         Ok(())
     }
@@ -244,13 +255,30 @@ impl VirtualDevices {
         self.visibility.update(|state| {
             if state.device.as_ref() == Some(id) {
                 state.covered = true;
+                state.cover_owned = true;
             }
         });
     }
 
-    /// Removes temporary cover when the main window hides or minimizes. Does no disk I/O.
+    /// Lifts the cover while the main window hides or minimizes; restoring it can cover the deck
+    /// again through `recheck_main_window_cover`. Does no disk I/O.
     pub fn clear_main_window_cover(&self) {
         self.visibility.update(|state| state.covered = false);
+    }
+
+    /// Re-applies Open app's cover after the main window is restored or moved: covered while
+    /// it `overlaps` the deck's monitor, and ended for good once it moves off. Does nothing if
+    /// Open app didn't cover this deck or the deck was shown or moved since. Does no disk I/O.
+    pub fn recheck_main_window_cover(&self, id: &DeviceId, overlaps: bool) {
+        self.visibility.update(|state| {
+            if state.cover_owned && state.device.as_ref() == Some(id) {
+                if overlaps {
+                    state.covered = true;
+                } else {
+                    state.uncover();
+                }
+            }
+        });
     }
 
     /// Latches the first Hide even if the Device is shown again before the tray can read it.
@@ -393,6 +421,8 @@ impl VirtualDevices {
             )?;
             self.unlink(state);
             state.display_watch.change_target();
+            // A deck that Open app covered shows on its new display; a saved Hide stays.
+            self.visibility.update(VisibilityState::uncover);
             self.displays.publish(VirtualDisplayState::Inactive);
             self.displays.refresh();
         }
