@@ -65,19 +65,42 @@ impl Shortcut {
         shift: bool,
         meta: bool,
     ) -> Result<Self, ShortcutError> {
+        Self::from_key_event_with_layout(text, ctrl, alt, shift, meta, |key| {
+            key.is_ascii_alphanumeric()
+                .then(|| key.to_ascii_uppercase())
+                .and_then(|key| u8::try_from(key).ok())
+        })
+    }
+
+    /// Resolves printable key text through the active keyboard layout.
+    /// The lookup returns the Windows virtual key for a supported letter or number.
+    ///
+    /// # Errors
+    /// Refuses unsupported keys and combinations without the required global modifier.
+    pub fn from_key_event_with_layout(
+        text: &str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        meta: bool,
+        virtual_key: impl FnOnce(char) -> Option<u8>,
+    ) -> Result<Self, ShortcutError> {
         let mut chars = text.chars();
         let key = chars.next().ok_or(ShortcutError::UnsupportedKey)?;
         if chars.next().is_some() {
             return Err(ShortcutError::UnsupportedKey);
         }
-        let key = key.to_ascii_uppercase();
         let code = u32::from(key);
-        if !key.is_ascii_alphanumeric()
-            && !(SLINT_F1..=SLINT_F24).contains(&code)
-            && !NAMED_KEYS.iter().any(|entry| entry.0 == key)
+        let key = if (SLINT_F1..=SLINT_F24).contains(&code)
+            || NAMED_KEYS.iter().any(|entry| entry.0 == key)
         {
-            return Err(ShortcutError::UnsupportedKey);
-        }
+            key
+        } else {
+            virtual_key(key)
+                .map(char::from)
+                .filter(|key| key.is_ascii_uppercase() || key.is_ascii_digit())
+                .ok_or(ShortcutError::UnsupportedKey)?
+        };
         if !(ctrl || alt || meta || (SLINT_F13..=SLINT_F24).contains(&code)) {
             return Err(ShortcutError::MissingModifier);
         }

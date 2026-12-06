@@ -14,7 +14,7 @@ use td_companion::{
         VirtualDisplayState, VirtualDisplayUnavailable, duration_label, start_after_choices,
     },
 };
-use td_core::settings::{VirtualDeviceSettings, VirtualDisplay};
+use td_core::settings::{Shortcut, ShortcutError, VirtualDeviceSettings, VirtualDisplay};
 use td_host::monitors::MonitorSnapshot;
 use tokio::sync::{mpsc, watch};
 
@@ -36,13 +36,7 @@ pub(crate) struct ShortcutView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ShortcutAction {
     Change,
-    Recorded {
-        key: String,
-        ctrl: bool,
-        alt: bool,
-        shift: bool,
-        meta: bool,
-    },
+    Recorded(Result<Shortcut, ShortcutError>),
     Cancel,
     Reset,
 }
@@ -186,13 +180,9 @@ impl Screens {
             ui,
             on_shortcut_recorded,
             |s, key: SharedString, ctrl: bool, alt: bool, shift: bool, meta: bool| {
-                s.dispatch_shortcut(ShortcutAction::Recorded {
-                    key: key.into(),
-                    ctrl,
-                    alt,
-                    shift,
-                    meta,
-                });
+                s.dispatch_shortcut(ShortcutAction::Recorded(shortcut::record_key(
+                    &key, ctrl, alt, shift, meta,
+                )));
             }
         );
         on!(self, ui, on_shortcut_cancel, |s| {

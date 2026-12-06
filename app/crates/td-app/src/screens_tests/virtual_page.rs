@@ -459,9 +459,7 @@ fn shortcut_row_shows_text_error_records_modifiers_cancels_and_resets() {
                     next.recording = true;
                     next.error.clear();
                 }
-                ShortcutAction::Cancel
-                | ShortcutAction::Reset
-                | ShortcutAction::Recorded { .. } => {
+                ShortcutAction::Cancel | ShortcutAction::Reset | ShortcutAction::Recorded(_) => {
                     next.recording = false;
                 }
             }
@@ -522,13 +520,9 @@ fn shortcut_row_shows_text_error_records_modifiers_cancels_and_resets() {
     }
     assert_eq!(
         *actions.borrow(),
-        [ShortcutAction::Recorded {
-            key: "k".into(),
-            ctrl: true,
-            alt: true,
-            shift: true,
-            meta: false,
-        }]
+        [ShortcutAction::Recorded(
+            td_core::settings::Shortcut::from_key_event("k", true, true, true, false)
+        )]
     );
     rig.until("recording to end", |r| !r.app.ui.get_shortcut_recording());
 
