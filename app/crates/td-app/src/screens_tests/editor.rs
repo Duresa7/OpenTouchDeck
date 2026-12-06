@@ -1352,10 +1352,11 @@ fn a_gif_tile_plays_its_prepared_gif_on_the_canvas() {
     }
 
     // Nobody sees the canvas from Settings, so its GIF stops waking the app and its frames go.
+    // The page change alone pauses it: no refresh runs before the check.
     rig.app.ui.set_page(Page::Settings);
-    rig.until("the GIF preview to pause", |r| {
-        !r.screens.gif_previews_playing()
-    });
+    settle(&rig.app);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+    assert!(!rig.screens.gif_previews_playing());
     assert_eq!(rig.screens.gif_previews_cached(), 0);
     // While paused the Tile shows no frame at all, however much time passes.
     rig.screens.refresh();
