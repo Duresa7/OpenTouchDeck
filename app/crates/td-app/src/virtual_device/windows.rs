@@ -437,34 +437,37 @@ impl MonitorWindow {
         } else {
             None
         };
-        let deck = link_window(companion, runtime, target, size).await??;
-        let current = displays
-            .borrow()
-            .target()
-            .filter(|current| current.same_session(target))
-            .cloned()
-            .ok_or(VirtualDeviceError::DisplayChanged)?;
-        let bounds = if floating {
-            bounds
-        } else {
-            window_bounds(current.bounds_px())
-        };
-        placement.bounds.set(bounds);
-        placement.reported_size.set(size);
-        pin(hwnd, bounds, SET_WINDOW_POS_FLAGS::default())?;
-        ui.set_can_full_screen(current.can_full_screen());
-        bind_input(&ui, &deck, &placement, hwnd);
-        bind_controls(&ui, &placement, hwnd, options.actions, options.opener);
-        if floating {
-            placement.report_size(hwnd, false);
-        }
-        let mut views = deck.subscribe_view();
-        let images = Images::new(&ui, deck, runtime.clone())?;
-        let first = views.borrow_and_update().clone();
-        render(&ui, &first);
-        images.update(&first);
-        placement.linked.set(true);
-        placement.sync_visibility(hwnd)?;
+        let link = link_window(companion, runtime, target, size).await?;
+        let (current, views, images, view_stamp) = finish_link(link, |deck| {
+            let current = displays
+                .borrow()
+                .target()
+                .filter(|current| current.same_session(target))
+                .cloned()
+                .ok_or(VirtualDeviceError::DisplayChanged)?;
+            let bounds = if floating {
+                bounds
+            } else {
+                window_bounds(current.bounds_px())
+            };
+            placement.bounds.set(bounds);
+            placement.reported_size.set(size);
+            pin(hwnd, bounds, SET_WINDOW_POS_FLAGS::default())?;
+            ui.set_can_full_screen(current.can_full_screen());
+            bind_input(&ui, &deck, &placement, hwnd);
+            bind_controls(&ui, &placement, hwnd, options.actions, options.opener);
+            if floating {
+                placement.report_size(hwnd, false);
+            }
+            let mut views = deck.subscribe_view();
+            let images = Images::new(&ui, deck, runtime.clone())?;
+            let first = views.borrow_and_update().clone();
+            render(&ui, &first);
+            images.update(&first);
+            placement.linked.set(true);
+            placement.sync_visibility(hwnd)?;
+            Ok((current, views, images, ViewStamp::from(first.as_ref())))
+        })?;
         #[cfg(feature = "mock")]
         let snapshots = super::snapshot::watch(&ui);
         Ok(Self {
@@ -475,7 +478,7 @@ impl MonitorWindow {
             views,
             saves,
             images,
-            view_stamp: ViewStamp::from(first.as_ref()),
+            view_stamp,
             #[cfg(feature = "mock")]
             _snapshots: snapshots,
         })
@@ -608,6 +611,21 @@ async fn link_window(
             }
         })
         .await
+}
+
+fn finish_link<T>(
+    link: Result<Deck, VirtualDeviceError>,
+    ready: impl FnOnce(Deck) -> Result<T, Box<dyn Error>>,
+) -> Result<T, Box<dyn Error>> {
+    ready(link?)
+}
+
+fn show_if_visible(ui: &VirtualWindow, hidden: bool) -> Result<bool, slint::PlatformError> {
+    if hidden || ui.window().is_visible() {
+        return Ok(false);
+    }
+    ui.show()?;
+    Ok(true)
 }
 
 fn bind_input(ui: &VirtualWindow, deck: &Deck, placement: &Rc<Placement>, hwnd: HWND) {
@@ -985,25 +1003,24 @@ impl Placement {
         let Some(ui) = self.ui.upgrade().filter(|_| self.linked.get()) else {
             return Ok(());
         };
-        if self.hidden() {
+        let hidden = self.hidden();
+        if hidden {
             self.cancel_press(hwnd);
             self.hint_timer.stop();
             ui.set_hint_visible(false);
             if ui.window().is_visible() {
                 ui.hide()?;
             }
-        } else if !ui.window().is_visible() {
-            ui.show()?;
-            if !self.floating && !self.hint_shown.replace(true) {
-                ui.set_hint_visible(true);
-                let weak = self.ui.clone();
-                self.hint_timer
-                    .start(slint::TimerMode::SingleShot, HINT_TIMEOUT, move || {
-                        if let Some(ui) = weak.upgrade() {
-                            ui.set_hint_visible(false);
-                        }
-                    });
-            }
+        }
+        if show_if_visible(&ui, hidden)? && !self.floating && !self.hint_shown.replace(true) {
+            ui.set_hint_visible(true);
+            let weak = self.ui.clone();
+            self.hint_timer
+                .start(slint::TimerMode::SingleShot, HINT_TIMEOUT, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_hint_visible(false);
+                    }
+                });
         }
         Ok(())
     }
