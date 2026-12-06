@@ -93,12 +93,12 @@ async fn an_unanswered_first_read_retries_with_backoff_on_the_same_usb_link() {
     let session = handle.bluetooth_session(&id);
     let view = session.subscribe();
 
-    // Delay the first reply past the request timeout and make the first retry's reply invalid.
-    deck.delay_replies(Duration::from_millis(3200));
+    // Leave the first read unanswered and make the first retry's reply invalid. A lost reply, unlike a delayed one,
+    // doesn't hold the heartbeat's ping past its timeout, which would close the link.
+    deck.lose_ble_state_replies(1);
     assert!(!session.load().await);
     assert_eq!(session.view().problem, Some(BluetoothProblem::ReadFailed));
     assert_eq!(session.view().stack, None);
-    deck.delay_replies(Duration::ZERO);
     deck.set_ble_capability(Some(0));
     time::pause();
     time::advance(Duration::from_millis(500)).await;
@@ -470,9 +470,11 @@ async fn a_recovered_stack_clears_its_problem() {
     let recovered = settled(&view, |view| view.stack == Some(BluetoothStack::On)).await;
     assert_eq!(recovered.problem, None, "a poll cleared the problem");
     assert_eq!(recovered.pairing_window, BluetoothPairingWindow::Open);
+    // The heartbeat's `ping` and `link.state` aren't commands.
     assert!(
         deck.received()[sent..]
             .iter()
+            .filter(|request| !matches!(request["m"].as_str(), Some("ping" | "link.state")))
             .all(|request| request["m"] == "ble.state"),
         "no command was sent"
     );

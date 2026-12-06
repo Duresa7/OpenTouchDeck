@@ -575,6 +575,12 @@ impl MockDeck {
         self.state().ble.host_reset();
     }
 
+    /// The next `count` `ble.state` requests get no reply. Later requests, the heartbeat among them, are answered on
+    /// time, which a long `delay_replies` can't do: it holds every reply behind the slow one.
+    pub fn lose_ble_state_replies(&self, count: u32) {
+        self.state().ble.lose_state_replies = count;
+    }
+
     /// Makes the Device's storage writes fail: changing the setting or forgetting a bond answers `storage`.
     pub fn fail_ble_storage(&self, fail: bool) {
         self.state().ble.storage_fails = fail;
@@ -1680,6 +1686,13 @@ impl MockDeck {
             let mut state = self.state();
             if state.net.lose_forget_replies > 0 {
                 state.net.lose_forget_replies -= 1;
+                return Vec::new();
+            }
+        }
+        if m == "ble.state" {
+            let mut state = self.state();
+            if state.ble.lose_state_replies > 0 {
+                state.ble.lose_state_replies -= 1;
                 return Vec::new();
             }
         }
