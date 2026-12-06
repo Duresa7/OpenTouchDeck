@@ -168,3 +168,10 @@ pub fn listed(prefix: &str, tarball: &[u8]) -> Curated {
         samples: vec!["spotify".into()],
     }
 }
+
+/// How many times this thread has decoded every frame of a GIF, through
+/// [`crate::deck_assets::decode_gif`], [`crate::deck_assets::decode_stored_gif`] or
+/// [`crate::gif_normalize::inspect_normalized`].
+pub fn gif_decodes() -> usize {
+    crate::deck_assets::GIF_DECODES.with(std::cell::Cell::get)
+}

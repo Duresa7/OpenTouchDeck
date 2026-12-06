@@ -729,34 +729,82 @@ pub struct GifInfo {
     pub min_delay_ms: u32,
 }
 
+/// Checks that `bytes` is a GIF the normalizer could have written: the Asset store's admission.
 pub fn inspect_normalized(bytes: &[u8]) -> Result<GifInfo, GifError> {
-    bound(SourceLimit::Bytes, bytes.len(), 1 << 20)?;
-    if !bytes.starts_with(b"GIF89a") {
-        return Err(GifError::NotGif);
+    crate::deck_assets::count_gif_decode();
+    let mut frames = NormalizedFrames::open(bytes)?;
+    while frames.next()?.is_some() {}
+    frames.finish()
+}
+
+/// One frame of a normalized GIF: global palette indices over the whole canvas.
+pub(crate) struct IndexedFrame<'a> {
+    pub(crate) delay_cs: u16,
+    pub(crate) transparent: Option<u8>,
+    pub(crate) indices: &'a [u8],
+    /// The global palette, three bytes a colour.
+    pub(crate) palette: &'a [u8],
+}
+
+/// Reads a normalized GIF a frame at a time and refuses it at the first frame
+/// [`inspect_normalized`] would refuse, so a decode can check it in the same pass.
+pub(crate) struct NormalizedFrames<'a> {
+    decoder: gif::Decoder<&'a [u8]>,
+    palette: Vec<u8>,
+    info: GifInfo,
+    transparent: Option<u8>,
+    pixels: Vec<u8>,
+}
+
+impl<'a> NormalizedFrames<'a> {
+    pub(crate) fn open(bytes: &'a [u8]) -> Result<Self, GifError> {
+        bound(SourceLimit::Bytes, bytes.len(), 1 << 20)?;
+        if !bytes.starts_with(b"GIF89a") {
+            return Err(GifError::NotGif);
+        }
+        let decoder = DecodeOptions::new()
+            .read_info(bytes)
+            .map_err(|_| GifError::Corrupt)?;
+        let (width, height) = (decoder.width(), decoder.height());
+        bound(SourceLimit::Width, width.into(), SOURCE_SIDE)?;
+        bound(SourceLimit::Height, height.into(), SOURCE_SIDE)?;
+        let palette = decoder.global_palette().ok_or(GifError::Corrupt)?.to_vec();
+        if width == 0 || height == 0 {
+            return Err(GifError::Corrupt);
+        }
+        Ok(Self {
+            decoder,
+            palette,
+            info: GifInfo {
+                width,
+                height,
+                frames: 0,
+                min_delay_ms: u32::MAX,
+            },
+            transparent: None,
+            pixels: Vec::new(),
+        })
     }
-    let mut decoder = DecodeOptions::new()
-        .read_info(bytes)
-        .map_err(|_| GifError::Corrupt)?;
-    let (width, height) = (decoder.width(), decoder.height());
-    bound(SourceLimit::Width, width.into(), SOURCE_SIDE)?;
-    bound(SourceLimit::Height, height.into(), SOURCE_SIDE)?;
-    if width == 0 || height == 0 || decoder.global_palette().is_none() {
-        return Err(GifError::Corrupt);
+
+    pub(crate) fn info(&self) -> &GifInfo {
+        &self.info
     }
-    let palette_colors = decoder.global_palette().map_or(0, |p| p.len() / 3);
-    let mut transparent = None;
-    let mut info = GifInfo {
-        width,
-        height,
-        frames: 0,
-        min_delay_ms: u32::MAX,
-    };
-    while let Some(frame) = decoder.next_frame_info().map_err(|_| GifError::Corrupt)? {
-        info.frames += 1;
-        bound(SourceLimit::Frames, info.frames, STORED_FRAMES)?;
+
+    pub(crate) fn next(&mut self) -> Result<Option<IndexedFrame<'_>>, GifError> {
+        let Some(frame) = self
+            .decoder
+            .next_frame_info()
+            .map_err(|_| GifError::Corrupt)?
+        else {
+            return Ok(None);
+        };
+        let (width, height) = (self.info.width, self.info.height);
+        let palette_colors = self.palette.len() / 3;
+        self.info.frames += 1;
+        bound(SourceLimit::Frames, self.info.frames, STORED_FRAMES)?;
         bound(
             SourceLimit::DecodedRgba,
-            info.frames * usize::from(width) * usize::from(height) * 4,
+            self.info.frames * usize::from(width) * usize::from(height) * 4,
             SOURCE_RGBA,
         )?;
         if frame.left != 0
@@ -770,28 +818,40 @@ pub fn inspect_normalized(bytes: &[u8]) -> Result<GifInfo, GifError> {
         {
             return Err(GifError::Corrupt);
         }
-        if let Some(index) = frame.transparent {
+        let (delay_cs, transparent) = (frame.delay, frame.transparent);
+        if let Some(index) = transparent {
             if usize::from(index) >= palette_colors
-                || transparent.is_some_and(|previous| previous != index)
+                || self.transparent.is_some_and(|previous| previous != index)
             {
                 return Err(GifError::Corrupt);
             }
-            transparent = Some(index);
+            self.transparent = Some(index);
         }
-        info.min_delay_ms = info.min_delay_ms.min(u32::from(frame.delay) * 10);
-        let mut pixels = vec![0; decoder.buffer_size()];
-        decoder
-            .read_into_buffer(&mut pixels)
+        self.info.min_delay_ms = self.info.min_delay_ms.min(u32::from(delay_cs) * 10);
+        self.pixels.resize(self.decoder.buffer_size(), 0);
+        self.decoder
+            .read_into_buffer(&mut self.pixels)
             .map_err(|_| GifError::Corrupt)?;
-        if pixels
+        if self
+            .pixels
             .iter()
             .any(|index| usize::from(*index) >= palette_colors)
         {
             return Err(GifError::Corrupt);
         }
+        Ok(Some(IndexedFrame {
+            delay_cs,
+            transparent,
+            indices: &self.pixels,
+            palette: &self.palette,
+        }))
     }
-    if info.frames == 0 || decoder.repeat() != Repeat::Infinite {
-        return Err(GifError::Corrupt);
+
+    /// Call once [`Self::next`] returns `None`.
+    pub(crate) fn finish(self) -> Result<GifInfo, GifError> {
+        if self.info.frames == 0 || self.decoder.repeat() != Repeat::Infinite {
+            return Err(GifError::Corrupt);
+        }
+        Ok(self.info)
     }
-    Ok(info)
 }
