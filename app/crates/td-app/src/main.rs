@@ -318,6 +318,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 tray = Some(td_companion::tray::start(
                     &handle,
                     std::sync::Arc::new(move || opener.open()),
+                    runtime.handle(),
                 ));
             }
             app.run(&handle, runtime.handle())

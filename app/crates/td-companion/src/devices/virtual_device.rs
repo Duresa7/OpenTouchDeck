@@ -1,8 +1,14 @@
 //! The Companion's configured Virtual Device and its display-owned link.
 #[path = "virtual_display.rs"]
 mod display;
+#[path = "virtual_shortcut.rs"]
+mod shortcut;
 use display::{DisplayWatch, Displays};
 pub use display::{VirtualDisplayState, VirtualDisplayUnavailable, VirtualMonitor};
+#[cfg(windows)]
+pub(crate) use shortcut::ShortcutRequest;
+pub use shortcut::ShortcutStatus;
+use shortcut::Shortcuts;
 
 use super::{
     Carrier, ControlLayout, DeviceAdded, DeviceId, DeviceManager, DeviceRemoved, DeviceSummary,
@@ -13,7 +19,10 @@ use std::{
     fmt::Write,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use td_core::{
@@ -25,6 +34,7 @@ use td_core::{
 use td_host::monitors::{MonitorError, MonitorSource, report_screen};
 use td_link::{LinkError, Session, SessionConfig};
 use td_virtual::Deck;
+use tokio::sync::watch;
 
 const HELLO: Duration = Duration::from_secs(2);
 
@@ -47,6 +57,9 @@ pub enum VirtualDeviceError {
     InvalidDisplay,
     #[error("The selected monitor isn't connected.")]
     MonitorUnavailable,
+    /// The Virtual Device has yet to leave a monitor for a floating window.
+    #[error("The Virtual Device has no remembered monitor.")]
+    NoRememberedMonitor,
     #[error("The Virtual Device's display changed before the window was ready.")]
     DisplayChanged,
     #[error(transparent)]
@@ -72,6 +85,9 @@ pub struct VirtualDevices {
     clock: crate::clock::Clock,
     configured: Mutex<Option<Configured>>,
     displays: Displays,
+    hidden: watch::Sender<bool>,
+    has_hidden_this_run: AtomicBool,
+    shortcuts: Shortcuts,
     #[cfg(any(test, feature = "test-hooks"))]
     link_checkpoint: Mutex<Option<LinkCheckpoint>>,
 }
@@ -112,6 +128,9 @@ impl VirtualDevices {
             clock,
             configured: Mutex::new(None),
             displays: Displays::new(monitors),
+            hidden: watch::channel(false).0,
+            has_hidden_this_run: AtomicBool::new(false),
+            shortcuts: Shortcuts::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             link_checkpoint: Mutex::default(),
         }
@@ -120,7 +139,10 @@ impl VirtualDevices {
     pub(crate) fn restore(&self) -> Result<(), VirtualDeviceError> {
         if let Some(settings) = AppSettings::load(&self.dirs)?.virtual_device {
             let mut configured = self.configured.lock();
+            let (hidden, shortcut) = (settings.hidden, settings.shortcut);
             *configured = Some(self.register(settings, false)?);
+            self.publish_hidden(hidden);
+            self.shortcuts.configure(Some(shortcut));
             self.displays.refresh();
         }
         Ok(())
@@ -131,6 +153,49 @@ impl VirtualDevices {
             .lock()
             .as_ref()
             .map(|state| state.settings.clone())
+    }
+
+    /// Watches whether the configured Virtual Device is hidden.
+    pub fn observe_hidden(&self) -> watch::Receiver<bool> {
+        self.hidden.subscribe()
+    }
+
+    /// Saves visibility without changing the display session. Run off the UI thread.
+    pub fn set_hidden(&self, hidden: bool) -> Result<(), VirtualDeviceError> {
+        self.change_hidden(|_| hidden)
+    }
+
+    /// Toggles and saves visibility. Run off the UI thread.
+    pub fn toggle_hidden(&self) -> Result<(), VirtualDeviceError> {
+        self.change_hidden(|hidden| !hidden)
+    }
+
+    fn change_hidden(&self, next: impl FnOnce(bool) -> bool) -> Result<(), VirtualDeviceError> {
+        let mut configured = self.configured.lock();
+        let device = configured
+            .as_mut()
+            .ok_or(VirtualDeviceError::NotConfigured)?;
+        let hidden = next(device.settings.hidden);
+        if hidden != device.settings.hidden {
+            device.settings =
+                AppSettings::set_virtual_device_hidden(&self.dirs, device.id.as_str(), hidden)?;
+            if hidden {
+                self.has_hidden_this_run.store(true, Ordering::Release);
+            }
+            self.publish_hidden(hidden);
+        }
+        Ok(())
+    }
+
+    fn publish_hidden(&self, hidden: bool) {
+        self.hidden
+            .send_if_modified(|current| std::mem::replace(current, hidden) != hidden);
+    }
+
+    /// Latches the first Hide even if the Device is shown again before the tray can read it.
+    #[cfg(windows)]
+    pub(crate) fn has_hidden_this_run(&self) -> bool {
+        self.has_hidden_this_run.load(Ordering::Acquire)
     }
 
     /// Saves when the idle screen goes dark and applies it to the current window, if any.
@@ -175,11 +240,16 @@ impl VirtualDevices {
             name: name.into(),
             display,
             monitor_name,
+            last_monitor: None,
+            hidden: false,
+            shortcut: Default::default(),
             floating_bounds: Default::default(),
             last_floating_setup: None,
             idle: Default::default(),
         };
         *configured = Some(self.register(settings.clone(), true)?);
+        self.publish_hidden(false);
+        self.shortcuts.configure(Some(settings.shortcut));
         self.displays.refresh();
         Ok(settings)
     }
@@ -193,6 +263,35 @@ impl VirtualDevices {
     ) -> Result<VirtualDeviceSettings, VirtualDeviceError> {
         let mut configured = self.configured.lock();
         let state = matching(&mut configured, id)?;
+        self.set_display_for(state, display)
+    }
+
+    /// Moves the Virtual Device to a floating window. Run off the UI thread.
+    pub fn float(&self, id: &str) -> Result<VirtualDeviceSettings, VirtualDeviceError> {
+        self.set_display(id, VirtualDisplay::Floating)
+    }
+
+    /// Returns a floating Virtual Device to its remembered monitor if it is still connected.
+    /// Run off the UI thread.
+    pub fn full_screen(&self, id: &str) -> Result<VirtualDeviceSettings, VirtualDeviceError> {
+        let mut configured = self.configured.lock();
+        let state = matching(&mut configured, id)?;
+        if state.settings.display != VirtualDisplay::Floating {
+            return Ok(state.settings.clone());
+        }
+        let monitor = state
+            .settings
+            .last_monitor
+            .clone()
+            .ok_or(VirtualDeviceError::NoRememberedMonitor)?;
+        self.set_display_for(state, VirtualDisplay::Monitor(monitor))
+    }
+
+    fn set_display_for(
+        &self,
+        state: &mut Configured,
+        display: VirtualDisplay,
+    ) -> Result<VirtualDeviceSettings, VirtualDeviceError> {
         if self.devices.inner.stop.load(Ordering::Acquire) {
             return Err(VirtualDeviceError::Stopping);
         }
@@ -201,11 +300,21 @@ impl VirtualDevices {
         }
         let (display, monitor_name) = self.displays.select(display)?;
         if state.settings.display != display {
+            let last_monitor = if display == VirtualDisplay::Floating {
+                match &state.settings.display {
+                    VirtualDisplay::Monitor(id) => Some(id.clone()),
+                    VirtualDisplay::Primary => self.displays.legacy_primary(&state.display_watch),
+                    VirtualDisplay::Floating => None,
+                }
+            } else {
+                None
+            };
             state.settings = AppSettings::set_virtual_display(
                 &self.dirs,
-                id,
+                state.id.as_str(),
                 &display,
                 monitor_name.as_deref(),
+                last_monitor.as_ref(),
             )?;
             self.unlink(state);
             state.display_watch.change_target();
@@ -234,6 +343,8 @@ impl VirtualDevices {
         };
         drop(entry);
         *configured = None;
+        self.publish_hidden(false);
+        self.shortcuts.configure(None);
         self.displays.publish(VirtualDisplayState::Inactive);
         let layouts = td_virtual::remove_saved_layouts(&self.data.join("virtual-device").join(id));
         let draft = match std::fs::remove_file(crate::editor::draft_path(&self.data, id)) {

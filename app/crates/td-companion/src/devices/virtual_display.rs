@@ -9,7 +9,8 @@ use td_core::{
     settings::{FloatingBounds, VirtualDeviceSettings, VirtualDisplay},
 };
 use td_host::monitors::{
-    Monitor, MonitorError, MonitorSnapshot, MonitorSource, RectPx, WatchGuard, changes, find,
+    Monitor, MonitorError, MonitorId, MonitorSnapshot, MonitorSource, RectPx, WatchGuard, changes,
+    find,
 };
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
@@ -28,6 +29,7 @@ pub struct VirtualMonitor {
 struct FloatingPlacement {
     window_generation: u64,
     monitors: MonitorSnapshot,
+    can_full_screen: bool,
     setup: String,
     saved: Option<FloatingBounds>,
     last: Option<FloatingBounds>,
@@ -52,6 +54,13 @@ impl VirtualMonitor {
 
     pub fn floating_monitors(&self) -> Option<&MonitorSnapshot> {
         self.floating.as_ref().map(|placement| &placement.monitors)
+    }
+
+    /// Whether this floating window's remembered monitor was in the latest monitor snapshot.
+    pub fn can_full_screen(&self) -> bool {
+        self.floating
+            .as_ref()
+            .is_some_and(|placement| placement.can_full_screen)
     }
 
     pub fn saved_floating_bounds(&self, use_last_setup: bool) -> Option<FloatingBounds> {
@@ -176,6 +185,15 @@ impl Displays {
             VirtualDisplay::Monitor(monitor.id.clone()),
             Some(monitor.friendly_name.clone()),
         ))
+    }
+
+    pub(super) fn legacy_primary(&self, watch: &DisplayWatch) -> Option<MonitorId> {
+        let snapshot = self.source.snapshot().ok();
+        snapshot
+            .as_ref()
+            .and_then(|snapshot| selected(snapshot, &VirtualDisplay::Primary))
+            .or_else(|| selected(&watch.previous, &VirtualDisplay::Primary))
+            .map(|monitor| monitor.id.clone())
     }
 }
 
@@ -554,6 +572,10 @@ fn floating_target(
         .and_then(|key| settings.floating_bounds.get(key))
         .copied();
     let (w, h) = watch.floating_size.unwrap_or_default();
+    let can_full_screen = settings
+        .last_monitor
+        .as_ref()
+        .is_some_and(|id| find(&watch.previous, id).is_some());
     VirtualMonitor {
         device_id: id.clone(),
         bounds_px: RectPx { x: 0, y: 0, w, h },
@@ -562,6 +584,7 @@ fn floating_target(
         floating: Some(Arc::new(FloatingPlacement {
             window_generation: watch.window_generation,
             monitors: watch.previous.clone(),
+            can_full_screen,
             setup,
             saved,
             last,

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub use crate::shortcut::{Shortcut, ShortcutError};
 use crate::{deck_idle::DeckIdleSettings, layout::Orientation};
 
 /// Preferences for the app on this PC, separate from a Device's [`Settings`].
@@ -63,6 +64,15 @@ pub struct VirtualDeviceSettings {
     pub display: VirtualDisplay,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor_name: Option<String>,
+    /// The monitor the Virtual Device last left for a floating window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_monitor: Option<MonitorId>,
+    /// Whether the Virtual Device should stay hidden until shown again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Global shortcut for showing or hiding the Virtual Device.
+    #[serde(default, skip_serializing_if = "Shortcut::is_default")]
+    pub shortcut: Shortcut,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub floating_bounds: BTreeMap<String, FloatingBounds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,6 +184,38 @@ impl AppSettings {
         })
     }
 
+    /// Saves visibility without replacing the Virtual Device's other settings.
+    pub fn set_virtual_device_hidden(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        hidden: bool,
+    ) -> std::io::Result<VirtualDeviceSettings> {
+        Self::edit_virtual_device(dirs, id, |device| {
+            if hidden {
+                device.insert("hidden".into(), Value::Bool(true));
+            } else {
+                device.remove("hidden");
+            }
+            Ok(())
+        })
+    }
+
+    /// Saves the shortcut without replacing the Virtual Device's other settings.
+    pub fn set_virtual_device_shortcut(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        shortcut: Shortcut,
+    ) -> std::io::Result<VirtualDeviceSettings> {
+        Self::edit_virtual_device(dirs, id, |device| {
+            if shortcut.is_default() {
+                device.remove("shortcut");
+            } else {
+                device.insert("shortcut".into(), serde_json::to_value(shortcut)?);
+            }
+            Ok(())
+        })
+    }
+
     fn edit_virtual_device_idle(
         dirs: &crate::app_dirs::Dirs,
         id: &str,
@@ -226,12 +268,13 @@ impl AppSettings {
         })
     }
 
-    /// Writes the selected display without replacing the Device's other settings.
+    /// Saves the selected display and any monitor it left in one settings write.
     pub fn set_virtual_display(
         dirs: &crate::app_dirs::Dirs,
         id: &str,
         display: &VirtualDisplay,
         name: Option<&str>,
+        last_monitor: Option<&MonitorId>,
     ) -> std::io::Result<VirtualDeviceSettings> {
         Self::edit_virtual_device(dirs, id, |device| {
             device.insert("display".into(), serde_json::to_value(display)?);
@@ -239,6 +282,9 @@ impl AppSettings {
                 device.insert("monitor_name".into(), Value::String(name.into()));
             } else {
                 device.remove("monitor_name");
+            }
+            if let Some(monitor) = last_monitor {
+                device.insert("last_monitor".into(), serde_json::to_value(monitor)?);
             }
             Ok(())
         })
