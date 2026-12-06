@@ -554,6 +554,16 @@ export component AddVirtualDialog inherits Rectangle {
     property <int> trap-last-pulse: 0;
 
     background: Theme.smoke;
+    // It opens as one object: the smoke and the card fade in together, the card from 97 %.
+    property <bool> shown;
+    init => {
+        self.shown = true;
+    }
+    opacity: self.shown ? 1 : 0;
+    animate opacity {
+        duration: Theme.fade(180ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
 
     TouchArea {
         clicked => {
@@ -584,6 +594,11 @@ export component AddVirtualDialog inherits Rectangle {
         }
 
         dialog := Rectangle {
+            transform-scale: root.shown ? 1 : 0.97;
+            animate transform-scale {
+                duration: Theme.move(180ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
             accessible-role: groupbox;
             accessible-label: "Add Virtual Device";
             width: root.dlg-w;

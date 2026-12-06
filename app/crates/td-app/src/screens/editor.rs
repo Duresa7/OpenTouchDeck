@@ -362,7 +362,8 @@ impl Screens {
         let screen = screen_of(device, &view);
         let name = device.map_or_else(|| view.device_name.clone(), super::shown_name);
         let reading = editor.reading.get().is_some();
-        let mapped = map(&view, screen, &name, reading);
+        let mut mapped = map(&view, screen, &name, reading);
+        mapped.state.connected = device.is_some_and(super::connected);
         *editor.shown.borrow_mut() = Some((view, screen));
         self.show_editor(ui, mapped);
         self.show_approvals(ui);
@@ -572,7 +573,7 @@ pub(crate) fn map(view: &EditorView, screen: ScreenSize, name: &str, reading: bo
                 state(
                     "empty",
                     format!("{named} has no Layout yet."),
-                    &format!("Start one here, then send it to {name}."),
+                    "",
                     String::new(),
                 )
             }

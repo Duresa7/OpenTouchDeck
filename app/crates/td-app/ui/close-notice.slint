@@ -7,6 +7,16 @@ export component CloseNotice inherits Rectangle {
     callback quit();
 
     background: Theme.smoke;
+    // It opens as one object: the smoke and the card fade in together, the card from 97 %.
+    property <bool> shown;
+    init => {
+        self.shown = true;
+    }
+    opacity: self.shown ? 1 : 0;
+    animate opacity {
+        duration: Theme.fade(180ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
 
     // Clicks behind the notice don't reach the page.
     TouchArea { }
@@ -30,6 +40,11 @@ export component CloseNotice inherits Rectangle {
         }
 
         dialog := Rectangle {
+            transform-scale: root.shown ? 1 : 0.97;
+            animate transform-scale {
+                duration: Theme.move(180ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
             // Side by side when they fit, stacked at large text sizes.
             property <bool> wide: self.width >= 300px * Theme.text-scale;
             property <length> gap: 8px;

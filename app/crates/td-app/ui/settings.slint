@@ -200,7 +200,7 @@ component SettingsNavRow inherits Rectangle {
         background: touch.has-hover && root.enabled && !Theme.high-contrast ? Theme.hover : transparent;
         border-width: Theme.high-contrast && touch.has-hover && root.enabled ? 2px : 0px;
         border-color: Theme.text;
-        animate background { duration: 120ms; }
+        animate background { duration: Theme.fade(120ms); }
     }
 
     content := HorizontalLayout {

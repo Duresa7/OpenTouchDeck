@@ -86,7 +86,7 @@ export component InfoTip inherits Rectangle {
         background: touch.has-hover || root.showing ? Theme.hover : transparent;
         border-width: Theme.high-contrast && (touch.has-hover || root.showing) ? 1px : 0;
         border-color: Theme.contrast.window-text;
-        animate background { duration: 120ms; }
+        animate background { duration: Theme.fade(120ms); }
 
         Path {
             width: 16px * Theme.icon-scale;

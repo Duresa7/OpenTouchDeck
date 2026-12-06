@@ -52,7 +52,7 @@ component ConnectedChip inherits Rectangle {
     border-width: Theme.high-contrast && touch.has-hover ? 2px : 1px;
     border-color: Theme.stroke-strong;
     background: touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.fade(120ms); }
 
     dot := StatusDot {
         x: 13px;
@@ -154,6 +154,8 @@ export component AppWindow inherits Window {
     // About: "Check now" was pressed, and a check is running.
     callback check-updates();
     in property <bool> update-checking;
+    // A newer release's page, where this app can't install it itself (Linux, macOS).
+    in property <string> update-page;
     callback page-changed();
     changed page => {
         InfoTips.close();
@@ -705,6 +707,7 @@ export component AppWindow inherits Window {
                             update-ready: root.update-ready;
                             update-installing: root.update-installing;
                             update-checking: root.update-checking;
+                            update-page: root.update-page;
                             auto-updates: root.pc.update-on;
                             auto-updates-enabled: root.pc.update-enabled;
                             back-label: root.back-label;

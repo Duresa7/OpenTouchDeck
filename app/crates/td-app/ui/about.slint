@@ -52,6 +52,8 @@ component LocalSwitch inherits Rectangle {
     background: self.checked
         ? (self.enabled ? Theme.accent : Theme.disabled-fill)
         : (Theme.high-contrast ? Theme.contrast.window : transparent);
+    // The fill arrives with the knob.
+    animate background, border-color { duration: Theme.fade(150ms); }
 
     knob := Rectangle {
         width: root.knob-s;
@@ -194,6 +196,9 @@ export component AboutPage inherits ScrollingPage {
     // V2 properties & callbacks.
     in property <string> back-label: "Settings";
     in property <bool> update-checking: false;
+    // A newer release's page, where this app can't install it itself: Check now's button
+    // becomes Open release page.
+    in property <string> update-page;
     in property <bool> auto-updates: true;
     in property <bool> auto-updates-enabled: true;
     callback install-update();
@@ -373,7 +378,14 @@ export component AboutPage inherits ScrollingPage {
                             root.install-update();
                         }
                     }
-                    if !root.update-ready && !root.update-installing: ActionButton {
+                    if root.update-page != "": ActionButton {
+                        text: "Open release page";
+                        primary: true;
+                        clicked => {
+                            root.open-url(root.update-page);
+                        }
+                    }
+                    if !root.update-ready && !root.update-installing && root.update-page == "": ActionButton {
                         text: root.update-checking ? "Checking…" : "Check now";
                         enabled: !root.update-checking;
                         clicked => {
@@ -417,7 +429,14 @@ export component AboutPage inherits ScrollingPage {
                             root.install-update();
                         }
                     }
-                    if !root.update-ready && !root.update-installing: ActionButton {
+                    if root.update-page != "": ActionButton {
+                        text: "Open release page";
+                        primary: true;
+                        clicked => {
+                            root.open-url(root.update-page);
+                        }
+                    }
+                    if !root.update-ready && !root.update-installing && root.update-page == "": ActionButton {
                         text: root.update-checking ? "Checking…" : "Check now";
                         enabled: !root.update-checking;
                         clicked => {

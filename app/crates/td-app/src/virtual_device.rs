@@ -153,6 +153,8 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
     ui.set_idle_photo_height(photo_size.height as f32 / height);
     ui.set_dim_opacity(f32::from(view.overlay.dim_percent) / 100.0);
     ui.set_asleep(matches!(view.overlay.idle, IdleView::Asleep));
+    // The system's animations setting, as the main window follows it.
+    ui.set_reduce_motion(crate::look::reduce_motion());
 
     tiles::render(ui, view);
 }
@@ -337,6 +339,37 @@ mod tests {
             "photo y {} is not centred",
             position.y
         );
+    }
+
+    #[test]
+    fn the_virtual_device_follows_the_systems_animations_setting() {
+        use slint::ComponentHandle;
+        crate::ui_tests::init();
+        let main = crate::AppWindow::new().unwrap();
+        let (deck, _carrier) = td_virtual::Deck::open(
+            "020000000002".into(),
+            "Desk".into(),
+            ScreenSize { w: 800, h: 480 },
+            None,
+        )
+        .unwrap();
+        let ui = crate::VirtualWindow::new().unwrap();
+        for reduce in [true, false] {
+            crate::look::apply(
+                &main,
+                &crate::look::Look {
+                    reduce_motion: reduce,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(main.global::<crate::Theme>().get_reduce_motion(), reduce);
+            super::render(&ui, &deck.view());
+            assert_eq!(
+                ui.get_reduce_motion(),
+                reduce,
+                "the deck's overlays follow it"
+            );
+        }
     }
 
     fn rendered_window() -> crate::VirtualWindow {

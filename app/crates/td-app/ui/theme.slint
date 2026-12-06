@@ -67,6 +67,8 @@ export global Theme {
     out property <brush> subtle-selected: high-contrast ? transparent : dark ? #ffffff0f : #0000000a;
     out property <brush> control: high-contrast ? contrast.button-face : dark ? #ffffff0f : #ffffffb3;
     out property <brush> control-hover: high-contrast ? contrast.button-face : dark ? #ffffff15 : #f9f9f980;
+    // WinUI's tertiary control fill: a pressed button sinks below its hover.
+    out property <brush> control-pressed: high-contrast ? contrast.button-face : dark ? #ffffff08 : #f9f9f94d;
     out property <brush> control-text: high-contrast ? contrast.button-text : Palette.foreground;
     out property <brush> control-stroke: high-contrast ? contrast.button-text : dark ? #ffffff17 : #00000024;
     out property <brush> dialog: high-contrast ? contrast.window : dark ? #2b2b2b : #ffffff;

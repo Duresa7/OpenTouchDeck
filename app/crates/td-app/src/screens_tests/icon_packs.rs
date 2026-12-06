@@ -495,3 +495,60 @@ fn at_the_largest_text_size_a_long_pack_name_stays_inside_its_row() {
     open_pack(&rig, name, "mono");
     super::integrations::fits(&rig, "Icon pack, long name");
 }
+
+#[test]
+fn an_installed_pack_shows_its_own_sample_icons() {
+    use slint::Model;
+    let archive = archive();
+    let mut mono = listed("mono", &archive);
+    // A sample the pack doesn't hold is skipped.
+    mono.samples = vec!["star".into(), "missing".into()];
+    let rig = Rig::start_with_packs(
+        960.0,
+        vec![mono],
+        Box::new(Registry {
+            archive,
+            broken: Arc::default(),
+            attempts: Arc::default(),
+            held_retry: None,
+        }),
+    );
+    let samples = |r: &Rig| {
+        r.app
+            .ui
+            .global::<IconPacks>()
+            .get_curated_meta()
+            .row_data(0)
+            .map(|meta| {
+                (
+                    meta.mono,
+                    meta.samples
+                        .iter()
+                        .map(|image| image.size().width)
+                        .collect::<Vec<_>>(),
+                )
+            })
+    };
+    open_list(&rig);
+    assert_eq!(
+        samples(&rig).map(|(_, sizes)| sizes),
+        Some(vec![]),
+        "nothing to draw before the install: the row keeps the stand-in"
+    );
+
+    rig.press("Install Mono");
+    rig.until("the pack's own icon", |r| {
+        samples(r).is_some_and(|(_, sizes)| !sizes.is_empty())
+    });
+    assert_eq!(
+        samples(&rig),
+        Some((true, vec![96])),
+        "one drawn sample, inked in the theme's colour"
+    );
+
+    open_pack(&rig, "Mono", "mono");
+    rig.press_when_enabled("Remove Mono");
+    rig.until("the samples to go with the pack", |r| {
+        r.has("Install Mono") && samples(r).is_some_and(|(_, sizes)| sizes.is_empty())
+    });
+}

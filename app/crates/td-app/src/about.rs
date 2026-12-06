@@ -94,6 +94,10 @@ pub(crate) fn show_update(ui: &AppWindow, status: &td_companion::updates::Status
     ui.set_update_ready(matches!(status, Status::Ready { .. }));
     ui.set_update_installing(matches!(status, Status::Installing));
     ui.set_update_checking(matches!(status, Status::Checking));
+    ui.set_update_page(match status {
+        Status::Available { page, .. } => page.as_str().into(),
+        _ => "".into(),
+    });
     // Status only: the Updates row's button and switch say the rest.
     let message = match status {
         Status::Idle if !cfg!(windows) => "Automatic on Windows only".into(),
@@ -101,6 +105,9 @@ pub(crate) fn show_update(ui: &AppWindow, status: &td_companion::updates::Status
         Status::UpToDate => "Up to date".into(),
         Status::Ready { version } => {
             format!("{version} ready. Installing restarts Open TouchDeck.")
+        }
+        Status::Available { version, .. } => {
+            format!("{version} is out. Get it from its release page.")
         }
         Status::Installing => "Installing…".into(),
         Status::Checking => "Checking…".into(),

@@ -1403,3 +1403,31 @@ fn a_gif_tile_plays_its_prepared_gif_on_the_canvas() {
 // The Tile action picker, kept beside the editor tests.
 #[path = "editor_picker.rs"]
 mod picker;
+
+#[test]
+fn the_editor_header_says_whether_the_device_is_connected() {
+    let rig = Rig::start(960.0);
+    rig.plug("mock0001", BoardKind::Device);
+    open_editor(&rig);
+    let dot = |r: &Rig, word: &str| {
+        r.labelled(word)
+            .iter()
+            .any(|e| e.accessible_role() == Some(AccessibleRole::Text))
+    };
+    rig.until("the connected dot", |r| {
+        r.app.ui.get_editor().connected && dot(r, "Connected")
+    });
+    assert_eq!(
+        rig.one("Connected", AccessibleRole::Text)
+            .accessible_description()
+            .as_deref(),
+        Some("Mock Device mock0001"),
+        "the dot names the Device it is about"
+    );
+
+    rig.ports.unplug("mock0001");
+    rig.until("the dot to say the Device is gone", |r| {
+        !r.app.ui.get_editor().connected && dot(r, "Not connected")
+    });
+    assert!(!dot(&rig, "Connected"));
+}

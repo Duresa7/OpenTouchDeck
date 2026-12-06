@@ -277,7 +277,7 @@ component LocalFontSegment inherits Rectangle {
     drop-shadow-blur: self.checked && !Theme.dark && !Theme.high-contrast ? 2px : 0px;
     drop-shadow-offset-y: self.checked && !Theme.dark && !Theme.high-contrast ? 1px : 0px;
     drop-shadow-color: #0000001f;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.fade(120ms); }
 
     words := Text {
         accessible-role: none;
@@ -582,9 +582,13 @@ component LocalChoiceSelect inherits Rectangle {
     in property <string> value;
     in property <bool> enabled: true;
     callback chose(string);
+    // The chosen monitor's name, for screen readers. The shown choice reports it, since Slint
+    // can't look a value up in a model.
+    property <string> value-label;
 
     accessible-role: combobox;
     accessible-label: self.label;
+    accessible-value: self.value-label;
     accessible-enabled: self.enabled;
     accessible-expandable: true;
     accessible-action-default => {
@@ -627,6 +631,23 @@ component LocalChoiceSelect inherits Rectangle {
                 color: root.enabled ? Theme.text : Theme.disabled-text;
                 vertical-alignment: center;
                 overflow: elide;
+                init => {
+                    if self.visible {
+                        root.value-label = choice.label;
+                    }
+                }
+                changed visible => {
+                    if self.visible {
+                        root.value-label = choice.label;
+                    } else if root.value-label == choice.label {
+                        root.value-label = "";
+                    }
+                }
+                changed text => {
+                    if self.visible {
+                        root.value-label = choice.label;
+                    }
+                }
             }
         }
 
@@ -930,7 +951,7 @@ component DangerButton inherits Rectangle {
     background: !root.enabled
         ? Theme.control
         : (touch.has-hover || touch.pressed ? Theme.control-hover : Theme.control);
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.fade(120ms); }
 
     content := HorizontalLayout {
         padding-left: 12px;

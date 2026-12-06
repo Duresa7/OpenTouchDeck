@@ -5,6 +5,7 @@ import { ActionButton, TextField, Body, Hint, ToggleSwitch } from "controls.slin
 import { Focus } from "page.slint";
 import { InfoTip } from "info-tip.slint";
 import { IconPicker, IconResults } from "editor-icon-picker.slint";
+import { ActionGlyph } from "action-glyphs.slint";
 
 // Keyboard tests read the focused editor area, including the toolbar.
 export global EditorFocus {
@@ -478,6 +479,12 @@ component LocalSegmented inherits Rectangle {
             accessible-action-default => { root.chose(i); }
             border-radius: Theme.radius - 1px;
             background: i == root.index ? Theme.segment-on : touch.has-hover ? Theme.hover : transparent;
+            // In light, white on a near-white track needs the shared Segment's edge and shadow.
+            border-width: i == root.index && !Theme.dark && !Theme.high-contrast ? 1px : 0;
+            border-color: Theme.stroke-strong;
+            drop-shadow-blur: i == root.index && !Theme.dark && !Theme.high-contrast ? 2px : 0;
+            drop-shadow-offset-y: 1px;
+            drop-shadow-color: #0000001f;
             animate background { duration: Theme.fade(120ms); easing: cubic-bezier(0.23, 1, 0.32, 1); }
             touch := TouchArea {
                 clicked => { Theme.pointer(); root.chose(i); keys.focus(); }
@@ -502,7 +509,7 @@ component LocalSegmented inherits Rectangle {
                 Text {
                     text: option;
                     font-size: Theme.body;
-                    font-weight: i == root.index ? Theme.semibold : 400;
+                    // One weight, so the chosen segment doesn't push its neighbours.
                     color: i == root.index && Theme.high-contrast ? Theme.contrast.highlight-text : Theme.text;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -549,8 +556,18 @@ component PickerItem inherits Rectangle {
         padding-right: 8px;
         padding-top: root.item.header ? 8px : 0;
         spacing: 12px;
-        // The same column for header and row text, at every text size.
-        Rectangle { width: root.glyph; }
+        // The action's icon, in the same column as its source's, at every text size.
+        VerticalLayout {
+            alignment: center;
+            ActionGlyph {
+                id: root.item.id;
+                source: root.item.source;
+                size: root.glyph;
+                ink: !root.item.enabled ? Theme.disabled-text
+                    : root.item.current && Theme.high-contrast ? Theme.contrast.highlight-text
+                    : root.item.current ? Theme.text : Theme.secondary-text;
+            }
+        }
         Text {
             text: root.item.name;
             font-size: root.item.header ? Theme.caption : Theme.body;
@@ -592,7 +609,13 @@ component PickerHeader inherits Rectangle {
         padding-right: 8px;
         padding-top: 8px;
         spacing: 12px;
-        Rectangle { width: 16px * Theme.icon-scale; }
+        VerticalLayout {
+            alignment: center;
+            ActionGlyph {
+                source: root.item.source;
+                size: 16px * Theme.icon-scale;
+            }
+        }
         Text {
             text: root.item.name;
             font-size: Theme.caption;
@@ -802,11 +825,20 @@ export component TilePicker inherits Rectangle {
                 PickerList {
                     horizontal-stretch: 1;
                     searching: root.searching;
+                    // Each step of the picker fades in, as the prototype's does.
+                    property <bool> shown;
+                    init => { self.shown = true; }
+                    opacity: self.shown ? 1 : 0;
+                    animate opacity { duration: Theme.fade(120ms); easing: cubic-bezier(0.23, 1, 0.32, 1); }
                 }
             }
             // The chosen action's page. Every control applies at once; the canvas Tile follows.
             if EditorTools.picker-detail: ScrollView {
                 vertical-stretch: 1;
+                property <bool> shown;
+                init => { self.shown = true; }
+                opacity: self.shown ? 1 : 0;
+                animate opacity { duration: Theme.fade(120ms); easing: cubic-bezier(0.23, 1, 0.32, 1); }
                 content-width: self.visible-width;
                 content-height: max(self.visible-height, detail.preferred-height);
                 detail := VerticalLayout {

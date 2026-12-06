@@ -27,6 +27,14 @@ window tints it with `colorize`. The PC plugin shows the running system's mark (
 
 Use an official mark only when its owner's terms allow it in a GPL app, and record the source here.
 
+## Tile picker icons
+
+`ui/action-glyphs.slint` draws one icon per Tile action and per source in the Tile picker, as path
+data rather than files. They are Lucide icons (ISC, `LICENSE-lucide.txt` here): `keyboard`,
+`skip-forward`, `arrow-big-up`, `app-window`, `globe`, `layers`, `terminal`, `image`, `tag`,
+`music`, `volume-2`, `cpu`, `memory-stick`, `gauge`, `hard-drive`, `arrow-down`, `arrow-up`,
+`user`, `activity`, `braces`, `zap`, `monitor` and `sparkles`, some simplified.
+
 ## Trademarks
 
 The Licences page carries this line (`about::TRADEMARKS` in `src/about.rs`):

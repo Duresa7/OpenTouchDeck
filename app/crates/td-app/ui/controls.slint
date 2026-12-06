@@ -124,6 +124,10 @@ export component ActionButton inherits Rectangle {
     in property <bool> primary;
     // Toolbars use compact buttons rather than the dialog button minimum.
     in property <bool> compact;
+    // It opens a menu: a chevron follows the words.
+    in property <bool> menu;
+    // A status dot before the words ("good", "idle"), or "" for none. Say it in `description`.
+    in property <string> status;
     in property <bool> enabled: true;
     // Read when it gets focus, such as the hint below a field.
     in property <string> description;
@@ -144,7 +148,7 @@ export component ActionButton inherits Rectangle {
     horizontal-stretch: 0;
     // As wide as its words on one line, at least 96 px, but it can narrow to fit its space:
     // the words then wrap, as a WinUI button's content does, and the button grows taller.
-    preferred-width: max(root.compact ? 32px : 96px, label.preferred-width + 24px);
+    preferred-width: max(root.compact ? 32px : 96px, label.preferred-width + 24px + (root.menu ? 8px + 12px * Theme.icon-scale : 0px) + (root.status != "" ? 8px + 8px * Theme.icon-scale : 0px));
     min-width: min(root.compact ? 32px : 96px, self.preferred-width);
     min-height: max(32px, content.min-height);
     border-radius: 4px;
@@ -154,21 +158,63 @@ export component ActionButton inherits Rectangle {
         ? (self.primary && !Theme.high-contrast ? Theme.disabled-fill : Theme.control)
         : self.primary
         ? (touch.pressed ? Theme.accent.darker(0.15) : touch.has-hover ? Theme.accent.darker(0.08) : Theme.accent)
-        : (touch.has-hover || touch.pressed ? Theme.control-hover : Theme.control);
+        : (touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : Theme.control);
+    animate background { duration: Theme.fade(120ms); }
+    // A press sinks the button a little, as the prototype's buttons do.
+    transform-scale: touch.pressed ? 0.97 : 1;
+    animate transform-scale {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
 
     content := HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
         padding-top: 6px;
         padding-bottom: 6px;
+        spacing: 8px;
+        if root.status != "": VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                property <bool> hollow: root.status == "idle" || (Theme.high-contrast && root.status != "good");
+                property <brush> ink: Theme.high-contrast ? Theme.contrast.button-text : root.status == "good" ? Theme.good : Theme.tertiary-text;
+                width: 8px * Theme.icon-scale;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: self.hollow ? transparent : self.ink;
+                border-width: self.hollow ? 1.5px : 0;
+                border-color: self.ink;
+            }
+        }
+
         label := Text {
             accessible-role: none;
             text: root.text;
             font-size: Theme.body;
-            color: !root.enabled ? Theme.disabled-text : root.primary ? Theme.accent-text : Theme.control-text;
+            color: !root.enabled ? Theme.disabled-text : root.primary ? Theme.accent-text : touch.pressed && !Theme.high-contrast ? Theme.secondary-text : Theme.control-text;
             horizontal-alignment: center;
             vertical-alignment: center;
             wrap: word-wrap;
+        }
+
+        if root.menu: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Path {
+                width: 12px * Theme.icon-scale;
+                height: self.width;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M6 9 L12 15 L18 9";
+                fill: transparent;
+                stroke: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? Theme.contrast.button-text : Theme.secondary-text;
+                stroke-width: max(1.5px, self.width * 0.14);
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
         }
     }
 
@@ -354,6 +400,8 @@ export component ToggleSwitch inherits Rectangle {
                 border-width: root.checked && !Theme.high-contrast ? 0 : 1px;
                 border-color: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text) : Theme.secondary-text;
                 background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill) : Theme.high-contrast ? Theme.contrast.window : transparent;
+                // The fill arrives with the knob.
+                animate background, border-color { duration: Theme.fade(150ms); }
                 knob := Rectangle {
                     width: (touch.pressed ? 17px : 12px) * root.s;
                     height: 12px * root.s;
@@ -572,6 +620,8 @@ export component TextField inherits Rectangle {
     in property <bool> invalid;
     in property <bool> password;
     in property <bool> multi-line;
+    // A number: its digits sit at the right, as in a column of figures.
+    in property <bool> number;
     // How many lines a multi-line field shows before it grows with its text.
     in property <int> lines: 6;
     // Commit when focus leaves, as Settings does. Setup commits with its Next button.
@@ -599,6 +649,8 @@ export component TextField inherits Rectangle {
     }
     forward-focus: input;
     min-height: self.multi-line ? max(self.lines * Theme.body * 1.4 + 12px, input.preferred-height + 12px) : max(32px, input.preferred-height + 12px);
+    // One line never grows taller than its text, whatever room its layout has.
+    max-height: self.multi-line ? 100000px : self.min-height;
     border-radius: 4px;
     border-width: 1px;
     border-color: !self.enabled ? Theme.disabled-text : self.invalid ? Theme.critical : input.has-focus && !Theme.high-contrast ? Theme.accent : Theme.control-stroke;
@@ -646,6 +698,7 @@ export component TextField inherits Rectangle {
         color: root.enabled ? Theme.text : Theme.disabled-text;
         selection-background-color: Theme.accent;
         selection-foreground-color: Theme.accent-text;
+        horizontal-alignment: root.number ? right : left;
         vertical-alignment: root.multi-line ? top : center;
         edited => {
             root.edited(self.text);
@@ -1353,7 +1406,7 @@ component TopTab inherits Rectangle {
     background: self.current ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
     border-width: Theme.high-contrast && touch.has-hover && !self.current ? 2px : 0;
     border-color: Theme.contrast.window-text;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.fade(120ms); }
 
     content := HorizontalLayout {
         padding-left: 12px;
@@ -1521,7 +1574,7 @@ component SubTab inherits Rectangle {
     background: Theme.high-contrast && self.current ? Theme.selected : touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
     border-width: Theme.high-contrast && touch.has-hover && !self.current ? 2px : 0;
     border-color: Theme.contrast.window-text;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.fade(120ms); }
 
     content := HorizontalLayout {
         padding-left: 12px;
@@ -1665,7 +1718,7 @@ export component BackButton inherits Rectangle {
         background: touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
         border-width: Theme.high-contrast && touch.has-hover ? 2px : 0;
         border-color: Theme.contrast.window-text;
-        animate background { duration: 120ms; }
+        animate background { duration: Theme.fade(120ms); }
     }
 
     content := HorizontalLayout {
@@ -1785,7 +1838,7 @@ component Segment inherits Rectangle {
     drop-shadow-blur: self.checked && self.enabled && !Theme.dark && !Theme.high-contrast ? 2px : 0;
     drop-shadow-offset-y: self.checked && self.enabled && !Theme.dark && !Theme.high-contrast ? 1px : 0;
     drop-shadow-color: #0000001f;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.fade(120ms); }
 
     words := Text {
         accessible-role: none;
@@ -2026,5 +2079,166 @@ export component SettingRow inherits Rectangle {
         height: self.preferred-height;
         spacing: 12px;
         @children
+    }
+}
+
+// One button of an EndButtons row. `shown` false leaves it out.
+export struct EndButton {
+    text: string,
+    // What screen readers call it, when the words alone aren't enough.
+    label: string,
+    description: string,
+    primary: bool,
+    enabled: bool,
+    shown: bool,
+}
+
+// Up to six buttons at the end of a line, or one above the other, still at the end and as wide as
+// the widest, when the line has no room for them. The row decides by its own width, as SettingRow
+// does, so large text keeps the buttons on one line wherever they fit.
+export component EndButtons inherits Rectangle {
+    in property <[EndButton]> buttons;
+    // The button that takes the focus when the row appears; -1 for none.
+    in property <int> focus-on: -1;
+    callback clicked(int);
+    out property <bool> wrap: words.preferred-width - 8px > self.width;
+    // How many shown buttons come before button `i`, so the shown ones sit side by side.
+    pure function before(i: int) -> int {
+        return (i > 0 && root.buttons[0].shown ? 1 : 0) + (i > 1 && root.buttons[1].shown ? 1 : 0) + (i > 2 && root.buttons[2].shown ? 1 : 0) + (i > 3 && root.buttons[3].shown ? 1 : 0) + (i > 4 && root.buttons[4].shown ? 1 : 0);
+    }
+    horizontal-stretch: 1;
+    min-width: 96px;
+    preferred-width: max(96px, words.preferred-width - 8px);
+    min-height: grid.min-height;
+    preferred-height: grid.preferred-height;
+
+    // The words of each shown button, measured as a button lays them out on one line: 12 px each
+    // side, at least 96 px, 8 px between. Never drawn.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        visible: false;
+        words := HorizontalLayout {
+            for b in root.buttons: HorizontalLayout {
+                padding-right: b.shown ? 32px : 0px;
+                Text {
+                    accessible-role: none;
+                    text: b.shown ? b.text : "";
+                    font-size: Theme.body;
+                    min-width: b.shown ? 72px : 0px;
+                }
+            }
+        }
+    }
+
+    grid := GridLayout {
+        width: min(root.width, self.preferred-width);
+        x: root.width - self.width;
+        height: root.height;
+        spacing: 8px;
+        if root.buttons[0].shown: ActionButton {
+            row: root.wrap ? root.before(0) : 0;
+            col: root.wrap ? 0 : root.before(0);
+            text: root.buttons[0].text;
+            label: root.buttons[0].label != "" ? root.buttons[0].label : self.text;
+            description: root.buttons[0].description;
+            primary: root.buttons[0].primary;
+            enabled: root.buttons[0].enabled;
+            clicked => {
+                root.clicked(0);
+            }
+            init => {
+                if root.focus-on == 0 {
+                    self.focus();
+                }
+            }
+        }
+        if root.buttons[1].shown: ActionButton {
+            row: root.wrap ? root.before(1) : 0;
+            col: root.wrap ? 0 : root.before(1);
+            text: root.buttons[1].text;
+            label: root.buttons[1].label != "" ? root.buttons[1].label : self.text;
+            description: root.buttons[1].description;
+            primary: root.buttons[1].primary;
+            enabled: root.buttons[1].enabled;
+            clicked => {
+                root.clicked(1);
+            }
+            init => {
+                if root.focus-on == 1 {
+                    self.focus();
+                }
+            }
+        }
+        if root.buttons[2].shown: ActionButton {
+            row: root.wrap ? root.before(2) : 0;
+            col: root.wrap ? 0 : root.before(2);
+            text: root.buttons[2].text;
+            label: root.buttons[2].label != "" ? root.buttons[2].label : self.text;
+            description: root.buttons[2].description;
+            primary: root.buttons[2].primary;
+            enabled: root.buttons[2].enabled;
+            clicked => {
+                root.clicked(2);
+            }
+            init => {
+                if root.focus-on == 2 {
+                    self.focus();
+                }
+            }
+        }
+        if root.buttons[3].shown: ActionButton {
+            row: root.wrap ? root.before(3) : 0;
+            col: root.wrap ? 0 : root.before(3);
+            text: root.buttons[3].text;
+            label: root.buttons[3].label != "" ? root.buttons[3].label : self.text;
+            description: root.buttons[3].description;
+            primary: root.buttons[3].primary;
+            enabled: root.buttons[3].enabled;
+            clicked => {
+                root.clicked(3);
+            }
+            init => {
+                if root.focus-on == 3 {
+                    self.focus();
+                }
+            }
+        }
+        if root.buttons[4].shown: ActionButton {
+            row: root.wrap ? root.before(4) : 0;
+            col: root.wrap ? 0 : root.before(4);
+            text: root.buttons[4].text;
+            label: root.buttons[4].label != "" ? root.buttons[4].label : self.text;
+            description: root.buttons[4].description;
+            primary: root.buttons[4].primary;
+            enabled: root.buttons[4].enabled;
+            clicked => {
+                root.clicked(4);
+            }
+            init => {
+                if root.focus-on == 4 {
+                    self.focus();
+                }
+            }
+        }
+        if root.buttons[5].shown: ActionButton {
+            row: root.wrap ? root.before(5) : 0;
+            col: root.wrap ? 0 : root.before(5);
+            text: root.buttons[5].text;
+            label: root.buttons[5].label != "" ? root.buttons[5].label : self.text;
+            description: root.buttons[5].description;
+            primary: root.buttons[5].primary;
+            enabled: root.buttons[5].enabled;
+            clicked => {
+                root.clicked(5);
+            }
+            init => {
+                if root.focus-on == 5 {
+                    self.focus();
+                }
+            }
+        }
     }
 }

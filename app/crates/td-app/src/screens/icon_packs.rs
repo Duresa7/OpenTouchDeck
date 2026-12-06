@@ -2,16 +2,28 @@
 //! `IconPacksSession`. The session holds every rule: the switch, installs with their steps,
 //! Remove, Import and what Retry repeats. This module only maps its view to the `IconPacks`
 //! global and sends the page's callbacks back as operations.
-use super::{Screens, integrations::count, sync};
+use super::{Screens, integrations::count, sync, wake};
 use crate::{AppWindow, IconPackItem, IconPackMeta, IconPacks};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use std::{cell::RefCell, error::Error as _, rc::Rc};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    error::Error as _,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 use td_companion::icon_packs::{
     IconPacksSession, IconPacksView, PackInfo, PackOrigin, PackStage, Picker, Retry,
 };
+use td_companion::icon_picker::Thumb;
 
 /// What the row says before the list has been read.
 const ABOUT: &str = "Icons for the picker, searchable offline.";
+
+/// The most sample icons a pack shows: four in its row, all of them on its page.
+const SAMPLES: usize = 6;
 
 /// The Icon packs session, the file dialog Import opens, and the page's two lists.
 pub(super) struct State {
@@ -22,6 +34,10 @@ pub(super) struct State {
     // The same packs' facts one by one, for the list's aligned columns and the page's rows.
     curated_meta: Rc<VecModel<IconPackMeta>>,
     imported_meta: Rc<VecModel<IconPackMeta>>,
+    /// Each installed pack's sample icons, by [`sample_key`]: `None` while a worker draws them.
+    drawn: Arc<Mutex<HashMap<String, Option<Vec<Thumb>>>>>,
+    /// The same icons as the window shows them, so a refresh doesn't copy them again.
+    samples: RefCell<HashMap<String, ModelRc<Image>>>,
 }
 
 impl State {
@@ -33,6 +49,8 @@ impl State {
             imported: Rc::default(),
             curated_meta: Rc::default(),
             imported_meta: Rc::default(),
+            drawn: Arc::default(),
+            samples: RefCell::default(),
         }
     }
 }
@@ -97,7 +115,7 @@ fn licence(pack: &PackInfo) -> String {
 
 /// A pack's facts one by one: "2,064 icons" and "8.3 MB" line up in the list's columns, with no
 /// version there; the page shows each on its own row.
-fn meta(pack: &PackInfo) -> IconPackMeta {
+fn meta(pack: &PackInfo, samples: ModelRc<Image>) -> IconPackMeta {
     let number = count(u64::from(pack.icons));
     IconPackMeta {
         icons: format!(
@@ -111,7 +129,8 @@ fn meta(pack: &PackInfo) -> IconPackMeta {
         licence: licence(pack).into(),
         version: pack.version.clone().unwrap_or_default().into(),
         progress: 0.0,
-        samples: ModelRc::default(),
+        mono: !pack.palette,
+        samples,
     }
 }
 
@@ -259,6 +278,24 @@ fn shown_name<'a>(pack: &PackInfo, mut packs: impl Iterator<Item = &'a PackInfo>
     }
 }
 
+/// Which install of a pack its drawn samples belong to: a curated pack updated to another
+/// version draws them again.
+fn sample_key(pack: &PackInfo) -> String {
+    format!(
+        "{}@{}",
+        pack.prefix,
+        pack.version.as_deref().unwrap_or_default()
+    )
+}
+
+fn image(thumb: &Thumb) -> Image {
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &thumb.rgba,
+        thumb.width,
+        thumb.height,
+    ))
+}
+
 fn item(view: &IconPacksView, pack: &PackInfo) -> IconPackItem {
     let installing = view.installing.as_deref() == Some(pack.prefix.as_str());
     IconPackItem {
@@ -351,6 +388,60 @@ impl Screens {
             .map(|p| shown_name(p, view.packs.iter()))
     }
 
+    /// An installed pack's sample icons, once a worker has drawn them. The first call for a
+    /// pack starts the worker, which wakes the window when it's done.
+    fn pack_samples(&self, pack: &PackInfo) -> ModelRc<Image> {
+        if !pack.installed {
+            return ModelRc::default();
+        }
+        let key = sample_key(pack);
+        if let Some(images) = self.icon_packs.samples.borrow().get(&key) {
+            return images.clone();
+        }
+        let drawn = self.icon_packs.drawn.clone();
+        let state = drawn.lock().unwrap().get(&key).cloned();
+        let thumbs = match state {
+            Some(Some(thumbs)) => thumbs,
+            Some(None) => return ModelRc::default(),
+            None => {
+                drawn.lock().unwrap().insert(key.clone(), None);
+                let service = self.handle.icon_packs();
+                let (prefix, key) = (pack.prefix.clone(), key);
+                self.spawn(async move {
+                    let thumbs = service.samples(&prefix, SAMPLES).await;
+                    // A pack removed meanwhile has lost its entry: its icons aren't kept.
+                    if let Some(entry) = drawn.lock().unwrap().get_mut(&key) {
+                        *entry = Some(thumbs);
+                    }
+                    wake();
+                });
+                return ModelRc::default();
+            }
+        };
+        let images: Vec<Image> = thumbs.iter().map(image).collect();
+        let images = ModelRc::new(VecModel::from(images));
+        self.icon_packs
+            .samples
+            .borrow_mut()
+            .insert(key, images.clone());
+        images
+    }
+
+    /// Drops the samples of packs that are no longer installed, so installing one again draws
+    /// them again.
+    fn forget_samples(&self, packs: &[PackInfo]) {
+        let kept = |key: &String| packs.iter().any(|p| p.installed && sample_key(p) == *key);
+        self.icon_packs
+            .drawn
+            .lock()
+            .unwrap()
+            .retain(|key, _| kept(key));
+        self.icon_packs
+            .samples
+            .borrow_mut()
+            .retain(|key, _| kept(key));
+    }
+
     #[cfg(test)]
     pub(crate) fn set_pack_picker(&self, picker: Picker) {
         *self.icon_packs.picker.borrow_mut() = picker;
@@ -382,9 +473,10 @@ impl Screens {
             view.packs
                 .iter()
                 .filter(|p| p.origin == origin)
-                .map(meta)
+                .map(|p| meta(p, self.pack_samples(p)))
                 .collect()
         };
+        self.forget_samples(&view.packs);
         sync(&self.icon_packs.curated_meta, meta_of(PackOrigin::Curated));
         sync(
             &self.icon_packs.imported_meta,
@@ -406,7 +498,6 @@ impl Screens {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use td_companion::icon_packs::{Error, PackAuthor, PackError, PackLicense};
 
     fn pack(prefix: &str, name: &str, installed: bool) -> PackInfo {
@@ -478,7 +569,7 @@ mod tests {
     #[test]
     fn the_list_columns_give_the_count_and_size_without_the_version() {
         let mut mono = pack("mono", "Mono", false);
-        let m = meta(&mono);
+        let m = meta(&mono, ModelRc::default());
         assert_eq!(
             (m.icons.as_str(), m.count.as_str(), m.size.as_str()),
             ("2,064 icons", "2,064", "8.3 MB")
@@ -487,8 +578,8 @@ mod tests {
         assert_eq!(m.version, "1.0.0");
         mono.installed = true;
         mono.icons = 1;
-        assert_eq!(meta(&mono).icons, "1 icon");
-        assert_eq!(meta(&mono).size, "2 KB");
+        assert_eq!(meta(&mono, ModelRc::default()).icons, "1 icon");
+        assert_eq!(meta(&mono, ModelRc::default()).size, "2 KB");
     }
 
     #[test]

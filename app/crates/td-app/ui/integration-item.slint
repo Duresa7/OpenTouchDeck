@@ -227,6 +227,8 @@ export component PluginArt inherits Rectangle {
     in property <string> id;
     in property <length> box: Theme.control-height;
     in property <[image]> samples;
+    // The samples are one colour: they take the theme's text colour, legible in every theme.
+    in property <bool> mono;
     property <length> mark: self.box * 0.62;
     property <length> cell: (self.mark - 3px * Theme.icon-scale) / 2;
     accessible-role: none;
@@ -258,6 +260,7 @@ export component PluginArt inherits Rectangle {
                 height: root.cell;
                 source: sample;
                 image-fit: contain;
+                colorize: root.mono ? Theme.text : transparent;
             }
         }
     }
@@ -433,7 +436,11 @@ export component PluginRowBlock inherits Rectangle {
     in property <length> label-width: 0;
     // The control always goes under the name: a many-line field needs the whole width.
     in property <bool> stack;
-    out property <bool> stacked: self.stack || Theme.stack-rows || self.width < 360px;
+    // The row decides by its own width, as SettingRow does: the control goes under the name only
+    // when the two don't fit on one line, or the name doesn't fit its column.
+    out property <bool> stacked: self.stack || self.width < 360px || (self.label-width > 0 && head.preferred-width > self.label-width) || self.name-width + 16px + self.inline-width > self.width;
+    // The control's width beside the name: what it wants, up to half the row, never under its minimum.
+    property <length> inline-width: max(slot.min-width, min(slot.preferred-width, self.width * 0.5));
     property <length> name-width: self.label-width > 0 ? self.label-width : min(head.preferred-width, self.width * 0.6);
     min-height: self.stacked ? head.height + slot.height + 24px : max(Theme.row-height, slot.height + 16px, head.height + 16px);
 
@@ -467,7 +474,9 @@ export component PluginRowBlock inherits Rectangle {
         y: root.stacked ? head.height + 16px : (root.height - self.height) / 2;
         width: root.width - self.x;
         height: self.preferred-height;
-        alignment: root.label-width > 0 || root.stacked ? stretch : end;
+        // A control in the names' column fills the rest of the line; one at the end stays its own
+        // width there, also under the name.
+        alignment: root.label-width > 0 ? stretch : end;
         @children
     }
 
@@ -509,6 +518,8 @@ export component LocalBareSwitch inherits Rectangle {
         border-width: root.checked && !Theme.high-contrast ? 0 : 1px;
         border-color: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text) : Theme.secondary-text;
         background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill) : Theme.high-contrast ? Theme.contrast.window : transparent;
+        // The fill arrives with the knob.
+        animate background, border-color { duration: Theme.fade(150ms); }
         Rectangle {
             width: (touch.pressed ? 17px : 12px) * root.scale;
             height: 12px * root.scale;

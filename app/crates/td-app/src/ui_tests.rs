@@ -252,6 +252,38 @@ fn about_offers_install_for_staged_updates_and_explains_verification_failure() {
 }
 
 #[test]
+fn about_offers_the_release_page_where_it_cannot_install() {
+    use td_companion::updates::Status;
+    const PAGE: &str = "https://github.com/Duresa7/OpenTouchDeck/releases/tag/v2.1.0";
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), false);
+    app.open_page("about");
+    app.ui.show().unwrap();
+    let opened = Rc::new(RefCell::new(Vec::<String>::new()));
+    let record = opened.clone();
+    app.ui
+        .on_open_url(move |url| record.borrow_mut().push(url.into()));
+    about::show_update(
+        &app.ui,
+        &Status::Available {
+            version: "2.1.0".into(),
+            page: PAGE.into(),
+        },
+    );
+    settle(&app.ui);
+    assert!(text_containing(&app.ui, "2.1.0 is out"));
+    assert!(labelled(&app.ui, "Check now").is_empty());
+    with_role(&app.ui, "Open release page", AccessibleRole::Button)
+        .invoke_accessible_default_action();
+    assert_eq!(*opened.borrow(), [PAGE]);
+
+    about::show_update(&app.ui, &Status::UpToDate);
+    settle(&app.ui);
+    assert!(labelled(&app.ui, "Open release page").is_empty());
+    with_role(&app.ui, "Check now", AccessibleRole::Button);
+}
+
+#[test]
 fn one_click_opens_a_page_or_a_link() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
@@ -504,6 +536,7 @@ fn a_contrast_theme_replaces_every_colour_with_the_system_ones() {
             text_scale: 1.0,
             high_contrast: true,
             contrast: Some(system.clone()),
+            reduce_motion: false,
         },
     );
     let theme = app.ui.global::<Theme>();
@@ -527,6 +560,7 @@ fn a_contrast_theme_replaces_every_colour_with_the_system_ones() {
             text_scale: 1.0,
             high_contrast: true,
             contrast: None,
+            reduce_motion: false,
         },
     );
     let text = theme.get_text().color();

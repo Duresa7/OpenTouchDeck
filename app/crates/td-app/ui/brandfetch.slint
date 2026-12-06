@@ -1,7 +1,7 @@
 // Brandfetch: its page in Plugins. Rust fills the `Brandfetch` global from the Companion's
 // Brandfetch session (td-app `screens/brandfetch.rs`).
 import { Theme } from "theme.slint";
-import { ActionButton, Hint, InfoBar, Link, PasswordField, Severity, TextField } from "controls.slint";
+import { ActionButton, EndButtons, Hint, InfoBar, Link, PasswordField, Severity, TextField } from "controls.slint";
 import { CardTitle, LocalBareSwitch, PluginArt, PluginBack, PluginCard, PluginInfoTip, PluginRowBlock, PluginStatus, RowLine, StatusText } from "integration-item.slint";
 
 export global Brandfetch {
@@ -102,47 +102,16 @@ component ForgetQuestion inherits Rectangle {
             text: root.consequence;
         }
 
-        if !Theme.stack-rows: HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            padding-top: 4px;
-            ActionButton {
-                text: "Cancel";
-                clicked => {
+        EndButtons {
+            buttons: [
+                { text: "Cancel", enabled: true, shown: true },
+                { text: "Forget", primary: true, enabled: !Brandfetch.busy, shown: true },
+            ];
+            focus-on: 0;
+            clicked(i) => {
+                if i == 0 {
                     Brandfetch.confirming-forget = "";
-                }
-                init => {
-                    self.focus();
-                }
-            }
-
-            ActionButton {
-                text: "Forget";
-                primary: true;
-                enabled: !Brandfetch.busy;
-                clicked => {
-                    root.forget();
-                }
-            }
-        }
-        if Theme.stack-rows: VerticalLayout {
-            spacing: 8px;
-            padding-top: 4px;
-            ActionButton {
-                text: "Cancel";
-                clicked => {
-                    Brandfetch.confirming-forget = "";
-                }
-                init => {
-                    self.focus();
-                }
-            }
-
-            ActionButton {
-                text: "Forget";
-                primary: true;
-                enabled: !Brandfetch.busy;
-                clicked => {
+                } else {
                     root.forget();
                 }
             }
@@ -309,6 +278,8 @@ export component BrandfetchPage inherits VerticalLayout {
             label-width: root.names;
             TextField {
                 horizontal-stretch: 1;
+                // Beside its name only while it can be this wide.
+                preferred-width: 160px * Theme.text-scale;
                 label: "Client ID";
                 value: Brandfetch.client-id;
                 enabled: root.editable;
@@ -338,6 +309,8 @@ export component BrandfetchPage inherits VerticalLayout {
             label-width: root.names;
             if Brandfetch.key-typing: PasswordField {
                 horizontal-stretch: 1;
+                // Beside its name only while it can be this wide.
+                preferred-width: 160px * Theme.text-scale;
                 label: "API key";
                 enabled: root.editable;
                 commit-on-leave: false;
@@ -374,115 +347,44 @@ export component BrandfetchPage inherits VerticalLayout {
         }
 
         // What can be done with the saved values, then the one action a typed key waits for. The
-        // buttons sit on one line, or one above the other when the text is large.
-        // Only one of the two exists, so each button is in the accessibility tree once.
-        if !Theme.stack-rows: HorizontalLayout {
+        // buttons sit on one line, or one above the other when the line has no room.
+        HorizontalLayout {
             padding-top: 8px;
             padding-bottom: 4px;
-            alignment: end;
-            spacing: 8px;
-            if Brandfetch.client-id != "": ActionButton {
-                text: "Forget ID";
-                label: "Forget the client ID";
-                enabled: root.editable;
-                clicked => {
-                    Brandfetch.confirming-forget = "client-id";
-                }
-            }
-            if Brandfetch.key-set && !Brandfetch.key-typing: ActionButton {
-                text: "Replace key";
-                label: "Replace the API key";
-                enabled: root.editable;
-                clicked => {
-                    Brandfetch.replace-key();
-                }
-            }
-            if Brandfetch.key-set && !Brandfetch.key-typing: ActionButton {
-                text: "Forget key";
-                label: "Forget the API key";
-                enabled: root.editable;
-                clicked => {
-                    Brandfetch.confirming-forget = "key";
-                }
-            }
-            if Brandfetch.key-set && Brandfetch.key-typing: ActionButton {
-                text: "Keep saved key";
-                label: "Keep the saved API key";
-                enabled: root.editable;
-                clicked => {
-                    Brandfetch.keep-key();
-                }
-            }
-            if Brandfetch.key-set: ActionButton {
-                text: Brandfetch.testing ? "Testing…" : "Test key";
-                label: "Test key";
-                description: "One free Brand API request with the saved key.";
-                enabled: root.editable;
-                clicked => {
-                    Brandfetch.test-key();
-                }
-            }
-            ActionButton {
-                text: "Save keys";
-                primary: true;
-                enabled: root.editable && (root.id-changed || (root.typing && root.typed-key != ""));
-                clicked => {
-                    root.save();
-                }
-            }
-        }
-        if Theme.stack-rows: VerticalLayout {
-            padding-top: 8px;
-            padding-bottom: 4px;
-            spacing: 8px;
-            ActionButton {
-                text: "Save keys";
-                primary: true;
-                enabled: root.editable && (root.id-changed || (root.typing && root.typed-key != ""));
-                clicked => {
-                    root.save();
-                }
-            }
-
-            if Brandfetch.key-set: ActionButton {
-                text: Brandfetch.testing ? "Testing…" : "Test key";
-                label: "Test key";
-                description: "One free Brand API request with the saved key.";
-                enabled: root.editable;
-                clicked => {
-                    Brandfetch.test-key();
-                }
-            }
-            if Brandfetch.key-set && Brandfetch.key-typing: ActionButton {
-                text: "Keep saved key";
-                label: "Keep the saved API key";
-                enabled: root.editable;
-                clicked => {
-                    Brandfetch.keep-key();
-                }
-            }
-            if Brandfetch.key-set && !Brandfetch.key-typing: ActionButton {
-                text: "Replace key";
-                label: "Replace the API key";
-                enabled: root.editable;
-                clicked => {
-                    Brandfetch.replace-key();
-                }
-            }
-            if Brandfetch.key-set && !Brandfetch.key-typing: ActionButton {
-                text: "Forget key";
-                label: "Forget the API key";
-                enabled: root.editable;
-                clicked => {
-                    Brandfetch.confirming-forget = "key";
-                }
-            }
-            if Brandfetch.client-id != "": ActionButton {
-                text: "Forget ID";
-                label: "Forget the client ID";
-                enabled: root.editable;
-                clicked => {
-                    Brandfetch.confirming-forget = "client-id";
+            EndButtons {
+                buttons: [
+                    { text: "Forget ID", label: "Forget the client ID", enabled: root.editable, shown: Brandfetch.client-id != "" },
+                    { text: "Replace key", label: "Replace the API key", enabled: root.editable, shown: Brandfetch.key-set && !Brandfetch.key-typing },
+                    { text: "Forget key", label: "Forget the API key", enabled: root.editable, shown: Brandfetch.key-set && !Brandfetch.key-typing },
+                    { text: "Keep saved key", label: "Keep the saved API key", enabled: root.editable, shown: Brandfetch.key-set && Brandfetch.key-typing },
+                    {
+                        text: Brandfetch.testing ? "Testing…" : "Test key",
+                        label: "Test key",
+                        description: "One free Brand API request with the saved key.",
+                        enabled: root.editable,
+                        shown: Brandfetch.key-set,
+                    },
+                    {
+                        text: "Save keys",
+                        primary: true,
+                        enabled: root.editable && (root.id-changed || (root.typing && root.typed-key != "")),
+                        shown: true,
+                    },
+                ];
+                clicked(i) => {
+                    if i == 0 {
+                        Brandfetch.confirming-forget = "client-id";
+                    } else if i == 1 {
+                        Brandfetch.replace-key();
+                    } else if i == 2 {
+                        Brandfetch.confirming-forget = "key";
+                    } else if i == 3 {
+                        Brandfetch.keep-key();
+                    } else if i == 4 {
+                        Brandfetch.test-key();
+                    } else {
+                        root.save();
+                    }
                 }
             }
         }

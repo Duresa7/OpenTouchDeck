@@ -283,10 +283,29 @@ impl Screens {
                 let _ = handle.updates().install_now(&handle);
             });
         });
-        // Only the Windows host runs the poll loop that answers Check now.
+        // The Windows host runs the poll loop that answers Check now.
         #[cfg(windows)]
         on!(&screens, ui, on_check_updates, |screens| {
             screens.handle.updates().request_check();
+        });
+        // Elsewhere the installer doesn't run: Check now only asks for the newest release, and
+        // About offers its page.
+        #[cfg(not(windows))]
+        on!(&screens, ui, on_check_updates, |screens| {
+            let handle = screens.handle.clone();
+            if !handle.updates().start_check() {
+                return;
+            }
+            screens.runtime.spawn_blocking(move || {
+                let mut updater = td_updater::Updater::new(
+                    td_updater::GitHubClient::default(),
+                    td_updater::SystemClock::default(),
+                    semver::Version::parse(crate::about::VERSION).expect("package version"),
+                );
+                handle
+                    .updates()
+                    .check_release(&mut updater, &|| handle.shutdown_requested());
+            });
         });
         screens.watch("integrations".into(), screens.integrations.subscribe());
         screens.watch("app-updates".into(), screens.handle.updates().subscribe());

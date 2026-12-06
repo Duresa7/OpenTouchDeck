@@ -40,6 +40,8 @@ export struct IconPackMeta {
     progress: float,
     // Icons of the pack itself: four show in the list, all of them on its page.
     samples: [image],
+    // Its icons are one colour, drawn in the theme's text colour rather than their own.
+    mono: bool,
 }
 
 export global IconPacks {
@@ -121,7 +123,7 @@ export component InstallButton inherits Rectangle {
         clip: true;
         border-radius: root.border-radius;
         // A contrast theme has no translucent fills: a solid bar along the bottom instead.
-        if root.busy && !Theme.reduce-motion: Rectangle {
+        if root.busy: Rectangle {
             x: 0;
             y: Theme.high-contrast ? parent.height - 4px : 0;
             width: parent.width * root.filled;
@@ -300,6 +302,7 @@ export component PackPage inherits VerticalLayout {
                 id: "pack";
                 box: root.art;
                 samples: root.meta.samples;
+                mono: root.meta.mono;
             }
         }
 
@@ -456,7 +459,7 @@ export component PackPage inherits VerticalLayout {
 
         // Squares of 56 px that fill each line and wrap to the next.
         samples := Rectangle {
-            property <length> cell: 56px;
+            property <length> cell: 56px * Theme.icon-scale;
             property <int> per-line: max(1, floor((self.width + 8px) / (self.cell + 8px)));
             height: ceil(root.meta.samples.length / self.per-line) * (self.cell + 8px) + 4px;
             for sample[index] in root.meta.samples: Rectangle {
@@ -469,10 +472,11 @@ export component PackPage inherits VerticalLayout {
                 border-width: Theme.high-contrast ? 1px : 0;
                 border-color: Theme.stroke;
                 Image {
-                    width: 28px;
-                    height: 28px;
+                    width: 28px * Theme.icon-scale;
+                    height: 28px * Theme.icon-scale;
                     source: sample;
                     image-fit: contain;
+                    colorize: root.meta.mono ? Theme.text : transparent;
                 }
             }
         }

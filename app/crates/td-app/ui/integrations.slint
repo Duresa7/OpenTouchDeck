@@ -3,7 +3,7 @@
 // from the Companion's Integrations session (td-app `screens/integrations.rs`). The code still
 // says Integration where the window says plugin.
 import { Theme } from "theme.slint";
-import { ActionButton, Details, FocusOutline, Glyph, Hint, InfoBar, Link, MultiLineField, PageTitle, PasswordField, Severity, TableCell, TextField, ToggleSwitch } from "controls.slint";
+import { ActionButton, Details, EndButtons, FocusOutline, Glyph, Hint, InfoBar, Link, MultiLineField, PageTitle, PasswordField, Severity, TableCell, TextField, ToggleSwitch } from "controls.slint";
 import { ScrollingPage } from "page.slint";
 import { CardTitle, LocalBareSwitch, PluginArt, PluginBack, PluginCard, PluginRowBlock, PluginStatus, Press, RowLine } from "integration-item.slint";
 import { IconPackItem, IconPackMeta, IconPacks, PackAction, PackPage } from "icon-packs.slint";
@@ -498,6 +498,7 @@ component StoreRow inherits Rectangle {
     in property <int> count;
     in property <string> art;
     in property <[image]> samples;
+    in property <bool> mono;
     in property <string> name;
     in property <string> desc;
     // "2,064 icons" and "8.3 MB", each in its own right-aligned column.
@@ -543,6 +544,7 @@ component StoreRow inherits Rectangle {
             PluginArt {
                 id: root.art;
                 samples: root.samples;
+                mono: root.mono;
             }
         }
 
@@ -750,6 +752,7 @@ component IconsSection inherits VerticalLayout {
                 count: root.count;
                 art: "pack";
                 samples: IconPacks.curated-meta[index].samples;
+                mono: IconPacks.curated-meta[index].mono;
                 name: IconPacks.short-name(pack.name);
                 icons: IconPacks.curated-meta[index].icons;
                 size: IconPacks.curated-meta[index].size;
@@ -770,6 +773,7 @@ component IconsSection inherits VerticalLayout {
                 count: root.count;
                 art: "pack";
                 samples: IconPacks.imported-meta[index].samples;
+                mono: IconPacks.imported-meta[index].mono;
                 name: IconPacks.short-name(pack.name);
                 icons: IconPacks.imported-meta[index].icons;
                 size: IconPacks.imported-meta[index].size;
@@ -945,49 +949,15 @@ component ForgetQuestion inherits Rectangle {
             text: Integrations.page.name + " stops until you add it again.";
         }
 
-        if !Theme.stack-rows: HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            padding-top: 4px;
-            ActionButton {
-                text: "Cancel";
-                clicked => {
-                    Integrations.confirming-forget = "";
-                }
-                init => {
-                    self.focus();
-                }
-            }
-
-            ActionButton {
-                text: "Forget";
-                primary: true;
-                enabled: !Integrations.page.saving && !Integrations.page.switch-locked;
-                clicked => {
-                    Integrations.confirming-forget = "";
-                    Integrations.forget-secret(root.secret.name);
-                }
-            }
-        }
-        if Theme.stack-rows: VerticalLayout {
-            spacing: 8px;
-            padding-top: 4px;
-            ActionButton {
-                text: "Cancel";
-                clicked => {
-                    Integrations.confirming-forget = "";
-                }
-                init => {
-                    self.focus();
-                }
-            }
-
-            ActionButton {
-                text: "Forget";
-                primary: true;
-                enabled: !Integrations.page.saving && !Integrations.page.switch-locked;
-                clicked => {
-                    Integrations.confirming-forget = "";
+        EndButtons {
+            buttons: [
+                { text: "Cancel", enabled: true, shown: true },
+                { text: "Forget", primary: true, enabled: !Integrations.page.saving && !Integrations.page.switch-locked, shown: true },
+            ];
+            focus-on: 0;
+            clicked(i) => {
+                Integrations.confirming-forget = "";
+                if i == 1 {
                     Integrations.forget-secret(root.secret.name);
                 }
             }
@@ -1071,6 +1041,7 @@ component Field inherits VerticalLayout {
             spacing: 8px;
             TextField {
                 horizontal-stretch: 1;
+                number: root.field.kind != "text";
                 max-width: root.field.kind == "text" ? 100000px : 64px + 24px * Theme.text-scale;
                 preferred-width: 160px * Theme.text-scale;
                 label: root.label;
@@ -1141,7 +1112,7 @@ component Secret inherits VerticalLayout {
                 vertical-alignment: center;
             }
 
-            if !Theme.stack-rows: ActionButton {
+            ActionButton {
                 text: "Replace";
                 label: "Replace the " + root.secret.label.to-lowercase();
                 enabled: root.enabled;
@@ -1149,7 +1120,7 @@ component Secret inherits VerticalLayout {
                     Integrations.replace-secret(root.secret.name);
                 }
             }
-            if !Theme.stack-rows: ActionButton {
+            ActionButton {
                 text: "Forget";
                 label: "Forget the " + root.secret.label.to-lowercase();
                 enabled: root.enabled;
@@ -1160,6 +1131,8 @@ component Secret inherits VerticalLayout {
         }
         if root.secret.typing: PasswordField {
             horizontal-stretch: 1;
+            // Beside its name only while it can be this wide.
+            preferred-width: 160px * Theme.text-scale;
             label: root.secret.label;
             description: root.secret.error != "" ? root.secret.error : "Enter saves.";
             invalid: root.secret.error != "";
@@ -1174,67 +1147,26 @@ component Secret inherits VerticalLayout {
         }
     }
 
-    if !root.secret.typing && Theme.stack-rows: VerticalLayout {
-        spacing: 8px;
-        ActionButton {
-            text: "Replace";
-            label: "Replace the " + root.secret.label.to-lowercase();
-            enabled: root.enabled;
-            clicked => {
-                Integrations.replace-secret(root.secret.name);
-            }
-        }
-
-        ActionButton {
-            text: "Forget";
-            label: "Forget the " + root.secret.label.to-lowercase();
-            enabled: root.enabled;
-            clicked => {
-                Integrations.confirming-forget = root.secret.name;
-            }
-        }
-    }
     if root.secret.error != "": Small {
         text: root.secret.error;
         color: Theme.critical;
     }
-    if root.secret.typing && !Theme.stack-rows: HorizontalLayout {
-        alignment: end;
-        spacing: 8px;
-        if root.secret.set: ActionButton {
-            text: "Keep the saved one";
-            enabled: root.enabled;
-            clicked => {
+    if root.secret.typing: EndButtons {
+        buttons: [
+            { text: "Keep the saved one", enabled: root.enabled, shown: root.secret.set },
+            {
+                text: Integrations.page.saving ? "Saving…" : "Save key",
+                label: "Save the " + root.secret.label.to-lowercase(),
+                primary: true,
+                enabled: Integrations.page.can-save,
+                shown: true,
+            },
+        ];
+        clicked(i) => {
+            if i == 0 {
                 Integrations.keep-secret(root.secret.name);
-            }
-        }
-        ActionButton {
-            text: Integrations.page.saving ? "Saving…" : "Save key";
-            label: "Save the " + root.secret.label.to-lowercase();
-            primary: true;
-            enabled: Integrations.page.can-save;
-            clicked => {
+            } else {
                 Integrations.save();
-            }
-        }
-    }
-    if root.secret.typing && Theme.stack-rows: VerticalLayout {
-        spacing: 8px;
-        ActionButton {
-            text: Integrations.page.saving ? "Saving…" : "Save key";
-            label: "Save the " + root.secret.label.to-lowercase();
-            primary: true;
-            enabled: Integrations.page.can-save;
-            clicked => {
-                Integrations.save();
-            }
-        }
-
-        if root.secret.set: ActionButton {
-            text: "Keep the saved one";
-            enabled: root.enabled;
-            clicked => {
-                Integrations.keep-secret(root.secret.name);
             }
         }
     }
@@ -1547,15 +1479,25 @@ component Detail inherits VerticalLayout {
             text: Integrations.page.settings-title != "" ? Integrations.page.settings-title : "Settings";
         }
 
-        for field in Integrations.fields: Field {
-            field: field;
-            enabled: root.editable;
-            names: root.names;
+        // Where to connect, then the key that goes with it, then the rest.
+        for field[i] in Integrations.fields: VerticalLayout {
+            if i == 0: Field {
+                field: field;
+                enabled: root.editable;
+                names: root.names;
+            }
         }
         for secret in Integrations.secrets: Secret {
             secret: secret;
             enabled: root.editable;
             names: root.names;
+        }
+        for field[i] in Integrations.fields: VerticalLayout {
+            if i > 0: Field {
+                field: field;
+                enabled: root.editable;
+                names: root.names;
+            }
         }
         if Integrations.page.notice != "" && (Integrations.page.notice-at == "secret" || Integrations.page.notice-at == "settings"): VerticalLayout {
             padding-top: 8px;

@@ -197,6 +197,22 @@ fn changing_the_monitor_moves_the_device() {
 }
 
 #[test]
+fn the_monitor_list_tells_screen_readers_its_choice() {
+    let (rig, _, _, _) = virtual_rig(960.0);
+    rig.open_device_settings(NAME);
+    let value = |r: &Rig| {
+        r.one("Monitor", AccessibleRole::Combobox)
+            .accessible_value()
+            .unwrap_or_default()
+    };
+    rig.until("the current monitor's name", |r| value(r) == DESK);
+    choose_display(&rig, SECOND);
+    rig.until("the new monitor's name", |r| value(r) == SECOND);
+    choose_display(&rig, "Floating window");
+    rig.until("the floating window", |r| value(r) == "Floating window");
+}
+
+#[test]
 fn changing_to_a_floating_window_and_back() {
     let (rig, _, id, _) = virtual_rig(960.0);
     let handle = rig.handle();

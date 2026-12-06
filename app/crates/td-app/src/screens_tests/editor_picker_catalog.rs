@@ -225,3 +225,23 @@ fn search_shows_the_matched_old_name_on_the_same_row() {
         assert!(!row.0.contains("Built in") && row.1.is_empty());
     }
 }
+
+#[test]
+fn every_catalog_action_and_source_has_its_icon() {
+    // The picker draws each row's icon from ui/action-glyphs.slint by the action's id, and each
+    // heading's by its source: a catalog entry added without one would show an empty column.
+    let glyphs = include_str!("../../ui/action-glyphs.slint");
+    for entry in tile_catalog::ENTRIES {
+        assert!(
+            glyphs.contains(&format!("id == \"{}\"", entry.id)),
+            "{} has no icon in ui/action-glyphs.slint",
+            entry.id
+        );
+    }
+    for (source, _) in tile_catalog::SOURCES {
+        assert!(
+            glyphs.contains(&format!("source == \"{source}\"")),
+            "the {source} source has no icon in ui/action-glyphs.slint"
+        );
+    }
+}

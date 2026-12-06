@@ -33,6 +33,9 @@ enum Kind {
 }
 pub type Result<T> = std::result::Result<T, Arc<Error>>;
 
+/// A sample icon's side in pixels: sharp at twice the page's 28 px sample.
+const SAMPLE_PX: u32 = 96;
+
 /// Obtained from Handle::icon_packs(). All disk and network work runs on a worker.
 #[derive(Clone)]
 pub struct Service(pub(crate) Handle);
@@ -169,6 +172,36 @@ impl Service {
 
     pub async fn list(&self) -> Result<Vec<PackInfo>> {
         self.run(None, |s| Ok(s.0.packs.list())).await
+    }
+
+    /// The first `limit` of an installed pack's sample icons, drawn square, for its row and its
+    /// page. Empty for a pack that isn't installed; a sample the pack doesn't hold is skipped.
+    /// It only reads, so it waits for no other operation.
+    pub async fn samples(&self, prefix: &str, limit: usize) -> Vec<crate::icon_picker::Thumb> {
+        let packs = self.0.packs.clone();
+        let prefix = prefix.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let Some(pack) = packs
+                .list()
+                .into_iter()
+                .find(|p| p.prefix == prefix && p.installed)
+            else {
+                return Vec::new();
+            };
+            let options = td_host::catalog::Options {
+                width: SAMPLE_PX,
+                height: SAMPLE_PX,
+                ..Default::default()
+            };
+            pack.samples
+                .iter()
+                .filter_map(|name| packs.render(&prefix, name, options).ok())
+                .take(limit)
+                .map(crate::icon_picker::Thumb::from)
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     }
 
     pub async fn import(&self, bytes: Vec<u8>) -> Result<PackInfo> {

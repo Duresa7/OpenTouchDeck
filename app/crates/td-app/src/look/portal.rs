@@ -1,4 +1,4 @@
-//! The desktop portal's text size and contrast settings, read and followed through
+//! The desktop portal's text size, contrast and animations settings, read and followed through
 //! `org.freedesktop.portal.Settings`. Slint reads the colour scheme and accent the same way.
 use super::Look;
 use crate::AppWindow;
@@ -11,6 +11,7 @@ const APPEARANCE: &str = "org.freedesktop.appearance";
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const TEXT_SCALE: &str = "text-scaling-factor";
 const CONTRAST: &str = "contrast";
+const ANIMATIONS: &str = "enable-animations";
 
 /// Follows the portal on its own thread. Without a session bus or portal, the defaults stay.
 pub(super) fn watch(ui: slint::Weak<AppWindow>) {
@@ -37,7 +38,11 @@ fn follow(ui: &slint::Weak<AppWindow>) -> zbus::Result<()> {
     // Subscribe before reading, so a change in between isn't lost.
     let changes = settings.receive_signal("SettingChanged")?;
     let mut look = Look::default();
-    for (namespace, key) in [(INTERFACE, TEXT_SCALE), (APPEARANCE, CONTRAST)] {
+    for (namespace, key) in [
+        (INTERFACE, TEXT_SCALE),
+        (APPEARANCE, CONTRAST),
+        (INTERFACE, ANIMATIONS),
+    ] {
         if let Some(value) = read(&settings, namespace, key) {
             set(&mut look, namespace, key, &value);
         }
@@ -89,6 +94,11 @@ pub(super) fn set(look: &mut Look, namespace: &str, key: &str, value: &Value<'_>
                 look.high_contrast = contrast == 1;
             }
         }
+        (INTERFACE, ANIMATIONS) => {
+            if let Ok(enabled) = value.downcast_ref::<bool>() {
+                look.reduce_motion = !enabled;
+            }
+        }
         _ => {}
     }
     *look != before
@@ -107,6 +117,10 @@ mod tests {
         assert!(look.high_contrast);
         assert!(set(&mut look, APPEARANCE, CONTRAST, &Value::from(0u32)));
         assert!(!look.high_contrast);
+        assert!(set(&mut look, INTERFACE, ANIMATIONS, &Value::from(false)));
+        assert!(look.reduce_motion);
+        assert!(set(&mut look, INTERFACE, ANIMATIONS, &Value::from(true)));
+        assert!(!look.reduce_motion);
     }
 
     #[test]
@@ -128,6 +142,7 @@ mod tests {
         ));
         assert!(!set(&mut look, INTERFACE, TEXT_SCALE, &Value::from("big")));
         assert!(!set(&mut look, APPEARANCE, CONTRAST, &Value::from(1.0f64)));
+        assert!(!set(&mut look, INTERFACE, ANIMATIONS, &Value::from(0u32)));
         assert!(!set(&mut look, INTERFACE, TEXT_SCALE, &Value::from(1.0f64)));
         assert_eq!(look, Look::default());
     }
