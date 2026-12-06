@@ -168,7 +168,11 @@ fn idle_patch(current: IdleSettings, patch: &PhotoFramePatch) -> IdleSettings {
 }
 impl Operations {
     pub async fn settings_get(&self, id: &DeviceId) -> Result<DeviceSettings, DeviceError> {
+        // Only an armed point takes the blocking hop, so reads keep their order at the gate.
         #[cfg(any(test, feature = "test-hooks"))]
+        if self
+            .checkpoints
+            .armed(crate::checkpoints::Checkpoint::BeforeSettingsRead)
         {
             let checkpoints = self.checkpoints.clone();
             tokio::task::spawn_blocking(move || {

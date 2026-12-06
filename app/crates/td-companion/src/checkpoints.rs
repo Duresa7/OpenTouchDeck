@@ -139,6 +139,17 @@ impl Checkpoints {
             .is_some_and(|point| point.waiting)
     }
 
+    /// Whether work reaching `at` would wait or fail, so a caller can skip the trip to a
+    /// blocking thread when the point is idle. Tests set a hold before the work they hold.
+    pub(crate) fn armed(&self, at: Checkpoint) -> bool {
+        self.0
+            .state
+            .lock()
+            .points
+            .get(&at)
+            .is_some_and(|point| point.held || point.fail)
+    }
+
     pub(crate) fn pass(&self, at: Checkpoint) -> Result<(), ()> {
         let mut state = self.0.state.lock();
         if state
