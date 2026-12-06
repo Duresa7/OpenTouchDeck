@@ -249,6 +249,9 @@ impl Screens {
         screens.wire_brandfetch(ui);
         on!(&screens, ui, on_page_changed, |s| {
             if let Some(ui) = s.ui.upgrade() {
+                if ui.get_page() != crate::Page::Settings {
+                    s.abandon_virtual_shortcut();
+                }
                 s.leave_virtual_add(&ui);
                 let device = s.device(&ui.get_settings_device());
                 s.refresh_bluetooth(&ui, device.as_ref());

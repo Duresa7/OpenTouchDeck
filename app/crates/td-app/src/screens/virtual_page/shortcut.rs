@@ -96,7 +96,8 @@ impl Drop for ResumeOnDrop<'_> {
 pub(super) async fn run(
     handle: Handle,
     view: watch::Sender<ShortcutView>,
-    mut requests: mpsc::Receiver<ShortcutAction>,
+    mut requests: mpsc::Receiver<(u64, ShortcutAction)>,
+    mut cancelled: watch::Receiver<u64>,
 ) {
     let devices = handle.virtual_devices();
     let _resume = ResumeOnDrop(devices);
@@ -114,13 +115,25 @@ pub(super) async fn run(
         });
 
         tokio::select! {
+            biased;
+            changed = cancelled.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                devices.resume_shortcut();
+                row.reset();
+            }
             updated = status.changed() => {
                 if updated.is_err() {
                     return;
                 }
             }
             request = requests.recv() => {
-                let Some(request) = request else { return };
+                let Some((generation, request)) = request else { return };
+                // A page change can abandon a Change that is still in the bounded queue.
+                if generation != *cancelled.borrow() {
+                    continue;
+                }
                 let shortcut = match request {
                     ShortcutAction::Change => {
                         if row.recording == Recording::Idle {

@@ -544,6 +544,21 @@ fn shortcut_row_shows_text_error_records_modifiers_cancels_and_resets() {
         !r.app.ui.get_shortcut_recording()
     });
 
+    // Leaving the page cancels and asks the tray to resume the saved shortcut.
+    rig.press("Change");
+    rig.until("recording before leaving Settings", |r| {
+        r.app.ui.get_shortcut_recording()
+    });
+    actions.borrow_mut().clear();
+    rig.app.ui.set_page(Page::About);
+    rig.until("recording to cancel after navigation", |r| {
+        !r.app.ui.get_shortcut_recording()
+    });
+    assert_eq!(*actions.borrow(), [ShortcutAction::Cancel]);
+    rig.app.ui.set_page(Page::Settings);
+    rig.until("the shortcut row to return", |r| r.has("Change"));
+    assert!(!rig.app.ui.get_shortcut_recording());
+
     // Reset to default raises shortcut-reset.
     actions.borrow_mut().clear();
     rig.press("Reset to default");

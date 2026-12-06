@@ -1,5 +1,5 @@
 use super::{Screens, connected, shown_name, sync, virtual_add::display_choices, wake};
-use crate::{AppWindow, Choice, DevicePage, home};
+use crate::{AppWindow, Choice, DevicePage, Page, home};
 use parking_lot::Mutex;
 use slint::{ModelRc, SharedString, VecModel};
 use std::{
@@ -55,6 +55,7 @@ pub(super) struct State {
     shortcut: RefCell<Option<watch::Receiver<ShortcutView>>>,
     shortcut_watcher: RefCell<Option<tokio::task::JoinHandle<()>>>,
     on_shortcut: RefCell<Option<ShortcutHandler>>,
+    shortcut_abandoned: Cell<bool>,
     work: OnceCell<mpsc::UnboundedSender<Request>>,
     data: Arc<Mutex<Data>>,
     open: RefCell<Option<DeviceId>>,
@@ -149,15 +150,20 @@ impl Screens {
             }
         });
         let (actions, requests) = mpsc::channel(8);
+        let (cancels, cancelled) = watch::channel(0);
         let (view, updates) = watch::channel(ShortcutView {
             text: self.handle.virtual_devices().shortcut().to_string(),
             ..Default::default()
         });
         let handle = self.handle.clone();
-        let worker = self.runtime.spawn(shortcut::run(handle, view, requests));
+        let worker = self
+            .runtime
+            .spawn(shortcut::run(handle, view, requests, cancelled));
         self.workers.borrow_mut().push(worker);
         self.bind_virtual_shortcut(updates, move |action| {
-            if let Err(error) = actions.try_send(action) {
+            if action == ShortcutAction::Cancel {
+                cancels.send_modify(|generation| *generation = generation.wrapping_add(1));
+            } else if let Err(error) = actions.try_send((*cancels.borrow(), action)) {
                 eprintln!("Open TouchDeck: couldn't queue the shortcut action: {error}");
             }
         });
@@ -173,6 +179,7 @@ impl Screens {
             }
         });
         on!(self, ui, on_shortcut_change, |s| {
+            s.virtual_page.shortcut_abandoned.set(false);
             s.dispatch_shortcut(ShortcutAction::Change);
         });
         on!(
@@ -266,6 +273,7 @@ impl Screens {
         view: watch::Receiver<ShortcutView>,
         on_action: impl Fn(ShortcutAction) + 'static,
     ) {
+        self.abandon_virtual_shortcut();
         let watcher = self.watch_view(view.clone());
         if let Some(previous) = self
             .virtual_page
@@ -279,6 +287,17 @@ impl Screens {
         *self.virtual_page.on_shortcut.borrow_mut() = Some(Rc::new(on_action));
         if self.virtual_page.wired.get() {
             self.refresh();
+        }
+    }
+
+    pub(super) fn abandon_virtual_shortcut(&self) {
+        if self.virtual_page.open.borrow().is_some()
+            && !self.virtual_page.shortcut_abandoned.replace(true)
+        {
+            self.dispatch_shortcut(ShortcutAction::Cancel);
+            if let Some(ui) = self.ui.upgrade() {
+                ui.set_shortcut_recording(false);
+            }
         }
     }
 
@@ -327,6 +346,7 @@ impl Screens {
         let id = device.map(|device| device.id.clone());
         let opened = *state.open.borrow() != id;
         if opened {
+            self.abandon_virtual_shortcut();
             *state.open.borrow_mut() = id;
             ui.set_confirming_remove(false);
         }
@@ -347,7 +367,11 @@ impl Screens {
         if device.is_some() {
             ui.set_shortcut_text(shortcut.text.into());
             ui.set_shortcut_error(shortcut.error.into());
-            ui.set_shortcut_recording(shortcut.recording);
+            ui.set_shortcut_recording(
+                shortcut.recording
+                    && ui.get_page() == Page::Settings
+                    && !state.shortcut_abandoned.get(),
+            );
         } else {
             ui.set_shortcut_text(SharedString::new());
             ui.set_shortcut_error(SharedString::new());
