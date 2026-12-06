@@ -435,10 +435,13 @@ fn tiles_select_move_resize_and_go_with_the_keyboard() {
     rig.one("Add Tile, row 1, column 1", AccessibleRole::Button)
         .invoke_accessible_default_action();
     rig.until("the picker", |r| r.has("Add Tile picker"));
-    rig.press("Key");
+    rig.press("Press a key");
     rig.until("the new Tile, selected", |r| {
         r.app.ui.get_editor().tile_selected
     });
+    // Its page opened in the picker; Done closes it and leaves the Tile selected.
+    rig.until("the key's page", |r| r.has("Done"));
+    rig.press("Done");
     let name = "Tile, row 1, column 1, 1 by 1";
     // A click selects it and puts the keyboard on the canvas.
     rig.one(name, AccessibleRole::Button)
@@ -512,7 +515,7 @@ fn send_shows_the_save_state_and_a_refused_label_blocks_it() {
     rig.one("Add Tile, row 2, column 2", AccessibleRole::Button)
         .invoke_accessible_default_action();
     rig.until("the picker", |r| r.has("Add Tile picker"));
-    rig.press("Key");
+    rig.press("Press a key");
     rig.until("the Tile", |r| tiles(r).len() == 1);
     let id = tiles(&rig)[0].id.to_string();
     // The Label field arrives with the toolbar; the Worker takes the same command.
@@ -579,7 +582,7 @@ fn keep_mine_after_a_refused_send_sends_again_and_replace_takes_the_device_layou
     rig.one("Add Tile, row 1, column 1", AccessibleRole::Button)
         .invoke_accessible_default_action();
     rig.until("the picker", |r| r.has("Add Tile picker"));
-    rig.press("Key");
+    rig.press("Press a key");
     rig.until("the Tile", |r| tiles(r).len() == 1);
     rig.press("Send to Device");
     let title = "Mock Device mock0001 has \u{201c}Elsewhere\u{201d}";
@@ -630,7 +633,7 @@ fn quitting_saves_an_edit_queued_behind_a_device_read() {
     rig.one("Add Tile, row 1, column 1", AccessibleRole::Button)
         .invoke_accessible_default_action();
     rig.until("the picker", |r| r.has("Add Tile picker"));
-    rig.press("Key");
+    rig.press("Press a key");
     let view = worker(&rig).subscribe();
     // The event loop has ended; the read comes back while the window closes its editors.
     checkpoints.release(Checkpoint::BeforeEditorLoad, false);
@@ -716,10 +719,13 @@ fn the_corner_handle_follows_the_pointer_one_to_one() {
     rig.one("Add Tile, row 1, column 1", AccessibleRole::Button)
         .invoke_accessible_default_action();
     rig.until("the picker", |r| r.has("Add Tile picker"));
-    rig.press("Key");
+    rig.press("Press a key");
     rig.until("the new Tile, selected", |r| {
         r.app.ui.get_editor().tile_selected
     });
+    // Its page opened in the picker; Done closes it and leaves the Tile selected.
+    rig.until("the key's page", |r| r.has("Done"));
+    rig.press("Done");
     let tile = rig.one("Tile, row 1, column 1, 1 by 1", AccessibleRole::Button);
     let (at, size) = (tile.absolute_position(), tile.size());
     // The handle's centre sits 2 px inside the Tile's bottom-right corner.
@@ -829,11 +835,11 @@ fn tile_toolbar_edits_label_action_sink_geometry_duplicate_and_remove() {
     let rig = Rig::start(800.0);
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
-    add_at(&rig, 0, 0, "Key");
+    add_at(&rig, 0, 0, "Press a key");
     rig.one("Tile: Tile", AccessibleRole::Groupbox);
     rig.type_and_enter("Label", "Mute");
     rig.until("the Label", |r| tools(r).label == "Mute");
-    rig.press("Action");
+    // Adding a Press a key Tile opened its page in the picker.
     rig.type_and_enter("Key usage", "4");
     rig.until("the key usage", |r| {
         matches!(
@@ -845,11 +851,8 @@ fn tile_toolbar_edits_label_action_sink_geometry_duplicate_and_remove() {
     });
     rig.type_and_enter("Modifiers", "ctrl, shift");
     rig.until("the modifiers", |r| matches!(worker(r).view().layout.unwrap().pages[0].tiles[0].tile.action, Action::Key { ref mods, .. } if mods.len() == 2));
-    rig.one(
-        "Send to Bluetooth computer or phone",
-        AccessibleRole::Switch,
-    )
-    .invoke_accessible_default_action();
+    rig.one("Type over Bluetooth", AccessibleRole::Switch)
+        .invoke_accessible_default_action();
     rig.until("the Bluetooth sink", |r| tools(r).bluetooth);
     rig.press("Close");
     rig.press("More");
@@ -886,14 +889,17 @@ fn picker_uses_the_clicked_cell_then_add_target_and_creates_a_page_when_full() {
     let rig = Rig::start(800.0);
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
-    add_at(&rig, 1, 2, "Media key");
+    add_at(&rig, 1, 2, "Press a media key");
     assert_eq!((tiles(&rig)[0].row, tiles(&rig)[0].col), (1, 2));
+    // The first Done closes the picker, the second leaves Tile mode.
+    rig.press("Done");
     rig.press("Done");
     rig.until("Page mode", |r| !tools(r).selected);
     rig.press("Add Tile");
-    rig.press("Go to Page");
+    rig.press("Go to a Page");
     rig.until("auto placement", |r| tiles(r).len() == 2);
     assert_eq!((tools(&rig).row, tools(&rig).col), (1, 1));
+    rig.press("Done");
     rig.press("Done");
     rig.until("Page mode", |r| !tools(r).selected);
     // A full 1 by 1 Page asks for a new Page.
@@ -909,14 +915,15 @@ fn picker_uses_the_clicked_cell_then_add_target_and_creates_a_page_when_full() {
         .global::<EditorTools>()
         .invoke_edit("cols".into(), "1".into());
     rig.until("one column", |r| r.app.ui.get_editor().cols == 1);
-    add_at(&rig, 0, 0, "No action");
+    // Label or icon only has nothing to set, so the picker closes once it is added.
+    add_at(&rig, 0, 0, "Label or icon only");
     rig.press("Done");
     rig.until("Page mode", |r| !tools(r).selected);
     rig.press("Add Tile");
     assert_eq!(tools(&rig).destination, "Add on a new Page");
-    rig.press("Modifier");
+    rig.press("Sticky modifier");
     rig.until("a second Page", |r| r.app.ui.get_editor().page_count == 2);
-    assert_eq!(tools(&rig).action, "Modifier");
+    assert_eq!(tools(&rig).action, "Sticky modifier");
 }
 
 #[test]
@@ -925,16 +932,15 @@ fn escape_closes_a_popover_before_clearing_the_tile_and_toolbar_fits_at_800() {
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
     assert_fits(&rig, 800.0, "Page toolbar");
-    let canvas = rig.one("Device canvas", AccessibleRole::Groupbox);
+    // The toolbar runs under the canvas and the picker, inside the window.
     let bar = rig.one("Page: Page 1", AccessibleRole::Groupbox);
-    assert!(bar.absolute_position().x >= canvas.absolute_position().x);
-    assert!(bar.size().width <= canvas.size().width + 0.5);
-    add_at(&rig, 0, 0, "Key");
+    assert!(bar.absolute_position().x >= 0.0 && bar.size().width <= 800.0);
+    add_at(&rig, 0, 0, "Press a key");
+    // The new Tile's page opened in the picker; Done closes it.
+    rig.press("Done");
     assert_fits(&rig, 800.0, "Tile toolbar");
-    let canvas = rig.one("Device canvas", AccessibleRole::Groupbox);
     let bar = rig.one("Tile: Tile", AccessibleRole::Groupbox);
-    assert!(bar.absolute_position().x >= canvas.absolute_position().x);
-    assert!(bar.size().width <= canvas.size().width + 0.5);
+    assert!(bar.absolute_position().x >= 0.0 && bar.size().width <= 800.0);
     rig.press("More");
     assert_fits(&rig, 800.0, "Position and size popover");
     let row = rig.one("Row", AccessibleRole::TextInput);
@@ -965,7 +971,7 @@ fn picker_actions_expose_all_supported_action_fields_and_keep_rejections() {
     start_blank(&rig);
     for (kind, fields) in [
         (
-            "Launch program",
+            "Open an app",
             vec![
                 ("Program path", "example-program"),
                 ("Arguments", "[\"--help\"]"),
@@ -973,11 +979,11 @@ fn picker_actions_expose_all_supported_action_fields_and_keep_rejections() {
             ],
         ),
         (
-            "Open URL or file",
+            "Open a website or file",
             vec![("URL or file", "https://example.invalid")],
         ),
         (
-            "Run command",
+            "Run a command",
             vec![
                 ("Program", "example-command"),
                 ("Arguments", "[\"--version\"]"),
@@ -985,16 +991,13 @@ fn picker_actions_expose_all_supported_action_fields_and_keep_rejections() {
                 ("Use shell", "false"),
             ],
         ),
-        ("Modifier", vec![("Modifier", "alt")]),
-        ("Go to Page", vec![("Target Page ID", "page1")]),
-        ("Media key", vec![("Media usage", "205")]),
-        ("No action", vec![]),
+        ("Go to a Page", vec![("Target Page ID", "page1")]),
+        ("Press a media key", vec![("Media usage", "205")]),
+        ("Label or icon only", vec![]),
     ] {
         add_at(&rig, 0, 0, kind);
         assert_fits(&rig, 800.0, kind);
-        if rig.app.ui.global::<EditorTools>().get_popup() != "action" {
-            rig.press("Action");
-        }
+        // Adding a Tile with settings opens its page in the picker.
         for (label, value) in fields {
             rig.type_and_enter(label, value);
             rig.until("the action edit", |r| {
@@ -1012,26 +1015,28 @@ fn picker_actions_expose_all_supported_action_fields_and_keep_rejections() {
             });
         }
         // Long action forms scroll; Escape closes without finding a scrolled footer.
-        escape(&rig);
+        if !rig.app.ui.global::<EditorTools>().get_picker().is_empty() {
+            escape(&rig);
+        }
         rig.press("More");
         rig.press("Remove Tile");
         rig.until("the Tile removed", |r| tiles(r).is_empty());
     }
-    add_at(&rig, 0, 0, "Key");
+    add_at(&rig, 0, 0, "Press a key");
     rig.type_and_enter("Label", "Seventeen letters");
     rig.until("the rejected Label remains visible", |r| {
         tools(r).label == "Seventeen letters" && !tools(r).problem.is_empty()
     });
-    rig.press("Action");
+    // The new Tile's page is still open in the picker.
     rig.press("Discard rejected edits");
     rig.until("the rejection discarded", |r| {
         tools(r).problem.is_empty() && tools(r).label == "Tile"
     });
     let id = tools(&rig).tile;
-    rig.press("Change action");
-    rig.press("No action");
+    rig.press("Actions");
+    rig.press("Label or icon only");
     rig.until("the action kind changed", |r| {
-        tools(r).action == "No action"
+        tools(r).action == "Label or icon only"
     });
     assert_eq!(tools(&rig).tile, id);
 }
@@ -1051,7 +1056,17 @@ fn a_preset_uses_the_same_picker_destination() {
         .collect();
     assert!(!presets.is_empty(), "mock Integrations offer presets");
     rig.app.ui.invoke_editor_add_tile(1, 2);
-    rig.press(&presets[0].label);
+    rig.until("the picker", |r| r.has("Add Tile picker"));
+    // The first plugin action in the picker places that plugin's Preset tile.
+    let row = rig
+        .app
+        .ui
+        .global::<EditorTools>()
+        .get_picker_rows()
+        .iter()
+        .find(|r| !r.header && r.source != "basics")
+        .expect("a plugin action");
+    rig.press(&row.name);
     rig.until("the preset Tile", |r| tiles(r).len() == 1);
     assert_eq!((tiles(&rig)[0].row, tiles(&rig)[0].col), (1, 2));
     assert_eq!(
@@ -1216,17 +1231,16 @@ fn the_editor_disables_gif_actions_with_a_reason_when_the_device_lacks_gif_suppo
             reason: REASON.into(),
         }
     );
-    let add_gif = rig.one("GIF Tile", AccessibleRole::Button);
+    let add_gif = rig.one("Show a GIF", AccessibleRole::Button);
     assert_eq!(add_gif.accessible_enabled(), Some(false));
     assert_eq!(add_gif.accessible_description().as_deref(), Some(REASON));
-    rig.one(REASON, AccessibleRole::Text);
 
-    rig.press("Key");
+    rig.press("Press a key");
     rig.until("the selected key Tile", |r| {
         r.app.ui.get_editor().tile_selected
     });
-    rig.press("Look");
-    rig.until("Tile look", |r| r.has("Tile look"));
+    rig.press("Style");
+    rig.until("Tile style", |r| r.has("Tile style"));
     let choose_gif = rig.one("Choose GIF", AccessibleRole::Button);
     assert_eq!(choose_gif.accessible_enabled(), Some(false));
     assert_eq!(choose_gif.accessible_description().as_deref(), Some(REASON));
@@ -1252,7 +1266,7 @@ fn the_editor_enables_gif_actions_on_a_gif_capable_device() {
             reason: SharedString::new(),
         }
     );
-    let add_gif = rig.one("GIF Tile", AccessibleRole::Button);
+    let add_gif = rig.one("Show a GIF", AccessibleRole::Button);
     assert_eq!(add_gif.accessible_enabled(), Some(true));
     assert_eq!(
         add_gif.accessible_description().as_deref().unwrap_or(""),
@@ -1260,12 +1274,12 @@ fn the_editor_enables_gif_actions_on_a_gif_capable_device() {
     );
     assert!(!rig.has(REASON));
 
-    rig.press("Key");
+    rig.press("Press a key");
     rig.until("the selected key Tile", |r| {
         r.app.ui.get_editor().tile_selected
     });
-    rig.press("Look");
-    rig.until("Tile look", |r| r.has("Tile look"));
+    rig.press("Style");
+    rig.until("Tile style", |r| r.has("Tile style"));
     let choose_gif = rig.one("Choose GIF", AccessibleRole::Button);
     assert_eq!(choose_gif.accessible_enabled(), Some(true));
     assert_eq!(
@@ -1324,3 +1338,7 @@ fn a_gif_tile_plays_its_prepared_gif_on_the_canvas() {
             .is_some_and(|tile| tile.has_icon && tile.icon != first.icon)
     });
 }
+
+// The Tile action picker, kept beside the editor tests.
+#[path = "editor_picker.rs"]
+mod picker;

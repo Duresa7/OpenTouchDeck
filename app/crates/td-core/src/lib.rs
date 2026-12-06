@@ -7,6 +7,7 @@ pub mod layout;
 pub mod live;
 pub mod settings;
 mod shortcut;
+pub mod tile_catalog;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

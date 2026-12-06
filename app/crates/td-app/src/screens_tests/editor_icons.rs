@@ -1,5 +1,5 @@
 use super::*;
-use crate::{EditorTools, IconPicker, Integrations};
+use crate::{EditorTools, IconPicker};
 use slint::Model;
 use td_companion::{
     editor::{AddTarget, Command, CommandKind, Worker},
@@ -90,18 +90,21 @@ fn start_editor(rig: &Rig) {
         r.app.ui.get_editor().state == "ready"
     });
     rig.app.ui.invoke_editor_add_tile(0, 0);
-    rig.press("Key");
+    rig.press("Press a key");
     rig.until("the selected key Tile", |r| {
         r.app.ui.get_editor().tile_selected
     });
+    // Its page opened in the picker; Done closes it.
+    rig.until("the key's page", |r| r.has("Done"));
+    rig.press("Done");
 }
 
 fn open_look(rig: &Rig) {
-    if !rig.has("Look") {
+    if !rig.has("Style") {
         rig.press("More");
     }
-    rig.press("Look");
-    rig.until("Tile look", |r| r.has("Tile look"));
+    rig.press("Style");
+    rig.until("Tile style", |r| r.has("Tile style"));
 }
 
 fn open_icon_picker(rig: &Rig) {
@@ -262,8 +265,7 @@ fn brandfetch_without_keys_links_to_its_page() {
     });
     rig.press("Open Brandfetch logos");
     rig.until("the Brandfetch logos page", |r| {
-        r.app.ui.get_page() == Page::Integrations
-            && r.app.ui.global::<Integrations>().get_page_id() == "brandfetch"
+        r.app.ui.get_page() == Page::Plugins && r.app.ui.get_sub() == "plugin:brandfetch"
     });
 }
 

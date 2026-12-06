@@ -1,0 +1,227 @@
+//! The picker's catalog against the real plugins: every old Preset tile round-trips through
+//! the merged entries byte for byte, and search finds old names. Mounted inside the picker
+//! module, so it reaches its private helpers.
+use super::*;
+use slint::Model;
+use std::sync::Arc;
+use td_core::{
+    Layout,
+    editing::{Document, Edit},
+    layout::{Action, Tile},
+    tile_catalog::{self, Draw, Selection},
+};
+use td_host::integrations::{Environment, Registry, secrets::MemorySecrets};
+
+/// Every built-in plugin's summary, all turned on.
+fn summaries() -> Vec<IntegrationSummary> {
+    let registry = Registry::new(Environment {
+        media_provider: Some(Arc::new(
+            td_host::integrations::media::fake::FakeMedia::default(),
+        )),
+        volume: Some(td_host::integrations::volume::fake::FakeVolume::default().factory()),
+        secrets: Arc::new(MemorySecrets::default()),
+        config_file: None,
+        fetch: Arc::new(|| Box::new(td_host::sources::HttpFetch::new())),
+    })
+    .unwrap();
+    let mut all = registry.list();
+    for summary in &mut all {
+        summary.enabled = true;
+    }
+    all
+}
+
+fn one_tile(tile: Tile) -> Document {
+    let layout: Layout = serde_json::from_value(serde_json::json!({
+        "schema": 1, "name": "Round trip", "orientation": "landscape", "fullScreen": false,
+        "pages": [{"kind": "grid", "id": "p", "title": "P", "rows": 1, "cols": 1, "tiles": []}]
+    }))
+    .unwrap();
+    Document::admit(layout)
+        .unwrap()
+        .apply(&Edit::Place {
+            page: "p".into(),
+            tile,
+        })
+        .unwrap()
+        .document
+}
+
+fn plain(action: Action) -> Tile {
+    serde_json::from_value(serde_json::json!({
+        "id": "t", "label": "Old label", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 1,
+        "icon": null, "action": action,
+    }))
+    .unwrap()
+}
+
+fn the_tile(doc: &Document) -> Tile {
+    match &doc.layout().pages[0] {
+        td_core::layout::Page::Grid { tiles, .. } => tiles[0].clone(),
+        _ => unreachable!(),
+    }
+}
+
+/// Every Preset tile an old Layout can hold, placed as the picker placed it before the merge,
+/// reads back as a merged entry and writes back the identical Tile and Device payload.
+#[test]
+fn every_old_preset_round_trips_byte_for_byte() {
+    let summaries = summaries();
+    let mut checked = 0;
+    let mut entries = std::collections::BTreeSet::new();
+    for summary in &summaries {
+        for preset in &summary.presets {
+            for draws_graphs in [true, false] {
+                let action: Action = serde_json::from_value(preset.action.clone()).unwrap();
+                let mut before = one_tile(plain(action.clone()));
+                if let Some(appearance) = td_companion::editor::placed_appearance(
+                    preset,
+                    &summary.id,
+                    &summary.streams,
+                    draws_graphs,
+                ) {
+                    before = before
+                        .apply(&Edit::Renderer {
+                            tile: "t".into(),
+                            appearance,
+                        })
+                        .unwrap()
+                        .document;
+                }
+                let stored = the_tile(&before);
+                let selection = tile_catalog::classify(&stored)
+                    .unwrap_or_else(|| panic!("{} {} has no entry", summary.id, preset.id));
+                entries.insert(selection.entry.clone());
+                let edit = renderer_edit(&summaries, &stored, &selection, draws_graphs)
+                    .unwrap_or_else(|| panic!("{} {} has no edit", summary.id, preset.id));
+                let after = before.apply(&edit).unwrap().document;
+                assert_eq!(the_tile(&after), stored, "{} {}", summary.id, preset.id);
+                assert_eq!(
+                    after.layout().to_canonical_json(),
+                    before.layout().to_canonical_json(),
+                    "the Device payload for {} {}",
+                    summary.id,
+                    preset.id
+                );
+                // The selection alone, applied to a fresh Tile, stores the same action and look.
+                let fresh = one_tile(plain(Action::None));
+                let edit =
+                    renderer_edit(&summaries, &the_tile(&fresh), &selection, draws_graphs).unwrap();
+                let made = the_tile(&fresh.apply(&edit).unwrap().document);
+                assert_eq!(
+                    (&made.action, made.render, &made.streams, made.input),
+                    (&stored.action, stored.render, &stored.streams, stored.input),
+                    "{} {}",
+                    summary.id,
+                    preset.id
+                );
+                checked += 1;
+            }
+        }
+    }
+    // PC's ten, CLIProxyAPI's nine, Media's and Volume's one each, both ways of drawing.
+    assert!(checked >= 42, "checked {checked}");
+    for merged in [
+        "this_pc:memory",
+        "this_pc:disk",
+        "cliproxyapi:requests",
+        "cliproxyapi:status",
+    ] {
+        assert!(entries.contains(merged), "{merged} not covered");
+    }
+}
+
+/// A Sticky modifier Tile is a basic action: the picker reads it, shows its own key, and never
+/// rewrites it, so its stored Tile and the Device payload stay as they were.
+#[test]
+fn a_sticky_modifier_tile_keeps_its_payload_and_shows_its_key() {
+    let summaries = summaries();
+    let stored = plain(Action::Mod {
+        modifier: td_core::layout::Modifier::Shift,
+    });
+    let doc = one_tile(stored.clone());
+    let selection = tile_catalog::classify(&stored).unwrap();
+    assert_eq!(selection.entry, "mod");
+    assert!(selection.target().is_none());
+    assert!(renderer_edit(&summaries, &stored, &selection, true).is_none());
+    assert_eq!(the_tile(&doc), stored);
+    let items = items(&summaries);
+    let item = items.iter().find(|i| i.id == "mod").unwrap();
+    assert_eq!(item.name, "Sticky modifier");
+    let page = page(item, &selection, Some(&stored), true);
+    assert_eq!(page.key_index, 1);
+    assert_eq!(
+        page.info,
+        "Tap once for the next key. Double-tap to lock it."
+    );
+    assert_eq!(page.shows.row_count(), 0);
+}
+
+#[test]
+fn old_ram_used_reads_as_memory_use_showing_used() {
+    let tile = plain(Action::Widget {
+        source: "this_pc".into(),
+        field: "ram_used_bytes".into(),
+        account: String::new(),
+    });
+    assert_eq!(
+        tile_catalog::classify(&tile),
+        Some(Selection {
+            entry: "this_pc:memory".into(),
+            shows: 1,
+            draw: Draw::Number
+        })
+    );
+}
+
+#[test]
+fn search_shows_the_matched_old_name_on_the_same_row() {
+    let items = items(&summaries());
+    let gif = crate::GifSupport::default();
+    let found = |query: &str| {
+        rows(&items, "all", query, None, &gif)
+            .into_iter()
+            .filter(|r| !r.header)
+            .map(|r| (r.name.to_string(), r.old.to_string()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found("ram"), [("Memory use".into(), "RAM usage".into())]);
+    assert_eq!(
+        found("disk write"),
+        [("Disk activity".into(), "Disk write".into())]
+    );
+    assert_eq!(
+        found("launch"),
+        [("Open an app".into(), "Launch program".into())]
+    );
+    assert_eq!(
+        found("requests failed"),
+        [("Requests".into(), "Requests failed".into())]
+    );
+    assert_eq!(
+        found("no action"),
+        [("Label or icon only".into(), "No action".into())]
+    );
+    assert_eq!(
+        found("ctrl"),
+        [("Sticky modifier".into(), "Modifier".into())]
+    );
+    assert_eq!(found("cpu"), [("CPU use".into(), String::new())]);
+    assert!(rows(&items, "all", "zzz", None, &gif).is_empty());
+    // A source shows only its own rows, without a header; All and a search name each source.
+    let pc = rows(&items, "this_pc", "", None, &gif);
+    assert!(pc.iter().all(|r| !r.header && r.source == "this_pc"));
+    assert_eq!(pc[0].name, "CPU use");
+    let all = rows(&items, "all", "", Some("mod"), &gif);
+    assert_eq!(all[0].name, "Basics");
+    assert!(all[0].header);
+    assert!(all.iter().any(|r| r.name == "Sticky modifier" && r.current));
+    assert!(all.iter().any(|r| r.name == "Show a GIF" && !r.enabled));
+    let rail: Vec<String> = sources(&items).iter().map(|s| s.name.to_string()).collect();
+    assert_eq!(rail[..2], ["All".to_string(), "Basics".to_string()]);
+    assert!(rail.contains(&"PC".to_string()));
+    // No hint lines or tags: every row is a name and, while searching, an old name.
+    for row in found("") {
+        assert!(!row.0.contains("Built in") && row.1.is_empty());
+    }
+}

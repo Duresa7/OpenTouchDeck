@@ -6,6 +6,7 @@ use super::{Screens, opening, sync};
 mod approvals;
 mod gif_preview;
 mod icons;
+pub(crate) mod picker;
 mod toolbar;
 use crate::{
     AppWindow, CanvasCell, CanvasTile, DropTarget, EditorDevice, EditorState, FilmPage, Page,
@@ -50,6 +51,11 @@ struct Models {
     devices: Rc<VecModel<EditorDevice>>,
     fields: Rc<VecModel<crate::EditorField>>,
     presets: Rc<VecModel<crate::PresetChoice>>,
+    picker_rows: Rc<VecModel<crate::PickerRow>>,
+    picker_sources: Rc<VecModel<crate::PickerSource>>,
+    page_shows: Rc<VecModel<SharedString>>,
+    page_draw: Rc<VecModel<SharedString>>,
+    page_keys: Rc<VecModel<SharedString>>,
 }
 
 /// The window's side of the editor: which Worker it shows and what it last showed.
@@ -74,11 +80,14 @@ pub(super) struct Editor {
     icons: icons::Icons,
     gifs: gif_preview::GifPreviews,
     add_target: Cell<Option<AddTarget>>,
+    /// A Tile was just added from the picker: open its action's page once it is selected.
+    follow: Cell<bool>,
 }
 
 impl Screens {
     pub(super) fn wire_editor(self: &Rc<Self>, ui: &AppWindow) {
         self.wire_toolbar(ui);
+        self.wire_picker(ui);
         self.wire_icon_picker(ui);
         self.wire_approvals(ui);
         let models = &self.editor.models;

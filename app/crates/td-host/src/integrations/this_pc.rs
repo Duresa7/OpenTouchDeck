@@ -10,16 +10,16 @@ mod windows;
 /// How long a Device shows a This PC value without a newer one before it draws it stale.
 const LIVE_TTL_MS: u32 = 5_000;
 const STREAMS: [(&str, &str, &str); 10] = [
-    ("cpu_pct", "CPU usage", "%"),
-    ("ram_pct", "RAM usage", "%"),
-    ("ram_used_bytes", "RAM used", "bytes"),
-    ("ram_total_bytes", "RAM total", "bytes"),
-    ("gpu_pct", "GPU usage", "%"),
+    ("cpu_pct", "CPU use", "%"),
+    ("ram_pct", "Memory use", "%"),
+    ("ram_used_bytes", "Memory used", "bytes"),
+    ("ram_total_bytes", "Memory total", "bytes"),
+    ("gpu_pct", "GPU use", "%"),
     ("disk_active_pct", "Disk activity", "%"),
     ("disk_read_bytes_s", "Disk read", "bytes/s"),
     ("disk_write_bytes_s", "Disk write", "bytes/s"),
-    ("network_receive_bytes_s", "Network receive", "bytes/s"),
-    ("network_send_bytes_s", "Network send", "bytes/s"),
+    ("network_receive_bytes_s", "Download speed", "bytes/s"),
+    ("network_send_bytes_s", "Upload speed", "bytes/s"),
 ];
 
 #[derive(Default)]

@@ -2,7 +2,7 @@
 
 use super::{AppWindow, Command, Edit, Page, PageView, Screens, sync};
 use crate::screens::wake;
-use crate::{EditorTools, IconHit, IconPicker, Integrations};
+use crate::{EditorTools, IconHit, IconPicker};
 use slint::{
     ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
@@ -243,8 +243,13 @@ impl Screens {
             {
                 s.editor.icons.close();
                 ui.global::<EditorTools>().set_popup("look".into());
-                ui.set_page(Page::Integrations);
-                ui.global::<Integrations>().invoke_open(page);
+                // Icon packs live under Plugins' Icons; Brandfetch has its own page.
+                let sub = if page == "brandfetch" {
+                    "plugin:brandfetch"
+                } else {
+                    ""
+                };
+                s.navigate(crate::nav::Tab::Plugins, sub);
             }
         });
         on!(self, picker, on_closed, |s| s.editor.icons.close());

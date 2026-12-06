@@ -193,7 +193,7 @@ async fn this_pc_is_listed_with_streams_and_presets() {
         .unwrap();
     assert_eq!(view.config, json!({"enabled": true}));
     assert!(view.secrets.is_empty());
-    assert_eq!(view.summary.presets[0].name, "CPU usage");
+    assert_eq!(view.summary.presets[0].name, "CPU use");
 }
 
 #[tokio::test]
