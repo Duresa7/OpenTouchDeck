@@ -47,6 +47,10 @@ export component NavItem inherits Rectangle {
             font-weight: root.selected ? Theme.semibold : 400;
             color: Theme.text;
             vertical-alignment: center;
+            // The section list stays narrow at large text, so a long name ends in "…". Screen
+            // readers still get the whole name from the item's label.
+            min-width: 0;
+            overflow: elide;
         }
     }
 
