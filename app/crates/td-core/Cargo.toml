@@ -10,6 +10,7 @@ dirs = "6"
 unicode-normalization = "0.1"
 serde.workspace = true
 serde_json.workspace = true
+thiserror = "2"
 ts-rs = { version = "11", optional = true, features = ["serde-json-impl"] }
 
 [features]

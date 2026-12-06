@@ -6,7 +6,7 @@ use td_companion::{
     actions::ScriptAnswer,
     companion::{Change, Companion, Config},
     devices::{
-        Carrier, DeviceId, LinkState, VirtualDeviceError, VirtualDisplayState,
+        Carrier, DeviceId, LinkState, ShortcutStatus, VirtualDeviceError, VirtualDisplayState,
         VirtualDisplayUnavailable,
     },
     jobs::JobState,
@@ -15,7 +15,7 @@ use td_companion::{
 use td_core::{
     AppSettings, Orientation,
     app_dirs::Dirs,
-    settings::{FloatingBounds, VirtualDisplay},
+    settings::{FloatingBounds, Shortcut, VirtualDisplay},
 };
 use td_host::{
     monitors::{MonitorSnapshot, Orientation as Rotation},
@@ -25,6 +25,188 @@ use td_link::xfer;
 use virtual_support::{floating_target, monitor, primary, target, wait_display};
 
 const WAIT: Duration = Duration::from_secs(5);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hiding_keeps_the_window_and_link_and_resets_when_the_device_is_replaced() {
+    let companion = TestCompanion::start_with_monitors(primary(1920, 1080)).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let mut hidden = devices.observe_hidden();
+    assert!(!*hidden.borrow_and_update());
+
+    let config = devices.add("Desk", VirtualDisplay::Primary).unwrap();
+    assert!(!*hidden.borrow_and_update());
+    let initial = target(devices).await;
+    devices.display_ready(&initial).unwrap();
+    let first_link = handle.devices().session(&initial.device_id).unwrap();
+    let mut display = devices.observe_display();
+    display.borrow_and_update();
+
+    devices.set_hidden(true).unwrap();
+    assert!(hidden.has_changed().unwrap());
+    assert!(*hidden.borrow_and_update());
+    devices.set_hidden(true).unwrap();
+    assert!(!hidden.has_changed().unwrap());
+    devices.toggle_hidden().unwrap();
+    assert!(hidden.has_changed().unwrap());
+    assert!(!*hidden.borrow_and_update());
+    devices.toggle_hidden().unwrap();
+    assert!(*hidden.borrow_and_update());
+    assert!(!display.has_changed().unwrap());
+    assert!(display.borrow().target().unwrap().same_session(&initial));
+    assert!(Arc::ptr_eq(
+        &handle.devices().session(&initial.device_id).unwrap(),
+        &first_link
+    ));
+
+    devices.remove(&config.id).unwrap();
+    assert!(hidden.has_changed().unwrap());
+    assert!(!*hidden.borrow_and_update());
+    assert!(matches!(
+        devices.set_hidden(true),
+        Err(VirtualDeviceError::NotConfigured)
+    ));
+    assert!(matches!(
+        devices.toggle_hidden(),
+        Err(VirtualDeviceError::NotConfigured)
+    ));
+    assert!(!hidden.has_changed().unwrap());
+    let replacement = devices.add("Desk again", VirtualDisplay::Floating).unwrap();
+    assert!(!*hidden.borrow_and_update());
+    assert!(!floating_target(devices).await.can_full_screen());
+    assert!(matches!(
+        devices.full_screen(&replacement.id),
+        Err(VirtualDeviceError::NoRememberedMonitor)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_device_and_its_shortcut_survive_restart_until_shown() {
+    let data = tempfile::tempdir().unwrap();
+    let source = primary(1920, 1080);
+    let start = || Companion::start(monitored_config(data.path(), &source));
+    let companion = start().await.unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let config = devices.add("Desk", VirtualDisplay::Floating).unwrap();
+    assert_eq!(devices.shortcut(), Shortcut::default());
+
+    let shortcut = Shortcut::from_key_event("\u{f710}", false, false, false, false).unwrap();
+    devices.set_hidden(true).unwrap();
+    devices.set_shortcut(shortcut).unwrap();
+    assert_eq!(devices.shortcut(), shortcut);
+    companion.shutdown().await;
+
+    let companion = start().await.unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    assert!(*devices.observe_hidden().borrow());
+    assert_eq!(devices.shortcut(), shortcut);
+    assert_eq!(
+        *devices.observe_shortcut_status().borrow(),
+        ShortcutStatus::Suspended
+    );
+    devices.set_hidden(false).unwrap();
+    devices.reset_shortcut().unwrap();
+    companion.shutdown().await;
+
+    let companion = start().await.unwrap();
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    assert!(!*devices.observe_hidden().borrow());
+    assert_eq!(devices.shortcut(), Shortcut::default());
+    devices.remove(&config.id).unwrap();
+    companion.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_remember_the_monitor_when_floating_and_restore_it_full_screen() {
+    let companion = TestCompanion::start_with_monitors(primary(1920, 1080)).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let config = devices.add("Desk", VirtualDisplay::Primary).unwrap();
+    let VirtualDisplay::Monitor(monitor) = &config.display else {
+        panic!("the primary monitor is resolved on add");
+    };
+    assert!(config.last_monitor.is_none());
+
+    devices.set_hidden(true).unwrap();
+    devices
+        .set_display(&config.id, VirtualDisplay::Floating)
+        .unwrap();
+    let dirs = Dirs {
+        config: companion.data_dir().join("config"),
+    };
+    let stored = AppSettings::load(&dirs).unwrap().virtual_device.unwrap();
+    assert_eq!(stored.display, VirtualDisplay::Floating);
+    assert_eq!(stored.last_monitor.as_ref(), Some(monitor));
+    assert!(floating_target(devices).await.can_full_screen());
+
+    assert_eq!(
+        devices.full_screen(&config.id).unwrap().display,
+        config.display
+    );
+    assert!(*devices.observe_hidden().borrow());
+    assert_eq!(target(devices).await.bounds_px().w, 1920);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_screen_rechecks_the_monitor_and_becomes_available_again_on_reconnect() {
+    let primary = monitor("fixture-primary", 1, 1920, 1080);
+    let chosen = monitor("fixture-deck", 2, 1280, 720);
+    let connected = MonitorSnapshot(vec![primary.clone(), chosen.clone()]);
+    let disconnected = MonitorSnapshot(vec![primary]);
+    let source = FakeMonitorSource::new(connected.clone());
+    let companion = TestCompanion::start_with_monitors(source.clone()).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let config = devices
+        .add("Desk", VirtualDisplay::Monitor(chosen.id.clone()))
+        .unwrap();
+    let saved = devices.float(&config.id).unwrap();
+    let floating = floating_target(devices).await;
+    assert!(floating.can_full_screen());
+    devices.floating_ready(&floating, 800, 480).unwrap();
+    let link = handle.devices().session(&floating.device_id).unwrap();
+
+    // The user can select Full screen before the monitor watch reports the unplug.
+    source.set_snapshot_silently(disconnected.clone());
+    assert!(matches!(
+        devices.full_screen(&config.id),
+        Err(VirtualDeviceError::MonitorUnavailable)
+    ));
+    assert_eq!(devices.get(), Some(saved));
+    let dirs = Dirs {
+        config: companion.data_dir().join("config"),
+    };
+    assert_eq!(
+        AppSettings::load(&dirs).unwrap().virtual_device,
+        devices.get()
+    );
+
+    source.set_snapshot(disconnected);
+    wait_display(
+        devices,
+        |state| matches!(state, VirtualDisplayState::Floating(target) if !target.can_full_screen()),
+    )
+    .await;
+    source.set_snapshot(connected);
+    let restored = wait_display(
+        devices,
+        |state| matches!(state, VirtualDisplayState::Floating(target) if target.can_full_screen()),
+    )
+    .await;
+    assert!(restored.target().unwrap().same_floating_window(&floating));
+    assert!(Arc::ptr_eq(
+        &handle.devices().session(&floating.device_id).unwrap(),
+        &link
+    ));
+    assert_eq!(
+        devices.full_screen(&config.id).unwrap().display,
+        config.display
+    );
+    assert_eq!(target(devices).await.bounds_px(), chosen.bounds_px);
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn switching_to_floating_and_back_keeps_the_id_and_layout() {

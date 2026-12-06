@@ -6,6 +6,7 @@ mod key_engine;
 pub mod layout;
 pub mod live;
 pub mod settings;
+mod shortcut;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
