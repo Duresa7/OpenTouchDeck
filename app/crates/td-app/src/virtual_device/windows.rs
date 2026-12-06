@@ -35,7 +35,10 @@ use td_companion::{
 use td_core::settings::FloatingBounds;
 use td_host::monitors::RectPx;
 use td_virtual::Deck;
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    task::{JoinError, JoinSet},
+};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{
@@ -119,6 +122,7 @@ pub(super) async fn run(
     let mut visibility = hidden.clone();
     let hint_shown = Rc::new(Cell::new(false));
     let mut window: Option<MonitorWindow> = None;
+    let mut display_work = JoinSet::new();
 
     loop {
         let display = displays.borrow_and_update().clone();
@@ -187,34 +191,17 @@ pub(super) async fn run(
                     }
                     current.placement.refresh_visibility(current.hwnd);
                 }
-                Some((target, bounds)) = current.saves.recv() => {
+                Some((target, bounds)) = current.saves.recv(), if display_work.is_empty() => {
                     let handle = companion.clone();
-                    match runtime
-                        .spawn_blocking(move || {
-                            handle
-                                .virtual_devices()
-                                .save_floating_bounds(&target, bounds)
-                        })
-                        .await
-                    {
-                        Ok(Ok(_)) | Ok(Err(VirtualDeviceError::NotConfigured)) => {}
-                        Ok(Err(error)) => {
-                            eprintln!(
-                                "Open TouchDeck: couldn't save the floating window bounds: {error}"
-                            );
-                        }
-                        Err(error) => {
-                            eprintln!(
-                                "Open TouchDeck: couldn't save the floating window bounds: {error}"
-                            );
-                        }
-                    }
+                    display_work.spawn_blocking_on(move || {
+                        handle.virtual_devices().save_floating_bounds(&target, bounds)
+                    }, &runtime);
                 }
                 Some(result) = display_work.join_next(), if !display_work.is_empty() => {
                     report_change(result);
                 }
-                Some(action) = requests.recv() => {
-                    perform_action(&companion, &runtime, Some(current), action).await;
+                Some(action) = requests.recv(), if display_work.is_empty() => {
+                    perform_action(&companion, &runtime, Some(current), action, &mut display_work);
                 }
                 updated = current.views.changed() => {
                     if updated.is_err() {
@@ -235,8 +222,11 @@ pub(super) async fn run(
                         }
                         break;
                     }
-                    Some(action) = requests.recv() => {
-                        perform_action(&companion, &runtime, None, action).await;
+                    Some(result) = display_work.join_next(), if !display_work.is_empty() => {
+                        report_change(result);
+                    }
+                    Some(action) = requests.recv(), if display_work.is_empty() => {
+                        perform_action(&companion, &runtime, None, action, &mut display_work);
                     }
                 }
             }
@@ -262,15 +252,29 @@ pub(super) fn send_action(sender: &mpsc::Sender<WindowAction>, action: WindowAct
     }
 }
 
-async fn perform_action(
+fn perform_action(
     companion: &Handle,
     runtime: &tokio::runtime::Handle,
     current: Option<&MonitorWindow>,
     action: WindowAction,
+    changes: &mut JoinSet<Result<(), VirtualDeviceError>>,
 ) {
     match action {
         WindowAction::Change(id, action) => {
-            change_display(companion, runtime, id, action).await;
+            let handle = companion.clone();
+            // JoinSet owns pending work. Once started, the blocking settings change runs
+            // to completion under the Companion's configuration lock.
+            changes.spawn_blocking_on(
+                move || {
+                    let devices = handle.virtual_devices();
+                    match action {
+                        DisplayAction::Float => devices.float(id.as_str()).map(|_| ()),
+                        DisplayAction::FullScreen => devices.full_screen(id.as_str()).map(|_| ()),
+                        DisplayAction::Hide => devices.set_hidden_for(id.as_str(), true),
+                    }
+                },
+                runtime,
+            );
         }
         WindowAction::OpenApp(weak) => {
             let Some(ui) = weak.upgrade() else {
