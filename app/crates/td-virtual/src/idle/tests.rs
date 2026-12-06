@@ -168,6 +168,29 @@ fn idle_timer_shows_the_clock_then_sleeps_and_touch_only_wakes() {
 }
 
 #[test]
+fn the_contact_that_wakes_the_device_cannot_request_controls() {
+    let rig = Rig::open(DeckIdleSettings {
+        idle_timeout_s: 1,
+        sleep_after_s: 1,
+        ..Default::default()
+    });
+    rig.at(2_000);
+    assert_ne!(rig.overlay().idle, IdleView::Active);
+
+    rig.deck.pointer_down(200, 0);
+    rig.deck.pointer_move(200, 216);
+    assert_eq!(rig.overlay().idle, IdleView::Active);
+    assert_eq!(rig.deck.view().controls, 0);
+    rig.deck.pointer_up(200, 216);
+
+    rig.at(2_250);
+    rig.deck.pointer_down(200, 0);
+    rig.deck.pointer_move(200, 216);
+    assert_eq!(rig.deck.view().controls, 1);
+    rig.deck.pointer_up(200, 216);
+}
+
+#[test]
 fn settings_put_ignores_unknown_keys() {
     let rig = Rig::open(DeckIdleSettings::default());
     let reply = rig.call(json!({

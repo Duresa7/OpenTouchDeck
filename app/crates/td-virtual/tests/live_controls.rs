@@ -10,6 +10,7 @@ use std::{
 use serde_json::Value;
 use td_core::{
     Layout, Request,
+    layout::Page,
     live::{LiveValue, ScreenSize},
 };
 use td_link::{
@@ -33,6 +34,22 @@ struct Link {
 
 impl Link {
     fn open() -> Self {
+        Self::open_layout(&Layout::parse(MEDIA).unwrap())
+    }
+
+    fn with_top_bar() -> Self {
+        let mut layout = Layout::parse(MEDIA).unwrap();
+        layout.full_screen = true;
+        let Page::Grid { rows, .. } = &mut layout.pages[0] else {
+            panic!("expected the Media grid");
+        };
+        *rows = 7;
+        let link = Self::open_layout(&layout);
+        link.feed_volume(1, 1_000, 0.4);
+        link
+    }
+
+    fn open_layout(layout: &Layout) -> Self {
         let elapsed = Arc::new(AtomicU64::new(0));
         let clock = elapsed.clone();
         let start = Instant::now();
@@ -46,8 +63,7 @@ impl Link {
         .unwrap();
         let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
         session.identity(WAIT).unwrap();
-        let layout = Layout::parse(MEDIA).unwrap();
-        xfer::put_layout(&session, layout.orientation, &layout).unwrap();
+        xfer::put_layout(&session, layout.orientation, layout).unwrap();
         let link = Self {
             deck,
             session,
@@ -158,6 +174,45 @@ impl Link {
         self.deck.pointer_up(x, y);
         assert_eq!(self.event()["phase"], "end");
     }
+}
+
+#[test]
+fn a_bar_outside_the_first_twelve_pixels_of_the_band_keeps_the_press() {
+    let link = Link::with_top_bar();
+    link.deck.set_edge_swipe_offset(20);
+    link.deck.pointer_down(80, 32);
+    link.deck.pointer_move(100, 152);
+    assert_eq!(link.event()["phase"], "move");
+    assert_eq!(link.deck.view().controls, 0);
+    link.deck.pointer_up(100, 152);
+    assert_eq!(link.event()["phase"], "end");
+}
+
+#[test]
+fn the_first_twelve_pixels_of_the_band_take_priority_over_a_bar() {
+    let link = Link::with_top_bar();
+    // Move the band over the track, whose capture starts 20 px from the Tile edge.
+    link.deck.set_edge_swipe_offset(20);
+    link.deck.pointer_down(80, 31);
+    link.deck.pointer_move(100, 151);
+    assert_eq!(link.deck.view().controls, 1);
+    link.deck.pointer_up(100, 151);
+    link.assert_quiet();
+}
+
+#[test]
+fn a_stale_bar_never_hands_its_press_to_the_swipe_detector() {
+    let link = Link::with_top_bar();
+    link.deck.pointer_down(80, 32);
+    link.deck.pointer_move(100, 62);
+    assert_eq!(link.event()["phase"], "move");
+
+    link.elapsed.store(1_000, Ordering::Relaxed);
+    link.deck.pointer_move(100, 152);
+    assert_eq!(link.deck.view().tiles[0].drag_level(), None);
+    assert_eq!(link.deck.view().controls, 0);
+    link.deck.pointer_up(100, 152);
+    link.assert_quiet();
 }
 
 #[test]

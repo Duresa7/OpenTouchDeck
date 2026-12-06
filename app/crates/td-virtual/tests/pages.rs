@@ -9,7 +9,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use td_core::{Orientation, live::ScreenSize};
+use td_core::{Orientation, Request, live::ScreenSize};
 use td_link::{Incoming, IncomingReceiver as Receiver, Session, SessionConfig, xfer};
 use td_virtual::Deck;
 
@@ -47,9 +47,14 @@ fn linked_with_clock(
 }
 
 fn put_layout(session: &Session) {
+    put_layout_with_strips(session, true);
+}
+
+fn put_layout_with_strips(session: &Session, strips: bool) {
     let launch = json!({"type":"launch","path":"fixture.exe","args":[],"cwd":""});
     let layout = json!({
         "schema": 2, "name": "Pages", "orientation": "landscape",
+        "fullScreen": !strips,
         "pages": [
             page("desk", "Desk", json!([
                 tile("launch", 0, launch.clone()),
@@ -259,5 +264,120 @@ fn a_swipe_shorter_than_the_threshold_presses_nothing() {
     deck.pointer_down(launch.0, launch.1);
     deck.pointer_move(launch.0 + 16, launch.1 - 16);
     deck.pointer_up(launch.0 + 16, launch.1 - 16);
+    launch_event(&incoming, "launch");
+}
+
+#[test]
+fn a_swipe_from_the_title_strip_requests_controls_once_at_the_scaled_threshold() {
+    let (deck, _carrier) = Deck::open(
+        "020000000001".into(),
+        "Desk".into(),
+        ScreenSize { w: 800, h: 480 },
+        None,
+    )
+    .unwrap();
+    assert!(!deck.view().page.full_screen);
+    let mut views = deck.subscribe_view();
+    assert_eq!(views.borrow_and_update().controls, 0);
+
+    // At this scale the title strip is 44 px high and the swipe needs 96 px.
+    deck.pointer_down(200, 43);
+    deck.pointer_move(200, 138);
+    assert!(!views.has_changed().unwrap());
+    deck.pointer_move(200, 139);
+    assert!(views.has_changed().unwrap());
+    assert_eq!(views.borrow_and_update().controls, 1);
+    deck.pointer_move(200, 179);
+    deck.pointer_up(200, 209);
+    assert!(!views.has_changed().unwrap());
+
+    deck.pointer_down(200, 43);
+    deck.pointer_move(200, 139);
+    assert_eq!(views.borrow_and_update().controls, 2);
+    deck.pointer_up(200, 139);
+}
+
+#[test]
+fn a_drag_classified_as_sideways_stays_a_page_swipe() {
+    let (deck, _session, incoming) = linked();
+    deck.pointer_down(300, 30);
+    deck.pointer_move(280, 30);
+    deck.pointer_move(270, 150);
+    assert_eq!(deck.view().controls, 0);
+    deck.pointer_move(190, 150);
+    assert_eq!(page_event(&incoming), "media");
+    deck.pointer_up(190, 150);
+    assert_eq!(deck.view().controls, 0);
+}
+
+#[test]
+fn below_band_equal_axes_and_a_lift_without_a_move_do_not_request_controls() {
+    let (deck, session, incoming) = linked();
+    put_layout_with_strips(&session, false);
+    assert_eq!(page_event(&incoming), "desk");
+
+    deck.pointer_down(200, 40);
+    deck.pointer_move(200, 160);
+    deck.pointer_up(200, 160);
+    assert_eq!(deck.view().controls, 0);
+
+    deck.pointer_down(200, 39);
+    deck.pointer_up(200, 159);
+    assert_eq!(deck.view().controls, 0);
+
+    deck.pointer_down(200, 39);
+    deck.pointer_move(205, 60);
+    deck.pointer_move(320, 159);
+    assert_eq!(deck.view().controls, 0);
+    deck.pointer_move(319, 159);
+    assert_eq!(deck.view().controls, 1);
+    deck.pointer_up(319, 159);
+}
+
+#[test]
+fn the_offset_moves_the_band_and_the_host_can_disable_it() {
+    let (deck, _session, _incoming) = linked();
+    deck.set_edge_swipe_offset(8);
+    for y in [7, 64] {
+        deck.pointer_down(200, y);
+        deck.pointer_move(200, y + 120);
+        deck.pointer_up(200, y + 120);
+        assert_eq!(deck.view().controls, 0);
+    }
+
+    deck.set_edge_swipe(false);
+    deck.pointer_down(200, 8);
+    deck.pointer_move(200, 128);
+    deck.pointer_up(200, 128);
+    assert_eq!(deck.view().controls, 0);
+
+    deck.set_edge_swipe(true);
+    deck.pointer_down(200, 63);
+    deck.pointer_move(200, 183);
+    deck.pointer_up(200, 183);
+    assert_eq!(deck.view().controls, 1);
+}
+
+#[test]
+fn the_opening_press_releases_the_tile_and_emits_no_action_even_if_it_returns() {
+    let (deck, session, incoming) = linked();
+    put_layout_with_strips(&session, false);
+    assert_eq!(page_event(&incoming), "desk");
+
+    deck.pointer_down(200, 10);
+    assert!(deck.view().tiles[0].pressed);
+    deck.pointer_move(200, 130);
+    let view = deck.view();
+    assert_eq!(view.controls, 1);
+    assert!(!view.tiles[0].pressed);
+    deck.pointer_move(200, 10);
+    deck.pointer_up(200, 10);
+
+    session.request(&Request::Ping { n: None }, WAIT).unwrap();
+    assert_eq!(
+        incoming.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    );
+    tap(&deck, (200, 10));
     launch_event(&incoming, "launch");
 }
