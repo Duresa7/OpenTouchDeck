@@ -5,8 +5,10 @@
 //! capabilities), `radio` (the radio build, with two paired apps), `v1` (Firmware too old to keep
 //! a name), `board` (a New board) or `fresh` (a New board whose Firmware install starts at once,
 //! so setup opens). Mock builds accept every
-//! Firmware install on their own. `TOUCHDECK_MOCK_PAGE` selects the startup page (see
-//! `App::open_page`) and `TOUCHDECK_TEXT_SCALE` sets the text size.
+//! Firmware install on their own. `--mock-data worst|empty|one|many` loads a stress-test data set
+//! (see `mock_data.rs`); without `--mock` it also picks the Devices.
+//! `TOUCHDECK_MOCK_PAGE` selects the startup page (see `App::open_page`; `device:virtual` is the
+//! Virtual Device) and `TOUCHDECK_TEXT_SCALE` sets the text size.
 //! `TOUCHDECK_SNAPSHOT_DIR` saves the window to `<dir>/<name>` when `<dir>/request` names a file.
 //! Use `<dir>/deck-request` or `<dir>/virtual-device.request` for the Virtual Device window.
 //! `TOUCHDECK_VIRTUAL_SIZE` (`WIDTHxHEIGHT`) controls the Virtual Device size.
@@ -21,16 +23,25 @@
 use std::process::ExitCode;
 use td_companion::companion::{Companion, Config};
 
-#[cfg(any(test, feature = "mock"))]
-fn plug_mock_board(ports: &td_companion::devices::MockPorts, serial: &str, kind: &str) {
-    use td_companion::devices::BoardKind;
+#[cfg(feature = "mock")]
+mod mock_data;
 
-    let board = match kind {
+#[cfg(any(test, feature = "mock"))]
+fn board_kind(kind: &str) -> td_companion::devices::BoardKind {
+    use td_companion::devices::BoardKind;
+    match kind {
         "radio" => BoardKind::DeviceRadio,
         "v1" => BoardKind::DeviceV1,
         "board" | "fresh" => BoardKind::Silent,
         _ => BoardKind::Device,
-    };
+    }
+}
+
+#[cfg(any(test, feature = "mock"))]
+fn plug_mock_board(ports: &td_companion::devices::MockPorts, serial: &str, kind: &str) {
+    use td_companion::devices::BoardKind;
+
+    let board = board_kind(kind);
     if kind == "gif" {
         // Advertise GIF support in the Companion's first handshake.
         ports.board(serial, board).set_gif_capabilities(true);
@@ -61,6 +72,9 @@ struct Args {
     mock: Option<Vec<String>>,
     #[cfg(feature = "mock")]
     virtual_device: Option<DisplayArgument>,
+    /// The stress-test data set, from `--mock-data`.
+    #[cfg(feature = "mock")]
+    data: Option<mock_data::MockData>,
 }
 
 #[cfg(feature = "mock")]
@@ -74,6 +88,24 @@ fn parse(args: &[String]) -> Result<Args, Box<dyn std::error::Error>> {
     #[cfg(not(feature = "mock"))]
     if args.iter().any(|arg| arg == "--virtual-device") {
         return Err("--virtual-device requires a build with the mock feature.".into());
+    }
+    #[cfg(feature = "mock")]
+    if let Some(index) = args.iter().position(|arg| arg == "--mock-data") {
+        let (before, flag_and_rest) = args.split_at(index);
+        let [set, after @ ..] = &flag_and_rest[1..] else {
+            return Err("--mock-data requires worst, empty, one or many.".into());
+        };
+        let data: mock_data::MockData = set.parse()?;
+        let mut parsed = parse(&[before, after].concat())?;
+        if parsed.packaged || parsed.data.is_some() {
+            return Err("--mock-data cannot be repeated or combined with --packaged.".into());
+        }
+        parsed.data = Some(data);
+        // `--virtual-device` alone plugs nothing in, so the data set picks the Devices.
+        if parsed.mock.as_ref().is_none_or(Vec::is_empty) {
+            parsed.mock = Some(data.kinds());
+        }
+        return Ok(parsed);
     }
     #[cfg(feature = "mock")]
     if let Some(index) = args.iter().position(|arg| arg == "--virtual-device") {
@@ -149,6 +181,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mut config = Config::mock(data.clone());
             // Mock Devices stay in memory, never in a real devices.json.
             config.devices = td_companion::devices::Config::mock(None);
+            if let Some(data) = args.data {
+                config.icon_packs = Some((data.curated(), Box::new(mock_data::Offline)));
+            }
             config
         }
         #[cfg(not(feature = "mock"))]
@@ -182,6 +217,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         handle.firmware().script(vec![ConsentAnswer::Accept; 1024]);
         for (n, kind) in kinds.iter().enumerate() {
             let serial = format!("mock{:04}", n + 1);
+            if let Some(data) = args.data
+                && matches!(kind.as_str(), "device" | "gif" | "radio")
+            {
+                // Before the plug, so the first hello already carries the data.
+                let deck = ports.board(&serial, board_kind(kind));
+                if let Some(name) = data.device_name(n) {
+                    deck.set_name(&name);
+                }
+                if let Some(layout) = data.layout() {
+                    deck.seed_layout(td_core::layout::Orientation::Landscape, Some(layout));
+                }
+            }
             plug_mock_board(ports, &serial, kind);
             if kind == "fresh" {
                 let install = td_companion::features::firmware::FirmwareTask::new(
@@ -207,7 +254,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     #[cfg(feature = "mock")]
+    if let Some(data) = args.data {
+        let packs = handle.icon_packs();
+        for json in data.imports() {
+            runtime.block_on(packs.import(json))?;
+        }
+        if let Some((name, clock)) = data.virtual_device()
+            && handle.virtual_devices().get().is_none()
+        {
+            let devices = handle.virtual_devices();
+            // Hidden, so no deck window covers the main window's snapshots.
+            let added = devices.add(name, td_core::settings::VirtualDisplay::Floating)?;
+            devices.set_hidden(true)?;
+            devices.set_clock(&added.id, clock)?;
+        }
+    }
+
+    #[cfg(feature = "mock")]
     let mock_page = std::env::var("TOUCHDECK_MOCK_PAGE").ok();
+    // `device:virtual` names the Virtual Device, whose id is random.
+    #[cfg(feature = "mock")]
+    let mock_page = match (mock_page, handle.virtual_devices().get()) {
+        (Some(page), Some(added)) if page == "device:virtual" => {
+            Some(format!("device:{}", added.id))
+        }
+        (page, _) => page,
+    };
     #[cfg(feature = "mock")]
     if let (Some(kinds), Some(serial)) = (
         &args.mock,
@@ -238,7 +310,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let update_worker = {
         let work = handle.clone();
+        // A mock run never asks the real release server.
+        let mock_run = args.mock.is_some();
         runtime.spawn(async move {
+            if mock_run {
+                return;
+            }
             let mut updater = td_updater::Updater::new(
                 td_updater::GitHubClient::default(),
                 td_updater::SystemClock::default(),
@@ -465,6 +542,51 @@ mod tests {
             ),
         ] {
             assert_eq!(parse(&args(flags)).unwrap_err().to_string(), message);
+        }
+    }
+
+    #[cfg(feature = "mock")]
+    #[test]
+    fn mock_data_picks_the_devices_unless_mock_names_them() {
+        use mock_data::MockData;
+        let alone = parse(&args(&["--mock-data", "many"])).unwrap();
+        assert_eq!(
+            (alone.data, alone.mock.map(|m| m.len())),
+            (Some(MockData::Many), Some(12))
+        );
+        let empty = parse(&args(&["--mock-data", "empty"])).unwrap();
+        assert_eq!(empty.mock, Some(Vec::new()));
+        let named = parse(&args(&["--mock", "gif", "--mock-data", "worst"])).unwrap();
+        assert_eq!(
+            (named.data, named.mock),
+            (Some(MockData::Worst), Some(vec!["gif".into()]))
+        );
+        let with_virtual = parse(&args(&[
+            "--virtual-device",
+            "primary",
+            "--mock-data",
+            "one",
+        ]))
+        .unwrap();
+        assert_eq!(with_virtual.mock, Some(vec!["device".into()]));
+        for flags in [
+            &["--mock-data"][..],
+            &["--mock-data", "huge"],
+            &["--mock-data", "one", "--mock-data", "one"],
+            &["--packaged", "--mock-data", "one"],
+        ] {
+            assert!(parse(&args(flags)).is_err(), "{flags:?}");
+        }
+    }
+
+    #[cfg(not(feature = "mock"))]
+    #[test]
+    fn a_release_build_rejects_mock_data_like_mock_devices() {
+        for flags in [["--mock-data", "worst"], ["--mock-devices", "2"]] {
+            assert_eq!(
+                parse(&args(&flags)).unwrap_err().to_string(),
+                "unknown argument. Run td-app with no arguments."
+            );
         }
     }
 

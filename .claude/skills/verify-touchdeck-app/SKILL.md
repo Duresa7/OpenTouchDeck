@@ -60,14 +60,20 @@ command failed. Inspect `snapshots/screen.png`, `app.log` and the dimensions in
 `result.json`; a PNG alone does not establish the expected state.
 
 Choose `--page` from the four tabs `devices` (default), `layout`, `plugins` and `settings`,
-or a sub-page: `about`, `licences`, `device:<id>` (such as `device:mock0001`), `plugin:<id>`
+or a sub-page: `about`, `licences`, `device:<id>` (such as `device:mock0001`, or
+`device:virtual` for the Virtual Device), `plugin:<id>`
 (`pc`, `media`, `volume`, `cliproxy`, `custom`, `brandfetch`) or `pack:<prefix>` (such as
 `pack:tabler`). The trail leads there, so the back arrow shows where it came from: a Device page
 says "← Devices", About "← Settings", Licences "← About". The app still accepts the 1.x-era
 names `home`, `setup`, `integrations` and `integration:<id>`.
 `--mock` accepts comma-separated `device`, `gif`, `radio`, `v1`, `board`, `fresh` kinds;
 its default is `device,device`. Use `gif` for a GIF-capable Device, `radio` for paired apps and
-`fresh` for Setup following Firmware install. `--settle-seconds` delays the request, default 3;
+`fresh` for Setup following Firmware install. `--mock-data worst|empty|one|many` loads a
+dev-only stress-test data set (`app/crates/td-app/src/mock_data.rs`): `worst` has Device names at
+their limits and in Arabic, Thai, Vietnamese and emoji, a Layout at its name, Page title and Tile
+label limits, packs with 7,447, 1 and 0 icons, and a hidden Virtual Device with a custom DSEG7
+clock; `empty`, `one` and `many` have 0, 1 and 12 Devices and 0, 1 and 44 Icon packs. Without
+`--mock` it picks its own Devices. `--settle-seconds` delays the request, default 3;
 increase it for asynchronous install/discovery. `--timeout` bounds the whole
 capture wait, default 30 seconds. `--steps` plays mock clicks one a second before the capture:
 `start-blank` starts a blank Layout and `add-tile` opens Add Tile, so

@@ -82,9 +82,15 @@ def launch(args):
     binary, facts = identity()
     (out / "build.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
     # Cargo builds stay in the foreground. Snapshot runs use the binary just identified.
-    command = [str(binary), "--mock", args.mock] if args.command == "screenshot" else [
+    command = [str(binary)] if args.command == "screenshot" else [
         "cargo", "run", "-p", "td-app", "--features", "mock", "--", "--mock-devices", "2"
     ]
+    if args.command == "screenshot":
+        # A data set alone picks its own Devices; otherwise two mock Devices, as before.
+        if args.mock or not args.mock_data:
+            command += ["--mock", args.mock or "device,device"]
+        if args.mock_data:
+            command += ["--mock-data", args.mock_data]
     with tempfile.TemporaryDirectory(prefix="data-", dir=out) as data:
         env = os.environ.copy()
         env.update(TOUCHDECK_APP_DATA_DIR=data, TOUCHDECK_CONFIG_DIR=str(Path(data) / "config"),
@@ -187,7 +193,9 @@ def main():
         action.add_argument("--out", required=True, help="fresh directory under .verify/")
         action.add_argument("--page", default="devices", help="devices, layout, plugins, settings, about, licences, device:<id>, plugin:<id> or pack:<prefix>")
         if name == "screenshot":
-            action.add_argument("--mock", default="device,device")
+            action.add_argument("--mock", help="mock kinds, default device,device")
+            action.add_argument("--mock-data", choices=["worst", "empty", "one", "many"],
+                                help="a stress-test data set; without --mock it also picks the Devices")
             action.add_argument("--timeout", type=float, default=30)
             action.add_argument("--settle-seconds", type=float, default=3)
             action.add_argument("--steps", help="mock clicks before the capture, one a second: start-blank, add-tile")
@@ -201,7 +209,7 @@ def main():
     else:
         if not page_ok(args.page):
             parser.error("unsupported page")
-        if args.command == "screenshot" and (not 0 <= args.settle_seconds < args.timeout or not set(args.mock.split(",")) <= {"device", "gif", "radio", "v1", "board", "fresh"}):
+        if args.command == "screenshot" and (not 0 <= args.settle_seconds < args.timeout or not set((args.mock or "device").split(",")) <= {"device", "gif", "radio", "v1", "board", "fresh"}):
             parser.error("require 0 <= settle-seconds < timeout and valid mock kinds")
         launch(args)
 
