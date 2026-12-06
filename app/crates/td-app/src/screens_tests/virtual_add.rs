@@ -56,6 +56,10 @@ fn open_form(rig: &Rig) {
     rig.press(ADD);
     rig.until("the Add Virtual Device dialog", form_open);
     rig.one(ADD, AccessibleRole::Groupbox);
+    // The dialog appears before the background monitor read sets the initial choice.
+    rig.until("the initial Monitor choice", |r| {
+        !r.app.ui.get_virtual_form().display.is_empty()
+    });
 }
 
 fn form_open(rig: &Rig) -> bool {

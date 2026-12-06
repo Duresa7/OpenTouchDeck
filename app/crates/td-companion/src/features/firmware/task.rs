@@ -5,7 +5,7 @@ use super::{FirmwareBuild, FirmwareError, FirmwareRequest, Operation, PickResult
 use crate::{
     api::{ApiError, ErrorBody},
     companion::{Change, Handle, RecvError},
-    devices::{DeviceId, DeviceSummary, FirmwareChannel},
+    devices::{DeviceId, DeviceSummary, FirmwareChannel, LinkState},
     jobs::{Job, JobError, JobState},
 };
 use parking_lot::Mutex;
@@ -607,32 +607,14 @@ impl FirmwareTask {
         let running = self.running();
         context.switch_to = channel.filter(|channel| running.is_some_and(|r| r != *channel));
         let first = match source {
-            Source::Bundled => TaskView {
-                view: JobView::Running {
-                    text: self.inner.words.progress(None),
-                    pct: None,
-                },
-                log: Vec::new(),
-            },
-            Source::File => TaskView {
-                view: JobView::Choosing {
-                    text: CHOOSING.into(),
-                },
-                log: Vec::new(),
+            Source::Bundled => self.running_view(),
+            Source::File => JobView::Choosing {
+                text: CHOOSING.into(),
             },
         };
-        // Claims the task, or leaves the one in progress alone.
-        let mut before = None;
-        let claimed = self.inner.view.send_if_modified(|task| {
-            if task.view.in_progress() {
-                return false;
-            }
-            before = Some(std::mem::replace(task, first));
-            true
-        });
-        if !claimed {
+        let Some(before) = self.claim(first) else {
             return;
-        }
+        };
         *self.inner.context.lock() = context.clone();
         *self.inner.job.lock() = None;
         let firmware = self.inner.handle.firmware();
@@ -647,6 +629,7 @@ impl FirmwareTask {
                         "No bundled Firmware of this build.",
                         &context,
                     );
+                    self.follow_outside_update().await;
                     return;
                 }
                 "bundled".to_owned()
@@ -657,23 +640,20 @@ impl FirmwareTask {
                 }) => bundle.id,
                 // The dialog closed without a file: back to what the task showed before.
                 Ok(PickResult { bundle: None }) => {
-                    self.inner
-                        .view
-                        .send_replace(before.take().unwrap_or_default());
+                    self.inner.view.send_replace(before);
+                    self.follow_outside_update().await;
                     return;
                 }
                 Err(error) => {
                     let body = error.body();
                     self.fail(&body.code, body.details.as_ref(), &body.message, &context);
+                    self.follow_outside_update().await;
                     return;
                 }
             },
         };
         self.inner.view.send_replace(TaskView {
-            view: JobView::Running {
-                text: self.inner.words.progress(None),
-                pct: None,
-            },
+            view: self.running_view(),
             log: Vec::new(),
         });
         let changes = self.inner.handle.observe();
@@ -693,8 +673,49 @@ impl FirmwareTask {
             Err(error) => {
                 let body = error.body();
                 self.fail(&body.code, body.details.as_ref(), &body.message, &context);
+                self.follow_outside_update().await;
             }
         }
+    }
+
+    /// After releasing the view, check for an outside Job the screen saw while this task was busy.
+    async fn follow_outside_update(&self) {
+        let Target::Device(id) = &self.inner.target else {
+            return;
+        };
+        let Some(LinkState::Updating { job }) = self.inner.handle.devices().get(id).map(|d| d.link)
+        else {
+            return;
+        };
+        if let Some(job) = self.inner.handle.jobs().get(&job) {
+            self.attach(job).await;
+        }
+    }
+
+    fn running_view(&self) -> JobView {
+        JobView::Running {
+            text: self.inner.words.progress(None),
+            pct: None,
+        }
+    }
+
+    /// A task owns the view as soon as it starts, before its Job ID is available.
+    fn claim(&self, view: JobView) -> Option<TaskView> {
+        let mut before = None;
+        self.inner.view.send_if_modified(|task| {
+            if task.view.in_progress() {
+                return false;
+            }
+            before = Some(std::mem::replace(
+                task,
+                TaskView {
+                    view,
+                    log: Vec::new(),
+                },
+            ));
+            true
+        });
+        before
     }
 
     /// The build the target runs, when it reports one.
@@ -731,9 +752,10 @@ impl FirmwareTask {
         }
     }
 
-    /// Follows a Job that started elsewhere, such as one already running when the screen opened.
+    /// Follows a Job that started elsewhere if this task is idle or has finished its last Job.
     pub async fn attach(&self, job: Job) {
-        if self.inner.job.lock().as_deref() == Some(job.id.as_str()) {
+        let already_followed = self.inner.job.lock().as_deref() == Some(job.id.as_str());
+        if already_followed || self.claim(self.running_view()).is_none() {
             return;
         }
         *self.inner.context.lock() = self.context();
@@ -763,7 +785,7 @@ mod tests {
         Job {
             id: "j".into(),
             kind: "firmware.update".into(),
-            scope: JobScope::Device("a".into()),
+            scope: JobScope::Device("mock0001".into()),
             state,
             progress,
             result: None,
@@ -883,6 +905,29 @@ mod tests {
                 return;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn attaching_does_not_take_over_a_starting_build_switch() {
+        let mut td = crate::testing::InProcessCompanion::start().await;
+        let id = DeviceId::parse("mock0001").unwrap();
+        let task = FirmwareTask::new(td.handle.clone(), Target::Device(id));
+        let starting = TaskView {
+            view: task.running_view(),
+            log: Vec::new(),
+        };
+        task.inner.view.send_replace(starting.clone());
+        task.inner.context.lock().switch_to = Some(FirmwareChannel::Radio);
+
+        // The screen sees the Job after it starts and before the task records its ID.
+        task.attach(job(JobState::Succeeded, json!(null))).await;
+
+        assert_eq!(task.view(), starting);
+        assert_eq!(
+            task.inner.context.lock().switch_to,
+            Some(FirmwareChannel::Radio)
+        );
+        td.shutdown().await;
     }
 
     // A scripted Accept lets an install run through every step before `start` reads it: Details
