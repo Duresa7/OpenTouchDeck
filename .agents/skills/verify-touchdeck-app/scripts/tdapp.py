@@ -157,7 +157,7 @@ def main():
         integrations = {"integration:" + i for i in ("cliproxyapi", "this_pc", "media", "volume", "custom", "icon-packs", "brandfetch")}
         if args.page not in {"home", "setup", "settings", "integrations", "about", "device:mock0001"} | integrations:
             parser.error("unsupported page")
-        if args.command == "screenshot" and (not 0 <= args.settle_seconds < args.timeout or not set(args.mock.split(",")) <= {"device", "radio", "v1", "board", "fresh"}):
+        if args.command == "screenshot" and (not 0 <= args.settle_seconds < args.timeout or not set(args.mock.split(",")) <= {"device", "gif", "radio", "v1", "board", "fresh"}):
             parser.error("require 0 <= settle-seconds < timeout and valid mock kinds")
         launch(args)
 

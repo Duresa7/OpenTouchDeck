@@ -52,9 +52,9 @@ cargo run -p td-app --features mock -- --mock fresh,device,radio,board
 cargo test -p td-app                                   # includes headless UI tests
 ```
 
-`--mock` takes a list of mock kinds: `device`, `radio` (the radio build, with two paired apps),
-`v1` (Firmware too old to keep a name), `board` (a New
-board) and `fresh` (a New board whose Firmware install starts at once, so setup opens). Mock
+`--mock` takes a list of mock kinds: `device`, `gif` (a Device advertising GIF capabilities),
+`radio` (the radio build, with two paired apps), `v1` (Firmware too old to keep a name), `board`
+(a New board) and `fresh` (a New board whose Firmware install starts at once, so setup opens). Mock
 builds accept every Firmware install on their own. For screenshots, `TOUCHDECK_MOCK_PAGE` opens
 `layout`, `setup`, `settings`, `integrations`, `integration:<id>` (for example,
 `integration:cliproxyapi`), `icon-packs`, `brandfetch`, `device:<id>` or `about` at startup. Use

@@ -61,9 +61,9 @@ command failed. Inspect `snapshots/screen.png`, `app.log` and the dimensions in
 
 Choose `--page home`, `setup`, `settings`, `integrations`, `about`, `device:mock0001` or
 `integration:<id>` (`cliproxyapi`, `custom`, `icon-packs`, ...).
-`--mock` accepts comma-separated `device`, `radio`, `v1`, `board`, `fresh` kinds;
-its default is `device,device`. Use `radio` for paired apps and `fresh` for Setup
-following Firmware install. `--settle-seconds` delays the request, default 3;
+`--mock` accepts comma-separated `device`, `gif`, `radio`, `v1`, `board`, `fresh` kinds;
+its default is `device,device`. Use `gif` for a GIF-capable Device, `radio` for paired apps and
+`fresh` for Setup following Firmware install. `--settle-seconds` delays the request, default 3;
 increase it for asynchronous install/discovery. `--timeout` bounds the whole
 capture wait, default 30 seconds. Inspect the state actually captured and use a
 new output directory for each page or mock combination.
