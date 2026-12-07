@@ -435,11 +435,54 @@ fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_open_from_cover_and
                 w: u16::try_from(i32::from(w) - band_x).unwrap_or(0),
                 h: exclusion.h,
             };
+            // The header carries only the mark and, on a 2-row Tile, the Like heart.
             for (name, rect) in &layout.parts {
                 assert!(
-                    !rect.intersects(band_right),
+                    *name == "like" || !rect.intersects(band_right),
                     "{style} {w}x{h} part {name} {rect:?} sits in the header band"
                 );
+            }
+
+            // The seek bar, time, volume slider and Like sit inside the Tile, off the art, the
+            // mark's clear space, the title and every part but their own.
+            let extras = [
+                ("seek", layout.progress),
+                ("time", layout.time),
+                ("volume", layout.volume),
+                ("like", layout.like),
+            ];
+            for (name, rect) in extras {
+                let Some(rect) = rect else { continue };
+                assert!(
+                    within_tile(rect, w, h),
+                    "{style} {w}x{h} {name} {rect:?} outside tile"
+                );
+                assert!(
+                    !rect.intersects(exclusion),
+                    "{style} {w}x{h} {name} {rect:?} enters mark exclusion {exclusion:?}"
+                );
+                if let Some(art) = layout.art {
+                    assert!(
+                        !rect.intersects(art),
+                        "{style} {w}x{h} {name} {rect:?} overlaps art {art:?}"
+                    );
+                }
+                let text_area = PixelRect {
+                    x: layout.text_x,
+                    y: layout.text_y,
+                    w: layout.text_w,
+                    h: layout.text_h,
+                };
+                assert!(
+                    !rect.intersects(text_area),
+                    "{style} {w}x{h} {name} {rect:?} overlaps the title {text_area:?}"
+                );
+                for (part, other) in &layout.parts {
+                    assert!(
+                        *part == name || !rect.intersects(*other),
+                        "{style} {w}x{h} {name} {rect:?} overlaps part {part} {other:?}"
+                    );
+                }
             }
 
             // Transport controls exist.
@@ -514,9 +557,87 @@ fn spotify_controls(layout: &td_core::live::NowPlayingLayout) -> Vec<(&'static s
     layout
         .parts
         .iter()
-        .filter(|(name, _)| *name != "open")
+        .filter(|(name, _)| td_core::live::SPOTIFY_FIVE_PARTS.contains(name))
         .copied()
         .collect()
+}
+
+/// The extras a Spotify layout draws: seek bar, volume slider and Like.
+fn spotify_extras(layout: &td_core::live::NowPlayingLayout) -> [bool; 3] {
+    [
+        layout.progress.is_some() && layout.time.is_some(),
+        layout.volume.is_some(),
+        layout.like.is_some(),
+    ]
+}
+
+/// The center of `rect`.
+fn center(rect: PixelRect) -> (i32, i32) {
+    (rect.x + i32::from(rect.w) / 2, rect.y + i32::from(rect.h) / 2)
+}
+
+#[test]
+fn two_row_spotify_tiles_draw_everything_and_one_row_tiles_add_progress_only() {
+    use td_core::live::now_playing_layout_for;
+
+    for style in ["split", "poster", "pads", "text"] {
+        // 2x2, 3x2 and 4x2 on a 4x3 grid, and the Media example's 2x2 on a 2-row grid.
+        for (w, h) in [(476, 306), (722, 306), (968, 306), (476, 468)] {
+            let layout = now_playing_layout_for(w, h, style, "spotify");
+            assert_eq!(
+                spotify_extras(&layout),
+                [true; 3],
+                "{style} {w}x{h} draws progress, volume and Like"
+            );
+            let (progress, volume) = (layout.progress.unwrap(), layout.volume.unwrap());
+            let (like_x, like_y) = center(layout.like.unwrap());
+            let up_x = volume.x + i32::from(volume.w) + 20;
+            for (x, y, part) in [
+                (volume.x - 20, volume.y + 20, "volume_down"),
+                (up_x, volume.y + 20, "volume_up"),
+                (like_x, like_y, "like"),
+            ] {
+                assert_eq!(
+                    layout.part_at(x, y, 2),
+                    Some(part),
+                    "{style} {w}x{h} ({x}, {y})"
+                );
+                assert_eq!(layout.part_at(x, y, 0), None, "{style} {w}x{h} idle");
+            }
+            let (x, y) = center(progress);
+            assert_eq!(layout.slider_at(x, y, 1), Some(("seek", progress)));
+            let (x, y) = center(volume);
+            assert_eq!(layout.slider_at(x, y, 2), Some(("volume", volume)));
+            assert_eq!(layout.slider_at(x, y, 0), None, "{style} {w}x{h} idle");
+            assert_eq!(layout.part_at(x, y, 2), None, "not a tap part");
+            assert!(layout.text_h >= 44, "{style} {w}x{h} keeps the title");
+        }
+        // 3x1 and 4x1: the control row plus progress, no volume or Like.
+        for (w, h) in [(722, 145), (968, 145)] {
+            let layout = now_playing_layout_for(w, h, style, "spotify");
+            assert_eq!(
+                spotify_extras(&layout),
+                [true, false, false],
+                "{style} {w}x{h} adds progress only"
+            );
+            let (x, y) = center(layout.progress.unwrap());
+            let seek = layout.slider_at(x, y, 2).map(|(name, _)| name);
+            assert_eq!(seek, Some("seek"), "{style} {w}x{h}");
+            assert!(layout.text_h >= 44, "{style} {w}x{h} keeps the title");
+        }
+        // 1x2 and 2x1: the three core controls only.
+        for (w, h) in [(230, 306), (476, 145)] {
+            let layout = now_playing_layout_for(w, h, style, "spotify");
+            assert_eq!(spotify_extras(&layout), [false; 3], "{style} {w}x{h}");
+            assert!(
+                layout
+                    .parts
+                    .iter()
+                    .all(|(name, _)| !matches!(*name, "volume_down" | "volume_up" | "like")),
+                "{style} {w}x{h}"
+            );
+        }
+    }
 }
 
 #[test]

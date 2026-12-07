@@ -126,6 +126,26 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             // or 2 one.
             data.shuffle = number(stream("shuffle")).is_some_and(|on| on != 0.0);
             data.repeat = repeat_mode(number(stream("repeat")));
+            // Volume 0 to 100, absent when the playback device has none.
+            let volume = number(stream("volume"));
+            data.has_volume = volume.is_some();
+            data.volume_level = volume.unwrap_or_default().clamp(0.0, 100.0) as f32;
+            // Progress and duration in ms. The look ticks progress on from this sample while
+            // playing, so the Tile needs no more requests than the samples it is sent.
+            let duration = number(stream("duration")).filter(|ms| *ms > 0.0);
+            let progress = number(stream("progress"));
+            data.has_progress = duration.is_some() && progress.is_some();
+            data.duration_ms = duration.unwrap_or_default() as f32;
+            data.progress_ms = progress
+                .unwrap_or_default()
+                .clamp(0.0, duration.unwrap_or_default()) as f32;
+            // 1 liked, 0 not, -1 unknown (no stream, or the Like scope is missing).
+            data.liked = number(stream("liked")).map_or(-1, |liked| i32::from(liked != 0.0));
+            // Where the finger holds the seek bar or the volume slider, 0 to 1.
+            data.drag_level = match data.pressed_part.as_str() {
+                "seek" | "volume" => tile.drag_level().unwrap_or(-1.0) as f32,
+                _ => -1.0,
+            };
             let layout = now_playing_layout_for(
                 (f64::from(tile.rect.w) / unit) as u16,
                 (f64::from(tile.rect.h) / unit) as u16,
@@ -198,6 +218,33 @@ pub(super) fn apply_now_playing_layout(data: &mut DeckLiveData, layout: &NowPlay
         data.mark_full = false;
     }
     data.shuffle_repeat = layout.shuffle_repeat;
+    let progress = rect_fields(layout.progress);
+    data.progress_x = progress[0];
+    data.progress_y = progress[1];
+    data.progress_width = progress[2];
+    data.progress_height = progress[3];
+    let time = rect_fields(layout.time);
+    data.time_x = time[0];
+    data.time_y = time[1];
+    data.time_width = time[2];
+    data.time_height = time[3];
+    let volume = rect_fields(layout.volume);
+    data.volume_x = volume[0];
+    data.volume_y = volume[1];
+    data.volume_width = volume[2];
+    data.volume_height = volume[3];
+    let like = rect_fields(layout.like);
+    data.like_x = like[0];
+    data.like_y = like[1];
+    data.like_size = like[2];
+}
+
+/// A rect's x, y, width and height for the look, or zeros when the layout has none.
+fn rect_fields(rect: Option<td_core::live::PixelRect>) -> [f32; 4] {
+    match rect {
+        Some(r) => [r.x as f32, r.y as f32, f32::from(r.w), f32::from(r.h)],
+        None => [0.0; 4],
+    }
 }
 
 /// The repeat mode a Tile draws from its `repeat` stream: 0 off, 1 all, 2 one.
@@ -701,6 +748,170 @@ mod tests {
             named(0, 476, 306, "split"),
             0,
             "nothing playing opens nothing"
+        );
+    }
+
+    /// Every accessible value labelled `label` in the window.
+    fn accessible_values(ui: &crate::VirtualWindow, label: &str) -> Vec<String> {
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, label)
+            .map(|element| element.accessible_value().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn spotify_progress_ticks_on_while_playing_and_holds_while_paused() {
+        use std::time::Duration;
+
+        for (state, after) in [(2, "1:15 / 3:20"), (1, "1:12 / 3:20")] {
+            let ui = spotify_window(476, 306, "split", |live| {
+                live.state = state;
+                live.has_progress = true;
+                live.progress_ms = 72_000.0;
+                live.duration_ms = 200_000.0;
+            });
+            let label = "Playback position";
+            assert_eq!(accessible_values(&ui, label), ["1:12 / 3:20"], "{state}");
+            for _ in 0..3 {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1_000));
+            }
+            assert_eq!(accessible_values(&ui, label), [after], "state {state}");
+        }
+    }
+
+    #[test]
+    fn spotify_volume_and_like_show_with_their_live_values() {
+        use i_slint_backend_testing::ElementHandle;
+
+        let ui = spotify_window(476, 306, "split", |live| {
+            live.has_volume = true;
+            live.volume_level = 36.0;
+            live.liked = 1;
+        });
+        assert_eq!(accessible_values(&ui, "Volume"), ["36%"]);
+        for label in ["Volume down", "Volume up", "Liked"] {
+            assert_eq!(
+                ElementHandle::find_by_accessible_label(&ui, label).count(),
+                1,
+                "{label}"
+            );
+        }
+        // Not liked yet: the outline heart, named Like.
+        let ui = spotify_window(476, 306, "split", |live| live.liked = 0);
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "Like").count(),
+            1
+        );
+        // Volume and Like unknown: neither is drawn.
+        let ui = spotify_window(476, 306, "split", |live| live.liked = -1);
+        for label in ["Volume", "Volume down", "Volume up", "Like", "Liked"] {
+            assert_eq!(
+                ElementHandle::find_by_accessible_label(&ui, label).count(),
+                0,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn spotify_extras_follow_the_tile_size() {
+        let known = |live: &mut DeckLiveData| {
+            live.has_volume = true;
+            live.volume_level = 36.0;
+            live.has_progress = true;
+            live.progress_ms = 72_000.0;
+            live.duration_ms = 200_000.0;
+            live.liked = 1;
+        };
+        // 2x2: everything. 4x1: the seek bar only. 1x2: none of them.
+        for (w, h, extras) in [(476, 306, 3), (968, 145, 1), (230, 306, 0)] {
+            let ui = spotify_window(w, h, "pads", known);
+            let drawn = ["Playback position", "Volume", "Liked"]
+                .into_iter()
+                .filter(|label| !accessible_values(&ui, label).is_empty())
+                .count();
+            assert_eq!(drawn, extras, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn render_reads_the_spotify_live_values() {
+        use std::time::{Duration, Instant};
+        use td_core::{
+            Layout,
+            layout::{Action, Page, StreamType},
+        };
+        use td_link::{
+            Session, SessionConfig,
+            live::{LiveSet, layout_ref, set_live},
+            xfer,
+        };
+
+        let mut layout = Layout::parse(include_bytes!(
+            "../../../../../schema/examples/media.json"
+        ))
+        .unwrap();
+        let Page::Grid { tiles, .. } = &mut layout.pages[0] else {
+            panic!("media grid")
+        };
+        tiles[2].action = Action::Widget {
+            source: "spotify".into(),
+            field: "title".into(),
+            account: String::new(),
+        };
+        let streams = tiles[2].streams.get_or_insert_with(Default::default);
+        for id in ["shuffle", "repeat", "volume", "progress", "duration", "liked"] {
+            streams.insert(id.into(), StreamType::Number);
+        }
+        let screen = ScreenSize { w: 1024, h: 600 };
+        let start = Instant::now();
+        let (deck, carrier) = td_virtual::Deck::open_with_clock(
+            "020000000001".into(),
+            "Deck".into(),
+            screen,
+            None,
+            move || start,
+        )
+        .unwrap();
+        let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+        session.identity(Duration::from_secs(2)).unwrap();
+        xfer::put_layout(&session, layout.orientation, &layout).unwrap();
+        let reference = layout_ref(&layout.to_canonical_json());
+        for (stream, value) in [
+            ("state", 2.0),
+            ("shuffle", 1.0),
+            ("repeat", 2.0),
+            ("volume", 36.0),
+            ("progress", 72_000.0),
+            ("duration", 200_000.0),
+            ("liked", 1.0),
+        ] {
+            set_live(
+                &session,
+                &LiveSet {
+                    layout: &reference,
+                    page: "media",
+                    tile: "playing",
+                    stream,
+                    n: 1,
+                    ttl_ms: 1_000,
+                    value: &LiveValue::Number(value),
+                },
+            )
+            .unwrap();
+        }
+        let data = render(&deck.view().tiles[2], screen);
+        assert_eq!(data.variant, "spotify");
+        assert!(data.shuffle);
+        assert_eq!(data.repeat, 2);
+        assert!(data.has_volume);
+        assert_eq!(data.volume_level, 36.0);
+        assert!(data.has_progress);
+        assert_eq!((data.progress_ms, data.duration_ms), (72_000.0, 200_000.0));
+        assert_eq!(data.liked, 1);
+        assert_eq!(data.drag_level, -1.0);
+        // The 2x2 Tile has room for all of them.
+        assert!(
+            data.progress_width > 0.0 && data.volume_width > 0.0 && data.like_size > 0.0
         );
     }
 

@@ -37,7 +37,8 @@ light controls, so the window tints `spotify-like.svg` to the theme's control in
 disabled ink when disabled) for legibility across light, dark and High Contrast themes.
 `spotify-liked.svg` draws unmodified in Spotify's `#1ABC54` green in light and dark themes, and
 adopts the OS High Contrast highlight/disabled colour only while a system High Contrast theme is
-active so the button meets OS contrast requirements.
+active so the button meets OS contrast requirements. The Spotify Tile on the Virtual Device draws
+the heart the same way.
 
 ## Tile picker icons
 

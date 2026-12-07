@@ -10,8 +10,8 @@ use std::{
 use serde_json::Value;
 use td_core::{
     Layout, Request,
-    layout::{Action, Page},
-    live::{LiveValue, ScreenSize, now_playing_layout_for},
+    layout::{Action, Page, StreamType},
+    live::{LiveValue, PixelRect, ScreenSize, now_playing_layout_for},
 };
 use td_link::{
     Incoming, IncomingReceiver, Session, SessionConfig,
@@ -406,13 +406,17 @@ fn schema_four_styles_keep_volume_and_transport_hit_regions() {
     }
 }
 
-#[test]
-fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
-    // The Media example's 2x2 Tile, then the same Tile as a 4x1 row on a 4x3 grid.
-    for (style, one_row) in ["split", "poster", "pads", "text"]
-        .into_iter()
-        .flat_map(|style| [(style, false), (style, true)])
-    {
+/// The optional Now playing streams the Spotify look draws.
+const SPOTIFY_STREAMS: [&str; 6] = [
+    "shuffle", "repeat", "volume", "progress", "duration", "liked",
+];
+/// The track length the Spotify tests feed: 3:20.
+const DURATION_MS: f64 = 200_000.0;
+
+impl Link {
+    /// The Media example with its Now playing Tile fed by Spotify and declaring every optional
+    /// stream: the 2x2 Tile, or the same Tile as a 4x1 row on a 4x3 grid.
+    fn spotify(style: &str, one_row: bool) -> Self {
         let mut layout = Layout::parse(MEDIA).unwrap();
         layout.schema = 4;
         let Page::Grid { rows, tiles, .. } = &mut layout.pages[0] else {
@@ -433,16 +437,92 @@ fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
             field: "title".into(),
             account: String::new(),
         };
-        let link = Link::open_layout(&layout);
-        link.feed_controls();
-        let tile = link.deck.view().tiles[2].clone();
-        assert_eq!(tile.variant.as_deref(), Some("spotify"), "{style}");
+        let streams = tiles[2].streams.get_or_insert_with(Default::default);
+        for id in SPOTIFY_STREAMS {
+            streams.insert(id.into(), StreamType::Number);
+        }
+        let link = Self::open_layout(&layout);
+        let variant = link.deck.view().tiles[2].variant.clone();
+        assert_eq!(variant.as_deref(), Some("spotify"));
+        link
+    }
+
+    /// Sets one of the Now playing Tile's live values, the `n`th for that stream.
+    fn feed_playing(&self, stream: &str, n: u32, value: f64) {
+        set_live(
+            &self.session,
+            &LiveSet {
+                layout: &self.reference,
+                page: "media",
+                tile: "playing",
+                stream,
+                n,
+                ttl_ms: 1_000,
+                value: &LiveValue::Number(value),
+            },
+        )
+        .unwrap();
+    }
+
+    /// Plays a track with volume, progress and Like known.
+    fn feed_spotify(&self) {
+        self.feed_controls();
+        self.feed_extras();
+    }
+
+    /// Volume, progress, duration and Like, once each.
+    fn feed_extras(&self) {
+        for (stream, value) in [
+            ("volume", 36.0),
+            ("progress", 72_000.0),
+            ("duration", DURATION_MS),
+            ("liked", 1.0),
+        ] {
+            self.feed_playing(stream, 1, value);
+        }
+    }
+
+    /// The Spotify geometry the window draws for the Now playing Tile.
+    fn spotify_layout(&self, style: &str) -> td_core::live::NowPlayingLayout {
+        let tile = self.deck.view().tiles[2].clone();
         // 1024x600 draws one design pixel per screen pixel.
-        let drawn = now_playing_layout_for(tile.rect.w, tile.rect.h, style, "spotify");
+        now_playing_layout_for(tile.rect.w, tile.rect.h, style, "spotify")
+    }
+
+    /// One `v2.input` from the Now playing Tile, at the end of a gesture.
+    fn assert_input(&self, stream: &str, value: f64) {
+        let event = self.event();
+        assert_eq!(event["m"], "v2.input");
+        assert_eq!(event["tile"], "playing");
+        assert_eq!(event["stream"], stream);
+        assert_eq!(event["phase"], "end");
+        assert_eq!(event["value"].as_f64(), Some(value), "{stream}");
+        self.assert_quiet();
+    }
+}
+
+/// `whole` times the share of `track` left of its point `offset` pixels in, as a tap there sends.
+fn slider_value(track: PixelRect, offset: u16, whole: f64) -> f64 {
+    (f64::from(offset) / f64::from(track.w) * whole).round()
+}
+
+#[test]
+fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
+    // The Media example's 2x2 Tile, then the same Tile as a 4x1 row on a 4x3 grid.
+    for (style, one_row) in ["split", "poster", "pads", "text"]
+        .into_iter()
+        .flat_map(|style| [(style, false), (style, true)])
+    {
+        let link = Link::spotify(style, one_row);
+        link.feed_spotify();
+        let drawn = link.spotify_layout(style);
         let names: Vec<&str> = drawn.parts.iter().map(|(name, _)| *name).collect();
-        // The 2x2 Tile and the 4x1 row both have room for shuffle and repeat. The cover and the
-        // title/artist area open what's playing; the header has no pill.
+        // Both have room for shuffle and repeat. The 2x2 Tile adds the volume steps and Like.
+        // The cover and the title/artist area open what's playing; the header has no pill.
         let mut expected = vec!["shuffle", "previous", "play_pause", "next", "repeat"];
+        if !one_row {
+            expected.extend(["volume_down", "volume_up", "like"]);
+        }
         if drawn.art.is_some() {
             expected.push("open");
         }
@@ -462,7 +542,17 @@ fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
             );
             assert_eq!(event["part"], *part, "{style} {part} one row: {one_row}");
         }
-        // The header right of the Spotify mark, where the pill was, sends nothing now.
+        // A tap on the seek bar seeks there, in ms. Only the 2x2 Tile has a volume slider.
+        let seek = drawn.progress.expect("both draw the seek bar");
+        link.tap(2, seek.x + i32::from(seek.w / 2), seek.y + 10);
+        link.assert_input("progress", slider_value(seek, seek.w / 2, DURATION_MS));
+        if let Some(volume) = drawn.volume {
+            link.tap(2, volume.x + i32::from(volume.w / 4), volume.y + 10);
+            link.assert_input("volume", slider_value(volume, volume.w / 4, 100.0));
+        } else {
+            assert!(one_row, "{style}: the 2x2 Tile draws volume");
+        }
+        // The header right of the Spotify mark, short of Like, sends nothing.
         let mark = drawn.mark.expect("the Spotify look draws its mark");
         link.tap(
             2,
@@ -471,6 +561,65 @@ fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
         );
         link.assert_quiet();
     }
+}
+
+#[test]
+fn a_spotify_slider_drag_sends_one_value_on_release() {
+    let link = Link::spotify("split", false);
+    link.feed_spotify();
+    let drawn = link.spotify_layout("split");
+    let rect = link.deck.view().tiles[2].rect;
+    for (track, name, stream, whole) in [
+        (drawn.progress.unwrap(), "seek", "progress", DURATION_MS),
+        (drawn.volume.unwrap(), "volume", "volume", 100.0),
+    ] {
+        let (left, y) = (rect.x + track.x, rect.y + track.y + 10);
+        link.deck.pointer_down(left + 10, y);
+        for step in 1..=3 {
+            link.deck
+                .pointer_move(left + i32::from(track.w) * step / 4, y);
+        }
+        // The slider follows the finger, and nothing is sent while it moves.
+        let tile = link.deck.view().tiles[2].clone();
+        assert_eq!(tile.pressed_part(), Some(name));
+        let offset = track.w * 3 / 4;
+        assert_eq!(
+            tile.drag_level(),
+            Some(f64::from(offset) / f64::from(track.w))
+        );
+        link.assert_quiet();
+        link.deck.pointer_up(left + i32::from(offset), y);
+        link.assert_input(stream, slider_value(track, offset, whole));
+        assert_eq!(link.deck.view().tiles[2].pressed_part(), None);
+    }
+}
+
+#[test]
+fn spotify_controls_without_their_live_value_send_nothing() {
+    let link = Link::spotify("split", false);
+    // Playing, but volume, progress and Like are unknown.
+    link.feed_controls();
+    let drawn = link.spotify_layout("split");
+    for (_, rect) in drawn
+        .parts
+        .iter()
+        .filter(|(name, _)| matches!(*name, "volume_down" | "volume_up" | "like"))
+    {
+        link.tap(2, rect.x + 4, rect.y + 4);
+    }
+    for track in [drawn.progress.unwrap(), drawn.volume.unwrap()] {
+        link.tap(2, track.x + 4, track.y + 4);
+    }
+    link.assert_quiet();
+    // Nothing playing: no part and no slider answers.
+    link.feed_extras();
+    link.feed_playing("state", 2, 0.0);
+    for (_, rect) in &drawn.parts {
+        link.tap(2, rect.x + 4, rect.y + 4);
+    }
+    let seek = drawn.progress.unwrap();
+    link.tap(2, seek.x + 4, seek.y + 4);
+    link.assert_quiet();
 }
 
 #[test]

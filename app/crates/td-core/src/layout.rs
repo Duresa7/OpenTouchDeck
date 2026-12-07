@@ -215,6 +215,14 @@ const NOW_PLAYING_STREAMS: &[RenderStream] = &[
     stream("artist", &[StreamType::Text], true),
     stream("cover", &[StreamType::Image], true),
     stream("state", &[StreamType::Number], true),
+    // Optional, and drawn only by the Spotify look on the Virtual Device: shuffle 0 or 1, repeat
+    // 0 off, 1 all or 2 one, volume 0 to 100, progress and duration in ms, liked 0 or 1.
+    stream("shuffle", &[StreamType::Number], false),
+    stream("repeat", &[StreamType::Number], false),
+    stream("volume", &[StreamType::Number], false),
+    stream("progress", &[StreamType::Number], false),
+    stream("duration", &[StreamType::Number], false),
+    stream("liked", &[StreamType::Number], false),
 ];
 
 impl TileRender {
@@ -1881,6 +1889,48 @@ mod tests {
         assert_eq!(text.matches(r#""input":true"#).count(), 1);
         assert!(!text.contains(r#""input":false"#));
         assert_eq!(Layout::parse(text.as_bytes()).unwrap(), layout);
+    }
+
+    #[test]
+    fn a_now_playing_tile_may_declare_the_optional_spotify_streams() {
+        let layout = |extra: &[&str]| {
+            let mut streams = serde_json::json!({
+                "title": "text", "artist": "text", "cover": "image", "state": "number"
+            });
+            for id in extra {
+                streams[*id] = "number".into();
+            }
+            serde_json::json!({
+                "schema": 2,
+                "name": "Spotify",
+                "orientation": "landscape",
+                "fullScreen": false,
+                "pages": [{
+                    "kind": "grid", "id": "main", "title": "Main", "rows": 2, "cols": 2,
+                    "tiles": [{
+                        "id": "np", "label": "Spotify", "row": 0, "col": 0,
+                        "rowSpan": 2, "colSpan": 2, "icon": null, "render": "now-playing",
+                        "streams": streams,
+                        "action": {"type": "widget", "source": "spotify", "account": "", "field": "title"}
+                    }]
+                }]
+            })
+            .to_string()
+        };
+        let optional = [
+            "shuffle", "repeat", "volume", "progress", "duration", "liked",
+        ];
+        // All six, none (as every existing Media Tile) and any one of them validate.
+        Layout::parse(layout(&optional).as_bytes()).unwrap();
+        Layout::parse(layout(&[]).as_bytes()).unwrap();
+        for id in optional {
+            Layout::parse(layout(&[id]).as_bytes()).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        }
+        // They are numbers, and nothing else joins the list.
+        let mut text = layout(&[]);
+        text = text.replace(r#""state":"number""#, r#""state":"number","volume":"text""#);
+        assert!(Layout::parse(text.as_bytes()).is_err(), "volume as text");
+        assert!(Layout::parse(layout(&["seek"]).as_bytes()).is_err(), "seek");
     }
 
     #[test]

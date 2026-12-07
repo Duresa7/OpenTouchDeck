@@ -274,6 +274,14 @@ fn spotify_tile_look_snapshots() {
                     // Playing Tiles show shuffle lit; repeat shows one, or all on a paused Tile.
                     shuffle: state == 2,
                     repeat: if state == 2 { 2 } else { 1 },
+                    // Volume, a track 1:12 into 3:20 and Like, where the size draws them.
+                    has_volume: true,
+                    volume_level: 36.0,
+                    has_progress: true,
+                    progress_ms: 72_000.0,
+                    duration_ms: 200_000.0,
+                    liked: i32::from(state == 2),
+                    drag_level: -1.0,
                     ..DeckLiveData::default()
                 };
                 super::apply_now_playing_layout(&mut live, &layout);

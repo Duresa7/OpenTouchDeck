@@ -3653,6 +3653,30 @@ component NowPlayingSpotify inherits Rectangle {
     in property <bool> shuffle;
     // 0 off, 1 all, 2 one.
     in property <int> repeat;
+    // Volume 0 to 100; progress and duration in ms; Like -1 unknown, 0 or 1; a held slider's
+    // level 0 to 1, or -1. Then the extras' rectangles in design pixels (0 for none).
+    in property <bool> has-volume;
+    in property <float> volume-level;
+    in property <bool> has-progress;
+    in property <float> progress-ms;
+    in property <float> duration-ms;
+    in property <int> liked;
+    in property <float> drag-level;
+    in property <float> progress-x;
+    in property <float> progress-y;
+    in property <float> progress-width;
+    in property <float> progress-height;
+    in property <float> time-x;
+    in property <float> time-y;
+    in property <float> time-width;
+    in property <float> time-height;
+    in property <float> volume-x;
+    in property <float> volume-y;
+    in property <float> volume-width;
+    in property <float> volume-height;
+    in property <float> like-x;
+    in property <float> like-y;
+    in property <float> like-size;
     in property <string> pressed-part;
     in property <bool> stale;
     in property <length> unit;
@@ -4039,6 +4063,221 @@ component NowPlayingSpotify inherits Rectangle {
             commands: root.state == 1 ? MediaGlyphs.play : MediaGlyphs.pause;
         }
     }
+
+    // ---- Spotify extras: the seek bar and time, the volume slider and steps, and Like ----
+    // Wide one-row Tiles draw the seek bar; 2-row Tiles add volume and Like. Each shows only
+    // with its live value, as the hit test answers only then.
+
+    // Progress ticks on locally from the last sample while playing, and a new sample restarts
+    // it, so the Tile makes no requests of its own. Paused or stale, it holds still.
+    private property <float> ticked-ms: 0;
+    changed progress-ms => {
+        root.ticked-ms = 0;
+    }
+    progress-tick := Timer {
+        interval: 1s;
+        running: root.playing && root.has-progress && !root.stale;
+        triggered => {
+            root.ticked-ms += 1000;
+        }
+    }
+
+    private property <bool> seeking: root.pressed-part == "seek" && root.drag-level >= 0;
+    private property <float> shown-ms: root.seeking
+        ? root.drag-level * root.duration-ms
+        : min(root.duration-ms, root.progress-ms + root.ticked-ms);
+    private property <float> shown-volume: root.pressed-part == "volume" && root.drag-level >= 0
+        ? root.drag-level * 100
+        : root.volume-level;
+    private property <bool> show-progress: !root.too-small && root.named && root.has-progress && root.progress-width > 0;
+    private property <bool> show-volume: !root.too-small && root.named && root.has-volume && root.volume-width > 0;
+    private property <bool> show-like: !root.too-small && root.named && root.liked >= 0 && root.like-size > 0;
+
+    pure function two-digits(n: int) -> string {
+        return (n < 10 ? "0" : "") + n;
+    }
+
+    // "1:12" from 72000 ms.
+    pure function clock(ms: float) -> string {
+        return floor(max(0, ms) / 60000) + ":" + root.two-digits(mod(floor(max(0, ms) / 1000), 60));
+    }
+
+    private property <string> time-text: root.clock(root.shown-ms) + " / " + root.clock(root.duration-ms);
+
+    // The seek bar: a tap or a drag seeks there (the "seek" input, in ms).
+    if root.show-progress: seek-bar := Rectangle {
+        private property <float> fraction: root.duration-ms > 0 ? clamp(root.shown-ms / root.duration-ms, 0, 1) : 0;
+
+        opacity: root.content-opacity;
+        x: root.progress-x * root.unit;
+        y: root.progress-y * root.unit;
+        width: root.progress-width * root.unit;
+        height: root.progress-height * root.unit;
+        accessible-role: slider;
+        accessible-label: "Playback position";
+        accessible-value: root.time-text;
+
+        Rectangle {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width;
+            height: max(3px, 4 * root.unit);
+            border-radius: self.height / 2;
+            background: SpotifyTheme.control-border;
+            accessible-role: none;
+        }
+
+        Rectangle {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * seek-bar.fraction;
+            height: max(3px, 4 * root.unit);
+            border-radius: self.height / 2;
+            background: SpotifyTheme.ink;
+            accessible-role: none;
+        }
+
+        Rectangle {
+            width: (root.seeking ? 16 : 12) * root.unit;
+            height: self.width;
+            x: clamp(parent.width * seek-bar.fraction - self.width / 2, 0px, parent.width - self.width);
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: SpotifyTheme.ink;
+            accessible-role: none;
+        }
+    }
+
+    if root.show-progress && root.time-width > 0: time-label := StyleText {
+        opacity: root.content-opacity;
+        x: root.time-x * root.unit;
+        y: root.time-y * root.unit;
+        width: root.time-width * root.unit;
+        height: root.time-height * root.unit;
+        text: root.time-text;
+        color: SpotifyTheme.ink-2;
+        font-size: 13 * root.unit;
+        horizontal-alignment: right;
+    }
+
+    // Volume down and up step 5% (the "volume_down" and "volume_up" parts).
+    for index in (root.show-volume ? 2 : 0): volume-step := Rectangle {
+        private property <string> part-name: index == 0 ? "volume_down" : "volume_up";
+        private property <bool> is-pressed: root.pressed-part == self.part-name;
+
+        opacity: root.content-opacity;
+        x: (index == 0 ? root.volume-x - 52 : root.volume-x + root.volume-width + 8) * root.unit;
+        y: root.volume-y * root.unit;
+        width: 44 * root.unit;
+        height: root.volume-height * root.unit;
+        border-radius: 10 * root.unit;
+        background: self.is-pressed ? SpotifyTheme.pressed-bg : SpotifyTheme.button-bg;
+        border-width: self.is-pressed || root.hc ? max(1.5px, 1.5 * root.unit) : 0px;
+        border-color: self.is-pressed ? SpotifyTheme.pressed-border : SpotifyTheme.control-border;
+        accessible-role: button;
+        accessible-label: index == 0 ? "Volume down" : "Volume up";
+
+        SpotifyControlIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(parent.height * 0.5, 20 * root.unit);
+            height: self.width;
+            color: volume-step.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.button-fg;
+            commands: index == 0 ? MediaGlyphs.volume-down : MediaGlyphs.volume-up;
+        }
+    }
+
+    // The volume slider: a tap or a drag sets it (the "volume" input, 0 to 100) on release.
+    if root.show-volume: volume-slider := Rectangle {
+        private property <float> fraction: clamp(root.shown-volume / 100, 0, 1);
+
+        opacity: root.content-opacity;
+        x: root.volume-x * root.unit;
+        y: root.volume-y * root.unit;
+        width: root.volume-width * root.unit;
+        height: root.volume-height * root.unit;
+        accessible-role: slider;
+        accessible-label: "Volume";
+        accessible-value: round(root.shown-volume) + "%";
+
+        Rectangle {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width;
+            height: max(3px, 4 * root.unit);
+            border-radius: self.height / 2;
+            background: SpotifyTheme.control-border;
+            accessible-role: none;
+        }
+
+        Rectangle {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * volume-slider.fraction;
+            height: max(3px, 4 * root.unit);
+            border-radius: self.height / 2;
+            background: SpotifyTheme.ink;
+            accessible-role: none;
+        }
+
+        Rectangle {
+            width: (root.pressed-part == "volume" ? 16 : 12) * root.unit;
+            height: self.width;
+            x: clamp(parent.width * volume-slider.fraction - self.width / 2, 0px, parent.width - self.width);
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: SpotifyTheme.ink;
+            accessible-role: none;
+        }
+    }
+
+    // Spotify's official Like heart from ui/marks, drawn as the Plugin page draws it (see the
+    // marks README): the outline in the control ink, the liked heart unmodified, and High
+    // contrast's highlight in High contrast. Never dimmed, like the mark.
+    if root.show-like: like-button := Rectangle {
+        private property <bool> is-pressed: root.pressed-part == "like";
+
+        x: root.like-x * root.unit;
+        y: root.like-y * root.unit;
+        width: root.like-size * root.unit;
+        height: root.like-size * root.unit;
+        border-radius: 10 * root.unit;
+        background: self.is-pressed ? SpotifyTheme.pressed-bg : transparent;
+        accessible-role: button;
+        accessible-label: root.liked == 1 ? "Liked" : "Like";
+
+        if root.liked != 1: Image {
+            width: parent.width * 0.55;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("marks/spotify-like.svg");
+            image-fit: contain;
+            colorize: SpotifyTheme.button-fg;
+            accessible-role: none;
+        }
+
+        if root.liked == 1 && !SpotifyTheme.high-contrast: Image {
+            width: parent.width * 0.55;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("marks/spotify-liked.svg");
+            image-fit: contain;
+            accessible-role: none;
+        }
+
+        if root.liked == 1 && SpotifyTheme.high-contrast: Image {
+            width: parent.width * 0.55;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("marks/spotify-liked.svg");
+            image-fit: contain;
+            colorize: Theme.contrast.highlight;
+            accessible-role: none;
+        }
+    }
 }
 
 export component NowPlayingStyled inherits Rectangle {
@@ -4071,6 +4310,28 @@ export component NowPlayingStyled inherits Rectangle {
     in property <bool> shuffle-repeat;
     in property <bool> shuffle;
     in property <int> repeat;
+    in property <bool> has-volume;
+    in property <float> volume-level;
+    in property <bool> has-progress;
+    in property <float> progress-ms;
+    in property <float> duration-ms;
+    in property <int> liked;
+    in property <float> drag-level;
+    in property <float> progress-x;
+    in property <float> progress-y;
+    in property <float> progress-width;
+    in property <float> progress-height;
+    in property <float> time-x;
+    in property <float> time-y;
+    in property <float> time-width;
+    in property <float> time-height;
+    in property <float> volume-x;
+    in property <float> volume-y;
+    in property <float> volume-width;
+    in property <float> volume-height;
+    in property <float> like-x;
+    in property <float> like-y;
+    in property <float> like-size;
     in property <string> pressed-part;
     in property <bool> stale;
     in property <length> unit: 1px;
@@ -4114,6 +4375,28 @@ export component NowPlayingStyled inherits Rectangle {
         shuffle-repeat: root.shuffle-repeat;
         shuffle: root.shuffle;
         repeat: root.repeat;
+        has-volume: root.has-volume;
+        volume-level: root.volume-level;
+        has-progress: root.has-progress;
+        progress-ms: root.progress-ms;
+        duration-ms: root.duration-ms;
+        liked: root.liked;
+        drag-level: root.drag-level;
+        progress-x: root.progress-x;
+        progress-y: root.progress-y;
+        progress-width: root.progress-width;
+        progress-height: root.progress-height;
+        time-x: root.time-x;
+        time-y: root.time-y;
+        time-width: root.time-width;
+        time-height: root.time-height;
+        volume-x: root.volume-x;
+        volume-y: root.volume-y;
+        volume-width: root.volume-width;
+        volume-height: root.volume-height;
+        like-x: root.like-x;
+        like-y: root.like-y;
+        like-size: root.like-size;
         pressed-part: root.pressed-part;
         stale: root.stale;
         unit: root.unit;

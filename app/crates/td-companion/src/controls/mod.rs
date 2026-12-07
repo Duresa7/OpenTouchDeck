@@ -18,7 +18,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use td_core::layout::{StreamType, TileRender};
+use td_core::layout::{Action, StreamType, TileRender};
 use td_host::{
     actions::Plan,
     integrations::{
@@ -33,15 +33,26 @@ const INPUT_PACE: Duration = Duration::from_millis(20);
 pub(crate) const ACT_TIMEOUT: Duration = Duration::from_secs(2);
 const UNAVAILABLE: &str = "This Tile's control isn't available.";
 const GESTURE_DONE: &str = "Volume changed.";
+const SEEK_DONE: &str = "Playback position changed.";
 
+/// The streams a Spotify Now playing Tile takes input on: its volume (0 to 100) and a seek (ms).
+const NOW_PLAYING_INPUTS: [&str; 2] = ["volume", "progress"];
+
+/// Whether a drag on `stream` may set a value through this Tile: a bar that takes input, or the
+/// volume slider and seek bar of a Spotify Now playing Tile. The stream must be a declared number.
 pub(crate) fn takes_input(tile: &td_core::layout::Tile, stream: &str) -> bool {
-    tile.input
-        && tile.render == Some(TileRender::Bar)
-        && tile
-            .streams
-            .as_ref()
-            .and_then(|streams| streams.get(stream))
-            == Some(&StreamType::Number)
+    let number = tile
+        .streams
+        .as_ref()
+        .and_then(|streams| streams.get(stream))
+        == Some(&StreamType::Number);
+    let spotify = matches!(&tile.action, Action::Widget { source, .. } if source == spotify::ID);
+    number
+        && match tile.render {
+            Some(TileRender::Bar) => tile.input,
+            Some(TileRender::NowPlaying) => spotify && NOW_PLAYING_INPUTS.contains(&stream),
+            _ => false,
+        }
 }
 
 pub(crate) type Settable = Arc<dyn Fn(&StreamKey) -> bool + Send + Sync>;
@@ -255,6 +266,7 @@ impl Execution {
     fn gesture(&self, device: &DeviceId, input: &Input, outcome: Result<(), String>) {
         let request = integration_request(device, &input.page, &input.tile);
         match outcome {
+            Ok(()) if input.stream == "progress" => (self.log)(&request, "ok", SEEK_DONE.into()),
             Ok(()) => (self.log)(&request, "ok", GESTURE_DONE.into()),
             Err(reason) => (self.log)(&request, "failed", reason),
         }

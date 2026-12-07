@@ -68,6 +68,31 @@ export struct DeckLiveData {
     shuffle: bool,
     // The live `repeat` stream: 0 off, 1 all, 2 one.
     repeat: int,
+    // Spotify volume (0 to 100), progress and duration (ms), Like (-1 unknown, 0, 1), and where a
+    // finger holds the seek bar or volume slider (0 to 1, or -1). Then the geometry of the seek
+    // bar, time, volume slider and Like from now_playing_layout_for (0 where the size has none).
+    has-volume: bool,
+    volume-level: float,
+    has-progress: bool,
+    progress-ms: float,
+    duration-ms: float,
+    liked: int,
+    drag-level: float,
+    progress-x: float,
+    progress-y: float,
+    progress-width: float,
+    progress-height: float,
+    time-x: float,
+    time-y: float,
+    time-width: float,
+    time-height: float,
+    volume-x: float,
+    volume-y: float,
+    volume-width: float,
+    volume-height: float,
+    like-x: float,
+    like-y: float,
+    like-size: float,
     // A plain widget's bar, 0 to 1, or -1 for no bar.
     widget-bar: float,
 }
@@ -474,6 +499,28 @@ export component DeckLive inherits Rectangle {
         shuffle-repeat: root.value.shuffle-repeat;
         shuffle: root.value.shuffle;
         repeat: root.value.repeat;
+        has-volume: root.value.has-volume;
+        volume-level: root.value.volume-level;
+        has-progress: root.value.has-progress;
+        progress-ms: root.value.progress-ms;
+        duration-ms: root.value.duration-ms;
+        liked: root.value.liked;
+        drag-level: root.value.drag-level;
+        progress-x: root.value.progress-x;
+        progress-y: root.value.progress-y;
+        progress-width: root.value.progress-width;
+        progress-height: root.value.progress-height;
+        time-x: root.value.time-x;
+        time-y: root.value.time-y;
+        time-width: root.value.time-width;
+        time-height: root.value.time-height;
+        volume-x: root.value.volume-x;
+        volume-y: root.value.volume-y;
+        volume-width: root.value.volume-width;
+        volume-height: root.value.volume-height;
+        like-x: root.value.like-x;
+        like-y: root.value.like-y;
+        like-size: root.value.like-size;
         pressed-part: root.value.pressed-part;
         stale: root.value.stale;
         unit: root.unit;

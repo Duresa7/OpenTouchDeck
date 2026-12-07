@@ -290,6 +290,11 @@ reconnection. The editor never offers approve or deny buttons.
 | Spotify Tile too small for its look | Make this Tile larger |
 | Spotify Tile cover and title/artist (accessible name; a tap opens what's playing in the Spotify app or web player) | Open in Spotify |
 | Spotify Tile shuffle and repeat (icons, lit in the accent when on; wide one-row and 2-row Tiles) | Same icons and states as the Plugin page's Shuffle and Repeat |
+| Spotify Tile seek bar (accessible name; value is the time text) | Playback position |
+| Spotify Tile time beside the seek bar | `{elapsed} / {length}`, for example `1:12 / 2:55` |
+| Spotify Tile volume slider (accessible name; value) | Volume; `{percent}%`, for example `36%` |
+| Spotify Tile volume steps (icons; accessible names) | Volume down, Volume up |
+| Spotify Tile Like heart (Spotify's official icon; accessible name) | Like, Liked |
 | Look choice accessible name | `Look: {name}`, for example `Look: Bar` |
 
 ## Patterns
@@ -1766,6 +1771,7 @@ Firmware, draws its latest value as the Device's built-in widget does.
 | ControlError UnknownAccount, UnknownAction, NotSettable or OutOfRange | This Tile's control isn't available. |
 | Successful mute action | Mute changed. |
 | Successful volume gesture | Volume changed. |
+| Successful seek on a Spotify Tile | Playback position changed. |
 | Successful previous action | Previous track. |
 | Successful play_pause action | Playback changed. |
 | Successful next action | Next track. |

@@ -39,14 +39,15 @@ pub struct LiveStreamView {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum ControlLook {
     Part(ControlPart),
-    Bar(f64),
+    /// A drag: `"value"` on a bar, `"volume"` or `"seek"` on a Now playing Tile, and its level.
+    Bar(&'static str, f64),
 }
 
 impl ControlLook {
     fn stream(self) -> &'static str {
         match self {
-            Self::Bar(_) | Self::Part(ControlPart::Mute) => "value",
-            Self::Part(ControlPart::NowPlaying(_)) => "state",
+            Self::Bar("value", _) | Self::Part(ControlPart::Mute) => "value",
+            Self::Bar(..) | Self::Part(ControlPart::NowPlaying(_)) => "state",
         }
     }
 }
@@ -83,14 +84,14 @@ impl super::TileView {
     pub fn pressed_part(&self) -> Option<&'static str> {
         self.live.iter().find_map(|stream| match stream.control? {
             ControlLook::Part(part) => Some(part.name()),
-            ControlLook::Bar(_) => Some("value"),
+            ControlLook::Bar(name, _) => Some(name),
         })
     }
 
     /// The bar level during a drag or while waiting for the live value to confirm it.
     pub fn drag_level(&self) -> Option<f64> {
         self.live.iter().find_map(|stream| match stream.control {
-            Some(ControlLook::Bar(value)) => Some(value),
+            Some(ControlLook::Bar(_, value)) => Some(value),
             _ => stream.settled_level,
         })
     }
@@ -104,20 +105,48 @@ pub(super) enum Hit {
 pub(super) struct BarDrag {
     pub tile: usize,
     pub finger: Option<f64>,
+    /// `"value"` on a bar; `"volume"` or `"seek"` on a Now playing Tile.
+    pub name: &'static str,
+    /// The input stream, and what the whole track is worth on it: 1 on a bar, 100 for volume
+    /// and the track's duration in ms for a seek.
+    pub stream: &'static str,
+    scale: f64,
+    /// The live stream that must stay fresh while the finger is down.
+    pub live: &'static str,
     origin: (i32, i32),
     left: f64,
     width: f64,
 }
 
 impl BarDrag {
+    /// A bar sends its level as the finger moves. A Now playing slider sends one value on
+    /// release, and a tap on it counts.
+    pub(super) fn is_bar(&self) -> bool {
+        self.name == "value"
+    }
+
+    fn fraction(&self, x: i32) -> f64 {
+        ((f64::from(x) - self.left) / self.width).clamp(0.0, 1.0)
+    }
+
     pub(super) fn move_to(&mut self, x: i32, y: i32, slop: u32) -> Option<f64> {
         if self.finger.is_none() && x.abs_diff(self.origin.0).max(y.abs_diff(self.origin.1)) <= slop
         {
             return None;
         }
-        let value = ((f64::from(x) - self.left) / self.width).clamp(0.0, 1.0);
+        let value = self.fraction(x);
         self.finger = Some(value);
         Some(value)
+    }
+
+    /// The input value when the finger lifts: a bar's level after a drag, or a Now playing
+    /// slider's volume (0 to 100) or seek (ms) where the finger was, also after a tap.
+    pub(super) fn release(&self) -> Option<f64> {
+        if self.is_bar() {
+            return self.finger;
+        }
+        let fraction = self.finger.unwrap_or_else(|| self.fraction(self.origin.0));
+        Some((fraction * self.scale).round())
     }
 }
 
@@ -131,7 +160,15 @@ pub(super) struct InputMailbox {
 }
 
 impl InputMailbox {
-    fn put(&mut self, page: String, tile: String, phase: InputPhase, value: f64, t: u64) {
+    fn put(
+        &mut self,
+        page: String,
+        tile: String,
+        stream: &str,
+        phase: InputPhase,
+        value: f64,
+        t: u64,
+    ) {
         if matches!(
             &self.pending,
             Some(Event::Input {
@@ -145,7 +182,7 @@ impl InputMailbox {
         self.pending = Some(Event::Input {
             page,
             tile,
-            stream: "value".into(),
+            stream: stream.into(),
             phase,
             value: (value * 10_000.0).round() / 10_000.0,
             seq: self.seq,
@@ -345,6 +382,10 @@ impl Live {
         self.fresh(page, tile, "value").is_some()
     }
 
+    pub(super) fn stream_is_fresh(&self, page: usize, tile: usize, id: &str) -> bool {
+        self.fresh(page, tile, id).is_some()
+    }
+
     fn bar_update_mut(&mut self, page: usize, tile: usize) -> Option<&mut Update> {
         self.slots
             .iter_mut()
@@ -393,6 +434,10 @@ impl Live {
                         Some(Hit::Bar(BarDrag {
                             tile: index,
                             finger: None,
+                            name: "value",
+                            stream: "value",
+                            scale: 1.0,
+                            live: "value",
                             origin: point,
                             left: f64::from(rect.x) + pad,
                             width: f64::from(rect.w) - 2.0 * pad,
@@ -414,14 +459,48 @@ impl Live {
                     _ => return None,
                 };
                 // The same geometry the window draws, so a tap lands on the part under it.
-                now_playing_layout_for(
+                let layout = now_playing_layout_for(
                     w as u16,
                     h as u16,
                     super::tiles::style(tile),
                     super::tiles::now_playing_variant(tile).unwrap_or_default(),
-                )
-                .part_at(x, y, state)
-                .map(|part| Hit::Part(ControlPart::NowPlaying(part)))
+                );
+                // The Spotify sliders: volume 0 to 100, or a seek in ms across the track's
+                // duration. Each draws, and takes a finger, only with its live value.
+                if let Some((name, track)) = layout.slider_at(x, y, state) {
+                    let (stream, live, scale) = if name == "volume" {
+                        self.fresh(page, index, "volume")?;
+                        ("volume", "volume", 100.0)
+                    } else {
+                        let duration = match self.fresh(page, index, "duration")? {
+                            LiveValue::Number(ms) if *ms > 0.0 => *ms,
+                            _ => return None,
+                        };
+                        ("progress", "duration", duration)
+                    };
+                    return Some(Hit::Bar(BarDrag {
+                        tile: index,
+                        finger: None,
+                        name,
+                        stream,
+                        scale,
+                        live,
+                        origin: point,
+                        left: f64::from(rect.x) + f64::from(track.x) * unit,
+                        width: f64::from(track.w) * unit,
+                    }));
+                }
+                let part = layout.part_at(x, y, state)?;
+                // Volume steps and Like show, and answer, only with their live value.
+                let needs = match part {
+                    "volume_down" | "volume_up" => Some("volume"),
+                    "like" => Some("liked"),
+                    _ => None,
+                };
+                if let Some(id) = needs {
+                    self.fresh(page, index, id)?;
+                }
+                Some(Hit::Part(ControlPart::NowPlaying(part)))
             }
             _ => None,
         }
@@ -673,7 +752,9 @@ impl super::State {
 
     pub(super) fn control_look(&self) -> Option<(usize, ControlLook)> {
         if let Some(bar) = &self.bar {
-            return bar.finger.map(|level| (bar.tile, ControlLook::Bar(level)));
+            return bar
+                .finger
+                .map(|level| (bar.tile, ControlLook::Bar(bar.name, level)));
         }
         let target = self.target?;
         match self.live_hit(target, self.pager.origin())? {
@@ -690,14 +771,20 @@ impl super::State {
         self.input.cancel();
     }
 
-    pub(super) fn queue_input(&mut self, index: usize, phase: InputPhase, value: f64) {
+    pub(super) fn queue_input(
+        &mut self,
+        index: usize,
+        stream: &str,
+        phase: InputPhase,
+        value: f64,
+    ) {
         let (page, tiles) = self.page();
         let Some(tile) = tiles.get(index) else {
             return;
         };
         let (page, tile) = (page.to_owned(), tile.id.clone());
         let t = self.uptime();
-        self.input.put(page, tile, phase, value, t);
+        self.input.put(page, tile, stream, phase, value, t);
         self.flush_input();
     }
 

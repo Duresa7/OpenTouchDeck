@@ -442,8 +442,10 @@ impl Deck {
         let slop = state.pager.slop();
         if let Some(bar) = &mut state.bar {
             if let Some(value) = bar.move_to(x, y, slop) {
-                let tile = bar.tile;
-                state.queue_input(tile, InputPhase::Move, value);
+                let (tile, moves) = (bar.tile, bar.is_bar());
+                if moves {
+                    state.queue_input(tile, "value", InputPhase::Move, value);
+                }
                 state.publish_view();
             }
             return;
@@ -466,10 +468,12 @@ impl Deck {
         state.expire_live();
         if let Some(bar) = state.bar.take() {
             state.pager.release();
-            if let Some(value) = bar.finger {
-                let page = state.pager.index();
-                state.live.settle_bar(page, bar.tile, value);
-                state.queue_input(bar.tile, InputPhase::End, value);
+            if let Some(value) = bar.release() {
+                if bar.is_bar() {
+                    let page = state.pager.index();
+                    state.live.settle_bar(page, bar.tile, value);
+                }
+                state.queue_input(bar.tile, bar.stream, InputPhase::End, value);
             }
             state.publish_view();
             return;
@@ -667,12 +671,12 @@ impl State {
         let online = self.online();
         let changed = self.live.expire(online);
         // Layout and protocol resets cancel separately when they clear the live values.
-        if changed
-            && self
-                .bar
-                .as_ref()
-                .is_some_and(|bar| !self.live.bar_is_fresh(self.pager.index(), bar.tile))
-        {
+        // A drag ends when the live value it adjusts goes stale.
+        let stale = self.bar.as_ref().is_some_and(|bar| {
+            let page = self.pager.index();
+            !self.live.stream_is_fresh(page, bar.tile, bar.live)
+        });
+        if changed && stale {
             self.cancel_live_input();
         }
         if changed || self.view.borrow().online != online {
