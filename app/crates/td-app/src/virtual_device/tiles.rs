@@ -191,6 +191,8 @@ mod tests {
             },
             label: label.into(),
             render: None,
+            unit: None,
+            warn: None,
             live: Vec::new(),
             asset: None,
             gif: false,
@@ -532,20 +534,28 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_graph_value_keeps_the_full_label_width() {
+    fn a_missing_graph_value_shows_the_headline_above_the_label_and_status() {
         let mut graph = tile("Long graph label", TileIcon::None);
         graph.render = Some(TileRender::Graph);
-        let (ui, _) = shown(vec![graph]);
+        let (ui, rows) = shown(vec![graph]);
+        assert_eq!(rows[0].live.headline, "--");
+        assert_eq!(rows[0].live.status, "No data");
         ui.show().unwrap();
         ui.window().set_size(LogicalSize::new(800.0, 450.0));
         mock_elapsed_time(Duration::ZERO);
 
-        let find = |id| ElementHandle::find_by_element_id(&ui, id).next().unwrap();
+        let find = |id| {
+            ElementHandle::find_by_element_id(&ui, id)
+                .next()
+                .unwrap_or_else(|| panic!("missing {id}"))
+        };
+        let headline = find("GraphTile::headline");
         let label = find("GraphTile::graph-label");
-        let marker = find("GraphTile::missing-value");
-        let unit = 800.0 / f32::from(SCREEN.w) * f32::from(SCREEN.h) / 600.0;
-        let expected_width = 430.0 / f32::from(SCREEN.w) * 800.0 - 40.0 * unit;
-        assert!((label.size().width - expected_width).abs() < 1.0);
-        assert_eq!(label.size().width, marker.size().width);
+        let status = find("GraphTile::status-label");
+        assert!(label.size().width > 0.0);
+        assert!(
+            label.absolute_position().y >= headline.absolute_position().y + headline.size().height
+        );
+        assert!(status.absolute_position().x >= label.absolute_position().x + label.size().width);
     }
 }

@@ -67,6 +67,8 @@ fn page(assets: &[&str]) -> View {
                 },
                 label: (*asset).into(),
                 render: None,
+                unit: None,
+                warn: None,
                 live: Vec::new(),
                 asset: Some((*asset).into()),
                 gif: false,

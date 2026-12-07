@@ -1648,7 +1648,9 @@ GIF Tiles; Add Tile offers GIF only to a Device whose capabilities have `anim`.
 | Stream gone | {stream} (unknown) |
 | No numeric streams | Set up an Integration to draw a graph. |
 | Unsupported | Needs Firmware {x.y}. |
-| No fresh value (on the Device and in the preview) | -- |
+| Firmware graph marker without a fresh value | -- |
+| Virtual Device graph without a reading | --, No data |
+| Virtual Device graph with an expired reading | Stale |
 
 The stream picker groups streams by Integration and names each by its Preset
 tile. A stale graph keeps its last line at 60% opacity, as on the Device.
