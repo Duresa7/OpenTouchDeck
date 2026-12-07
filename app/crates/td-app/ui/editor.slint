@@ -190,6 +190,7 @@ component QuietButton inherits Rectangle {
 
     touch := TouchArea {
         clicked => {
+            Theme.pointer();
             root.clicked();
         }
     }
@@ -609,6 +610,8 @@ component DeviceCanvas inherits Rectangle {
                 if abs(event.delta-x) <= abs(event.delta-y) {
                     return reject;
                 }
+                // A sideways scroll is pointer use.
+                Theme.pointer();
                 // Restart: setting running false then true in one handler changes nothing.
                 if swipe-end.running { swipe-end.restart(); } else { swipe-end.running = true; }
                 if !root.swiped {

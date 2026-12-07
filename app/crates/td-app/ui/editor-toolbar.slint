@@ -834,7 +834,7 @@ component RailItem inherits Rectangle {
     accessible-item-selected: self.selected;
     accessible-action-default => { if !root.inert { root.chosen(); } }
     border-radius: Theme.radius;
-    background: self.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    background: self.selected ? Theme.selected : touch.has-hover && !self.inert ? Theme.hover : transparent;
     animate background { duration: Theme.fade(100ms); }
     keys := FocusScope {
         enabled: !root.inert;
@@ -1236,7 +1236,7 @@ export component TilePicker inherits Rectangle {
                         accessible-role: tab-list;
                         accessible-label: root.closing ? "" : "Source";
                         for source[i] in EditorTools.picker-sources: RailItem {
-                        inert: root.closing;
+                            inert: root.closing;
                             text: source.name;
                             source: source.id;
                             selected: !root.searching && EditorTools.picker-source == source.id;

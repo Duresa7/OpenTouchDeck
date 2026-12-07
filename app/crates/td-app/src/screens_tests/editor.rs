@@ -1685,6 +1685,8 @@ fn a_sideways_scroll_on_the_canvas_turns_one_page_a_gesture() {
     }
     settle(&rig.app);
     rig.until("the previous Page", |r| index(r) == start - 1);
+    // Past the quiet time, and long enough for a second turn to reach the editor if one came.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
     std::thread::sleep(std::time::Duration::from_millis(200));
     settle(&rig.app);
     assert_eq!(index(&rig), start - 1, "a 1.2 s gesture turns one Page");
