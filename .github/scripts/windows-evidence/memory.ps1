@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-Measures td-app's memory with one mock Device: with the window open on Home, then hidden to the
-tray. Writes memory.json.
+Measures td-app's memory with one mock Device: with the window open on the Devices tab, then
+hidden to the tray. Writes memory.json.
 
 .DESCRIPTION
 Method: start the release build with `--mock-devices 1`, wait for the window, let it settle for
@@ -67,7 +67,7 @@ try {
     $hwnd = Wait-AppWindow $app
     [void](Enter-Window $hwnd)
     Start-Sleep -Seconds $SettleSeconds
-    $facts.windowOpenOnHome = Measure-App $app
+    $facts.windowOpenOnDevices = Measure-App $app
     # Which graphics libraries the process loaded tells which renderer drew the window.
     $app.Refresh()
     $facts.graphicsModules = @($app.Modules | ForEach-Object { $_.ModuleName.ToLower() } |
@@ -79,7 +79,7 @@ try {
         $facts.windowHiddenToTray = Measure-App $app
     }
     Add-Check 'memory' 'Working set and private bytes were measured with one mock Device' {
-        $open = $facts.windowOpenOnHome
+        $open = $facts.windowOpenOnDevices
         @{
             pass   = $open.workingSetBytes -gt 0 -and $open.privateBytes -gt 0
             detail = "window open: working set $($open.workingSetMiB) MiB, private bytes $($open.privateMiB) MiB" +

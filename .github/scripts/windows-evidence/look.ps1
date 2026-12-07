@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-Screenshots and UI Automation evidence for Home, About, Integrations, CLIProxyAPI, Icon packs,
-Brandfetch and radio Device settings. Captures light, dark, a contrast theme and 225% text.
+Screenshots and UI Automation evidence for the Devices and Settings tabs, About, the Plugins
+list, CLIProxyAPI, an Icon pack, Brandfetch and radio Device settings. Captures light, dark, a
+contrast theme and 225% text.
 
 .DESCRIPTION
 Runs td-app with two mock Devices and changes each Windows setting the way Settings does: the
@@ -32,12 +33,17 @@ $app = $null
 $hwnd = $null
 $starts = 0
 $looks = 'light', 'dark', 'contrast', 'text-225'
+# Each page opens with TOUCHDECK_MOCK_PAGE = route and is found by the UIA pane its title names.
+# Every page of the Plugins tab is a pane named Plugins. The Plugins list shows the Icon packs
+# too, so the Icon pack capture opens one pack's page. A Device page opens on its General tab;
+# `tab` names the Device tab that is clicked before the capture.
 $m4Pages = [ordered]@{
-    'integrations'      = @{ route = 'integrations'; title = 'Integrations'; ready = 'CLIProxyAPI settings' }
-    'cliproxyapi'       = @{ route = 'integration:cliproxyapi'; title = 'CLIProxyAPI'; ready = 'Management key' }
-    'icon-packs'        = @{ route = 'icon-packs'; title = 'Icon packs'; ready = '' }
-    'brandfetch'        = @{ route = 'brandfetch'; title = 'Brandfetch logos'; ready = '' }
-    'device'            = @{ route = 'device:mock0001'; title = 'Mock Device mock0001'; ready = 'Forget Laptop' }
+    'about'       = @{ route = 'about'; title = 'About'; ready = 'Licences' }
+    'plugins'     = @{ route = 'plugins'; title = 'Plugins'; ready = 'CLIProxyAPI, Off' }
+    'cliproxyapi' = @{ route = 'integration:cliproxyapi'; title = 'Plugins'; ready = 'Management key' }
+    'icon-pack'   = @{ route = 'pack:logos'; title = 'Plugins'; ready = 'Install SVG Logos' }
+    'brandfetch'  = @{ route = 'brandfetch'; title = 'Plugins'; ready = 'API key' }
+    'device'      = @{ route = 'device:mock0001'; title = 'Mock Device mock0001'; tab = 'Wireless'; ready = 'Forget Laptop' }
 }
 
 function Start-Look([string]$Page) {
@@ -55,8 +61,8 @@ function Restart-Look {
     Start-Look
 }
 
-# Home and About as they are now.
-function Save-Pages([string]$Label, [string[]]$Pages = @('Home', 'About')) {
+# The Devices and Settings tabs as they are now.
+function Save-Pages([string]$Label, [string[]]$Pages = @('Devices', 'Settings')) {
     foreach ($page in $Pages) {
         $front = Enter-Window $hwnd
         $selected = Select-Page $hwnd $page
@@ -64,8 +70,9 @@ function Save-Pages([string]$Label, [string[]]$Pages = @('Home', 'About')) {
         Save-Window $file $hwnd
         $rect = Get-Rect $hwnd
         $image = Get-ImageFacts $file @(
-            @('navigationPaneLow', 40, ($rect.height - 60)),
-            @('navigationPaneMiddle', 40, [int]($rect.height / 2)),
+            # Below the title bar, right of the last tab: Mica with nothing drawn over it.
+            @('tabBarEnd', ($rect.width - 40), 56),
+            @('windowLeftEdge', 3, [int]($rect.height / 2)),
             @('pageCorner', ($rect.width - 30), ($rect.height - 30))
         )
         $facts.captures["$Label-$($page.ToLower())"] = [ordered]@{
@@ -73,7 +80,7 @@ function Save-Pages([string]$Label, [string[]]$Pages = @('Home', 'About')) {
             meanBrightness = $image.meanBrightness; pixels = $image.pixels
         }
     }
-    if ($Pages.Count -gt 1) { [void](Select-Page $hwnd 'Home') }
+    if ($Pages.Count -gt 1) { [void](Select-Page $hwnd 'Devices') }
 }
 
 function Save-Uia([string]$Name, $Nodes) {
@@ -113,11 +120,16 @@ function Test-M4Uia([string]$PageName, [string]$Capture, $Nodes) {
                 ForEach-Object { "duplicate name '$($_.Name)' ($($_.Count) controls)" }
         )
         # Check known controls against their roles and the fresh mock's toggle state.
+        # The Plugins list shows each plugin as a tile button named with its state; its switch is
+        # on the plugin's page. The Device page's Photo frame switch became the Screen tab's
+        # Screensaver choice; the switch on its Wireless tab is the Bluetooth keyboard.
         $expected = switch ($PageName) {
-            'integrations' { @{ name = 'CLIProxyAPI settings'; type = 'Button' }; @{ name = 'CLIProxyAPI'; type = 'Button'; toggle = 'Off' } }
-            'cliproxyapi'  { @{ name = 'Management key'; type = 'Edit' }; @{ name = 'CLIProxyAPI'; type = 'Button'; toggle = 'Off' } }
-            'device'       { @{ name = 'Forget Laptop'; type = 'Button' }; @{ name = 'Photo frame'; type = 'Button'; toggle = 'Off' } }
-            default        { @{ name = 'Integrations'; type = 'Button' } }
+            'about'       { @{ name = 'Licences'; type = 'Button' }; @{ name = 'Check for updates automatically'; type = 'Button'; toggle = 'On' } }
+            'plugins'     { @{ name = 'CLIProxyAPI, Off'; type = 'Button' }; @{ name = 'Search plugins'; type = 'Edit' } }
+            'cliproxyapi' { @{ name = 'Management key'; type = 'Edit' }; @{ name = 'CLIProxyAPI on'; type = 'Button'; toggle = 'Off' } }
+            'icon-pack'   { @{ name = 'Install SVG Logos'; type = 'Button' }; @{ name = 'Back to Plugins'; type = 'Button' } }
+            'brandfetch'  { @{ name = 'API key'; type = 'Edit' }; @{ name = 'Brandfetch on'; type = 'Button'; toggle = 'Off' } }
+            'device'      { @{ name = 'Forget Laptop'; type = 'Button' }; @{ name = 'Bluetooth keyboard'; type = 'Button'; toggle = 'Off' } }
         }
         foreach ($rule in $expected) {
             $found = @($controls | Where-Object { $_.name -eq $rule.name -and $_.type -eq $rule.type })
@@ -245,7 +257,7 @@ function Join-PageTree($Window, $Walk) {
 
 function Save-M4Pages([string]$Label) {
     # Each page starts at the top without driving off-screen navigation at large text sizes.
-    # Stop Home first so only one copy owns the window and the tray icon.
+    # Stop the copy on the tabs first so only one copy owns the window and the tray icon.
     Stop-App $app
     foreach ($name in $m4Pages.Keys) {
         $page = $m4Pages[$name]
@@ -255,6 +267,12 @@ function Save-M4Pages([string]$Label) {
             Start-Look $page.route
             $panel = Wait-Until { Find-UiaByName (Get-UiaElement $hwnd) $page.title 'Pane' } 10
             if (-not $panel) { throw "Did not find the $($page.title) page." }
+            $selected = $true
+            if ($page.ContainsKey('tab')) {
+                [void](Enter-Window $hwnd)
+                $selected = Select-Page $hwnd $page.tab
+                if (-not $selected) { throw "Did not open the $($page.tab) tab of the $($page.title) page." }
+            }
             # The expected control shows the page has loaded. At 225% text it is below the fold
             # and out of the tree, so this wait is short and the walk below finds it.
             [void](Wait-Until { -not $page.ready -or (Find-UiaByName $panel $page.ready $null) } 5)
@@ -271,7 +289,7 @@ function Save-M4Pages([string]$Label) {
                 throw "Did not find the $($page.title) page with its expected content after $($walk.steps) scroll steps."
             }
             $facts.captures[$capture] = [ordered]@{
-                file = "screenshots/$capture.png"; window = $rect; inFront = $front; pageSelected = $true; scrollSteps = $walk.steps
+                file = "screenshots/$capture.png"; window = $rect; inFront = $front; pageSelected = $selected; scrollSteps = $walk.steps
             }
             if ($uiaLook) {
                 Save-Uia $capture (Join-PageTree $window $walk.nodes)
@@ -315,8 +333,8 @@ function Wait-Followed([string]$Label, [scriptblock]$Seen, [string]$Area) {
     'no: restarted the app'
 }
 
-function Get-NavItemHeight {
-    $tab = Find-UiaByName (Get-UiaElement $hwnd) 'Home' 'TabItem'
+function Get-TabHeight {
+    $tab = Find-UiaByName (Get-UiaElement $hwnd) 'Devices' 'TabItem'
     if ($tab) { [int]$tab.Current.BoundingRectangle.Height } else { 0 }
 }
 
@@ -400,7 +418,7 @@ try {
 
     # ---- light, and the accessibility tree ------------------------------------------------------
     Save-Pages 'light'
-    foreach ($page in 'Home', 'About') {
+    foreach ($page in 'Devices', 'Settings') {
         [void](Enter-Window $hwnd)
         [void](Select-Page $hwnd $page)
         $nodes = Get-UiaTree (Get-UiaElement $hwnd)
@@ -416,7 +434,7 @@ try {
             }
         }
     }
-    [void](Select-Page $hwnd 'Home')
+    [void](Select-Page $hwnd 'Devices')
     $lightBrightness = Get-Brightness
 
     # What DWM and the app say about Mica, beside what the screenshots show.
@@ -425,9 +443,9 @@ try {
     $said = @(Get-Content -LiteralPath (Join-Path $Out 'logs/look-stderr-1.txt') -ErrorAction SilentlyContinue | Where-Object { $_ -like '*(mock): Mica:*' }) | Select-Object -First 1
     $facts.mica = "td-app reported: $(if ($said) { ($said -replace '^.*\(mock\): Mica: ', '') } else { 'nothing' }). " +
         "DWM reports DWMWA_SYSTEMBACKDROP_TYPE = $backdrop (2 is Mica; HRESULT $('0x{0:x8}' -f $read)). " +
-        "Navigation pane pixel in light: $($facts.captures['light-home'].pixels.navigationPaneLow)."
+        "Tab bar pixel in light: $($facts.captures['light-devices'].pixels.tabBarEnd)."
     # #f3f3f3 is the flat colour DWM draws in place of light Mica when it cannot blend the wallpaper.
-    if ($backdrop -eq 2 -and $facts.captures['light-home'].pixels.navigationPaneLow -eq '#f3f3f3') {
+    if ($backdrop -eq 2 -and $facts.captures['light-devices'].pixels.tabBarEnd -eq '#f3f3f3') {
         $facts.mica += ' DWM accepted Mica and drew its flat fallback colour, with no wallpaper tint: this machine has no GPU, so it cannot show the Mica look.'
     }
     Save-M4Pages 'light'
@@ -464,20 +482,20 @@ try {
     $facts.changes.contrastOff = $contrast
 
     # ---- text size 225% -------------------------------------------------------------------------
-    $height = Get-NavItemHeight
+    $height = Get-TabHeight
     Set-TextScale 225
     $facts.changes.textScale225 = [ordered]@{
         method       = 'HKCU\Software\Microsoft\Accessibility\TextScaleFactor = 225, WM_SETTINGCHANGE "Accessibility"'
-        followedLive = Wait-Followed 'text-225' { (Get-NavItemHeight) -gt $height } 'Accessibility'
-        navigationItemHeightBefore = $height; navigationItemHeightAfter = (Get-NavItemHeight)
+        followedLive = Wait-Followed 'text-225' { (Get-TabHeight) -gt $height } 'Accessibility'
+        tabHeightBefore = $height; tabHeightAfter = (Get-TabHeight)
         systemTextScaleFactor = Get-SystemTextScale
     }
-    Add-Check 'text-scale-225' 'Windows reports 225% text and the app uses a taller navigation item' {
+    Add-Check 'text-scale-225' 'Windows reports 225% text and the app uses a taller tab' {
         $change = $facts.changes.textScale225
         $scale = if ($null -eq $change.systemTextScaleFactor) { 'unavailable' } else { $change.systemTextScaleFactor }
         @{
-            pass = $change.systemTextScaleFactor -eq 2.25 -and $change.navigationItemHeightAfter -gt $height
-            detail = "UISettings.TextScaleFactor $scale, navigation item $height to $($change.navigationItemHeightAfter) px"
+            pass = $change.systemTextScaleFactor -eq 2.25 -and $change.tabHeightAfter -gt $height
+            detail = "UISettings.TextScaleFactor $scale, Devices tab $height to $($change.tabHeightAfter) px"
         }
     }
     Save-Pages 'text-225'
@@ -497,16 +515,16 @@ try {
         $client.Right - $client.Left
     }
     $narrow225 = Set-NarrowWindow
-    Save-Pages 'min-width-text-225' @('Home')
-    Save-Pages 'min-width-text-225' @('About')
+    Save-Pages 'min-width-text-225' @('Devices')
+    Save-Pages 'min-width-text-225' @('Settings')
 
     Set-TextScale 100
     $facts.changes.textScale100 = [ordered]@{
         method       = 'the same value = 100'
-        followedLive = Wait-Followed 'text-100' { (Get-NavItemHeight) -le $height } 'Accessibility'
+        followedLive = Wait-Followed 'text-100' { (Get-TabHeight) -le $height } 'Accessibility'
     }
     $narrow = Set-NarrowWindow
-    Save-Pages 'min-width' @('Home')
+    Save-Pages 'min-width' @('Devices')
     $dpi = [TouchDeckEvidence.Native]::GetDpiForSystem()
     $facts.minimumWidth = [ordered]@{ clientWidthPixels = $narrow; clientWidthAtText225 = $narrow225; systemDpi = $dpi; expectedEffectivePixels = 500 }
     Add-Check 'min-width' 'The window stops shrinking at about 500 effective pixels' {
@@ -514,12 +532,12 @@ try {
         @{ pass = $effective -ge 495 -and $effective -le 505; detail = "client width $narrow px at $dpi DPI" }
     }
 
-    Add-Check 'screenshots' 'Home, About and the M4 pages were captured in all four looks' {
+    Add-Check 'screenshots' 'Devices, Settings and the M4 pages were captured in all four looks' {
         $wanted = @(
             foreach ($look in $looks) {
-                foreach ($page in @('home', 'about') + @($m4Pages.Keys) + @('device-wireless')) { "$look-$page" }
+                foreach ($page in @('devices', 'settings') + @($m4Pages.Keys) + @('device-wireless')) { "$look-$page" }
             }
-            'min-width-home', 'min-width-text-225-home', 'min-width-text-225-about'
+            'min-width-devices', 'min-width-text-225-devices', 'min-width-text-225-settings'
         )
         $missing = @($wanted | Where-Object { -not $facts.captures.Contains($_) -or -not (Test-Path (Join-Path $shots "$_.png")) })
         $behind = @($facts.captures.Keys | Where-Object { -not $facts.captures[$_].inFront })

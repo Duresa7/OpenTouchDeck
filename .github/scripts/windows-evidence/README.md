@@ -9,7 +9,7 @@ dispatch the workflow from Actions. They are not a pull request check.
 | --- | --- |
 | `run.ps1` | Runs the four parts below in order, then `summary.ps1`. |
 | `environment.ps1` | Records the OS build, the desktop session, the display adapter, the fonts and the theme settings. |
-| `look.ps1` | Captures Home, About, the Integrations list, CLIProxyAPI, Icon packs, Brandfetch logos and radio Device settings in light, dark, a contrast theme and 225% text. Also captures the Device's Wireless section and checks the minimum window width. Saves UI Automation trees in light mode and again at 225% text for the M4 pages. |
+| `look.ps1` | Captures the Devices and Settings tabs, About, the Plugins list, CLIProxyAPI, an Icon pack, Brandfetch and radio Device settings in light, dark, a contrast theme and 225% text. Also captures the Device's Wireless tab with its Bluetooth keyboard switch in view and checks the minimum window width. Saves UI Automation trees in light mode and again at 225% text for the M4 pages. |
 | `memory.ps1` | Working set and private bytes with one mock Device. |
 | `tray.ps1` | The eight notification-area checks. Uses `aumid.ps1` to ask the shell for the window's AppUserModelID. |
 | `summary.ps1` | Writes `summary.md` and `results.json`, fills the job summary, and fails when a check failed. |
@@ -36,11 +36,12 @@ Each part also runs alone with the same `-Exe` and `-Out`.
   followed by the `WM_SETTINGCHANGE` broadcast. The contrast theme is
   `SystemParametersInfo(SPI_SETHIGHCONTRAST)`, which is what the Left Alt + Left Shift +
   Print Screen shortcut calls.
-- **The window.** Home and About use mouse clicks at the coordinates UI Automation reports.
-  Each M4 page opens in a fresh mock process per look with `TOUCHDECK_MOCK_PAGE` set to `integrations`,
-  `integration:cliproxyapi`, `icon-packs`, `brandfetch` or `device:mock0001`. The Device capture uses
-  `--mock radio` and also takes a screenshot with the Wireless controls in view. Screenshots copy
-  the desktop pixels composed by DWM.
+- **The window.** The Devices and Settings tabs open with mouse clicks at the coordinates UI
+  Automation reports. Each M4 page opens in a fresh mock process per look with `TOUCHDECK_MOCK_PAGE`
+  set to `about`, `plugins`, `integration:cliproxyapi`, `pack:logos`, `brandfetch` or
+  `device:mock0001`. The Device capture uses `--mock radio`, clicks the Device's Wireless tab and
+  also takes a screenshot with the Bluetooth keyboard switch in view. Screenshots copy the desktop
+  pixels composed by DWM.
 - **UI Automation.** `uia/` contains text and JSON trees with control types, names and toggle states.
   The M4 checks cover interactive controls within each page, including disabled controls and controls
   below the fold. Slint exposes only the controls in the page's view, so in light and at 225% text the
@@ -66,7 +67,7 @@ records what it found in `environment.json` and the job summary. In short:
 
 - The tray, the themes, the text size, Segoe UI Variable and the accessibility tree are real.
   The text size check reads `UISettings.TextScaleFactor` and checks that the app enlarged its
-  navigation. The suite uses the [Windows maximum of 225%](https://learn.microsoft.com/en-us/windows/apps/develop/input/text-scaling).
+  tabs. The suite uses the [Windows maximum of 225%](https://learn.microsoft.com/en-us/windows/apps/develop/input/text-scaling).
 - Mica is requested and accepted, but the runner has no GPU, so DWM draws a flat colour.
 - The popup menu's items are read through MSAA (`IAccessible`). UI Automation shows the menu
   window as an empty pane on the runner; `uia/tray-menu.txt` keeps what it showed.
