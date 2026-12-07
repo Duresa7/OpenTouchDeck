@@ -472,6 +472,9 @@ component DeviceCanvas inherits Rectangle {
             root.settling = false;
         }
     }
+    // A sideways scroll so far in this gesture, and whether it already turned the Page.
+    property <length> swipe;
+    property <bool> swiped;
     // The keyboard's cell while nothing is selected.
     property <int> focus-row;
     property <int> focus-col;
@@ -566,11 +569,38 @@ component DeviceCanvas inherits Rectangle {
             return reject;
         }
 
-        // An empty spot on the canvas clears the selection.
+        // An empty spot on the canvas clears the selection. A sideways scroll (a tilt wheel or
+        // two fingers on a touchpad) turns the Page: fingers to the left show the next one. One
+        // gesture turns one Page; it ends when the scrolling stops for a moment. An up or down
+        // scroll passes through.
         TouchArea {
             clicked => {
                 root.press();
                 root.clear-selection();
+            }
+            scroll-event(event) => {
+                if abs(event.delta-x) <= abs(event.delta-y) {
+                    return reject;
+                }
+                swipe-end.running = false;
+                swipe-end.running = true;
+                if !root.swiped {
+                    root.swipe += event.delta-x;
+                    if abs(root.swipe) >= 60px {
+                        root.swiped = true;
+                        root.preview-page(root.swipe < 0 ? 1 : -1);
+                    }
+                }
+                return accept;
+            }
+        }
+        swipe-end := Timer {
+            interval: 250ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                root.swipe = 0;
+                root.swiped = false;
             }
         }
 
