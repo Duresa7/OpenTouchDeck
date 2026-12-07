@@ -649,12 +649,19 @@ impl StoredCopy {
         if document.layout().orientation != orientation {
             return Err(bad_storage("Device copy orientation differs from draft").into());
         }
+        let authored = self
+            .authored
+            .map(|source| Document::parse(source.as_bytes()))
+            .transpose()?;
+        if authored
+            .as_ref()
+            .is_some_and(|authored| authored.layout().orientation != orientation)
+        {
+            return Err(bad_storage("Authored copy orientation differs from draft").into());
+        }
         Ok(DeviceCopy {
             document,
-            authored: self
-                .authored
-                .map(|source| Document::parse(source.as_bytes()))
-                .transpose()?,
+            authored,
             revision: self.revision,
         })
     }
