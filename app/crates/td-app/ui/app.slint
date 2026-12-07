@@ -32,35 +32,57 @@ export { Choice, VirtualAdd, VirtualForm }
 // The four tabs of the window.
 export enum Page { devices, layout, plugins, settings }
 
-// The page area. A sub-page that opens slides in 12 px from the right while it fades in; going
-// back, the page slides in from the left. Only a click starts it: `play` is never called after a
-// key press. With reduced motion the page only fades, in 120 ms.
+// The page area. Sub-pages slide 12 px (200 ms) and top-tab switches slide 8 px (150 ms,
+// synced with TopTabs' underline) while fading in. Only pointer navigation starts it; keyboard
+// navigation stops any in-flight slide at once. With reduced motion it fades only, in 120 ms.
 component PageSlide inherits Rectangle {
     property <duration> began;
     property <bool> running;
     property <int> direction;
-    property <duration> span: Theme.reduce-motion ? 120ms : 200ms;
-    // Runs from 0 to 1. The curve is close to cubic-bezier(0.23, 1, 0.32, 1).
-    property <float> progress: self.running ? clamp((animation-tick() - self.began) / self.span, 0, 1) : 1;
-    property <float> eased: 1 - pow(1 - self.progress, 5);
+    property <length> travel: 12px;
+    property <duration> base-span: 200ms;
+    property <duration> span: Theme.fade(self.base-span);
+    property <float> progress: self.running ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1) : 1;
+    property <float> eased: Theme.ease-out(self.progress);
 
-    // 1 comes in from the right (forward), -1 from the left (back).
-    public function play(direction: int) {
+    public function stop() {
+        self.running = false;
+        settle.running = false;
+    }
+    function start(direction: int, travel: length, span: duration) {
+        self.base-span = span;
+        let d = Theme.fade(span);
+        if d <= 0ms {
+            self.stop();
+            return;
+        }
         self.direction = direction;
+        self.travel = travel;
         self.began = animation-tick();
         self.running = true;
+        settle.running = false;
+        settle.running = true;
+    }
+    // 1 comes in from the right (forward), -1 from the left (back).
+    public function play(direction: int) {
+        self.start(direction, 12px, 200ms);
+    }
+    // Shorter, tighter slide for top-level tab switches, matching TopTabs' 150 ms underline.
+    public function play-tab(direction: int) {
+        self.start(direction, 8px, Theme.swap-in);
     }
 
-    Timer {
-        interval: root.span + 50ms;
-        running: root.running;
+    settle := Timer {
+        interval: root.span + 20ms;
+        running: false;
         triggered => {
+            self.running = false;
             root.running = false;
         }
     }
 
     Rectangle {
-        x: root.running && !Theme.reduce-motion ? (1 - root.eased) * 12px * root.direction : 0px;
+        x: root.running && !Theme.reduce-motion ? (1 - root.eased) * root.travel * root.direction : 0px;
         width: root.width;
         opacity: root.running ? root.eased : 1;
         @children
@@ -284,6 +306,11 @@ export component AppWindow inherits Window {
 
     function open-tab(index: int) {
         InfoTips.close-now();
+        if !Theme.via-keyboard && (index != root.tab || root.sub != "") {
+            slide.play-tab(index > root.tab ? 1 : -1);
+        } else {
+            slide.stop();
+        }
         root.navigate(index == 0 ? Page.devices : index == 1 ? Page.layout : index == 2 ? Page.plugins : Page.settings, "");
     }
     // Opens a sub-page. It slides in only when a click asked for it.
@@ -291,6 +318,8 @@ export component AppWindow inherits Window {
         InfoTips.close-now();
         if !Theme.via-keyboard {
             slide.play(1);
+        } else {
+            slide.stop();
         }
         root.navigate(page, sub);
     }
@@ -301,6 +330,8 @@ export component AppWindow inherits Window {
         }
         if pointer && !Theme.via-keyboard {
             slide.play(-1);
+        } else {
+            slide.stop();
         }
         root.go-back();
     }
@@ -431,21 +462,13 @@ export component AppWindow inherits Window {
                             }
                         }
                         if root.page == Page.layout: VerticalLayout {
-                            // Layout opened from a Device: "← Devices" or "← Desk" leads back.
-                            if root.back-label != "": HorizontalLayout {
-                                vertical-stretch: 0;
-                                alignment: start;
-                                padding-left: Theme.page-margin;
-                                padding-top: 12px;
-                                padding-bottom: 4px;
-                                BackButton {
-                                    label: root.back-label;
-                                    clicked => {
-                                        root.back(true);
-                                    }
-                                }
-                            }
                             EditorScreen {
+                                // Layout opened from a Device: "← Devices" or "← Desk" leads back,
+                                // on the editor's own edge, above its Layout menu.
+                                back-label: root.back-label;
+                                back => {
+                                    root.back(true);
+                                }
                                 editor: root.editor;
                                 pages: root.editor-pages;
                                 thumbs: root.editor-thumbs;

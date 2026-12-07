@@ -169,3 +169,45 @@ fn opening_action_on_a_shift_tile_selects_shift() {
         tools.get_picker_detail() && tools.get_picker_page().key_index == 1
     });
 }
+
+/// One click on a source in the Add Tile rail picks it: the first click isn't spent on focus.
+#[test]
+fn one_click_on_a_rail_source_picks_it() {
+    let rig = Rig::start(1200.0);
+    start(&rig);
+    rig.app.ui.invoke_editor_add_tile(0, 0);
+    rig.until("the picker", |r| r.has("Add Tile picker"));
+    let tools = rig.app.ui.global::<EditorTools>();
+    let sources: Vec<_> = tools.get_picker_sources().iter().collect();
+    assert!(sources.len() > 2, "the rail lists its sources");
+    for source in sources.iter().skip(1).chain(sources.iter().take(1)) {
+        let name = source.name.to_string();
+        rig.one(&name, AccessibleRole::Tab)
+            .mock_single_click(slint::platform::PointerEventButton::Left);
+        settle(&rig.app);
+        assert_eq!(
+            rig.app.ui.global::<EditorTools>().get_picker_source(),
+            source.id,
+            "one click on {name} picks it"
+        );
+    }
+    // One click on an action row adds the Tile and opens its page.
+    let first = rig
+        .app
+        .ui
+        .global::<EditorTools>()
+        .get_picker_rows()
+        .iter()
+        .find(|r| !r.header && r.enabled)
+        .expect("an action row");
+    rig.labelled(&first.name)
+        .into_iter()
+        .next()
+        .expect("the row")
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    // The Tile is added through the editor's worker, so its page opens a moment later.
+    rig.until(
+        &format!("one click on {} opening its page", first.name),
+        |r| r.app.ui.global::<EditorTools>().get_picker_detail(),
+    );
+}

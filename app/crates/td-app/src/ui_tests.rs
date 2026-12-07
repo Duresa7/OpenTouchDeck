@@ -640,8 +640,8 @@ fn editor(dir: &Path, width: f32, folded: bool) -> App {
         device_id: "mock0001".into(),
         device_name: "Desk".into(),
         aspect: 1024.0 / 600.0,
-        save_state: "Unsent changes".into(),
-        save_mark: "dot".into(),
+        save_state: "Sending…".into(),
+        save_mark: "ring".into(),
         page_id: "main".into(),
         page_title: "Main".into(),
         page_count: 2,
@@ -780,7 +780,7 @@ fn the_editor_names_its_parts_for_screen_readers() {
         "a cell under a Tile offers nothing"
     );
     with_role(&app.ui, "Send to Device", AccessibleRole::Button);
-    with_role(&app.ui, "Unsent changes", AccessibleRole::Text);
+    with_role(&app.ui, "Sending…", AccessibleRole::Text);
     with_role(&app.ui, "Page: Main", AccessibleRole::Groupbox);
     with_role(&app.ui, "Page name", AccessibleRole::TextInput);
     let tools = app.ui.global::<crate::EditorTools>();

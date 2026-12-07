@@ -713,11 +713,12 @@ pub(crate) fn map(view: &EditorView, screen: ScreenSize, name: &str, reading: bo
         .as_ref()
         .and_then(|id| page.tiles.iter().map(|t| &t.tile).find(|t| &t.id == id));
     // The words, whether they're a caution, and the mark that stands for them when the bar is
-    // short of room: a check only once Sent, so it never reads as done before then.
+    // short of room: a check only once Sent, so it never reads as done before then. Changes not
+    // yet sent say nothing: Send to Device is always there to send them.
     let (save_state, caution, mark) = match view.save_state {
         SaveState::None => ("", false, ""),
         SaveState::Saved => ("Sent", false, "check"),
-        SaveState::Unsent => ("Unsent changes", false, "dot"),
+        SaveState::Unsent => ("", false, ""),
         SaveState::Sending => ("Sending…", false, "ring"),
         SaveState::Unconfirmed => ("Couldn't confirm", true, ""),
     };

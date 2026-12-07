@@ -81,7 +81,7 @@ Drafts are saved automatically on this PC as you edit. Nothing changes on the De
 - **Select, move and resize**: click a Tile to select it. Drag a Tile to another cell to move it, or drag its bottom-right corner handle to change its row and column span. Moves and resizes that go outside the grid or overlap another Tile are refused.
 - **Keyboard controls on the canvas**: arrow keys move between cells or nudge the selected Tile, Shift+arrow keys resize the selected Tile, Delete or Backspace removes the selected Tile, and Escape closes an open popover first, then clears the selection.
 - **Preview**: press **P** while the canvas has focus to hide the editing controls, then use Left and Right to change Pages.
-- **Send to Device**: the header shows **Sent**, **Unsent changes**, **Sending…** or **Couldn't confirm**. Choose **Send to Device** to write the Layout to the connected Device and update this PC's Pushed copy so control Tiles on the Layout can act on this PC.
+- **Send to Device**: the header shows **Sending…**, then **Sent** or **Couldn't confirm**. Changes not yet sent show nothing. Choose **Send to Device** to write the Layout to the connected Device and update this PC's Pushed copy so control Tiles on the Layout can act on this PC.
 
 Brandfetch, Icon packs and the approval notice with **Show again** arrive with the 2.0 Integrations milestone. Command approval stays in the Companion's native dialog. Importing or exporting Layout files is not in the 2.0 window yet.
 

@@ -175,6 +175,7 @@ export component InfoTip inherits Rectangle {
         }
         changed has-hover => {
             if self.has-hover {
+                Theme.pointer();
                 if !InfoTips.pinned && InfoTips.warm {
                     root.show(false);
                 }
@@ -196,7 +197,7 @@ export component InfoTip inherits Rectangle {
         }
     }
 
-    if keys.has-focus: Rectangle {
+    if keys.has-focus && Theme.via-keyboard: Rectangle {
         x: plate.x - 4px;
         y: plate.y - 4px;
         width: plate.width + 8px;
@@ -223,12 +224,55 @@ export component InfoTipOverlay inherits Rectangle {
     property <length> tip-x: self.beside ? self.beside-x : max(self.margin, min(InfoTips.anchor-x - 8px, self.width - self.tip-width - self.margin));
     property <length> tip-y: self.beside ? max(self.margin, min(InfoTips.anchor-y + (InfoTips.anchor-height - self.tip-height) / 2, self.height - self.tip-height - self.margin))
         : self.flip ? InfoTips.anchor-y - 4px - self.tip-height : max(self.margin, min(self.below, self.height - self.tip-height - self.margin));
-    // It moves 4 px into place from its trigger; with reduced motion it only fades. Moving
-    // between warm triggers skips the animation; closing is faster than opening.
-    property <length> rest: InfoTips.open ? 0px : (self.flip ? 4px : -4px);
-    animate rest {
-        duration: InfoTips.instant ? 0ms : Theme.move(InfoTips.open ? 125ms : 90ms);
-        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    // Tick-driven interruptible enter (150 ms) and exit (110 ms) so the very first open animates
+    // scale (0.96 -> 1 from trigger origin), 4 px shift and opacity together. Warm neighbour
+    // handoffs (`InfoTips.instant`) and keyboard focus snap in 0 ms; reduced motion fades only.
+    property <bool> open: InfoTips.open;
+    property <float> from-val: 0;
+    property <float> to-val: 0;
+    property <duration> began;
+    property <duration> span: Theme.tip-in;
+    property <bool> anim-running;
+    property <float> raw-t: self.anim-running
+        ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+        : 1;
+    property <float> progress: self.from-val + (self.to-val - self.from-val) * Theme.ease-out(self.raw-t);
+    property <length> rest: Theme.reduce-motion ? 0px : (1 - self.progress) * (self.flip ? 4px : -4px);
+
+    init => {
+        if self.open {
+            self.from-val = 1;
+            self.to-val = 1;
+        }
+    }
+    changed open => {
+        let now = self.progress;
+        let base = self.open ? Theme.tip-in : Theme.tip-out;
+        let d = InfoTips.instant ? 0ms : Theme.fade(base);
+        if d <= 0ms {
+            self.anim-running = false;
+            tip-settle.running = false;
+            self.from-val = self.open ? 1 : 0;
+            self.to-val = self.open ? 1 : 0;
+        } else {
+            self.from-val = now;
+            self.to-val = self.open ? 1 : 0;
+            let rem = self.open ? (1 - now) : now;
+            self.span = max(1ms, d * max(0.35, rem));
+            self.began = animation-tick();
+            self.anim-running = true;
+            tip-settle.running = false;
+            tip-settle.running = true;
+        }
+    }
+    tip-settle := Timer {
+        interval: root.span + 20ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.anim-running = false;
+            root.from-val = root.to-val;
+        }
     }
 
     // Keeps the tooltip group warm for 300 ms after a pointer leaves a trigger so adjacent
@@ -245,6 +289,7 @@ export component InfoTipOverlay inherits Rectangle {
     if InfoTips.pinned: TouchArea {
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
+                Theme.pointer();
                 InfoTips.close();
             }
         }
@@ -263,20 +308,12 @@ export component InfoTipOverlay inherits Rectangle {
         y: root.tip-y + (root.beside ? 0px : root.rest);
         width: root.tip-width;
         height: root.tip-height;
-        opacity: InfoTips.open ? 1 : 0;
-        animate opacity {
-            duration: InfoTips.instant ? 0ms : Theme.fade(InfoTips.open ? 125ms : 90ms);
-            easing: cubic-bezier(0.23, 1, 0.32, 1);
-        }
+        opacity: root.progress;
         transform-origin: {
             x: root.beside ? 0px : clamp(InfoTips.anchor-x + InfoTips.anchor-width / 2 - root.tip-x, 0px, self.width),
             y: root.beside ? self.height / 2 : root.flip ? self.height : 0px,
         };
-        transform-scale: InfoTips.open || Theme.reduce-motion || Theme.via-keyboard ? 1 : 0.97;
-        animate transform-scale {
-            duration: InfoTips.instant ? 0ms : Theme.move(InfoTips.open ? 125ms : 90ms);
-            easing: cubic-bezier(0.23, 1, 0.32, 1);
-        }
+        transform-scale: Theme.reduce-motion ? 1 : 0.96 + 0.04 * root.progress;
         background: Theme.dialog;
         border-radius: Theme.radius;
         border-width: 1px;

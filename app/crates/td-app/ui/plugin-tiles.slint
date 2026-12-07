@@ -479,7 +479,7 @@ export component PluginTile inherits Rectangle {
         overflow: elide;
     }
 
-    if keys.has-focus: Rectangle {
+    if keys.has-focus && Theme.via-keyboard: Rectangle {
         x: -2px;
         y: -2px;
         width: root.width + 4px;
@@ -558,7 +558,7 @@ export component ShowAll inherits Rectangle {
         }
     }
 
-    if keys.has-focus: Rectangle {
+    if keys.has-focus && Theme.via-keyboard: Rectangle {
         x: -2px;
         y: -2px;
         width: root.width + 4px;

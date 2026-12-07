@@ -187,7 +187,7 @@ fn save_states_conflicts_and_failures_read_as_words() {
     for (save, text, caution, mark) in [
         (SaveState::None, "", false, ""),
         (SaveState::Saved, "Sent", false, "check"),
-        (SaveState::Unsent, "Unsent changes", false, "dot"),
+        (SaveState::Unsent, "", false, ""),
         (SaveState::Sending, "Sending…", false, "ring"),
         (SaveState::Unconfirmed, "Couldn't confirm", true, ""),
     ] {
@@ -504,9 +504,9 @@ fn send_shows_the_save_state_and_a_refused_label_blocks_it() {
     let rig = Rig::start(960.0);
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
-    rig.until("Unsent changes", |r| {
-        r.app.ui.get_editor().save_state == "Unsent changes"
-    });
+    // Changes not yet sent say nothing.
+    assert_eq!(rig.app.ui.get_editor().save_state, "");
+    assert!(!rig.has("Unsent changes"));
     rig.press("Send to Device");
     rig.until("Sent", |r| r.app.ui.get_editor().save_state == "Sent");
     // The button says Sent for a moment, then Send again.
@@ -556,7 +556,7 @@ fn send_shows_the_save_state_and_a_refused_label_blocks_it() {
         "Fix the Tiles marked with a caution sign, then send again."
     );
     assert!(state.tile_selected, "Send selects the first problem Tile");
-    assert_eq!(state.save_state, "Unsent changes");
+    assert_eq!(state.save_state, "");
     let tile = rig.one(
         "Seventeen letters, row 2, column 2, 1 by 1",
         AccessibleRole::Button,
@@ -747,6 +747,9 @@ fn at_large_text_the_layout_bar_keeps_one_line_and_drops_words_only_for_room() {
     rig.plug("mock0001", BoardKind::Device);
     rig.plug("mock0002", BoardKind::Device);
     start_blank(&rig);
+    // Changes not yet sent say nothing; once sent, the bar says Sent.
+    rig.press("Send to Device");
+    rig.until("Sent", |r| r.app.ui.get_editor().save_state == "Sent");
     let line = |rig: &Rig| {
         let layout = rig.one("Layout", AccessibleRole::Button);
         let send = rig.one("Send to Device", AccessibleRole::Button);
@@ -758,7 +761,7 @@ fn at_large_text_the_layout_bar_keeps_one_line_and_drops_words_only_for_room() {
         let state = rig.app.ui.get_editor().save_state.to_string();
         rig.labelled(&state)
             .into_iter()
-            .any(|e| e.accessible_role() == Some(AccessibleRole::Text) && e.size().width > 100.0)
+            .any(|e| e.accessible_role() == Some(AccessibleRole::Text) && e.size().width > 40.0)
     };
     // The picker says the whole name and the connection, even when the name is cut short.
     settle(&rig.app);
@@ -1619,4 +1622,58 @@ fn the_editor_header_says_whether_the_device_is_connected() {
     rig.until("the name to say the Device is gone", |r| {
         !r.app.ui.get_editor().connected && says(r, "Not connected")
     });
+}
+
+/// A sideways scroll over the canvas turns the Page, one Page a gesture; up and down don't.
+#[test]
+fn a_sideways_scroll_on_the_canvas_turns_one_page_a_gesture() {
+    let rig = Rig::start(1280.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+    for pages in [2, 3] {
+        rig.press("Add Page");
+        rig.until("another Page", |r| {
+            r.app.ui.get_editor().page_count == pages
+        });
+    }
+    let index = |r: &Rig| r.app.ui.get_editor().page_index;
+    let canvas = rig.one("Device canvas", AccessibleRole::Groupbox);
+    let (at, size) = (canvas.absolute_position(), canvas.size());
+    // Over the canvas's edge, outside the Tiles and cells.
+    let position = slint::LogicalPosition::new(at.x + 4.0, at.y + size.height / 2.0);
+    let scroll = |dx: f32, dy: f32| {
+        rig.app
+            .ui
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position,
+                delta_x: dx,
+                delta_y: dy,
+            });
+    };
+    let end_gesture = || {
+        // The gesture ends once the scrolling stops for a moment.
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        settle(&rig.app);
+    };
+    let start = index(&rig);
+    assert!(start > 0, "the last added Page is open");
+    // Fingers to the right show the previous Page: many small steps make one turn.
+    for _ in 0..20 {
+        scroll(12.0, 1.0);
+    }
+    rig.until("the previous Page", |r| index(r) == start - 1);
+    end_gesture();
+    assert_eq!(index(&rig), start - 1, "one gesture turns one Page");
+    // Up and down scrolling passes through.
+    for _ in 0..20 {
+        scroll(0.0, -12.0);
+    }
+    end_gesture();
+    assert_eq!(index(&rig), start - 1);
+    // Fingers to the left show the next Page.
+    for _ in 0..20 {
+        scroll(-12.0, 0.0);
+    }
+    rig.until("the next Page", |r| index(r) == start);
 }

@@ -578,6 +578,8 @@ export component AddVirtualDialog inherits Rectangle {
     }
 
     keys := FocusScope {
+        // A click on the backdrop reaches the TouchArea under it, so one click dismisses.
+        focus-on-click: false;
         key-pressed(event) => {
             if event.text == Key.Escape && !event.repeat {
                 if root.monitor-open || root.layout-open {
