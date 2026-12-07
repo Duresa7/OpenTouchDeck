@@ -738,7 +738,12 @@ jobs:
           (cd release-assets && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS")
           mv "$RUNNER_TEMP/SHA256SUMS" release-assets/SHA256SUMS
           # The upgrade and rollback test MSIs must never ship.
-          if ls release-assets | grep -Eiq '^(next|rollback)\.msi'; then echo "::error::A test MSI is among the release assets."; exit 1; fi
+          for asset in release-assets/*; do
+            name=$(basename "$asset")
+            case "${name,,}" in
+              next.msi | rollback.msi) echo "::error::A test MSI is among the release assets: $name"; exit 1 ;;
+            esac
+          done
 
       - name: Upload every asset to a draft release
         run: |
