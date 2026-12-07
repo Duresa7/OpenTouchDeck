@@ -643,6 +643,8 @@ else {
                 while (-not $app.HasExited -and [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
                     Start-Sleep -Milliseconds 100
                 }
+                # Hiding can be the first step of a quit, so give a quitting app time to exit.
+                Start-Sleep -Milliseconds 1000
                 if ($app.HasExited) {
                     # The shell had a taskbar but the app found no working notification area, so
                     # WM_CLOSE quit it. Start again and hide the window directly instead.
@@ -662,6 +664,7 @@ else {
                     while (-not $app.HasExited -and [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
                         Start-Sleep -Milliseconds 100
                     }
+                    Start-Sleep -Milliseconds 1000
                 }
                 Assert-That (-not $app.HasExited) "The app is still running after it was $($summary.sessionEndHiddenMode)."
                 Assert-That (-not $app.HasExited -and -not [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and
@@ -769,6 +772,7 @@ else {
     [MsiFixtures]::WriteCredential($newTarget, $credentialBytes)
     $result = Invoke-Msiexec 'upgrade-to-next' @('/i', ('"{0}"' -f $nextPath))
     Assert-That ($result.ExitCode -eq 0) "The upgrade from this build to the next version succeeds (got $($result.ExitCode))."
+    Assert-That (-not (Test-Path -LiteralPath (Join-Path $env:TEMP "OpenTouchDeck-$nextCode.startup"))) 'The upgrade to the next version deleted its startup snapshot.'
     Assert-That ((Get-Registration $productCode).State -eq -1 -and (Get-Registration $nextCode).State -eq 5) 'The next version replaces this build.'
     Assert-That ($result.Log -notmatch 'CustomActionSchedule\(Action=UninstallCleanup,') 'The outgoing build did not run its cleanup action during the upgrade.'
     Assert-That ([MsiFixtures]::ReadStartupValue($runKey) -ceq $beforeRun) 'The upgrade to the next version preserves the exact Run value.'
@@ -812,6 +816,7 @@ else {
             Assert-That ($removed.Success -and $injected.Success -and $removed.Index -lt $injected.Index) 'The old product ran its removal before the injected failure.'
             $snapshot = Join-Path $env:TEMP "OpenTouchDeck-$rollbackCode.startup"
             Assert-That (-not (Test-Path -LiteralPath $snapshot)) 'The failed upgrade left no startup snapshot behind.'
+            Assert-That ($failed.Log -match 'Action start [^\r\n]*: ForgetStartupOnError\.') 'The error exit forgets the startup snapshot.'
             Assert-That ($failed.Log -match 'CustomActionSchedule\(Action=RemoveAppRun,' -and
                 $failed.Log -match 'CustomActionSchedule\(Action=RemoveAppStartupApproved,') 'The old product ran both startup deletions.'
             Assert-That ($failed.Log -match 'CustomActionRollback\(Action=RollbackStartup,') 'Windows Installer ran the startup rollback action.'
@@ -838,6 +843,8 @@ else {
         }
         $result = Invoke-Msiexec "upgrade-$state" @('/i', ('"{0}"' -f $msiPath))
         Assert-That ($result.ExitCode -eq 0) "The $state upgrade succeeds."
+        Assert-That ($result.Log -notmatch 'Action start [^\r\n]*: ForgetStartupOnError\.') "The $state upgrade does not run the error-exit snapshot cleanup."
+        Assert-That (-not (Test-Path -LiteralPath (Join-Path $env:TEMP "OpenTouchDeck-$productCode.startup"))) "The $state upgrade deleted its startup snapshot."
         Assert-That ((Get-Registration $previousCode).State -eq -1 -and (Get-Registration $productCode).State -eq 5) 'The new registration replaces the previous product.'
         Assert-That ((Get-FileHash -LiteralPath $installedExe).Hash -ieq $ExeSha256 -and (Test-Path -LiteralPath $shortcut)) 'The upgrade installed the new executable and shortcut.'
         Assert-That (-not (Get-Process -Name 'td-app' -ErrorAction SilentlyContinue)) 'The new app has not started during the upgrade.'

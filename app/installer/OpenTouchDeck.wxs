@@ -86,10 +86,10 @@
          deletes the snapshot. A missing file is normal here: RollbackStartup already forgot it. -->
     <CustomAction Id="ForgetStartupOnError" BinaryRef="StartupBridge" Return="ignore"
                   ExeCommand='forget "[TempFolder]OpenTouchDeck-[ProductCode].startup"' />
-    <?ifdef TestUpgradeRollback ?>
+    <?ifdef TestUpgradeRollback ?><?if $(TestUpgradeRollback) = 1 ?>
     <CustomAction Id="FailUpgrade" Directory="SystemFolder" Execute="deferred" Impersonate="yes" Return="check"
                   ExeCommand='"[SystemFolder]cmd.exe" /d /c exit /b 77' />
-    <?endif?>
+    <?endif?><?endif?>
 
     <!-- These values are app-owned. RemoveRegistryValue only runs on install; use
          impersonated uninstall actions to delete exactly these two values. Missing values
@@ -113,9 +113,9 @@
               Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
       <Custom Action="ForgetStartupOnError" OnExit="error"
               Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
-      <?ifdef TestUpgradeRollback ?>
+      <?ifdef TestUpgradeRollback ?><?if $(TestUpgradeRollback) = 1 ?>
       <Custom Action="FailUpgrade" Before="RestoreStartup" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
-      <?endif?>
+      <?endif?><?endif?>
       <Custom Action="UninstallCleanup" Before="RemoveAppRun"
               Condition='Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND TD_INSTALLED_EXE' />
       <Custom Action="RemoveAppRun" Before="RemoveFiles" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
