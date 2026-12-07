@@ -1796,10 +1796,11 @@ export component EditorScreen inherits Rectangle {
 
     if root.ready && root.cover-picker && EditorTools.picker != "": TilePicker {
         cover: true;
-        // On the editor's edge, with its bar and toolbar.
-        x: root.edge + 16px;
+        // The docked panel's proportions at this text size (990 px at 2.25x, the bezel's cap),
+        // centred in the editor, so a wide window doesn't stretch its search and rows.
+        width: min(root.work-width - 32px, 440px * Theme.text-scale);
+        x: root.edge + (root.work-width - self.width) / 2;
         y: header.height;
-        width: root.work-width - 32px;
         height: root.height - header.height - 12px;
     }
 
