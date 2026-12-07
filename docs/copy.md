@@ -289,11 +289,12 @@ reconnection. The editor never offers approve or deny buttons.
 | Now playing looks | Classic, Poster, Pads, Text |
 | Spotify Tile too small for its look | Make this Tile larger |
 | Spotify Tile cover and title/artist (accessible name; a tap opens what's playing in the Spotify app or web player) | Open in Spotify |
-| Spotify Tile shuffle and repeat (icons, lit in the accent when on; wide one-row and 2-row Tiles) | Same icons and states as the Plugin page's Shuffle and Repeat |
+| Spotify Tile shuffle and repeat (icons, lit in the accent with a dot under them when on; repeat one adds a 1; wide one-row and 2-row Tiles) | Same icons and states as the Plugin page's Shuffle and Repeat |
 | Spotify Tile seek bar (accessible name; value is the time text) | Playback position |
 | Spotify Tile time beside the seek bar | `{elapsed} / {length}`, for example `1:12 / 2:55` |
-| Spotify Tile volume slider (accessible name; value) | Volume; `{percent}%`, for example `36%` |
-| Spotify Tile volume steps (icons; accessible names) | Volume down, Volume up |
+| Spotify Tile volume slider (accessible name; value; 2-row Tiles, shown only when the playback device has volume) | Volume; `{percent}%`, for example `36%` |
+| Spotify Tile volume steps (icons; accessible names; beside the slider, or on their own beside a wide one-row Tile's controls) | Volume down, Volume up |
+| Spotify Tile cover while a new track's cover loads (a still, muted block; no text) | No copy |
 | Spotify Tile Like heart (Spotify's official icon; accessible name) | Like, Liked |
 | Look choice accessible name | `Look: {name}`, for example `Look: Bar` |
 

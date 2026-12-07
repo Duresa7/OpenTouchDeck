@@ -500,3 +500,254 @@ fn a_cover_sent_to_the_virtual_device_reaches_the_spotify_look() {
         "the Spotify look draws the decoded cover"
     );
 }
+
+/// A JPEG cover `side` pixels square in one colour.
+fn jpeg(side: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+        .encode_image(&image::RgbImage::from_pixel(side, side, image::Rgb(rgb)))
+        .unwrap();
+    bytes
+}
+
+/// A Virtual Device showing one playing Spotify Now playing Tile that declares every stream the
+/// Spotify look draws. Its clock moves 600 ms with each value, so the live rate limit never
+/// refuses one.
+struct Playing {
+    deck: Deck,
+    session: Session,
+    _incoming: td_link::IncomingReceiver,
+    reference: String,
+    elapsed: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    sent: std::cell::Cell<u32>,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl Playing {
+    fn open() -> Self {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        };
+        let elapsed = Arc::new(AtomicU64::new(0));
+        let clock = elapsed.clone();
+        let start = Instant::now();
+        let (deck, carrier) = Deck::open_with_clock(
+            "020000000001".into(),
+            "Desk".into(),
+            ScreenSize { w: 1024, h: 600 },
+            None,
+            move || start + Duration::from_millis(clock.load(Ordering::Relaxed)),
+        )
+        .unwrap();
+        let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+        session.identity(WAIT).unwrap();
+        let layout = td_core::Layout::parse(
+            &serde_json::to_vec(&json!({
+                "schema": 4, "name": "Spotify", "orientation": "landscape",
+                "pages": [{"id": "page", "title": "Spotify", "kind": "grid", "rows": 4, "cols": 4,
+                    "tiles": [{"id": "spotify", "label": "Spotify", "row": 0, "col": 0,
+                        "rowSpan": 2, "colSpan": 4, "icon": null, "render": "now-playing",
+                        "style": "split",
+                        "streams": {"title": "text", "artist": "text", "cover": "image",
+                            "state": "number", "shuffle": "number", "repeat": "number",
+                            "volume": "number", "progress": "number", "duration": "number",
+                            "liked": "number"},
+                        "action": {"type": "widget", "source": "spotify", "field": "title",
+                            "account": ""}}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        xfer::put_layout(&session, layout.orientation, &layout).unwrap();
+        let playing = Self {
+            deck,
+            session,
+            _incoming: incoming,
+            reference: td_link::live::layout_ref(&layout.to_canonical_json()),
+            elapsed,
+            sent: std::cell::Cell::new(0),
+            runtime: tokio::runtime::Runtime::new().unwrap(),
+        };
+        playing.set("state", LiveValue::Number(2.0));
+        playing
+    }
+
+    fn set(&self, stream: &str, value: LiveValue) {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        self.sent.set(self.sent.get() + 1);
+        td_link::live::set_live(
+            &self.session,
+            &td_link::live::LiveSet {
+                layout: &self.reference,
+                page: "page",
+                tile: "spotify",
+                stream,
+                n: self.sent.get(),
+                ttl_ms: 5_000,
+                value: &value,
+            },
+        )
+        .unwrap();
+        self.elapsed.fetch_add(600, Relaxed);
+    }
+
+    /// Plays `title` by the same artist.
+    fn track(&self, title: &str) {
+        self.set("title", LiveValue::Text(title.into()));
+        self.set("artist", LiveValue::Text("Artist".into()));
+    }
+
+    /// Sends a cover `side` pixels square to the Device and returns its reference.
+    fn put_cover(&self, side: u32, rgb: [u8; 3]) -> String {
+        let sent =
+            asset::put_asset(&self.session, &jpeg(side, rgb), asset::AssetFormat::Jpeg).unwrap();
+        format!("sha256:{}", sent.id)
+    }
+
+    fn cover(&self, reference: Option<&str>) {
+        let value = LiveValue::Image(reference.map(str::to_owned));
+        self.set("cover", value);
+    }
+
+    fn view(&self) -> View {
+        self.deck.view()
+    }
+
+    /// Decodes the one cover the loader is waiting for.
+    fn decode(&self, state: &mut State) {
+        load_tile(&self.runtime, &self.deck, state);
+    }
+}
+
+/// The width of the image the Tile draws (0 for none) and whether it draws the skeleton.
+fn drawn(state: &State) -> (u32, bool) {
+    (
+        state.model.row_data(0).map_or(0, |image| image.size().width),
+        state.loading.row_data(0).unwrap_or_default(),
+    )
+}
+
+#[test]
+fn live_values_beside_the_cover_never_clear_or_reload_it() {
+    let playing = Playing::open();
+    let first = playing.put_cover(64, [200, 60, 40]);
+    playing.track("First");
+    playing.cover(Some(&first));
+    let mut state = State::default();
+    state.set_rows(&playing.view());
+    playing.decode(&mut state);
+    state.paint(Instant::now());
+    let cover = state.model.row_data(0).unwrap();
+    assert_eq!(drawn(&state), (64, false));
+
+    for (stream, value) in [
+        ("shuffle", 1.0),
+        ("repeat", 2.0),
+        ("progress", 72_000.0),
+        ("duration", 200_000.0),
+        ("volume", 36.0),
+        ("liked", 1.0),
+        ("state", 1.0),
+    ] {
+        playing.set(stream, LiveValue::Number(value));
+        state.set_rows(&playing.view());
+        assert!(state.pending().is_empty(), "{stream} reloads the cover");
+        state.paint(Instant::now());
+        assert_eq!(state.model.row_data(0), Some(cover.clone()), "{stream}");
+        assert_eq!(drawn(&state), (64, false), "{stream}");
+    }
+
+    // The same track's cover cleared for a moment (as the Router does before a new one) stays.
+    playing.cover(None);
+    state.set_rows(&playing.view());
+    state.paint(Instant::now());
+    assert_eq!(state.model.row_data(0), Some(cover.clone()));
+    playing.cover(Some(&first));
+    state.set_rows(&playing.view());
+    assert!(state.pending().is_empty(), "the same cover decodes again");
+
+    // A new cover for the same track replaces the old one only once it has decoded.
+    let second = playing.put_cover(32, [40, 60, 200]);
+    playing.cover(Some(&second));
+    state.set_rows(&playing.view());
+    assert_eq!(state.pending().len(), 1);
+    state.paint(Instant::now());
+    assert_eq!(
+        state.model.row_data(0),
+        Some(cover),
+        "the slot never goes empty"
+    );
+    assert_eq!(drawn(&state), (64, false));
+    playing.decode(&mut state);
+    state.paint(Instant::now());
+    assert_eq!(drawn(&state), (32, false));
+}
+
+#[test]
+fn a_new_track_shows_the_skeleton_until_its_own_cover_decodes() {
+    let playing = Playing::open();
+    let first = playing.put_cover(64, [200, 60, 40]);
+    playing.track("First");
+    playing.cover(Some(&first));
+    let start = Instant::now();
+    let mut state = State::default();
+    state.set_rows_at(&playing.view(), start);
+    playing.decode(&mut state);
+    state.paint(start);
+    assert_eq!(drawn(&state), (64, false));
+
+    // Skip: the title changes while the cover is still the first track's.
+    playing.track("Second");
+    state.set_rows_at(&playing.view(), start);
+    state.paint(start);
+    assert_eq!(drawn(&state), (0, true), "never the first track's art");
+    // The cover is cleared, then the second track's arrives and decodes.
+    playing.cover(None);
+    state.set_rows_at(&playing.view(), start);
+    state.paint(start);
+    assert_eq!(drawn(&state), (0, true));
+    let second = playing.put_cover(32, [40, 60, 200]);
+    playing.cover(Some(&second));
+    state.set_rows_at(&playing.view(), start);
+    state.paint(start);
+    assert_eq!(drawn(&state), (0, true), "the skeleton while it decodes");
+    playing.decode(&mut state);
+    state.paint(start);
+    assert_eq!(drawn(&state), (32, false));
+}
+
+#[test]
+fn the_skeleton_lasts_only_while_a_new_tracks_cover_may_come() {
+    let playing = Playing::open();
+    let first = playing.put_cover(64, [200, 60, 40]);
+    playing.track("First");
+    playing.cover(Some(&first));
+    let start = Instant::now();
+    let mut state = State::default();
+    state.set_rows_at(&playing.view(), start);
+    playing.decode(&mut state);
+
+    // A track from the same album keeps the same cover reference. It waits, then shows it.
+    playing.track("Second");
+    state.set_rows_at(&playing.view(), start);
+    assert_eq!(
+        state.paint(start),
+        Some(COVER_WAIT),
+        "a wake-up when the wait ends"
+    );
+    assert_eq!(drawn(&state), (0, true));
+    state.paint(start + COVER_WAIT);
+    assert_eq!(drawn(&state), (64, false));
+
+    // A track with no cover at all shows the placeholder once the wait is over.
+    let later = start + COVER_WAIT;
+    playing.cover(None);
+    playing.track("Third");
+    state.set_rows_at(&playing.view(), later);
+    state.paint(later);
+    assert_eq!(drawn(&state), (0, true));
+    state.paint(later + COVER_WAIT);
+    assert_eq!(drawn(&state), (0, false));
+}

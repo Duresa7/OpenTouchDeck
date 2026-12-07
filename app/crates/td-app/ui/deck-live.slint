@@ -90,6 +90,13 @@ export struct DeckLiveData {
     volume-y: float,
     volume-width: float,
     volume-height: float,
+    // The volume down and up steps (0 width where the size has none): beside the slider, or on
+    // their own beside a wide one-row Tile's controls.
+    volume-down-x: float,
+    volume-up-x: float,
+    volume-steps-y: float,
+    volume-step-width: float,
+    volume-steps-height: float,
     like-x: float,
     like-y: float,
     like-size: float,
@@ -457,6 +464,8 @@ export component DeckLive inherits Rectangle {
     in property <DeckLiveData> value;
     // A Now playing Tile's decoded cover from the window's image loader, when it has one.
     in property <image> cover;
+    // The loader is still fetching this track's cover: the Spotify look draws a skeleton.
+    in property <bool> cover-loading;
     in property <string> label;
     in property <length> unit;
 
@@ -478,6 +487,7 @@ export component DeckLive inherits Rectangle {
         artist: root.value.artist;
         state: root.value.state;
         cover: root.cover.width > 0 ? root.cover : root.value.cover;
+        cover-loading: root.cover-loading;
         art-x: root.value.art-x;
         art-y: root.value.art-y;
         art-size: root.value.art-size;
@@ -518,6 +528,11 @@ export component DeckLive inherits Rectangle {
         volume-y: root.value.volume-y;
         volume-width: root.value.volume-width;
         volume-height: root.value.volume-height;
+        volume-down-x: root.value.volume-down-x;
+        volume-up-x: root.value.volume-up-x;
+        volume-steps-y: root.value.volume-steps-y;
+        volume-step-width: root.value.volume-step-width;
+        volume-steps-height: root.value.volume-steps-height;
         like-x: root.value.like-x;
         like-y: root.value.like-y;
         like-size: root.value.like-size;

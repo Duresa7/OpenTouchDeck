@@ -41,6 +41,8 @@ export component VirtualWindow inherits Window {
     callback open-app-chosen();
     in property <[DeckTile]> tiles;
     in property <[image]> tile-images;
+    // Per Tile, as `tile-images`: a Now playing Tile's new cover is still loading.
+    in property <[bool]> tile-cover-loading;
     in property <string> clock-text;
     in property <ClockSettings> clock-settings;
     in property <ClockMoment> clock-moment;
@@ -107,6 +109,7 @@ export component VirtualWindow inherits Window {
             tile: tile;
             unit: root.unit;
             tile-image: index < root.tile-images.length ? root.tile-images[index] : @image-url("");
+            cover-loading: !tile.departing && index < root.tile-cover-loading.length && root.tile-cover-loading[index];
         }
     }
 

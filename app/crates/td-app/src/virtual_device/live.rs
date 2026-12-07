@@ -233,6 +233,14 @@ pub(super) fn apply_now_playing_layout(data: &mut DeckLiveData, layout: &NowPlay
     data.volume_y = volume[1];
     data.volume_width = volume[2];
     data.volume_height = volume[3];
+    // The volume steps: beside the slider, or on their own on a wide one-row Tile.
+    let [down, up] = layout.volume_steps.map_or([None; 2], |steps| steps.map(Some));
+    let down = rect_fields(down);
+    data.volume_down_x = down[0];
+    data.volume_steps_y = down[1];
+    data.volume_step_width = down[2];
+    data.volume_steps_height = down[3];
+    data.volume_up_x = rect_fields(up)[0];
     let like = rect_fields(layout.like);
     data.like_x = like[0];
     data.like_y = like[1];
@@ -974,5 +982,263 @@ mod tests {
             0,
             "plain Poster hides cover when stopped (state == 0)"
         );
+    }
+
+    /// A Virtual Device whose one Page is a `rows`x4 grid holding only a Spotify Now playing
+    /// Tile at `cell` (row, column, rows, columns) that declares every stream the Spotify look
+    /// draws, after `values` reach it over td-link.
+    struct SpotifyDeck {
+        deck: td_virtual::Deck,
+        _session: td_link::Session,
+        _incoming: td_link::IncomingReceiver,
+    }
+
+    impl SpotifyDeck {
+        fn open(rows: u8, cell: [u8; 4], values: &[(&str, LiveValue)]) -> Self {
+            use std::time::{Duration, Instant};
+            use td_link::{
+                Session, SessionConfig,
+                live::{LiveSet, layout_ref, set_live},
+                xfer,
+            };
+
+            let [row, col, row_span, col_span] = cell;
+            let layout = td_core::Layout::parse(
+                &serde_json::to_vec(&serde_json::json!({
+                    "schema": 4, "name": "Spotify", "orientation": "landscape",
+                    "pages": [{"id": "page", "title": "Spotify", "kind": "grid",
+                        "rows": rows, "cols": 4,
+                        "tiles": [{"id": "spotify", "label": "Spotify", "row": row,
+                            "col": col, "rowSpan": row_span, "colSpan": col_span,
+                            "icon": null, "render": "now-playing", "style": "split",
+                            "streams": {"title": "text", "artist": "text", "cover": "image",
+                                "state": "number", "shuffle": "number", "repeat": "number",
+                                "volume": "number", "progress": "number",
+                                "duration": "number", "liked": "number"},
+                            "action": {"type": "widget", "source": "spotify",
+                                "field": "title", "account": ""}}]}]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let start = Instant::now();
+            let (deck, carrier) = td_virtual::Deck::open_with_clock(
+                "020000000001".into(),
+                "Deck".into(),
+                ScreenSize { w: 1024, h: 600 },
+                None,
+                move || start,
+            )
+            .unwrap();
+            let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+            session.identity(Duration::from_secs(2)).unwrap();
+            xfer::put_layout(&session, layout.orientation, &layout).unwrap();
+            let reference = layout_ref(&layout.to_canonical_json());
+            for (stream, value) in values {
+                set_live(
+                    &session,
+                    &LiveSet {
+                        layout: &reference,
+                        page: "page",
+                        tile: "spotify",
+                        stream,
+                        n: 1,
+                        ttl_ms: 5_000,
+                        value,
+                    },
+                )
+                .unwrap();
+            }
+            Self {
+                deck,
+                _session: session,
+                _incoming: incoming,
+            }
+        }
+
+        /// The Virtual Device window drawing this Device's Page, as the app draws it.
+        fn window(&self) -> crate::VirtualWindow {
+            use slint::{ComponentHandle, LogicalSize};
+
+            crate::ui_tests::init();
+            let ui = crate::VirtualWindow::new().unwrap();
+            ui.window().set_size(LogicalSize::new(1024.0, 600.0));
+            super::super::tiles::render(&ui, &self.deck.view());
+            ui.show().unwrap();
+            ui
+        }
+    }
+
+    /// A track playing with shuffle on, repeat one and every extra known; `volume` leaves the
+    /// volume out, as for a playback device without volume control.
+    fn playing_values(volume: bool) -> Vec<(&'static str, LiveValue)> {
+        let mut values = vec![
+            ("title", LiveValue::Text("Track".into())),
+            ("artist", LiveValue::Text("Artist".into())),
+            ("state", LiveValue::Number(2.0)),
+            ("shuffle", LiveValue::Number(1.0)),
+            ("repeat", LiveValue::Number(2.0)),
+            ("progress", LiveValue::Number(72_000.0)),
+            ("duration", LiveValue::Number(200_000.0)),
+            ("liked", LiveValue::Number(1.0)),
+        ];
+        if volume {
+            values.push(("volume", LiveValue::Number(36.0)));
+        }
+        values
+    }
+
+    #[test]
+    fn a_virtual_device_lights_shuffle_and_repeat_one_from_their_streams() {
+        use i_slint_backend_testing::ElementHandle;
+
+        // The operator's wide Tiles on a 4x4 grid: 4x2 and 4x1.
+        for cell in [[0, 0, 2, 4], [0, 0, 1, 4]] {
+            let deck = SpotifyDeck::open(4, cell, &playing_values(true));
+            let data = render(&deck.deck.view().tiles[0], ScreenSize { w: 1024, h: 600 });
+            assert!(data.shuffle_repeat, "{cell:?} draws shuffle and repeat");
+            assert!(data.shuffle && data.repeat == 2, "{cell:?}");
+            let ui = deck.window();
+            let count = |id| ElementHandle::find_by_element_id(&ui, id).count();
+            assert_eq!(
+                count("NowPlayingSpotify::lit-mark"),
+                2,
+                "{cell:?} shuffle and repeat draw lit"
+            );
+            assert_eq!(
+                count("NowPlayingSpotify::repeat-one"),
+                1,
+                "{cell:?} repeat one keeps its 1"
+            );
+        }
+        // Off: nothing lit, and repeat all has no 1.
+        let mut values = playing_values(true);
+        values.retain(|(stream, _)| *stream != "shuffle");
+        values.push(("shuffle", LiveValue::Number(0.0)));
+        values.retain(|(stream, _)| *stream != "repeat");
+        values.push(("repeat", LiveValue::Number(1.0)));
+        let ui = SpotifyDeck::open(4, [0, 0, 2, 4], &values).window();
+        let count = |id| ElementHandle::find_by_element_id(&ui, id).count();
+        assert_eq!(count("NowPlayingSpotify::lit-mark"), 1, "repeat all only");
+        assert_eq!(count("NowPlayingSpotify::repeat-one"), 0);
+    }
+
+    #[test]
+    fn the_operators_wide_tiles_on_a_4x4_grid_show_volume() {
+        use i_slint_backend_testing::ElementHandle;
+
+        let count = |ui: &crate::VirtualWindow, label| {
+            ElementHandle::find_by_accessible_label(ui, label).count()
+        };
+        // 4x2 (968x226): the slider and its steps, the seek bar and Like.
+        let ui = SpotifyDeck::open(4, [0, 0, 2, 4], &playing_values(true)).window();
+        assert_eq!(accessible_values(&ui, "Volume"), ["36%"]);
+        assert_eq!(
+            accessible_values(&ui, "Playback position"),
+            ["1:12 / 3:20"]
+        );
+        for label in ["Volume down", "Volume up", "Liked"] {
+            assert_eq!(count(&ui, label), 1, "4x2 {label}");
+        }
+        // 4x1 (968x105): no room for the slider, so the volume steps beside the controls.
+        let ui = SpotifyDeck::open(4, [0, 0, 1, 4], &playing_values(true)).window();
+        assert!(accessible_values(&ui, "Volume").is_empty(), "4x1 slider");
+        for label in ["Volume down", "Volume up"] {
+            assert_eq!(count(&ui, label), 1, "4x1 {label}");
+        }
+        // A playback device without volume control sends no volume: nothing for volume shows.
+        for cell in [[0, 0, 2, 4], [0, 0, 1, 4]] {
+            let ui = SpotifyDeck::open(4, cell, &playing_values(false)).window();
+            for label in ["Volume", "Volume down", "Volume up"] {
+                assert_eq!(count(&ui, label), 0, "{cell:?} {label}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_loading_cover_draws_the_skeleton_and_a_decoded_one_replaces_it() {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+
+        let shown = |loading: bool, cover: Option<Image>| {
+            let ui = spotify_window(476, 306, "split", |_| {});
+            ui.set_tile_cover_loading(ModelRc::new(VecModel::from(vec![loading])));
+            let images = vec![cover.unwrap_or_default()];
+            ui.set_tile_images(ModelRc::new(VecModel::from(images)));
+            let count = |id| ElementHandle::find_by_element_id(&ui, id).count();
+            (
+                count("SpotifyArt::cover-skeleton"),
+                count("SpotifyArt::spotify-cover"),
+            )
+        };
+        let cover = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(32, 32));
+        assert_eq!(shown(true, None), (1, 0), "loading: the skeleton, no art");
+        assert_eq!(shown(false, None), (0, 0), "no cover: the placeholder");
+        assert_eq!(shown(false, Some(cover)), (0, 1), "decoded: the cover");
+    }
+
+    #[test]
+    fn the_lit_accent_reads_on_every_spotify_surface() {
+        use slint::{Color, ComponentHandle, language::ColorScheme};
+
+        // WCAG relative luminance and contrast ratio.
+        fn luminance(color: Color) -> f64 {
+            let channel = |value: u8| {
+                let value = f64::from(value) / 255.0;
+                if value <= 0.040_45 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(color.red())
+                + 0.7152 * channel(color.green())
+                + 0.0722 * channel(color.blue())
+        }
+        fn contrast(a: Color, b: Color) -> f64 {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+
+        crate::ui_tests::init();
+        let ui = crate::VirtualWindow::new().unwrap();
+        for (scheme, high_contrast) in [
+            (ColorScheme::Light, false),
+            (ColorScheme::Dark, false),
+            (ColorScheme::Light, true),
+            (ColorScheme::Dark, true),
+        ] {
+            ui.set_appearance(scheme);
+            slint::platform::update_timers_and_animations();
+            let theme = ui.global::<crate::Theme>();
+            theme.set_high_contrast(high_contrast);
+            let accent = theme.get_accent().color();
+            // The surfaces a lit control sits on: the Tile, the Poster dock and the Pads pad
+            // (SpotifyTheme's bg, panel-bg and pad-bg), or High contrast's window and buttons.
+            let surfaces = if high_contrast {
+                let colors = theme.get_contrast();
+                vec![colors.window, colors.button_face]
+            } else if theme.get_dark() {
+                vec![
+                    Color::from_rgb_u8(0x00, 0x00, 0x00),
+                    Color::from_rgb_u8(0x19, 0x14, 0x14),
+                    Color::from_rgb_u8(0x20, 0x20, 0x20),
+                ]
+            } else {
+                vec![
+                    Color::from_rgb_u8(0xff, 0xff, 0xff),
+                    Color::from_rgb_u8(0xf3, 0xf4, 0xf6),
+                    Color::from_rgb_u8(0xee, 0xf0, 0xf3),
+                ]
+            };
+            for surface in surfaces {
+                let ratio = contrast(accent, surface);
+                assert!(
+                    ratio >= 3.0,
+                    "{scheme:?} high contrast {high_contrast}: {accent:?} on {surface:?} is \
+                     {ratio:.2}:1"
+                );
+            }
+        }
     }
 }

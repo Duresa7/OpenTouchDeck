@@ -187,7 +187,7 @@ fn synthetic_album_art() -> slint::Image {
 }
 
 #[test]
-#[ignore = "renders 24 Spotify look snapshots (4 looks x mixed/one-row x light/dark/high-contrast) via TOUCHDECK_SNAPSHOT_DIR"]
+#[ignore = "renders 36 Spotify look snapshots (4 looks x mixed/one-row/4x4 grid x light/dark/high-contrast) via TOUCHDECK_SNAPSHOT_DIR"]
 // Each snapshot has a stale Tile; the check after rendering proves its mark is never dimmed.
 fn spotify_tile_look_snapshots() {
     use slint::{ModelRc, VecModel, language::ColorScheme};
@@ -210,14 +210,34 @@ fn spotify_tile_look_snapshots() {
     let screen = ScreenSize { w: 1920, h: 1080 };
     let cover = synthetic_album_art();
 
-    /// The look a case draws: "split" or, for the one-row snapshot, "split-rows".
+    /// The look a case draws: "split", or "split-rows" for the one-row snapshot and
+    /// "split-4x4" for the 4x4 grid one.
     fn look(case: &str) -> &str {
-        case.strip_suffix("-rows").unwrap_or(case)
+        case.split('-').next().unwrap_or(case)
+    }
+
+    /// The grid a case's Page uses: 4x4 for the operator's sizes, otherwise 3 rows of 4.
+    fn grid(case: &str) -> [u8; 2] {
+        if case.ends_with("-4x4") {
+            [4, 4]
+        } else {
+            [3, 4]
+        }
     }
 
     /// The Tiles of one snapshot: (cell, state, pressed part, stale).
     fn specs(case: &str) -> Vec<([u8; 4], i32, &'static str, bool)> {
         let style = look(case);
+        if case.ends_with("-4x4") {
+            // The wide Tiles of a 4x4 grid: 4x2 (968x226 design px) with the volume slider, 4x1
+            // (968x105) with the volume steps, and two 2x1, one of them paused.
+            return vec![
+                ([0, 0, 2, 4], 2, "", false),
+                ([2, 0, 1, 4], 2, "", false),
+                ([3, 0, 1, 2], 2, "", false),
+                ([3, 2, 1, 2], 1, "", false),
+            ];
+        }
         if case.ends_with("-rows") {
             // One-row Tiles: 4x1, 3x1 beside a 1x1, and two 2x1, one of them paused.
             return vec![
@@ -258,7 +278,7 @@ fn spotify_tile_look_snapshots() {
         let tiles: Vec<DeckTile> = specs(case)
             .into_iter()
             .map(|(cell, state, pressed, stale)| {
-                let rect = cell_rect(screen, false, [3, 4], cell).unwrap();
+                let rect = cell_rect(screen, false, grid(case), cell).unwrap();
                 let dw = (f64::from(rect.w) / unit) as u16;
                 let dh = (f64::from(rect.h) / unit) as u16;
                 let layout = now_playing_layout_for(dw, dh, style, "spotify");
@@ -320,9 +340,11 @@ fn spotify_tile_look_snapshots() {
 
     let looks = ["split", "poster", "pads", "text"];
     let rows = ["split-rows", "poster-rows", "pads-rows", "text-rows"];
+    let grid4 = ["split-4x4", "poster-4x4", "pads-4x4", "text-4x4"];
     let cases: Vec<(&'static str, &'static str, ColorScheme, bool, String)> = looks
         .into_iter()
         .chain(rows)
+        .chain(grid4)
         .flat_map(|style| {
             [
                 ("light", ColorScheme::Light, false),
@@ -403,7 +425,8 @@ fn spotify_tile_look_snapshots() {
     for (style, theme_name, _, hc, filename) in &cases {
         let path = dir.join(filename);
         assert!(path.exists(), "missing snapshot {}", path.display());
-        if style.ends_with("-rows") {
+        // Only the mixed snapshots have the stale Tile.
+        if style.contains('-') {
             continue;
         }
         let file = fs::File::open(&path).unwrap();

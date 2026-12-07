@@ -73,6 +73,8 @@ export global SpotifyTheme {
     out property <color> button-bg: high-contrast ? Theme.contrast.button-face : transparent;
     out property <color> button-fg: high-contrast ? Theme.contrast.button-text : dark ? #ffffff : #121212;
     out property <color> button-border-primary: high-contrast ? Theme.contrast.highlight : dark ? #ffffff : #121212;
+    // The cover slot while a new track's cover loads: a muted block, never the previous art.
+    out property <color> skeleton: high-contrast ? Theme.contrast.button-face : dark ? #282828 : #e4e7eb;
 }
 
 component StyleText inherits Text {
@@ -3527,6 +3529,8 @@ component SpotifyMark inherits Rectangle {
 
 component SpotifyArt inherits Rectangle {
     in property <image> cover;
+    // A new track's cover is on its way: draw the skeleton, not the placeholder note.
+    in property <bool> loading;
     in property <int> state;
     in property <length> corner-radius;
     in property <color> corner-bg;
@@ -3536,11 +3540,15 @@ component SpotifyArt inherits Rectangle {
     in property <length> unit;
 
     private property <bool> has-cover: root.cover.width > 0 && root.state > 0;
+    // Spotify allows a skeleton while artwork loads. It is a still block: no shimmer, so it
+    // needs nothing from reduced motion.
+    private property <bool> skeleton: !root.has-cover && root.loading && root.state > 0;
     private property <length> r: min(root.corner-radius, min(root.width, root.height) / 2);
 
     border-radius: root.r;
-    background: root.has-cover ? transparent : root.placeholder-bg;
-    border-width: root.has-cover ? 0px : max(1px, 1 * root.unit);
+    background: root.has-cover ? transparent : root.skeleton ? SpotifyTheme.skeleton : root.placeholder-bg;
+    // High contrast keeps an edge on the skeleton, whose block matches the button face.
+    border-width: root.has-cover || (root.skeleton && !SpotifyTheme.high-contrast) ? 0px : max(1px, 1 * root.unit);
     border-color: root.placeholder-border;
     clip: true;
     accessible-role: none;
@@ -3616,7 +3624,14 @@ component SpotifyArt inherits Rectangle {
         accessible-role: none;
     }
 
-    if !root.has-cover: StyleGlyph {
+    // The skeleton is the slot's own muted fill above; this marks it, with nothing drawn on it.
+    if root.skeleton: cover-skeleton := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: none;
+    }
+
+    if !root.has-cover && !root.skeleton: StyleGlyph {
         width: parent.width;
         height: parent.height;
         font-size: min(parent.width * 0.42, 36 * root.unit);
@@ -3631,6 +3646,7 @@ component NowPlayingSpotify inherits Rectangle {
     in property <string> artist;
     in property <int> state;
     in property <image> cover;
+    in property <bool> cover-loading;
     in property <float> art-x;
     in property <float> art-y;
     in property <float> art-size;
@@ -3674,6 +3690,13 @@ component NowPlayingSpotify inherits Rectangle {
     in property <float> volume-y;
     in property <float> volume-width;
     in property <float> volume-height;
+    // The volume down and up steps: beside the slider, or alone beside a wide one-row Tile's
+    // controls (0 width for none).
+    in property <float> volume-down-x;
+    in property <float> volume-up-x;
+    in property <float> volume-steps-y;
+    in property <float> volume-step-width;
+    in property <float> volume-steps-height;
     in property <float> like-x;
     in property <float> like-y;
     in property <float> like-size;
@@ -3815,6 +3838,7 @@ component NowPlayingSpotify inherits Rectangle {
         width: root.art-size * root.unit;
         height: root.art-size * root.unit;
         cover: root.cover;
+        loading: root.cover-loading;
         state: root.state;
         corner-radius: root.resolved-art-radius;
         corner-bg: SpotifyTheme.bg;
@@ -3967,13 +3991,24 @@ component NowPlayingSpotify inherits Rectangle {
                 : self.slot == 1 ? MediaGlyphs.previous
                 : self.slot == 2 ? (root.state == 1 ? MediaGlyphs.play : MediaGlyphs.pause)
                 : self.slot == 3 ? MediaGlyphs.next
-                : root.repeat == 2 ? MediaGlyphs.repeat-one : MediaGlyphs.repeat;
+                : MediaGlyphs.repeat;
             private property <bool> lit: (self.slot == 0 && root.shuffle) || (self.slot == 4 && root.repeat > 0);
             private property <bool> is-pressed: root.pressed-part == self.part-name;
             private property <bool> is-primary: self.slot == 2;
             private property <bool> accented-primary: self.is-primary && (root.is-poster || root.is-pads);
             private property <bool> filled-pad: root.is-pads;
             private property <length> inset-x: (root.is-pads || root.is-poster ? 3 : 2) * root.unit;
+            // "On" takes the app accent, never Spotify green.
+            private property <brush> ink: self.is-pressed
+                ? SpotifyTheme.pressed-fg
+                : self.lit
+                    ? Theme.accent
+                    : self.accented-primary
+                        ? SpotifyTheme.primary-fg
+                        : SpotifyTheme.button-fg;
+            // The icon sits a little high so the "on" mark has room under it.
+            private property <length> icon-s: min(self.height * 0.52, 26 * root.unit);
+            private property <length> mark-s: max(5px, 6 * root.unit);
 
             x: index * root.part-w + self.inset-x;
             y: (root.is-poster ? 2 : 0) * root.unit;
@@ -4001,26 +4036,31 @@ component NowPlayingSpotify inherits Rectangle {
 
             control-icon := SpotifyControlIcon {
                 x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: min(parent.height * 0.56, 26 * root.unit);
+                y: (parent.height - self.height) / 2 - (control-pad.lit ? control-pad.mark-s / 2 : 0px);
+                width: control-pad.icon-s;
                 height: self.width;
-                // "On" takes the app accent, never Spotify green.
-                color: control-pad.is-pressed
-                    ? SpotifyTheme.pressed-fg
-                    : control-pad.lit
-                        ? Theme.accent
-                        : control-pad.accented-primary
-                            ? SpotifyTheme.primary-fg
-                            : SpotifyTheme.button-fg;
+                color: control-pad.ink;
                 commands: control-pad.glyph;
             }
 
-            // The "on" mark under a lit shuffle or repeat, as on the Plugin page.
+            // Repeat one: Lucide's `repeat-1` draws the arrows with a 1 inside. The 1 is its own
+            // path over the arrows, in the same ink and place.
+            if control-pad.slot == 4 && root.repeat == 2: repeat-one := SpotifyControlIcon {
+                x: control-icon.x;
+                y: control-icon.y;
+                width: control-icon.width;
+                height: control-icon.height;
+                color: control-pad.ink;
+                commands: "M11 10h1v4";
+            }
+
+            // The "on" mark under a lit shuffle or repeat, as on the Plugin page: a dot in the
+            // app accent, large enough to read at a glance.
             if control-pad.lit: lit-mark := Rectangle {
-                width: max(3px, 4 * root.unit);
+                width: control-pad.mark-s;
                 height: self.width;
                 x: (parent.width - self.width) / 2;
-                y: parent.height - self.height - max(2px, 3 * root.unit);
+                y: min(parent.height - self.height - max(2px, 3 * root.unit), control-icon.y + control-icon.height + max(2px, 3 * root.unit));
                 border-radius: self.width / 2;
                 background: Theme.accent;
                 accessible-role: none;
@@ -4091,6 +4131,7 @@ component NowPlayingSpotify inherits Rectangle {
         : root.volume-level;
     private property <bool> show-progress: !root.too-small && root.named && root.has-progress && root.progress-width > 0;
     private property <bool> show-volume: !root.too-small && root.named && root.has-volume && root.volume-width > 0;
+    private property <bool> show-steps: !root.too-small && root.named && root.has-volume && root.volume-step-width > 0;
     private property <bool> show-like: !root.too-small && root.named && root.liked >= 0 && root.like-size > 0;
 
     pure function two-digits(n: int) -> string {
@@ -4161,15 +4202,15 @@ component NowPlayingSpotify inherits Rectangle {
     }
 
     // Volume down and up step 5% (the "volume_down" and "volume_up" parts).
-    for index in (root.show-volume ? 2 : 0): volume-step := Rectangle {
+    for index in (root.show-steps ? 2 : 0): volume-step := Rectangle {
         private property <string> part-name: index == 0 ? "volume_down" : "volume_up";
         private property <bool> is-pressed: root.pressed-part == self.part-name;
 
         opacity: root.content-opacity;
-        x: (index == 0 ? root.volume-x - 52 : root.volume-x + root.volume-width + 8) * root.unit;
-        y: root.volume-y * root.unit;
-        width: 44 * root.unit;
-        height: root.volume-height * root.unit;
+        x: (index == 0 ? root.volume-down-x : root.volume-up-x) * root.unit;
+        y: root.volume-steps-y * root.unit;
+        width: root.volume-step-width * root.unit;
+        height: root.volume-steps-height * root.unit;
         border-radius: 10 * root.unit;
         background: self.is-pressed ? SpotifyTheme.pressed-bg : SpotifyTheme.button-bg;
         border-width: self.is-pressed || root.hc ? max(1.5px, 1.5 * root.unit) : 0px;
@@ -4288,6 +4329,8 @@ export component NowPlayingStyled inherits Rectangle {
     in property <string> artist;
     in property <int> state;
     in property <image> cover;
+    // Spotify only: a new track's cover is still loading.
+    in property <bool> cover-loading;
     in property <float> art-x;
     in property <float> art-y;
     in property <float> art-size;
@@ -4329,6 +4372,11 @@ export component NowPlayingStyled inherits Rectangle {
     in property <float> volume-y;
     in property <float> volume-width;
     in property <float> volume-height;
+    in property <float> volume-down-x;
+    in property <float> volume-up-x;
+    in property <float> volume-steps-y;
+    in property <float> volume-step-width;
+    in property <float> volume-steps-height;
     in property <float> like-x;
     in property <float> like-y;
     in property <float> like-size;
@@ -4354,6 +4402,7 @@ export component NowPlayingStyled inherits Rectangle {
         artist: root.artist;
         state: root.state;
         cover: root.cover;
+        cover-loading: root.cover-loading;
         art-x: root.art-x;
         art-y: root.art-y;
         art-size: root.art-size;
@@ -4394,6 +4443,11 @@ export component NowPlayingStyled inherits Rectangle {
         volume-y: root.volume-y;
         volume-width: root.volume-width;
         volume-height: root.volume-height;
+        volume-down-x: root.volume-down-x;
+        volume-up-x: root.volume-up-x;
+        volume-steps-y: root.volume-steps-y;
+        volume-step-width: root.volume-step-width;
+        volume-steps-height: root.volume-steps-height;
         like-x: root.like-x;
         like-y: root.like-y;
         like-size: root.like-size;
