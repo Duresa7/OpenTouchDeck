@@ -1,8 +1,10 @@
 # Plugin marks
 
-The marks on the Plugins tiles and plugin pages. Each SVG draws in black, and the window tints it
-with `colorize`. The PC plugin shows the running system's mark (`Theme.os`). The plugins use
-their official logos (the operator's decision, 2026-12-07, accepting the trademark risk).
+The marks on the Plugins tiles and plugin pages. Each monochrome plugin SVG draws in black, and the
+window tints it with `colorize`. The six Spotify SVGs come in fixed brand colours (green, white and
+black) and are never tinted with `colorize`. The PC plugin shows the running system's mark
+(`Theme.os`). The plugins use their official logos (the operator's decision, 2026-12-07, accepting
+the trademark risk).
 
 | File | Shows | Source | Licence |
 | --- | --- | --- | --- |

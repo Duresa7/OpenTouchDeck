@@ -140,8 +140,9 @@ export component AppWindow inherits Window {
     in property <[DeviceRow]> devices;
     in property <string> version;
     in property <[Component]> components;
-    // Licences' Trademarks line, from `about::TRADEMARKS`.
+    // Licences' Trademarks line and Logos list, from `about::TRADEMARKS` and `about::MARKS`.
     in property <string> trademarks;
+    in property <[Component]> marks;
     in property <string> update-status;
     in property <string> update-detail;
     in property <bool> update-ready;
@@ -723,6 +724,7 @@ export component AppWindow inherits Window {
                         if root.on-licences: LicencesPage {
                             components: root.components;
                             trademarks: root.trademarks;
+                            marks: root.marks;
                             back-label: root.back-label;
                             go-back => {
                                 root.back(true);

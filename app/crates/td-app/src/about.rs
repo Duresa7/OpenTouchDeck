@@ -105,7 +105,37 @@ pub(crate) const LOOK_CREDITS: &[(&str, &[&str])] = &[
 ];
 
 /// Licences' Trademarks line. The marks it names are in `ui/marks` (see its README).
-pub const TRADEMARKS: &str = "These marks belong to their owners. Windows is a trademark of Microsoft. Apple and macOS are trademarks of Apple. Linux is a trademark of Linus Torvalds. CLIProxyAPI, Brandfetch and OpenAI belong to their owners, as do the logos in Icon packs. Showing them doesn't mean they endorse Open TouchDeck.";
+pub const TRADEMARKS: &str = "These marks belong to their owners. Windows is a trademark of Microsoft. Apple and macOS are trademarks of Apple. Linux is a trademark of Linus Torvalds. Spotify and the Spotify logo are trademarks of Spotify AB. CLIProxyAPI, Brandfetch and OpenAI belong to their owners, as do the logos in Icon packs. Showing them doesn't mean they endorse Open TouchDeck.";
+
+/// Every bundled mark in `ui/marks` with its source and licence (`ui/marks/README.md`).
+pub(crate) const MARKS: &[(&str, &str)] = &[
+    (
+        "Windows logo",
+        "Microsoft trademark · drawn for Open TouchDeck",
+    ),
+    ("Apple logo", "Apple trademark · Simple Icons, CC0-1.0"),
+    (
+        "Linux (Tux)",
+        "Linus Torvalds trademark · Simple Icons, CC0-1.0",
+    ),
+    (
+        "Brandfetch logo",
+        "Brandfetch trademark · Simple Icons, CC0-1.0",
+    ),
+    (
+        "CLIProxyAPI icon",
+        "Router-For.ME · EasyCLIProxyAPI, MIT · shows OpenAI's mark",
+    ),
+    ("Media, Volume and Custom icons", "Lucide · ISC"),
+    (
+        "Spotify full logo (green, white and black)",
+        "Spotify AB trademark · Spotify Design & Branding Guidelines, unmodified",
+    ),
+    (
+        "Spotify icon (green, white and black)",
+        "Spotify AB trademark · Spotify Design & Branding Guidelines, unmodified",
+    ),
+];
 
 /// Sources for adapted Tile looks, shown alongside the crate licences.
 const TILE_LOOK_CREDITS: &[(&str, &[&str])] = &[(
@@ -139,6 +169,14 @@ pub(crate) fn fill(ui: &AppWindow) {
         )
         .collect();
     ui.set_components(ModelRc::from(Rc::new(VecModel::from(components))));
+    let marks: Vec<_> = MARKS
+        .iter()
+        .map(|(name, license)| Component {
+            name: (*name).into(),
+            license: (*license).into(),
+        })
+        .collect();
+    ui.set_marks(ModelRc::from(Rc::new(VecModel::from(marks))));
     ui.set_trademarks(TRADEMARKS.into());
     show_update(ui, &td_companion::updates::Status::Idle);
 }
@@ -282,5 +320,34 @@ mod tests {
             checked >= 40,
             "only {checked} components resolved on this platform"
         );
+    }
+
+    #[test]
+    fn trademarks_and_marks_list_every_spotify_svg() {
+        assert!(TRADEMARKS.contains("Spotify and the Spotify logo are trademarks of Spotify AB."));
+        let marks_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/marks");
+        let svgs: Vec<String> = std::fs::read_dir(&marks_dir)
+            .expect("ui/marks directory exists")
+            .filter_map(|entry| {
+                let name = entry.ok()?.file_name().into_string().ok()?;
+                (name.starts_with("spotify-") && name.ends_with(".svg")).then_some(name)
+            })
+            .collect();
+        assert_eq!(svgs.len(), 6, "expected six Spotify SVGs in ui/marks");
+        for svg in svgs {
+            // spotify-<full|icon>-<colour>.svg needs a Licences row naming its shape and colour.
+            let parts: Vec<&str> = svg.trim_end_matches(".svg").split('-').collect();
+            let shape = if parts[1] == "full" {
+                "Spotify full logo"
+            } else {
+                "Spotify icon"
+            };
+            assert!(
+                MARKS
+                    .iter()
+                    .any(|(name, _)| name.starts_with(shape) && name.contains(parts[2])),
+                "MARKS in about.rs is missing a Licences row for {svg}"
+            );
+        }
     }
 }
