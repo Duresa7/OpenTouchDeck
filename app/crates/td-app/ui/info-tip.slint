@@ -196,7 +196,7 @@ export component InfoTip inherits Rectangle {
         }
     }
 
-    if keys.has-focus: Rectangle {
+    if keys.has-focus && Theme.via-keyboard: Rectangle {
         x: plate.x - 4px;
         y: plate.y - 4px;
         width: plate.width + 8px;

@@ -397,29 +397,30 @@ component Filmstrip inherits Rectangle {
                         }
                     }
 
-                    if keys.has-focus && root.on-add: Rectangle {
+                    if keys.has-focus && root.on-add && Theme.via-keyboard: Rectangle {
                         x: -3px;
                         y: -3px;
                         width: parent.width + 6px;
                         height: parent.height + 6px;
                         border-width: 2px;
                         border-radius: 9px;
-                        border-color: Theme.focus;
+                        border-color: Theme.focus-ring;
                     }
                 }
             }
         }
     }
 
-    // The focus outline goes round the current Page.
-    if keys.has-focus && !root.on-add: Rectangle {
+    // The keyboard's outline round the Pages list: only after a key press, so a click on a
+    // Page doesn't flash it.
+    if keys.has-focus && !root.on-add && Theme.via-keyboard: Rectangle {
         x: 2px;
         y: 2px;
         width: root.width - 4px;
         height: root.height - 4px;
         border-width: 2px;
         border-radius: 6px;
-        border-color: Theme.focus;
+        border-color: Theme.focus-ring;
     }
 }
 
@@ -816,7 +817,7 @@ component DeviceCanvas inherits Rectangle {
                         }
                     }
 
-                    if tile.selected && keys.has-focus && !root.preview: Rectangle {
+                    if tile.selected && keys.has-focus && !root.preview && Theme.via-keyboard: Rectangle {
                         x: -4px;
                         y: -4px;
                         width: parent.width + 8px;
@@ -827,8 +828,9 @@ component DeviceCanvas inherits Rectangle {
                     }
                 }
 
-                // The keyboard's cell, while nothing is selected.
-                if keys.has-focus && !root.editor.tile-selected && root.editor.rows > 0: Rectangle {
+                // The keyboard's cell, while nothing is selected: only after a key press, so a
+                // click on the canvas doesn't draw it.
+                if keys.has-focus && !root.editor.tile-selected && root.editor.rows > 0 && Theme.via-keyboard: Rectangle {
                     x: root.focus-cell.x * root.sw - 3px;
                     y: root.focus-cell.y * root.sh - 3px;
                     width: root.focus-cell.w * root.sw + 6px;

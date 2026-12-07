@@ -109,7 +109,7 @@ export component NavItem inherits Rectangle {
         }
     }
 
-    if keys.has-focus: FocusRing {
+    if keys.has-focus && Theme.via-keyboard: FocusRing {
         width: root.width + 6px;
         height: root.height + 6px;
     }
@@ -338,7 +338,7 @@ export component ActionButton inherits Rectangle {
         }
     }
 
-    if keys.has-focus: FocusRing {
+    if keys.has-focus && Theme.via-keyboard: FocusRing {
         width: root.width + 6px;
         height: root.height + 6px;
         on-fill: root.primary && root.enabled;
@@ -401,7 +401,7 @@ export component Link inherits Rectangle {
                 }
             }
 
-            if keys.has-focus: FocusRing {
+            if keys.has-focus && Theme.via-keyboard: FocusRing {
                 width: target.width + 6px;
                 height: target.height + 6px;
                 radius: 2px;
@@ -550,7 +550,7 @@ export component ToggleSwitch inherits Rectangle {
         }
     }
 
-    if keys.has-focus: FocusRing {
+    if keys.has-focus && Theme.via-keyboard: FocusRing {
         width: root.width + 6px;
         height: root.height + 6px;
     }
@@ -672,7 +672,7 @@ component ChoiceItem inherits Rectangle {
         }
     }
 
-    if keys.has-focus: FocusRing {
+    if keys.has-focus && Theme.via-keyboard: FocusRing {
         width: root.width + 6px;
         height: root.height + 6px;
         radius: 6px;
@@ -987,7 +987,7 @@ export component Details inherits VerticalLayout {
                 }
             }
 
-            if keys.has-focus: FocusRing {
+            if keys.has-focus && Theme.via-keyboard: FocusRing {
                 width: toggle.width + 6px;
                 height: toggle.height + 6px;
                 radius: 2px;
@@ -1610,7 +1610,7 @@ component TopTab inherits Rectangle {
         }
     }
 
-    if keys.has-focus: FocusOutline {
+    if keys.has-focus && Theme.via-keyboard: FocusOutline {
         on-fill: root.current;
     }
 }
@@ -1849,7 +1849,7 @@ component SubTab inherits Rectangle {
         }
     }
 
-    if keys.has-focus: FocusOutline {
+    if keys.has-focus && Theme.via-keyboard: FocusOutline {
         on-fill: root.current;
     }
 }
@@ -2033,7 +2033,7 @@ export component BackButton inherits Rectangle {
         }
     }
 
-    if keys.has-focus: Rectangle {
+    if keys.has-focus && Theme.via-keyboard: Rectangle {
         x: -12px;
         y: -4px;
         width: root.width + 16px;
@@ -2129,7 +2129,7 @@ component Segment inherits Rectangle {
         }
     }
 
-    if keys.has-focus: FocusOutline {
+    if keys.has-focus && Theme.via-keyboard: FocusOutline {
         radius: 3px;
         on-fill: root.checked;
     }
