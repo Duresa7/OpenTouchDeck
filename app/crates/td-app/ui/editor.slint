@@ -481,6 +481,7 @@ component DeviceCanvas inherits Rectangle {
     property <CanvasCell> focus-cell: root.cells[root.focus-row * root.editor.cols + root.focus-col];
 
     function press() {
+        Theme.pointer();
         root.settling = false;
         keys.focus();
     }
@@ -878,22 +879,17 @@ component DeviceCanvas inherits Rectangle {
 component ConflictDialog inherits Rectangle {
     in property <string> title;
     in property <string> body;
+    in property <float> progress: 1;
+    in property <bool> closing;
     callback keep-mine();
     callback replace();
 
     background: Theme.smoke;
-    property <bool> shown;
-    init => {
-        self.shown = true;
-    }
-    opacity: self.shown ? 1 : 0;
-    animate opacity {
-        duration: Theme.fade(180ms);
-        easing: cubic-bezier(0.23, 1, 0.32, 1);
-    }
-    TouchArea { }
+    opacity: self.progress;
+    if !self.closing: TouchArea { }
 
     FocusScope {
+        enabled: !root.closing;
         key-pressed(event) => {
             if event.text == Key.Escape {
                 root.keep-mine();
@@ -903,17 +899,14 @@ component ConflictDialog inherits Rectangle {
         }
 
         dialog := Rectangle {
-            transform-scale: root.shown || Theme.reduce-motion ? 1 : 0.97;
-            animate transform-scale {
-                duration: Theme.move(180ms);
-                easing: cubic-bezier(0.23, 1, 0.32, 1);
-            }
+            transform-origin: { x: self.width / 2, y: self.height / 2 };
+            transform-scale: Theme.reduce-motion ? 1 : 0.96 + 0.04 * root.progress;
             accessible-role: groupbox;
-            accessible-label: root.title;
+            accessible-label: root.closing ? "" : root.title;
             width: min(root.width - 32px, max(440px, 320px * Theme.text-scale));
             height: content.preferred-height;
             x: (root.width - self.width) / 2;
-            y: max(16px, (root.height - self.height) / 2);
+            y: max(16px, (root.height - self.height) / 2) + (Theme.reduce-motion ? 0px : (1 - root.progress) * 8px);
             background: Theme.dialog;
             border-radius: 8px;
             border-width: 1px;
@@ -938,6 +931,8 @@ component ConflictDialog inherits Rectangle {
                     spacing: 8px;
                     ActionButton {
                         text: "Replace";
+                        label: root.closing ? "" : "Replace";
+                        enabled: !root.closing;
                         horizontal-stretch: 1;
                         clicked => {
                             root.replace();
@@ -946,13 +941,17 @@ component ConflictDialog inherits Rectangle {
 
                     ActionButton {
                         text: "Keep mine";
+                        label: root.closing ? "" : "Keep mine";
+                        enabled: !root.closing;
                         primary: true;
                         horizontal-stretch: 1;
                         clicked => {
                             root.keep-mine();
                         }
                         init => {
-                            self.focus();
+                            if !root.closing {
+                                self.focus();
+                            }
                         }
                     }
                 }
@@ -961,17 +960,23 @@ component ConflictDialog inherits Rectangle {
                     spacing: 8px;
                     ActionButton {
                         text: "Keep mine";
+                        label: root.closing ? "" : "Keep mine";
+                        enabled: !root.closing;
                         primary: true;
                         clicked => {
                             root.keep-mine();
                         }
                         init => {
-                            self.focus();
+                            if !root.closing {
+                                self.focus();
+                            }
                         }
                     }
 
                     ActionButton {
                         text: "Replace";
+                        label: root.closing ? "" : "Replace";
+                        enabled: !root.closing;
                         clicked => {
                             root.replace();
                         }
@@ -986,35 +991,20 @@ component ConflictDialog inherits Rectangle {
 component MenuPanel inherits Rectangle {
     in property <string> label;
     in property <length> origin-x: self.width / 2;
+    in property <float> progress: 1;
+    in property <bool> closing;
     callback close();
-    property <bool> shown;
-    init => {
-        self.shown = true;
-    }
-    property <length> shift: self.shown ? 0px : -4px;
-    animate shift {
-        duration: Theme.move(140ms);
-        easing: cubic-bezier(0.23, 1, 0.32, 1);
-    }
     accessible-role: groupbox;
-    accessible-label: self.label;
+    accessible-label: self.closing ? "" : self.label;
     height: items.preferred-height;
 
     Rectangle {
-        y: root.shift;
+        y: Theme.reduce-motion ? 0px : (1 - root.progress) * -6px;
         width: parent.width;
         height: parent.height;
-        opacity: root.shown ? 1 : 0;
+        opacity: root.progress;
         transform-origin: { x: root.origin-x, y: 0px };
-        transform-scale: root.shown || Theme.reduce-motion || Theme.via-keyboard ? 1 : 0.96;
-        animate opacity {
-            duration: Theme.fade(140ms);
-            easing: cubic-bezier(0.23, 1, 0.32, 1);
-        }
-        animate transform-scale {
-            duration: Theme.move(140ms);
-            easing: cubic-bezier(0.23, 1, 0.32, 1);
-        }
+        transform-scale: Theme.reduce-motion ? 1 : 0.96 + 0.04 * root.progress;
         background: Theme.dialog;
         border-radius: 8px;
         border-width: 1px;
@@ -1023,6 +1013,7 @@ component MenuPanel inherits Rectangle {
         drop-shadow-offset-y: 4px;
         drop-shadow-color: #00000030;
         FocusScope {
+            enabled: !root.closing;
             key-pressed(event) => {
                 if event.text == Key.Escape {
                     root.close();
@@ -1732,27 +1723,112 @@ export component EditorScreen inherits Rectangle {
                 }
             }
 
-            // The docked Tile action panel. The slot takes its width at once, so the canvas
-            // refits in one step instead of laying out every frame on the software renderer;
-            // the fixed-width panel slides in from the right over 220 ms.
+            // The docked Tile action panel. The slot takes its width in one step so the canvas
+            // never refits per frame; the fixed-width panel slides and fades in (220 ms) and out
+            // (165 ms) inside the slot, freeing the slot once the exit finishes.
             dock := Rectangle {
                 property <bool> open: EditorTools.picker != "" && !root.cover-picker;
+                property <bool> closing;
+                property <bool> alive: self.open || self.closing;
                 property <length> full: 380px * min(1.3, Theme.text-scale);
-                width: self.open ? self.full + 16px : 0;
+                property <float> from-val: 0;
+                property <float> to-val: 0;
+                property <duration> began;
+                property <duration> span: Theme.panel-in;
+                property <bool> anim-running;
+                property <bool> entering: true;
+                property <float> raw-t: self.anim-running
+                    ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+                    : 1;
+                property <float> eased-t: self.entering ? Theme.ease-drawer(self.raw-t) : Theme.ease-out(self.raw-t);
+                property <float> progress: self.from-val + (self.to-val - self.from-val) * self.eased-t;
+
+                init => {
+                    if self.open {
+                        self.from-val = 1;
+                        self.to-val = 1;
+                    }
+                }
+                changed open => {
+                    let now = self.progress;
+                    if self.open {
+                        self.closing = false;
+                        dock-exit.running = false;
+                        self.entering = true;
+                        let d = Theme.fade(Theme.panel-in);
+                        if d <= 0ms {
+                            self.anim-running = false;
+                            dock-settle.running = false;
+                            self.from-val = 1;
+                            self.to-val = 1;
+                        } else {
+                            self.from-val = now;
+                            self.to-val = 1;
+                            self.span = max(1ms, d * max(0.35, 1 - now));
+                            self.began = animation-tick();
+                            self.anim-running = true;
+                            dock-settle.running = false;
+                            dock-settle.running = true;
+                        }
+                    } else if EditorTools.picker != "" || !root.ready {
+                        // Cover-picker took over on resize, or editor left ready: drop cleanly.
+                        self.closing = false;
+                        self.anim-running = false;
+                        dock-exit.running = false;
+                        dock-settle.running = false;
+                        self.from-val = 0;
+                        self.to-val = 0;
+                    } else {
+                        self.entering = false;
+                        dock-settle.running = false;
+                        let d = Theme.fade(Theme.panel-out);
+                        if d <= 0ms || now <= 0.01 {
+                            self.closing = false;
+                            self.anim-running = false;
+                            dock-exit.running = false;
+                            self.from-val = 0;
+                            self.to-val = 0;
+                        } else {
+                            self.closing = true;
+                            self.from-val = now;
+                            self.to-val = 0;
+                            self.span = max(1ms, d * max(0.35, now));
+                            self.began = animation-tick();
+                            self.anim-running = true;
+                            dock-exit.running = false;
+                            dock-exit.running = true;
+                        }
+                    }
+                }
+                dock-settle := Timer {
+                    interval: dock.span + 20ms;
+                    running: false;
+                    triggered => {
+                        self.running = false;
+                        dock.anim-running = false;
+                        dock.from-val = dock.to-val;
+                    }
+                }
+                dock-exit := Timer {
+                    interval: dock.span + 20ms;
+                    running: false;
+                    triggered => {
+                        self.running = false;
+                        dock.closing = false;
+                        dock.anim-running = false;
+                        dock.from-val = 0;
+                        dock.to-val = 0;
+                    }
+                }
+
+                width: self.alive ? self.full + 16px : 0;
                 clip: true;
-                if dock.open: TilePicker {
-                    property <bool> shown;
-                    init => { self.shown = true; }
-                    x: self.shown ? 0 : 24px;
-                    opacity: self.shown ? 1 : 0;
-                    animate x {
-                        duration: Theme.move(220ms);
-                        easing: cubic-bezier(0.32, 0.72, 0, 1);
-                    }
-                    animate opacity {
-                        duration: Theme.fade(220ms);
-                        easing: cubic-bezier(0.32, 0.72, 0, 1);
-                    }
+                if dock.alive: TilePicker {
+                    closing: dock.closing;
+                    // 28 px slide stays inside dock's 16 px margin + TilePicker's 12 px padding,
+                    // so every control stays inside the window even on frame 0.
+                    x: Theme.reduce-motion ? 0px : (1 - dock.progress) * 28px;
+                    opacity: dock.progress;
                     y: 0;
                     width: dock.full;
                     // As tall as its sources or results, up to the room; it grows but never
@@ -1760,8 +1836,8 @@ export component EditorScreen inherits Rectangle {
                     // the full height.
                     property <length> want: self.preferred-height;
                     property <length> tallest;
-                    changed want => { self.tallest = max(self.tallest, self.want); }
-                    height: EditorTools.picker-detail ? parent.height - 8px : min(parent.height - 8px, max(self.tallest, self.want));
+                    changed want => { if !dock.closing { self.tallest = max(self.tallest, self.want); } }
+                    height: self.shown-detail ? parent.height - 8px : min(parent.height - 8px, max(self.tallest, self.want));
                 }
             }
           }
@@ -1826,37 +1902,268 @@ export component EditorScreen inherits Rectangle {
     }
 
     if root.ready && EditorTools.popup != "": TouchArea {
-        clicked => { EditorTools.close(); }
+        clicked => { Theme.pointer(); EditorTools.close(); }
     }
-    if root.ready && EditorTools.popup != "": EditorPopover {
-        // Sized by the toolbar's room, so its menu holds what the toolbar left out.
-        window-width: EditorTools.toolbar-room;
-        // Above the toolbar, from its left edge (or past the Pages rail when the toolbar runs
-        // under it at the foot). Below it instead when the room above is short of a full
-        // popover and there is more below, as under the bezel in a tall window.
-        property <length> tool-x: EditorTools.toolbar-x - root.absolute-position.x;
-        property <length> tool-top: EditorTools.toolbar-y - root.absolute-position.y;
-        property <length> want: min(430px, root.height * 0.6);
-        property <length> above: self.tool-top - header.height - 16px;
-        property <length> below: root.height - self.tool-top - EditorTools.toolbar-height - 16px;
-        property <bool> drop: self.above < self.want && self.below > self.above;
-        x: max(self.tool-x, root.edge + (root.folded ? 16px : 160px * min(1.4, Theme.text-scale) + 4px));
-        width: min(root.edge + root.work-width - self.x - 16px, 440px * Theme.text-scale);
-        height: min(self.want, max(80px, self.drop ? self.below : self.above));
-        y: self.drop ? self.tool-top + EditorTools.toolbar-height + 8px : max(8px, self.tool-top - self.height - 8px);
+    popover-host := Rectangle {
+        property <bool> open: root.ready && EditorTools.popup != "";
+        property <bool> closing;
+        property <bool> alive: self.open || self.closing;
+        property <float> from-val: 0;
+        property <float> to-val: 0;
+        property <duration> began;
+        property <duration> span: Theme.popover-in;
+        property <bool> anim-running;
+        property <float> raw-t: self.anim-running
+            ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+            : 1;
+        property <float> progress: self.from-val + (self.to-val - self.from-val) * Theme.ease-out(self.raw-t);
+
+        init => {
+            if self.open {
+                self.from-val = 1;
+                self.to-val = 1;
+            }
+        }
+        changed open => {
+            let now = self.progress;
+            if self.open {
+                self.closing = false;
+                pop-exit.running = false;
+                let d = Theme.fade(Theme.popover-in);
+                if d <= 0ms {
+                    self.anim-running = false;
+                    pop-settle.running = false;
+                    self.from-val = 1;
+                    self.to-val = 1;
+                } else {
+                    self.from-val = now;
+                    self.to-val = 1;
+                    self.span = max(1ms, d * max(0.35, 1 - now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    pop-settle.running = false;
+                    pop-settle.running = true;
+                }
+            } else if !root.ready {
+                self.closing = false;
+                self.anim-running = false;
+                pop-exit.running = false;
+                pop-settle.running = false;
+                self.from-val = 0;
+                self.to-val = 0;
+            } else {
+                pop-settle.running = false;
+                let d = Theme.fade(Theme.popover-out);
+                if d <= 0ms || now <= 0.01 {
+                    self.closing = false;
+                    self.anim-running = false;
+                    pop-exit.running = false;
+                    self.from-val = 0;
+                    self.to-val = 0;
+                } else {
+                    self.closing = true;
+                    self.from-val = now;
+                    self.to-val = 0;
+                    self.span = max(1ms, d * max(0.35, now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    pop-exit.running = false;
+                    pop-exit.running = true;
+                }
+            }
+        }
+        pop-settle := Timer {
+            interval: popover-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                popover-host.anim-running = false;
+                popover-host.from-val = popover-host.to-val;
+            }
+        }
+        pop-exit := Timer {
+            interval: popover-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                popover-host.closing = false;
+                popover-host.anim-running = false;
+                popover-host.from-val = 0;
+                popover-host.to-val = 0;
+            }
+        }
+
+        if popover-host.alive: EditorPopover {
+            closing: popover-host.closing;
+            progress: popover-host.progress;
+            from-top: self.drop;
+            // Sized by the toolbar's room, so its menu holds what the toolbar left out.
+            window-width: EditorTools.toolbar-room;
+            // Above the toolbar, from its left edge (or past the Pages rail when the toolbar runs
+            // under it at the foot). Below it instead when the room above is short of a full
+            // popover and there is more below, as under the bezel in a tall window.
+            property <length> tool-x: EditorTools.toolbar-x - root.absolute-position.x;
+            property <length> tool-top: EditorTools.toolbar-y - root.absolute-position.y;
+            property <length> want: min(430px, root.height * 0.6);
+            property <length> above: self.tool-top - header.height - 16px;
+            property <length> below: root.height - self.tool-top - EditorTools.toolbar-height - 16px;
+            property <bool> drop: self.above < self.want && self.below > self.above;
+            x: max(self.tool-x, root.edge + (root.folded ? 16px : 160px * min(1.4, Theme.text-scale) + 4px));
+            width: min(root.edge + root.work-width - self.x - 16px, 440px * Theme.text-scale);
+            height: min(self.want, max(80px, self.drop ? self.below : self.above));
+            y: self.drop ? self.tool-top + EditorTools.toolbar-height + 8px : max(8px, self.tool-top - self.height - 8px);
+        }
     }
 
-    if root.ready && root.cover-picker && EditorTools.picker != "": TilePicker {
-        cover: true;
-        // The docked panel's proportions at this text size (990 px at 2.25x, the bezel's cap),
-        // centred in the editor, so a wide window doesn't stretch its search and rows.
-        width: min(root.work-width - 32px, 440px * Theme.text-scale);
-        x: root.edge + (root.work-width - self.width) / 2;
-        y: header.height;
-        // As tall as its results, up to the room: a short category or no match doesn't leave an
-        // empty sheet. The top and Search stay put; only the foot moves. A page fills the room.
-        property <length> room: root.height - header.height - 12px;
-        height: EditorTools.picker-detail ? self.room : min(self.room, self.preferred-height);
+    // Cover-sheet TilePicker (narrow window or large text): rises and fades in (220 ms) and out
+    // (165 ms), interruptible mid-flight, never animating layout height.
+    cover-sheet := Rectangle {
+        property <bool> open: root.ready && root.cover-picker && EditorTools.picker != "";
+        property <bool> closing;
+        property <bool> alive: self.open || self.closing;
+        property <float> from-val: 0;
+        property <float> to-val: 0;
+        property <duration> began;
+        property <duration> span: Theme.sheet-in;
+        property <bool> anim-running;
+        property <bool> entering: true;
+        property <float> raw-t: self.anim-running
+            ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+            : 1;
+        property <float> eased-t: self.entering ? Theme.ease-drawer(self.raw-t) : Theme.ease-out(self.raw-t);
+        property <float> progress: self.from-val + (self.to-val - self.from-val) * self.eased-t;
+        // Brief visual bridge when list <-> detail or source changes the sheet's height, without
+        // animating layout height. Never fires while typing a search.
+        property <duration> nudge-began;
+        property <bool> nudge-running;
+        property <duration> nudge-span: Theme.fade(Theme.swap-in);
+        property <float> nudge-t: self.nudge-running
+            ? clamp((animation-tick() - self.nudge-began) / max(1ms, self.nudge-span), 0, 1)
+            : 1;
+        property <float> nudge-eased: Theme.ease-out(self.nudge-t);
+        property <bool> track-detail: EditorTools.picker-detail;
+        property <string> track-source: EditorTools.picker-source;
+        function bridge-resize() {
+            if !self.open || self.anim-running || self.nudge-span <= 0ms {
+                return;
+            }
+            self.nudge-began = animation-tick();
+            self.nudge-running = true;
+            cover-nudge.running = false;
+            cover-nudge.running = true;
+        }
+        changed track-detail => { self.bridge-resize(); }
+        changed track-source => { if EditorTools.picker-query == "" { self.bridge-resize(); } }
+
+        init => {
+            if self.open {
+                self.from-val = 1;
+                self.to-val = 1;
+            }
+        }
+        changed open => {
+            let now = self.progress;
+            if self.open {
+                self.closing = false;
+                cover-exit.running = false;
+                self.entering = true;
+                let d = Theme.fade(Theme.sheet-in);
+                if d <= 0ms {
+                    self.anim-running = false;
+                    cover-settle.running = false;
+                    self.from-val = 1;
+                    self.to-val = 1;
+                } else {
+                    self.from-val = now;
+                    self.to-val = 1;
+                    self.span = max(1ms, d * max(0.35, 1 - now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    cover-settle.running = false;
+                    cover-settle.running = true;
+                }
+            } else if (root.ready && EditorTools.picker != "") || !root.ready {
+                // Dock took over on resize, or editor left ready: drop cleanly.
+                self.closing = false;
+                self.anim-running = false;
+                self.nudge-running = false;
+                cover-exit.running = false;
+                cover-settle.running = false;
+                cover-nudge.running = false;
+                self.from-val = 0;
+                self.to-val = 0;
+            } else {
+                self.entering = false;
+                self.nudge-running = false;
+                cover-settle.running = false;
+                cover-nudge.running = false;
+                let d = Theme.fade(Theme.sheet-out);
+                if d <= 0ms || now <= 0.01 {
+                    self.closing = false;
+                    self.anim-running = false;
+                    cover-exit.running = false;
+                    self.from-val = 0;
+                    self.to-val = 0;
+                } else {
+                    self.closing = true;
+                    self.from-val = now;
+                    self.to-val = 0;
+                    self.span = max(1ms, d * max(0.35, now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    cover-exit.running = false;
+                    cover-exit.running = true;
+                }
+            }
+        }
+        cover-settle := Timer {
+            interval: cover-sheet.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                cover-sheet.anim-running = false;
+                cover-sheet.from-val = cover-sheet.to-val;
+            }
+        }
+        cover-exit := Timer {
+            interval: cover-sheet.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                cover-sheet.closing = false;
+                cover-sheet.anim-running = false;
+                cover-sheet.from-val = 0;
+                cover-sheet.to-val = 0;
+            }
+        }
+        cover-nudge := Timer {
+            interval: cover-sheet.nudge-span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                cover-sheet.nudge-running = false;
+            }
+        }
+
+        if cover-sheet.alive: TilePicker {
+            cover: true;
+            closing: cover-sheet.closing;
+            // The docked panel's proportions at this text size (990 px at 2.25x, the bezel's cap),
+            // centred in the editor, so a wide window doesn't stretch its search and rows.
+            width: min(root.work-width - 32px, 440px * Theme.text-scale);
+            x: root.edge + (root.work-width - self.width) / 2;
+            y: header.height
+                + (Theme.reduce-motion ? 0px : (1 - cover-sheet.progress) * 18px)
+                + (cover-sheet.nudge-running && !Theme.reduce-motion ? (1 - cover-sheet.nudge-eased) * 4px : 0px);
+            opacity: cover-sheet.progress * (cover-sheet.nudge-running ? (0.94 + 0.06 * cover-sheet.nudge-eased) : 1);
+            // As tall as its results, up to the room: a short category or no match doesn't leave an
+            // empty sheet. The top and Search stay put; only the foot moves. A page fills the room.
+            property <length> room: root.height - header.height - 12px;
+            property <length> live-height: self.shown-detail ? self.room : min(self.room, self.preferred-height);
+            property <length> last-height: self.live-height;
+            changed live-height => { if !cover-sheet.closing { self.last-height = self.live-height; } }
+            height: cover-sheet.closing ? self.last-height : self.live-height;
+        }
     }
 
     if root.device-menu || root.layout-menu: TouchArea {
@@ -1867,22 +2174,109 @@ export component EditorScreen inherits Rectangle {
         }
     }
 
-    if root.device-menu: MenuPanel {
-        label: "Devices";
-        origin-x: self.width / 2;
-        // Under the picker that opens it.
-        x: max(16px, min(root.device-menu-x, root.width - self.width - 16px));
-        y: header.height - 4px;
-        width: min(root.width - 32px, 280px * Theme.text-scale);
-        close => {
-            root.device-menu = false;
+    device-menu-host := Rectangle {
+        property <bool> open: root.device-menu;
+        property <bool> closing;
+        property <bool> alive: self.open || self.closing;
+        property <float> from-val: 0;
+        property <float> to-val: 0;
+        property <duration> began;
+        property <duration> span: Theme.menu-in;
+        property <bool> anim-running;
+        property <float> raw-t: self.anim-running
+            ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+            : 1;
+        property <float> progress: self.from-val + (self.to-val - self.from-val) * Theme.ease-out(self.raw-t);
+
+        init => {
+            if self.open {
+                self.from-val = 1;
+                self.to-val = 1;
+            }
         }
-        for device in root.devices: ActionButton {
-            text: device.name;
-            primary: device.id == root.editor.device-id;
-            clicked => {
+        changed open => {
+            let now = self.progress;
+            if self.open {
+                self.closing = false;
+                dmenu-exit.running = false;
+                let d = Theme.fade(Theme.menu-in);
+                if d <= 0ms {
+                    self.anim-running = false;
+                    dmenu-settle.running = false;
+                    self.from-val = 1;
+                    self.to-val = 1;
+                } else {
+                    self.from-val = now;
+                    self.to-val = 1;
+                    self.span = max(1ms, d * max(0.35, 1 - now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    dmenu-settle.running = false;
+                    dmenu-settle.running = true;
+                }
+            } else {
+                dmenu-settle.running = false;
+                let d = Theme.fade(Theme.menu-out);
+                if d <= 0ms || now <= 0.01 {
+                    self.closing = false;
+                    self.anim-running = false;
+                    dmenu-exit.running = false;
+                    self.from-val = 0;
+                    self.to-val = 0;
+                } else {
+                    self.closing = true;
+                    self.from-val = now;
+                    self.to-val = 0;
+                    self.span = max(1ms, d * max(0.35, now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    dmenu-exit.running = false;
+                    dmenu-exit.running = true;
+                }
+            }
+        }
+        dmenu-settle := Timer {
+            interval: device-menu-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                device-menu-host.anim-running = false;
+                device-menu-host.from-val = device-menu-host.to-val;
+            }
+        }
+        dmenu-exit := Timer {
+            interval: device-menu-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                device-menu-host.closing = false;
+                device-menu-host.anim-running = false;
+                device-menu-host.from-val = 0;
+                device-menu-host.to-val = 0;
+            }
+        }
+
+        if device-menu-host.alive: MenuPanel {
+            label: "Devices";
+            progress: device-menu-host.progress;
+            closing: device-menu-host.closing;
+            origin-x: self.width / 2;
+            // Under the picker that opens it.
+            x: max(16px, min(root.device-menu-x, root.width - self.width - 16px));
+            y: header.height - 4px;
+            width: min(root.width - 32px, 280px * Theme.text-scale);
+            close => {
                 root.device-menu = false;
-                root.choose-device(device.id);
+            }
+            for device in root.devices: ActionButton {
+                text: device.name;
+                label: device-menu-host.closing ? "" : device.name;
+                enabled: !device-menu-host.closing;
+                primary: device.id == root.editor.device-id;
+                clicked => {
+                    root.device-menu = false;
+                    root.choose-device(device.id);
+                }
             }
         }
     }
@@ -1890,36 +2284,222 @@ export component EditorScreen inherits Rectangle {
     // Where the Layout button that opened the menu sits, so the menu opens under it.
     property <length> layout-menu-x;
     property <length> layout-menu-y;
-    if root.layout-menu: MenuPanel {
-        label: "Layout";
-        origin-x: 40px;
-        x: max(16px, min(root.layout-menu-x, root.width - self.width - 16px));
-        y: root.layout-menu-y + 4px;
-        width: min(root.width - 32px, 240px * Theme.text-scale);
-        close => {
-            root.layout-menu = false;
-        }
-        ActionButton {
-            text: "Read from Device";
-            description: "Replaces nothing until you choose, if your Layout differs.";
-            clicked => {
-                root.layout-menu = false;
-                root.read-layout();
+    layout-menu-host := Rectangle {
+        property <bool> open: root.layout-menu;
+        property <bool> closing;
+        property <bool> alive: self.open || self.closing;
+        property <float> from-val: 0;
+        property <float> to-val: 0;
+        property <duration> began;
+        property <duration> span: Theme.menu-in;
+        property <bool> anim-running;
+        property <float> raw-t: self.anim-running
+            ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+            : 1;
+        property <float> progress: self.from-val + (self.to-val - self.from-val) * Theme.ease-out(self.raw-t);
+
+        init => {
+            if self.open {
+                self.from-val = 1;
+                self.to-val = 1;
             }
-            init => {
-                self.focus();
+        }
+        changed open => {
+            let now = self.progress;
+            if self.open {
+                self.closing = false;
+                lmenu-exit.running = false;
+                let d = Theme.fade(Theme.menu-in);
+                if d <= 0ms {
+                    self.anim-running = false;
+                    lmenu-settle.running = false;
+                    self.from-val = 1;
+                    self.to-val = 1;
+                } else {
+                    self.from-val = now;
+                    self.to-val = 1;
+                    self.span = max(1ms, d * max(0.35, 1 - now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    lmenu-settle.running = false;
+                    lmenu-settle.running = true;
+                }
+            } else {
+                lmenu-settle.running = false;
+                let d = Theme.fade(Theme.menu-out);
+                if d <= 0ms || now <= 0.01 {
+                    self.closing = false;
+                    self.anim-running = false;
+                    lmenu-exit.running = false;
+                    self.from-val = 0;
+                    self.to-val = 0;
+                } else {
+                    self.closing = true;
+                    self.from-val = now;
+                    self.to-val = 0;
+                    self.span = max(1ms, d * max(0.35, now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    lmenu-exit.running = false;
+                    lmenu-exit.running = true;
+                }
+            }
+        }
+        lmenu-settle := Timer {
+            interval: layout-menu-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                layout-menu-host.anim-running = false;
+                layout-menu-host.from-val = layout-menu-host.to-val;
+            }
+        }
+        lmenu-exit := Timer {
+            interval: layout-menu-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                layout-menu-host.closing = false;
+                layout-menu-host.anim-running = false;
+                layout-menu-host.from-val = 0;
+                layout-menu-host.to-val = 0;
+            }
+        }
+
+        if layout-menu-host.alive: MenuPanel {
+            label: "Layout";
+            progress: layout-menu-host.progress;
+            closing: layout-menu-host.closing;
+            origin-x: 40px;
+            x: max(16px, min(root.layout-menu-x, root.width - self.width - 16px));
+            y: root.layout-menu-y + 4px;
+            width: min(root.width - 32px, 240px * Theme.text-scale);
+            close => {
+                root.layout-menu = false;
+            }
+            ActionButton {
+                text: "Read from Device";
+                label: layout-menu-host.closing ? "" : "Read from Device";
+                enabled: !layout-menu-host.closing;
+                description: "Replaces nothing until you choose, if your Layout differs.";
+                clicked => {
+                    root.layout-menu = false;
+                    root.read-layout();
+                }
+                init => {
+                    if !layout-menu-host.closing {
+                        self.focus();
+                    }
+                }
             }
         }
     }
 
-    if root.editor.conflict: ConflictDialog {
-        title: root.editor.conflict-title;
-        body: root.editor.conflict-body;
-        keep-mine => {
-            root.keep-mine();
+    conflict-host := Rectangle {
+        property <bool> open: root.editor.conflict;
+        property <bool> closing;
+        property <bool> alive: self.open || self.closing;
+        property <string> last-title: root.editor.conflict-title;
+        property <string> last-body: root.editor.conflict-body;
+        property <string> live-title: root.editor.conflict-title;
+        property <string> live-body: root.editor.conflict-body;
+        changed live-title => { if self.live-title != "" { self.last-title = self.live-title; } }
+        changed live-body => { if self.live-body != "" { self.last-body = self.live-body; } }
+        property <float> from-val: 0;
+        property <float> to-val: 0;
+        property <duration> began;
+        property <duration> span: Theme.dialog-in;
+        property <bool> anim-running;
+        property <float> raw-t: self.anim-running
+            ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+            : 1;
+        property <float> progress: self.from-val + (self.to-val - self.from-val) * Theme.ease-out(self.raw-t);
+
+        init => {
+            if self.open {
+                self.from-val = 1;
+                self.to-val = 1;
+            }
         }
-        replace => {
-            root.replace();
+        changed open => {
+            let now = self.progress;
+            if self.open {
+                self.closing = false;
+                conflict-exit.running = false;
+                if root.editor.conflict-title != "" {
+                    self.last-title = root.editor.conflict-title;
+                }
+                if root.editor.conflict-body != "" {
+                    self.last-body = root.editor.conflict-body;
+                }
+                let d = Theme.fade(Theme.dialog-in);
+                if d <= 0ms {
+                    self.anim-running = false;
+                    conflict-settle.running = false;
+                    self.from-val = 1;
+                    self.to-val = 1;
+                } else {
+                    self.from-val = now;
+                    self.to-val = 1;
+                    self.span = max(1ms, d * max(0.35, 1 - now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    conflict-settle.running = false;
+                    conflict-settle.running = true;
+                }
+            } else {
+                conflict-settle.running = false;
+                let d = Theme.fade(Theme.dialog-out);
+                if d <= 0ms || now <= 0.01 {
+                    self.closing = false;
+                    self.anim-running = false;
+                    conflict-exit.running = false;
+                    self.from-val = 0;
+                    self.to-val = 0;
+                } else {
+                    self.closing = true;
+                    self.from-val = now;
+                    self.to-val = 0;
+                    self.span = max(1ms, d * max(0.35, now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    conflict-exit.running = false;
+                    conflict-exit.running = true;
+                }
+            }
+        }
+        conflict-settle := Timer {
+            interval: conflict-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                conflict-host.anim-running = false;
+                conflict-host.from-val = conflict-host.to-val;
+            }
+        }
+        conflict-exit := Timer {
+            interval: conflict-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                conflict-host.closing = false;
+                conflict-host.anim-running = false;
+                conflict-host.from-val = 0;
+                conflict-host.to-val = 0;
+            }
+        }
+
+        if conflict-host.alive: ConflictDialog {
+            progress: conflict-host.progress;
+            closing: conflict-host.closing;
+            title: conflict-host.closing ? conflict-host.last-title : root.editor.conflict-title;
+            body: conflict-host.closing ? conflict-host.last-body : root.editor.conflict-body;
+            keep-mine => {
+                root.keep-mine();
+            }
+            replace => {
+                root.replace();
+            }
         }
     }
 }
