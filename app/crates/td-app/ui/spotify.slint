@@ -93,8 +93,9 @@ export global Spotify {
     in property <string> notice-action;
     // "error", "success", or "info".
     in property <string> notice-severity: "info";
-    // Set to "Copied" after Copy Redirect URI succeeds.
+    // Set to "Copied" after Copy Redirect URI succeeds, or an error string on failure.
     in property <string> copy-feedback;
+    in property <bool> copy-feedback-error;
     // True when the Spotify desktop app is installed; false switches link text to "Get Spotify Free".
     in property <bool> app-installed: true;
     in property <SpotifyPlaybackView> playback;
@@ -629,7 +630,7 @@ export component SpotifyPage inherits VerticalLayout {
             color: Theme.critical;
         }
 
-        // Redirect URI with Copy button and accessible "Copied" result.
+        // Redirect URI (selectable read-only monospace field) with Copy button and accessible feedback.
         PluginRowBlock {
             first: false;
             label: "Redirect URI";
@@ -637,18 +638,45 @@ export component SpotifyPage inherits VerticalLayout {
             stack: root.narrow-controls;
             HorizontalLayout {
                 spacing: 8px;
-                alignment: start;
+                alignment: stretch;
 
-                Text {
+                uri-box := Rectangle {
                     horizontal-stretch: 1;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "Redirect URI: " + Spotify.redirect-uri;
-                    text: Spotify.redirect-uri;
-                    font-size: Theme.caption;
-                    font-family: "monospace";
-                    color: Theme.text;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
+                    min-width: 0;
+                    preferred-width: 180px * Theme.text-scale;
+                    min-height: max(32px, uri-input.preferred-height + 12px);
+                    max-height: self.min-height;
+                    border-radius: 4px;
+                    border-width: uri-input.has-focus && Theme.high-contrast ? 2px : 1px;
+                    border-color: uri-input.has-focus ? (Theme.high-contrast ? Theme.contrast.highlight : Theme.accent) : Theme.control-stroke;
+                    background: Theme.high-contrast ? Theme.contrast.window : Theme.subtle-selected;
+                    accessible-role: text-input;
+                    accessible-label: "Redirect URI";
+                    accessible-value: Spotify.redirect-uri;
+                    accessible-read-only: true;
+                    forward-focus: uri-input;
+
+                    uri-input := TextInput {
+                        x: 10px;
+                        y: 6px;
+                        width: parent.width - 20px;
+                        height: parent.height - 12px;
+                        accessible-role: none;
+                        text: Spotify.redirect-uri;
+                        read-only: true;
+                        single-line: true;
+                        font-size: Theme.caption;
+                        font-family: "JetBrains Mono";
+                        color: Theme.text;
+                        selection-background-color: Theme.accent;
+                        selection-foreground-color: Theme.accent-text;
+                        vertical-alignment: center;
+                        changed has-focus => {
+                            if self.has-focus {
+                                Focus.show(uri-box.absolute-position.y, uri-box.height);
+                            }
+                        }
+                    }
                 }
 
                 VerticalLayout {
@@ -664,7 +692,7 @@ export component SpotifyPage inherits VerticalLayout {
                     }
                 }
 
-                if Spotify.copy-feedback != "": VerticalLayout {
+                if Spotify.copy-feedback != "" && !Spotify.copy-feedback-error: VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 0;
                     Text {
@@ -678,6 +706,12 @@ export component SpotifyPage inherits VerticalLayout {
                     }
                 }
             }
+        }
+
+        if Spotify.copy-feedback != "" && Spotify.copy-feedback-error: SmallText {
+            accessible-live-region: AccessibleLiveness.assertive;
+            text: Spotify.copy-feedback;
+            color: Theme.critical;
         }
 
         // Setup steps behind a disclosure.

@@ -311,7 +311,22 @@ fn copy_redirect_uri_writes_registered_uri_and_announces_copied() {
     rig.until("Copied feedback", |r| r.has("Copied"));
 
     assert_eq!(*copied.lock(), [REDIRECT_URI]);
+    assert!(!spotify(&rig).get_copy_feedback_error());
     assert_eq!(source.take_intents(), [SpotifyPageIntent::CopyRedirectUri]);
+
+    // The Redirect URI field is a selectable read-only text input holding the exact URI.
+    let uri_field = rig.one("Redirect URI", AccessibleRole::TextInput);
+    assert_eq!(uri_field.accessible_value().as_deref(), Some(REDIRECT_URI));
+    assert_eq!(uri_field.accessible_read_only(), Some(true));
+
+    // A clipboard failure surfaces a critical error (never green).
+    rig.screens
+        .set_spotify_clipboard(Arc::new(|_| Err("clipboard busy".into())));
+    rig.press("Copy Redirect URI");
+    rig.until("copy failure feedback", |r| {
+        r.text_containing("Couldn't copy. Select the Redirect URI and copy it.")
+    });
+    assert!(spotify(&rig).get_copy_feedback_error());
 }
 
 #[test]
@@ -571,11 +586,12 @@ fn keyboard_focus_activates_disclosure_and_copy_and_tile_reflects_phases() {
     rig.screens.refresh();
     open_spotify(&rig);
 
-    // Move focus from Client ID -> Copy Redirect URI -> press Space.
+    // Move focus from Client ID -> selectable Redirect URI -> Copy Redirect URI -> press Space.
     rig.one("Client ID", AccessibleRole::TextInput)
         .mock_single_click(slint::platform::PointerEventButton::Left);
     send_key(&rig, Key::Tab);
     assert!(rig.app.ui.global::<Theme>().get_via_keyboard());
+    send_key(&rig, Key::Tab);
     send_key(&rig, Key::Space);
     rig.until("Copy activated by keyboard", |r| r.has("Copied"));
     assert_eq!(*copied.lock(), [REDIRECT_URI]);

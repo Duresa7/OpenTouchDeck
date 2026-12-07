@@ -38,7 +38,7 @@ struct LocalNotice {
 pub(super) struct State {
     source: RefCell<Arc<dyn SpotifySource>>,
     clipboard: RefCell<ClipboardWriter>,
-    copy_feedback: RefCell<String>,
+    copy_feedback: RefCell<(String, bool)>,
     dispatch_notice: RefCell<Option<LocalNotice>>,
     cover_cache: RefCell<CoverCache>,
     up_next: Rc<VecModel<SpotifyQueueItem>>,
@@ -453,8 +453,11 @@ impl Screens {
             let uri = s.spotify.source.borrow().page().redirect_uri;
             let result = (s.spotify.clipboard.borrow())(uri);
             *s.spotify.copy_feedback.borrow_mut() = match result {
-                Ok(()) => "Copied".into(),
-                Err(_) => "Couldn't copy. Select the Redirect URI and press Ctrl+C.".into(),
+                Ok(()) => ("Copied".into(), false),
+                Err(_) => (
+                    "Couldn't copy. Select the Redirect URI and copy it.".into(),
+                    true,
+                ),
             };
             s.dispatch_spotify(SpotifyPageIntent::CopyRedirectUri);
         });
@@ -586,7 +589,7 @@ impl Screens {
     }
 
     pub(super) fn open_spotify(&self) {
-        self.spotify.copy_feedback.borrow_mut().clear();
+        *self.spotify.copy_feedback.borrow_mut() = (String::new(), false);
         *self.spotify.dispatch_notice.borrow_mut() = None;
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<Spotify>().set_full_metadata_open(false);
@@ -615,7 +618,7 @@ impl Screens {
                 .borrow()
                 .dispatch(SpotifyPageIntent::PreviewVisible(false));
         }
-        self.spotify.copy_feedback.borrow_mut().clear();
+        *self.spotify.copy_feedback.borrow_mut() = (String::new(), false);
         *self.spotify.dispatch_notice.borrow_mut() = None;
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<Spotify>().set_full_metadata_open(false);
@@ -654,7 +657,7 @@ impl Screens {
     pub(crate) fn set_spotify_source(&self, source: Arc<dyn SpotifySource>) {
         *self.spotify.source.borrow_mut() = source;
         *self.spotify.cover_cache.borrow_mut() = None;
-        self.spotify.copy_feedback.borrow_mut().clear();
+        *self.spotify.copy_feedback.borrow_mut() = (String::new(), false);
         *self.spotify.dispatch_notice.borrow_mut() = None;
         self.refresh();
     }
@@ -682,7 +685,11 @@ impl Screens {
         page.set_can_disconnect(model.can_disconnect);
         page.set_can_retry(model.can_retry);
         page.set_busy_action(busy_str(model.busy_action).into());
-        page.set_copy_feedback(self.spotify.copy_feedback.borrow().as_str().into());
+        {
+            let fb = self.spotify.copy_feedback.borrow();
+            page.set_copy_feedback(fb.0.as_str().into());
+            page.set_copy_feedback_error(fb.1);
+        }
 
         let local_notice = self.spotify.dispatch_notice.borrow();
         match (&model.notice, local_notice.as_ref()) {

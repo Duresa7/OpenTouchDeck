@@ -1905,6 +1905,7 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Redirect URI value | `http://127.0.0.1/spotify/callback` |
 | Copy button | Copy (accessible name: Copy Redirect URI) |
 | Copy feedback | Copied |
+| Copy failed | Couldn't copy. Select the Redirect URI and copy it. |
 | Setup disclosure | How to set up Spotify |
 | Setup step 1 | Open the Spotify Developer Dashboard and create a personal-use app with a distinct name and description. |
 | Setup step 2 | Select Web API when prompted and accept Spotify's Developer Terms. |
