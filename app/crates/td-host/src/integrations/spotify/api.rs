@@ -24,6 +24,7 @@ use super::{
     },
     tokens::{AccessToken, TokenSource},
 };
+use std::time::Duration;
 use url::Url;
 
 pub trait SpotifyApi: Send + Sync {
@@ -76,6 +77,13 @@ pub trait SpotifyApi: Send + Sync {
         target: Option<&ConnectDeviceId>,
         percent: u8,
     ) -> Result<(), SpotifyError>;
+    /// `PUT /me/player/seek`. The caller clamps `position` to the item's duration.
+    fn seek(
+        &self,
+        token: &AccessToken,
+        target: Option<&ConnectDeviceId>,
+        position: Duration,
+    ) -> Result<(), SpotifyError>;
     fn start_context(
         &self,
         token: &AccessToken,
@@ -108,10 +116,11 @@ pub enum Endpoint {
     Save,
     Remove,
     Contains,
+    Seek,
 }
 
 impl Endpoint {
-    pub const ALL: [Endpoint; 16] = [
+    pub const ALL: [Endpoint; 17] = [
         Self::Playback,
         Self::CurrentlyPlaying,
         Self::Queue,
@@ -128,6 +137,7 @@ impl Endpoint {
         Self::Save,
         Self::Remove,
         Self::Contains,
+        Self::Seek,
     ];
 
     pub fn method(self) -> &'static str {
@@ -143,7 +153,8 @@ impl Endpoint {
             | Self::Repeat
             | Self::Volume
             | Self::StartContext
-            | Self::Save => "PUT",
+            | Self::Save
+            | Self::Seek => "PUT",
         }
     }
 
@@ -161,6 +172,7 @@ impl Endpoint {
             Self::Shuffle => "/me/player/shuffle",
             Self::Repeat => "/me/player/repeat",
             Self::Volume => "/me/player/volume",
+            Self::Seek => "/me/player/seek",
             Self::Save | Self::Remove => "/me/library",
             Self::Contains => "/me/library/contains",
         }
@@ -180,6 +192,7 @@ impl Endpoint {
             | Self::Shuffle
             | Self::Repeat
             | Self::Volume
+            | Self::Seek
             | Self::StartContext => "user-modify-playback-state",
         }
     }

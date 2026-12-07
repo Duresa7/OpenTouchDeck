@@ -342,6 +342,17 @@ impl SpotifyApi for HttpSpotifyApi {
         self.player_write(token, Endpoint::Volume, target, query)
     }
 
+    fn seek(
+        &self,
+        token: &AccessToken,
+        target: Option<&ConnectDeviceId>,
+        position: Duration,
+    ) -> Result<(), SpotifyError> {
+        let position = position.as_millis().to_string();
+        let query = vec![("position_ms", position.as_str())];
+        self.player_write(token, Endpoint::Seek, target, query)
+    }
+
     fn start_context(
         &self,
         token: &AccessToken,

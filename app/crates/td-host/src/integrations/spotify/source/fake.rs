@@ -384,6 +384,22 @@ impl SpotifyApi for FakeApi {
         })
     }
 
+    fn seek(
+        &self,
+        token: &AccessToken,
+        target: Option<&ConnectDeviceId>,
+        position: Duration,
+    ) -> Result<(), SpotifyError> {
+        let _ = target;
+        let now = self.clock.now();
+        self.write(token, format!("seek {}", position.as_millis()), |playback| {
+            if let Some(playback) = playback {
+                playback.progress = Some(position);
+                playback.sampled_at = now;
+            }
+        })
+    }
+
     fn start_context(
         &self,
         token: &AccessToken,
@@ -468,6 +484,7 @@ pub fn snapshot(uri: &str, title: &str, state: PlaybackState, at: Instant) -> Pl
             PlaybackControl::StartContext,
             PlaybackControl::Save,
             PlaybackControl::Remove,
+            PlaybackControl::Seek,
         ]
         .into(),
         shuffle: Some(false),

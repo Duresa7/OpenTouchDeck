@@ -58,7 +58,8 @@ impl Plan {
 
     /// What a tap that lifted inside a renderer control asks of the PC. Only a `widget` action with a source
     /// binds one, and only the parts its renderer draws: `previous`, `play_pause` and `next` on `now-playing`,
-    /// `mute` on a `bar` that declares `muted`. The part goes to the Integration unchanged.
+    /// Open Spotify and the Spotify [`TILE_PARTS`](crate::integrations::spotify::source::TILE_PARTS) on
+    /// the Spotify look, `mute` on a `bar` that declares `muted`. The part goes to the Integration unchanged.
     pub fn part(tile: &Tile, part: &str) -> Option<Plan> {
         let Action::Widget {
             source, account, ..
@@ -69,9 +70,10 @@ impl Plan {
         let drawn = match tile.render? {
             TileRender::NowPlaying => {
                 ["previous", "play_pause", "next"].contains(&part)
-                    // Only the Spotify look draws Open Spotify.
-                    || (part == crate::integrations::spotify::source::OPEN_SPOTIFY
-                        && source == crate::integrations::spotify::ID)
+                    // Only the Spotify look draws Open Spotify and its own parts.
+                    || (source == crate::integrations::spotify::ID
+                        && (part == crate::integrations::spotify::source::OPEN_SPOTIFY
+                            || crate::integrations::spotify::source::TILE_PARTS.contains(&part)))
             }
             TileRender::Bar => part == "mute" && tile.streams.as_ref()?.contains_key("muted"),
             TileRender::Gif | TileRender::Graph | TileRender::Meter => false,
@@ -355,6 +357,23 @@ mod tests {
         assert_eq!(Plan::part(&spotify, "metadata"), None);
         let media = renderer("now-playing", now_playing(), widget("media", ""));
         assert_eq!(Plan::part(&media, "open_spotify"), None);
+    }
+
+    #[test]
+    fn only_a_spotify_now_playing_tile_has_volume_steps_and_like() {
+        let spotify = renderer("now-playing", now_playing(), widget("spotify", ""));
+        let media = renderer("now-playing", now_playing(), widget("media", ""));
+        for part in ["volume_down", "volume_up", "like"] {
+            assert_eq!(
+                Plan::part(&spotify, part),
+                integration("spotify", "", part)
+            );
+            assert_eq!(Plan::part(&media, part), None, "{part}");
+        }
+        // Volume and seek are drags, which set a stream; they are never tapped parts.
+        for part in ["volume", "seek", "progress"] {
+            assert_eq!(Plan::part(&spotify, part), None, "{part}");
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crate::integrations::spotify::{
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     sync::{Mutex, MutexGuard},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use url::Url;
 
@@ -299,6 +299,18 @@ impl SpotifyApi for FakeSpotifyApi {
         if let Some(target) = &mut state.playback.target {
             target.volume_percent = Some(percent);
         }
+        Ok(())
+    }
+
+    fn seek(
+        &self,
+        token: &AccessToken,
+        target: Option<&ConnectDeviceId>,
+        position: Duration,
+    ) -> Result<(), SpotifyError> {
+        let argument = position.as_millis().to_string();
+        let mut state = self.player(Endpoint::Seek, token, target, Some(&argument))?;
+        state.playback.progress = Some(position);
         Ok(())
     }
 

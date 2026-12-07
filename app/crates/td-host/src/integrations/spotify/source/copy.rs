@@ -13,6 +13,8 @@ pub const RECONNECT: &str = "Spotify needs you to sign in again. Reconnect Spoti
 pub const PREMIUM: &str = "Spotify Premium is required for playback controls. Use a Premium account, then reconnect Spotify.";
 pub const ACCESS: &str = "Spotify refused access. Check that the app owner has Premium and your account is listed in the Spotify Developer Dashboard, then retry.";
 pub const SCOPE: &str = "Reconnect Spotify to allow this.";
+/// The Plugin page note and a Like press when the grant lacks a Liked Songs scope.
+pub const LIKE_SCOPE: &str = "Reconnect Spotify to use Like.";
 pub const NO_TARGET: &str = "Open Spotify on a phone or computer, then retry.";
 pub const QUOTA: &str =
     "This Spotify developer account reached its request limit. Wait a few minutes, then retry.";

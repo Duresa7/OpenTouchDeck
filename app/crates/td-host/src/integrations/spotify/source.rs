@@ -126,7 +126,15 @@ pub trait SpotifySource: Send + Sync {
 
 /// The Integration stream a Tile binds that makes it an Up next Tile.
 pub const UP_NEXT_STREAM: &str = "up_next";
-const NOW_PLAYING_STREAMS: [&str; 4] = ["title", "artist", "cover", "state"];
+/// The Now playing streams. All but the first four are numbers sent only while known.
+const NOW_PLAYING_STREAMS: [&str; 10] = [
+    "title", "artist", "cover", "state", "shuffle", "repeat", "volume", "progress", "duration",
+    "liked",
+];
+/// The numeric Now playing streams the Spotify look adds to the four every Now playing Tile binds.
+const TILE_NUMBERS: [&str; 6] = [
+    "shuffle", "repeat", "volume", "progress", "duration", "liked",
+];
 
 /// What a Spotify Tile on a visible Page asks for: `(now_playing, up_next)`.
 pub fn tile_demand(tile: &Tile) -> Option<(bool, bool)> {
@@ -154,6 +162,16 @@ pub struct Spotify {
 
 /// The Now playing part that opens what's playing in Spotify.
 pub const OPEN_SPOTIFY: &str = "open_spotify";
+
+/// Now playing parts only the Spotify look draws, besides [`OPEN_SPOTIFY`]. They reach
+/// [`Control::act`]. A drag on the volume or progress bar reaches [`Control::set`] instead.
+pub const TILE_PARTS: [&str; 3] = ["volume_down", "volume_up", "like"];
+
+/// The Now playing streams a drag sets: `volume` in percent and `progress` in milliseconds.
+const SETTABLE: [&str; 2] = ["volume", "progress"];
+
+/// How long a drag's value waits for Spotify, as the Companion's part lane waits for `act`.
+const SET_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Signal {
@@ -280,24 +298,44 @@ impl Control for Spotify {
                 .open(&link)
                 .map_err(|_| ControlError::Unavailable(copy::OPEN.into()));
         }
-        if !matches!(action, "previous" | "play_pause" | "next") {
+        if !matches!(
+            action,
+            "previous" | "play_pause" | "next" | "volume_down" | "volume_up" | "like"
+        ) {
             return Err(ControlError::UnknownAction);
         }
         self.engine
             .act(action, timeout)
-            .map_err(|error| ControlError::Unavailable(copy::error(error)))
+            .map_err(|error| ControlError::Unavailable(part_error(action, error)))
     }
 
-    fn set(&self, account: &str, _: &str, _: f64) -> Result<(), ControlError> {
-        Err(if account.is_empty() {
-            ControlError::NotSettable
-        } else {
-            ControlError::UnknownAccount
-        })
+    /// A drag on the Now playing Tile: `volume` from 0 to 100, or `progress` in milliseconds,
+    /// which seeks. Refused while nothing is playing.
+    fn set(&self, account: &str, stream: &str, value: f64) -> Result<(), ControlError> {
+        if !account.is_empty() {
+            return Err(ControlError::UnknownAccount);
+        }
+        if !SETTABLE.contains(&stream) {
+            return Err(ControlError::NotSettable);
+        }
+        if !value.is_finite() {
+            return Err(ControlError::OutOfRange);
+        }
+        self.engine
+            .set(stream, value, SET_TIMEOUT)
+            .map_err(|error| ControlError::Unavailable(part_error(stream, error)))
     }
 
     fn picture(&self, id: &str) -> Option<Arc<[u8]>> {
         self.engine.picture(id)
+    }
+}
+
+/// What a failed Tile press shows. Like names the reconnect it needs when the grant lacks a scope.
+fn part_error(part: &str, error: SpotifyError) -> String {
+    match error {
+        SpotifyError::InsufficientScope if part == "like" => copy::LIKE_SCOPE.into(),
+        error => copy::error(error),
     }
 }
 
@@ -346,29 +384,40 @@ impl Integration for Registered {
                 ("artist", "text"),
                 ("cover", "image"),
                 ("state", "numeric"),
-                (UP_NEXT_STREAM, "text"),
             ]
             .into_iter()
+            .chain(TILE_NUMBERS.map(|id| (id, "numeric")))
+            .chain([(UP_NEXT_STREAM, "text")])
             .map(|(id, kind)| DataStream {
                 id: id.into(),
                 kind: kind.into(),
                 unit: None,
-                settable: false,
+                settable: SETTABLE.contains(&id),
             })
             .collect(),
-            actions: ["previous", "play_pause", "next"].map(String::from).into(),
+            actions: ["previous", "play_pause", "next"]
+                .into_iter()
+                .chain(TILE_PARTS)
+                .map(String::from)
+                .collect(),
             presets: vec![
                 PresetTile {
                     id: "now_playing".into(),
                     name: "Now playing".into(),
                     action: json!({"type":"widget","source":ID,"account":"","field":"title"}),
                     render: Some(TileRender::NowPlaying),
-                    streams: Some(BTreeMap::from([
-                        ("title".into(), StreamType::Text),
-                        ("artist".into(), StreamType::Text),
-                        ("cover".into(), StreamType::Image),
-                        ("state".into(), StreamType::Number),
-                    ])),
+                    streams: Some(
+                        [
+                            ("title", StreamType::Text),
+                            ("artist", StreamType::Text),
+                            ("cover", StreamType::Image),
+                            ("state", StreamType::Number),
+                        ]
+                        .into_iter()
+                        .chain(TILE_NUMBERS.map(|id| (id, StreamType::Number)))
+                        .map(|(id, kind)| (id.to_owned(), kind))
+                        .collect(),
+                    ),
                     warn: None,
                     style: None,
                     input: false,
@@ -566,6 +615,14 @@ impl SpotifyApi for OfflineSpotifyApi {
         _: &AccessToken,
         _: Option<&ConnectDeviceId>,
         _: u8,
+    ) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn seek(
+        &self,
+        _: &AccessToken,
+        _: Option<&ConnectDeviceId>,
+        _: Duration,
     ) -> Result<(), SpotifyError> {
         Err(SpotifyError::Transport)
     }

@@ -284,6 +284,8 @@ fn done(action: &str) -> &'static str {
         "previous" => "Previous track.",
         "next" => "Next track.",
         "open_spotify" => "Opened Spotify.",
+        "volume_down" | "volume_up" => GESTURE_DONE,
+        "like" => "Liked Songs changed.",
         _ => "Playback changed.",
     }
 }

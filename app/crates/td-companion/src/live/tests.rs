@@ -221,3 +221,32 @@ fn spotify_samples_are_dropped_for_physical_devices_and_kept_for_virtual() {
     assert!(virtual_dev.contains_key(&spotify_key));
     assert!(virtual_dev.contains_key(&media_key));
 }
+
+#[test]
+fn spotify_tile_numbers_never_reach_a_physical_device() {
+    let streams = [
+        "shuffle", "repeat", "volume", "progress", "duration", "liked",
+    ];
+    let samples: HashMap<StreamKey, LiveSample> = streams
+        .into_iter()
+        .map(|stream| {
+            let key = StreamKey {
+                integration: spotify::ID.into(),
+                account: String::new(),
+                stream: stream.into(),
+            };
+            let sample = LiveSample {
+                account: String::new(),
+                stream: stream.into(),
+                sample: 1,
+                ttl_ms: 60_000,
+                value: LiveValue::Number(1.0),
+            };
+            (key, sample)
+        })
+        .collect();
+    let physical = samples_for_surface(&samples, Surface::PhysicalDevice);
+    assert!(physical.is_empty());
+    let virtual_dev = samples_for_surface(&samples, Surface::VirtualDevice);
+    assert_eq!(virtual_dev.len(), streams.len());
+}

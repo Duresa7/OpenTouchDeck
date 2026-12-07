@@ -158,6 +158,7 @@ struct Disallows {
     toggling_repeat_track: Option<bool>,
     toggling_shuffle: Option<bool>,
     transferring_playback: Option<bool>,
+    seeking: Option<bool>,
 }
 
 /// The reference documents the flags on `actions`. Responses nest them under `disallows`.
@@ -412,6 +413,7 @@ fn allowed(actions: Option<Actions>, target: Option<&ConnectTarget>) -> BTreeSet
             PlaybackControl::Volume,
             !target.is_some_and(|t| t.supports_volume),
         );
+        allow(PlaybackControl::Seek, off(|d| d.seeking));
     }
     allowed
 }
