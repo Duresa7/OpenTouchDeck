@@ -96,7 +96,7 @@ export struct EditorState {
     aspect: float,
     save-state: string,
     save-caution: bool,
-    // The save state's mark: "check" (Sent), "dot" (Unsent changes), "ring" (Sending), or "" for
+    // The save state's mark: "check" (Sent), "ring" (Sending), or "" for nothing to say or
     // a caution, which says itself in words.
     save-mark: string,
     sending: bool,
@@ -1322,7 +1322,7 @@ export component EditorScreen inherits Rectangle {
                 property <length> icon-w: max(32px, 20px + 16px * Theme.icon-scale);
                 property <length> mark-w: 4px + 14px * Theme.icon-scale;
                 property <length> send-w: max(send-btn.min-width, send-btn.preferred-width);
-                property <length> full-save-w: self.mark-w + 6px + max(unsent-word.preferred-width, caution-word.preferred-width);
+                property <length> full-save-w: self.mark-w + 6px + max(sending-word.preferred-width, caution-word.preferred-width);
                 property <length> full-preview-w: max(96px, 24px + 16px * Theme.icon-scale + 8px + end-preview-word.preferred-width);
                 property <length> full-pages-w: 24px + 16px * Theme.icon-scale + 8px + pages-word.preferred-width;
                 property <length> full-left: layout-btn.preferred-width + 8px + self.full-save-w;
@@ -1388,9 +1388,9 @@ export component EditorScreen inherits Rectangle {
                     visible: false;
                     width: 0;
                     height: 0;
-                    unsent-word := Text {
+                    sending-word := Text {
                         accessible-role: none;
-                        text: "Unsent changes";
+                        text: "Sending…";
                         font-size: Theme.body;
                     }
                     caution-word := Text {
@@ -1444,7 +1444,7 @@ export component EditorScreen inherits Rectangle {
                         spacing: 6px;
                         padding-left: 4px;
                         // Short of room the mark alone says it, so each state has its own: a
-                        // check only once Sent, a dot for unsent changes, a ring while sending.
+                        // check only once Sent, a ring while sending.
                         if root.editor.save-mark != "": VerticalLayout {
                             alignment: center;
                             Rectangle {
@@ -1464,12 +1464,12 @@ export component EditorScreen inherits Rectangle {
                                     stroke-line-cap: round;
                                     stroke-line-join: round;
                                 }
-                                if root.editor.save-mark == "dot" || root.editor.save-mark == "ring": Rectangle {
+                                if root.editor.save-mark == "ring": Rectangle {
                                     width: parent.width * 0.55;
                                     height: self.width;
                                     border-radius: self.width / 2;
-                                    background: root.editor.save-mark == "dot" ? Theme.secondary-text : transparent;
-                                    border-width: root.editor.save-mark == "ring" ? max(1.25px, parent.width * 0.1) : 0;
+                                    background: transparent;
+                                    border-width: max(1.25px, parent.width * 0.1);
                                     border-color: Theme.secondary-text;
                                 }
                             }
