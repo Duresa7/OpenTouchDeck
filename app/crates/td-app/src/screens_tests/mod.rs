@@ -210,6 +210,10 @@ impl Rig {
     }
 
     fn focus_and_type(&self, label: &str, text: &str) {
+        // A popover that just opened scales and fades in; let it finish, as a person would,
+        // so the click lands on the field rather than beside it.
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(250));
+        settle(&self.app);
         let field = self.one(label, AccessibleRole::TextInput);
         // Focusing runs Slint's pending value changes. Do it before typing so a
         // newly rendered value from the previous action cannot replace this input.
