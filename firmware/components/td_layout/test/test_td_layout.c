@@ -15,7 +15,7 @@
     X(long_name) X(long_title) X(missing_field) X(missing_page) X(orientation) X(overlap) X(oversize) X(page_count)   \
     X(page_missing_kind) X(schema_version) X(tile_count) X(tile_position) X(tile_span) X(truncated_json)             \
     X(gif_no_asset) X(gif_unknown_render) X(gif_schema_one) X(unknown_action) X(unknown_modifier) X(unknown_page_kind) X(uppercase_icon) X(wrong_type) \
-    X(graph_no_stream) X(graph_text_stream) X(streams_schema_one) X(streams_without_render)
+    X(graph_no_stream) X(graph_text_stream) X(graph_unit_too_long) X(streams_schema_one) X(streams_without_render)
 
 #define DECLARE(name)                                                                                                 \
     extern const char name##_start[] asm("_binary_" #name "_json_start");                                           \
@@ -332,6 +332,7 @@ TEST_CASE("parsing builtin.json takes under 50 ms and dev.json under 200 ms", "[
 TEST_CASE("graph Layout fixture keeps each Tile's render and value stream", "[td_layout]")
 {
     td_layout_t *layout = parse_ok(graph_start, (size_t)(graph_end - graph_start) - 1);
+    TEST_ASSERT_EQUAL_UINT8(3, layout->schema);
     const ui_tile_t *cpu = tile(layout, "cpu");
     TEST_ASSERT_EQUAL(UI_RENDER_GRAPH, cpu->render);
     TEST_ASSERT_EQUAL_UINT8(1, cpu->stream_count);
@@ -339,8 +340,13 @@ TEST_CASE("graph Layout fixture keeps each Tile's render and value stream", "[td
     TEST_ASSERT_EQUAL(UI_STREAM_NUMBER, cpu->streams[0].type);
     TEST_ASSERT_EQUAL(TD_ACTION_WIDGET, cpu->action.type);
     TEST_ASSERT_EQUAL_STRING("cpu_pct", cpu->action.widget.field);
+    TEST_ASSERT_EQUAL_STRING("%", cpu->unit);
+    TEST_ASSERT_TRUE(cpu->has_warn);
+    TEST_ASSERT_EQUAL_DOUBLE(80.5, cpu->warn);
     const ui_tile_t *net = tile(layout, "net");
     TEST_ASSERT_EQUAL(UI_STREAM_SERIES, net->streams[0].type);
+    TEST_ASSERT_EQUAL_STRING("B/s", net->unit);
+    TEST_ASSERT_FALSE(net->has_warn);
     TEST_ASSERT_EQUAL(UI_RENDER_STATIC, tile(td_layout_builtin(), td_layout_builtin()->pages[0].tiles[0].id)->render);
     td_layout_free(layout);
 }
