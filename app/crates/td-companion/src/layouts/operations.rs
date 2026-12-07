@@ -8,7 +8,7 @@ use crate::{
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use td_core::{Layout, Orientation, ReplyError, layout::Page};
-use td_host::integrations::spotify::source::tile_eligibility;
+use td_host::integrations::spotify::{model::UnavailableReason, source::tile_eligibility};
 use td_link::{
     LinkError, Session,
     xfer::{self, XferError},
@@ -376,6 +376,9 @@ fn check_animations(ctx: &Handle, device: &str, layout: &Layout) -> Result<(), S
     Ok(())
 }
 
+pub(crate) const SPOTIFY_PHYSICAL_PUSH_REFUSAL: &str =
+    "Spotify Tiles work only on the Virtual Device. Remove this Tile, then send the Layout again.";
+
 fn check_spotify_tiles(
     device: &crate::devices::DeviceSummary,
     layout: &Layout,
@@ -388,13 +391,17 @@ fn check_spotify_tiles(
         };
         for (tile_index, tile) in tiles.iter().enumerate() {
             if let Err(reason) = tile_eligibility(tile, surface) {
+                let message = match reason {
+                    UnavailableReason::PhysicalDevice => SPOTIFY_PHYSICAL_PUSH_REFUSAL.into(),
+                    other => format!(
+                        "{} Remove this Tile, then send the Layout again.",
+                        other.message()
+                    ),
+                };
                 issues.push(LayoutIssue {
                     rule: "tile.spotify_device".into(),
                     path: format!("/pages/{page_index}/tiles/{tile_index}/action"),
-                    message: format!(
-                        "{} Remove this Tile, then send the Layout again.",
-                        reason.message()
-                    ),
+                    message,
                 });
             }
         }

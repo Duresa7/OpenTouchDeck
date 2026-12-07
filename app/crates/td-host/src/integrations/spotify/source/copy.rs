@@ -10,13 +10,13 @@ pub const IDLE: &str = "Nothing playing";
 pub const CLIENT_ID: &str =
     "Enter the 32-character Client ID from the Spotify Developer Dashboard.";
 pub const RECONNECT: &str = "Spotify needs you to sign in again. Reconnect Spotify.";
-pub const PREMIUM: &str =
-    "Spotify Premium is required for playback controls. Use a Premium account, then reconnect.";
+pub const PREMIUM: &str = "Spotify Premium is required for playback controls. Use a Premium account, then reconnect Spotify.";
 pub const ACCESS: &str = "Spotify refused access. Check that the app owner has Premium and your account is listed in the Spotify Developer Dashboard, then retry.";
 pub const SCOPE: &str = "Reconnect Spotify to allow this.";
-pub const NO_TARGET: &str = "Open Spotify on a playback device, then retry.";
-pub const QUOTA: &str = "This Spotify developer account reached its request limit. Retry later.";
-pub const TIMEOUT: &str = "Spotify sign-in timed out. Connect Spotify again.";
+pub const NO_TARGET: &str = "Open Spotify on a phone or computer, then retry.";
+pub const QUOTA: &str =
+    "This Spotify developer account reached its request limit. Wait a few minutes, then retry.";
+pub const TIMEOUT: &str = "Spotify sign-in timed out. Reconnect Spotify.";
 /// The keychain message for this platform, as the Brandfetch "No keychain" rows in copy.md.
 #[cfg(windows)]
 pub const CREDENTIALS: &str =
@@ -27,11 +27,11 @@ pub const CREDENTIALS: &str =
 #[cfg(not(any(windows, target_os = "linux")))]
 pub const CREDENTIALS: &str = "No system keychain is available. Start it, then retry.";
 pub const STORAGE: &str = "Couldn't save the Spotify settings on this PC. Check that the disk has free space, then retry.";
-pub const SIGN_IN: &str = "Couldn't sign in to Spotify. Connect Spotify again.";
-pub const BROWSER: &str = "Couldn't open the browser. Open it, then connect Spotify again.";
-pub const DENIED: &str = "Spotify sign-in was declined. Connect Spotify again to allow access.";
+pub const SIGN_IN: &str = "Couldn't sign in to Spotify. Reconnect Spotify.";
+pub const BROWSER: &str = "Couldn't open the browser. Open it, then reconnect Spotify.";
+pub const DENIED: &str = "Spotify sign-in was declined. Reconnect Spotify to allow access.";
 pub const STALE: &str = "What's playing changed. Check it, then retry.";
-pub const NO_RESPONSE: &str = "Spotify didn't respond.";
+pub const NO_RESPONSE: &str = "Spotify didn't respond. Wait a moment, then retry.";
 pub const UNREACHABLE: &str = "Couldn't reach Spotify. Check the internet connection, then retry.";
 pub const UNAVAILABLE: &str = "This Spotify control isn't available now.";
 pub const PLAYLIST: &str = "Paste a Spotify playlist link or URI.";
@@ -44,6 +44,18 @@ pub fn rate_limited(wait: Duration) -> String {
         "Spotify received too many requests. Retry in {}.",
         duration(wait)
     )
+}
+
+/// "This Spotify developer account reached its request limit. Retry in {time}." when a wait is
+/// known, otherwise [`QUOTA`].
+pub fn quota_exceeded(wait: Option<Duration>) -> String {
+    match wait {
+        Some(wait) => format!(
+            "This Spotify developer account reached its request limit. Retry in {}.",
+            duration(wait)
+        ),
+        None => QUOTA.into(),
+    }
 }
 
 /// "1 second", "30 seconds", "2 minutes".
@@ -70,7 +82,7 @@ pub fn error(error: SpotifyError) -> String {
         SpotifyError::RateLimited { retry_after } => {
             rate_limited(retry_after.unwrap_or(super::RATE_LIMIT_DEFAULT))
         }
-        SpotifyError::QuotaExceeded { .. } => QUOTA.into(),
+        SpotifyError::QuotaExceeded { retry_after } => quota_exceeded(retry_after),
         SpotifyError::NoActiveTarget => NO_TARGET.into(),
         SpotifyError::Idle => IDLE.into(),
         SpotifyError::Transport | SpotifyError::InvalidResponse => UNREACHABLE.into(),

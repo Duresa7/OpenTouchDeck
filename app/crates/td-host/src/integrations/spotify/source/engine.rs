@@ -1586,7 +1586,7 @@ impl Engine {
                 copy::rate_limited(state.cooling(now).unwrap_or_default()),
                 None,
             ),
-            ConnectionPhase::Quota => (copy::QUOTA.to_owned(), None),
+            ConnectionPhase::Quota => (copy::quota_exceeded(state.cooling(now)), None),
             ConnectionPhase::Error => {
                 let error = state
                     .halted

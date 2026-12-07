@@ -239,14 +239,10 @@ fn round(
     samples.extend(shared.injected.lock().clone());
     for (device, session, caps) in &connected {
         let delivered = links.within(device, LINK_WAIT, |link| {
-            shared.router.lock().deliver(
-                device,
-                *session,
-                link,
-                *caps,
-                &samples,
-                Instant::now(),
-            )
+            shared
+                .router
+                .lock()
+                .deliver(device, *session, link, *caps, &samples, Instant::now())
         });
         if let Some(Ok(report)) = delivered {
             record(shared, integrations, device, report);

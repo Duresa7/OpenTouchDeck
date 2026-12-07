@@ -278,7 +278,6 @@ impl Control for Spotify {
 fn control_message(error: SpotifyError) -> String {
     match error {
         SpotifyError::Transport => copy::NO_RESPONSE.into(),
-        SpotifyError::Idle => "Nothing is playing.".into(),
         error => copy::error(error),
     }
 }

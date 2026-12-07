@@ -114,7 +114,7 @@ impl Session {
                     Some("tile.spotify_device") => issue
                         .and_then(|i| i.get("message"))
                         .and_then(|v| v.as_str())
-                        .unwrap_or("Spotify Tiles work only on the Virtual Device. Remove this Tile, then send the Layout again.")
+                        .unwrap_or(crate::layouts::SPOTIFY_PHYSICAL_PUSH_REFUSAL)
                         .into(),
                     _ => "That change breaks a Layout rule.".into(),
                 }

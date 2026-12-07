@@ -1896,33 +1896,32 @@ Spotify belongs in Audio alongside Media and Volume. Its Tiles run on the Virtua
 | Playback, nothing playing | Nothing playing |
 | Client ID validation error | Enter the 32-character Client ID from the Spotify Developer Dashboard. |
 | Reconnect required (401, `invalid_grant` or expired grant) | Spotify needs you to sign in again. Reconnect Spotify. |
-| Premium required | Spotify Premium is required for playback controls. Use a Premium account, then reconnect. |
+| Premium required | Spotify Premium is required for playback controls. Use a Premium account, then reconnect Spotify. |
 | Access refused (403) | Spotify refused access. Check that the app owner has Premium and your account is listed in the Spotify Developer Dashboard, then retry. |
 | Insufficient scope | Reconnect Spotify to allow this. |
-| No active playback device | Open Spotify on a playback device, then retry. |
-| Quota exceeded | This Spotify developer account reached its request limit. Retry later. |
+| No active target | Open Spotify on a phone or computer, then retry. |
+| Quota exceeded (wait known) | This Spotify developer account reached its request limit. Retry in {time}. |
+| Quota exceeded (wait unknown) | This Spotify developer account reached its request limit. Wait a few minutes, then retry. |
 | Rate limited (429) | Spotify received too many requests. Retry in {time}. |
-| Sign-in timed out | Spotify sign-in timed out. Connect Spotify again. |
+| Sign-in timed out | Spotify sign-in timed out. Reconnect Spotify. |
 | Keychain unavailable, Windows | Windows Credential Manager isn't available. Restart Open TouchDeck, then retry. |
 | Keychain unavailable, Linux | No system keychain is available. Start GNOME Keyring or KWallet, then retry. |
 | Keychain unavailable, elsewhere | No system keychain is available. Start it, then retry. |
 | Settings couldn't be saved or read | Couldn't save the Spotify settings on this PC. Check that the disk has free space, then retry. |
-| Sign-in failed or cancelled | Couldn't sign in to Spotify. Connect Spotify again. |
-| Browser failed to open | Couldn't open the browser. Open it, then connect Spotify again. |
-| Sign-in declined | Spotify sign-in was declined. Connect Spotify again to allow access. |
+| Sign-in failed or cancelled | Couldn't sign in to Spotify. Reconnect Spotify. |
+| Browser failed to open | Couldn't open the browser. Open it, then reconnect Spotify. |
+| Sign-in declined | Spotify sign-in was declined. Reconnect Spotify to allow access. |
 | Stale action or superseded skip | What's playing changed. Check it, then retry. |
-| Device control timeout | Spotify didn't respond. |
-| Device control, idle | Nothing is playing. |
+| Device control timeout | Spotify didn't respond. Wait a moment, then retry. |
+| Device control, idle | Nothing playing |
 | Transport or invalid response | Couldn't reach Spotify. Check the internet connection, then retry. |
 | Control unavailable, disabled or busy | This Spotify control isn't available now. |
 | Invalid playlist input | Paste a Spotify playlist link or URI. |
 | Saved to Liked Songs notice | Added to Liked Songs |
 | Removed from Liked Songs notice | Removed from Liked Songs |
-| Loopback callback, accepted | Return to Open TouchDeck to finish. |
-| Loopback callback, rejected | Couldn't use this sign-in link. Return to Open TouchDeck and connect again. |
 | Unavailable, physical Device | Spotify Tiles work only on the Virtual Device. |
 | Layout push refusal, physical Device | Spotify Tiles work only on the Virtual Device. Remove this Tile, then send the Layout again. |
 | Unavailable, Tile too small | Choose a larger Tile to fit the Spotify mark and track link. |
 | Unavailable, not connected | Connect Spotify to use this Tile. |
 
-`{time}` uses whole units: `1 second`, `{n} seconds`, `1 minute` or `{n} minutes`. Put typed error details under Details, never raw service text or bearer tokens.
+The loopback sign-in browser page strings live under [Spotify sign-in page](#spotify-sign-in-page). `{time}` uses whole units: `1 second`, `{n} seconds`, `1 minute` or `{n} minutes`. Put typed error details under Details, never raw service text or bearer tokens.
