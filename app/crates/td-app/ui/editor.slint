@@ -1740,6 +1740,8 @@ export component EditorScreen inherits Rectangle {
         if !root.ready: VerticalLayout {
             vertical-stretch: 1;
             padding: Theme.page-margin;
+            // A detail page: its heading and words wrap within the column, not the window.
+            padding-right: max(Theme.page-margin, self.width - Theme.page-margin - Theme.column);
             spacing: 12px;
             alignment: start;
             SectionTitle {
