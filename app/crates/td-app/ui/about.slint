@@ -1,6 +1,6 @@
 // About (Layout A, one compact card) and Licences (Layout C, 760px column: GPL, Trademarks, Third-party software).
 import { Theme } from "theme.slint";
-import { ActionButton, Body, Card, Details, FluentCard, FocusOutline, Glyph, InfoTip, PageTitle } from "controls.slint";
+import { ActionButton, Body, Card, Details, FluentCard, FocusOutline, Glyph, InfoTip, PageTitle, SwitchFace } from "controls.slint";
 import { ScrollingPage, Focus } from "page.slint";
 
 export struct Component {
@@ -24,8 +24,6 @@ component LocalSwitch inherits Rectangle {
     property <float> sw-scale: min(1.5, Theme.text-scale);
     property <length> track-w: 40px * self.sw-scale;
     property <length> track-h: 20px * self.sw-scale;
-    property <length> knob-s: 12px * self.sw-scale;
-    property <length> inset: 4px * self.sw-scale;
 
     accessible-role: switch;
     accessible-label: self.label;
@@ -42,34 +40,15 @@ component LocalSwitch inherits Rectangle {
     horizontal-stretch: 0;
     width: self.track-w;
     height: self.track-h;
-    border-radius: self.track-h / 2;
-    border-width: self.checked && !Theme.high-contrast ? 0 : 1px;
-    border-color: !self.enabled
-        ? Theme.disabled-text
-        : Theme.high-contrast
-            ? (self.checked ? Theme.contrast.highlight : Theme.contrast.window-text)
-            : Theme.secondary-text;
-    background: self.checked
-        ? (self.enabled ? Theme.accent : Theme.disabled-fill)
-        : (Theme.high-contrast ? Theme.contrast.window : transparent);
-    // The fill arrives with the knob.
-    animate background, border-color { duration: Theme.fade(150ms); }
 
-    knob := Rectangle {
-        width: root.knob-s;
-        height: root.knob-s;
-        border-radius: self.height / 2;
-        y: (parent.height - self.height) / 2;
-        x: root.checked ? parent.width - self.width - root.inset : root.inset;
-        background: root.checked
-            ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text)
-            : !root.enabled
-                ? Theme.disabled-text
-                : Theme.secondary-text;
-        animate x {
-            duration: Theme.move(150ms);
-            easing: cubic-bezier(0.23, 1, 0.32, 1);
-        }
+    SwitchFace {
+        width: parent.width;
+        height: parent.height;
+        checked: root.checked;
+        enabled: root.enabled;
+        has-hover: touch.has-hover;
+        pressed: touch.pressed;
+        has-focus: keys.has-focus;
     }
 
     keys := FocusScope {
@@ -95,11 +74,6 @@ component LocalSwitch inherits Rectangle {
             Theme.pointer();
             root.toggled(!root.checked);
         }
-    }
-
-    if keys.has-focus: FocusOutline {
-        radius: root.track-h / 2;
-        on-fill: root.checked;
     }
 }
 

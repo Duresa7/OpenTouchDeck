@@ -1,7 +1,7 @@
 // The pieces every Integrations page shares: one row with its switch, the status words with their
 // coloured box, and the way back to the list.
 import { Theme } from "theme.slint";
-import { ActionButton, BackButton, FocusOutline, InfoTip, Link, ToggleSwitch } from "controls.slint";
+import { ActionButton, BackButton, FocusOutline, InfoTip, Link, SwitchFace, ToggleSwitch } from "controls.slint";
 import { Focus } from "page.slint";
 
 // The status words with a box in front: green works, red doesn't, amber is on its way or waits
@@ -464,28 +464,15 @@ export component LocalBareSwitch inherits Rectangle {
     width: 40px * self.scale;
     height: 32px * self.scale;
 
-    track := Rectangle {
+    track := SwitchFace {
         y: (parent.height - self.height) / 2;
         width: 40px * root.scale;
         height: 20px * root.scale;
-        border-radius: 10px * root.scale;
-        border-width: root.checked && !Theme.high-contrast ? 0 : 1px;
-        border-color: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text) : Theme.secondary-text;
-        background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill) : Theme.high-contrast ? Theme.contrast.window : transparent;
-        // The fill arrives with the knob.
-        animate background, border-color { duration: Theme.fade(150ms); }
-        Rectangle {
-            width: (touch.pressed ? 17px : 12px) * root.scale;
-            height: 12px * root.scale;
-            border-radius: 6px * root.scale;
-            y: 4px * root.scale;
-            x: root.checked ? parent.width - self.width - 4px * root.scale : 4px * root.scale;
-            background: root.checked ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text) : !root.enabled ? Theme.disabled-text : Theme.secondary-text;
-            animate x, width {
-                duration: Theme.move(150ms);
-                easing: cubic-bezier(0.23, 1, 0.32, 1);
-            }
-        }
+        checked: root.checked;
+        enabled: root.enabled;
+        has-hover: touch.has-hover;
+        pressed: touch.pressed;
+        has-focus: keys.has-focus;
     }
 
     keys := FocusScope {
@@ -509,11 +496,5 @@ export component LocalBareSwitch inherits Rectangle {
             Theme.pointer();
             root.toggled(!root.checked);
         }
-    }
-
-    if keys.has-focus: FocusOutline {
-        y: track.y;
-        height: track.height;
-        radius: 10px;
     }
 }
