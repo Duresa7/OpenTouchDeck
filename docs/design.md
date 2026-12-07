@@ -427,13 +427,13 @@ Six spots in the app each come in several looks, chosen under **Settings › App
 | Buttons | Standard (flat) · Sheen (a 1px top light) · Keycap (a 2px bottom lip that compresses on press) · ★ Bevel (a top-lit gradient and a darker rim) |
 | Send | Ring (a progress ring) · Sweep (a fill that wipes across with the percent) · ★ Lights (five LEDs that step with progress and scan while the size is unknown) · Ticks (an 8-tick spinner over a 3px rail) · Plane (a paper plane and a 3px rail) |
 | Tabs | Underline (an accent bar) · ★ Tray (a recessed tray with a raised plate) · Rail (a neutral underline) · Sheet (a folder tab that docks into the page) · Capsule (a floating pill bar) |
-| Empty pages | Plain (words only) · Halo (rings behind an icon badge) · ★ Device (an unlit Device on a blueprint grid) · Brackets (a dashed slot with corner ticks) · Quiet (one bare glyph) |
+| Empty pages | Plain (words only, in the art's space) · Halo (rings behind an icon badge) · ★ Device (an unlit Device on a blueprint grid) · Brackets (a dashed slot with corner ticks) · Quiet (one bare glyph) |
 | Cards and confirmations | Flat · ★ Sheen (a top light; the confirmation is a pill with a decay hairline) · Bay (a recessed bay; a chip with a live-LED dot) · Layered (an outer shell around a raised panel; a ringed toast) |
 
 - **One component per spot** draws every look from the `Flavor` global, so a spot never has two copies of its drawing. A Settings preview sets the component's `look` instead.
 - **No layout shift.** Every look of a spot keeps the same outer size at every text scale, so switching looks moves nothing around it. `screens_tests/looks.rs` checks this at 1× and 2.25×.
-- **The same rules hold in every look:** accent blue only on primary actions and Underline tabs, no blur or glow, no width animation, focus rings only from the keyboard, and reduced motion turns scans and sweeps into still drawings.
-- **Previews are pictures.** The Look group's previews add nothing to the accessibility tree or the tab order; each row is one radio group named "Switches: Detent" and so on.
+- **The same rules hold in every look:** accent blue only on primary actions, Standard switches and Underline tabs, no blur or glow, no size animation, focus rings only from the keyboard, and reduced motion turns scans and sweeps into still drawings.
+- **Previews are pictures.** The Look group's previews hold still, even with motion on, and add nothing to the accessibility tree or the tab order; each row is one radio group named "Switches: Detent" and so on.
 - The looks adapt patterns from Untitled UI, uiverse.io, beUI, Kumo and Lightswind. About › Licences credits each.
 
 ## Motion
