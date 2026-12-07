@@ -19,7 +19,7 @@ enum Spot {
 }
 
 impl Spot {
-    /// Every look the spot ships, as SPEC.md and flavor.slint list them.
+    /// Every look the spot ships, as flavor.slint and docs/design.md list them.
     fn looks(self) -> &'static [&'static str] {
         match self {
             Spot::Switches => &["standard", "square", "detent", "check"],
@@ -377,32 +377,21 @@ fn tabs_keep_their_boxes_and_the_page_below_in_every_look() {
 }
 
 #[test]
-fn empty_pages_keep_their_card_and_words_in_every_art_look() {
+fn empty_pages_keep_their_card_and_words_in_every_look() {
+    // Every look, Plain too: Plain leaves the art's space empty, so nothing around it moves.
     let rig = Rig::start(960.0);
-    let art: Vec<&str> = Spot::Empty
-        .looks()
-        .iter()
-        .copied()
-        .filter(|id| *id != "plain")
-        .collect();
+    let looks_ids = Spot::Empty.looks();
     for scale in SCALES {
         text_scale(&rig, scale);
         rig.go(Page::Devices, "");
         rig.until("the empty Devices page", |r| r.has("Plug in your Device"));
         let place = format!("Devices, no Device, at {scale}x");
-        let looks = shots(&rig, Spot::Empty, &art, &["EmptyArt", "Card"]);
-        assert!(looks[0].1.has_face("EmptyArt"), "{place}: no art");
-        assert_still(&place, &looks);
-        // Plain draws no art: the card is shorter, but no wider.
-        let plain = &shots(&rig, Spot::Empty, &["plain"], &["Card"])[0].1;
-        assert!(!plain.has_face("EmptyArt"), "{place}: plain draws no art");
-        let (with, without) = (looks[0].1.get("<Card> #0"), plain.get("<Card> #0"));
-        assert_eq!(
-            with[..3],
-            without[..3],
-            "{place}: the card keeps its place and width"
+        let looks = shots(&rig, Spot::Empty, looks_ids, &["EmptyArt", "Card"]);
+        assert!(
+            looks.iter().all(|(_, shot)| shot.has_face("EmptyArt")),
+            "{place}: every look keeps the art's box"
         );
-        assert!(with[3] > without[3], "{place}: the art adds height");
+        assert_still(&place, &looks);
     }
 
     rig.plug("mock0001", BoardKind::Device);
@@ -411,17 +400,12 @@ fn empty_pages_keep_their_card_and_words_in_every_art_look() {
         open_editor(&rig);
         assert_eq!(rig.app.ui.get_editor().state, "empty");
         let place = format!("the editor, no Layout, at {scale}x");
-        let looks = shots(&rig, Spot::Empty, &art, &["EmptyArt", "ActionButton"]);
-        assert!(looks[0].1.has_face("EmptyArt"), "{place}: no art");
-        assert_still(&place, &looks);
-        let plain = &shots(&rig, Spot::Empty, &["plain"], &[])[0].1;
-        let key = "Button \"Start a Layout\" #0";
-        let (with, without) = (looks[0].1.get(key), plain.get(key));
-        assert_eq!(
-            [with[0], with[2], with[3]],
-            [without[0], without[2], without[3]],
-            "{place}: Start a Layout keeps its size"
+        let looks = shots(&rig, Spot::Empty, looks_ids, &["EmptyArt", "ActionButton"]);
+        assert!(
+            looks.iter().all(|(_, shot)| shot.has_face("EmptyArt")),
+            "{place}: every look keeps the art's box"
         );
+        assert_still(&place, &looks);
     }
 }
 
@@ -550,10 +534,130 @@ fn settings_look_previews_stay_decorative() {
     .iter()
     .map(|s| s.looks().len())
     .sum();
-    // Settings also has the 3 Theme options (System, Light, Dark) as radio buttons.
-    assert!(
-        radios.len() >= expected,
-        "every look choice is exposed as a radio button (expected at least {expected}, got {})",
-        radios.len()
+    // Exactly one radio per look: no preview adds one. The Theme choices are the only others.
+    let rows = [
+        "Switches",
+        "Buttons",
+        "Send",
+        "Tabs",
+        "Empty pages",
+        "Cards",
+    ];
+    let look_radios = radios
+        .iter()
+        .filter(|radio| {
+            let label = radio.accessible_label().unwrap_or_default();
+            rows.iter()
+                .any(|row| label.starts_with(&format!("{row}: ")))
+        })
+        .count();
+    assert_eq!(look_radios, expected, "one radio per look");
+}
+
+fn look_name(id: &str) -> String {
+    let mut chars = id.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
+}
+
+/// The Look group as a person uses it: each choice is a radio named "Switches: Detent", a click
+/// applies and saves it, the arrow keys move on from there, and Reset to defaults is enabled only
+/// while something differs.
+#[test]
+fn the_look_group_is_named_and_works_from_the_pointer_and_keyboard() {
+    let rig = Rig::start(960.0);
+    rig.go(Page::Settings, "");
+    rig.until("Settings", |r| r.has("Start at sign-in"));
+    let data_dir = rig.dir.path().join("data");
+    let rows = [
+        (Spot::Switches, "Switches", "detent"),
+        (Spot::Buttons, "Buttons", "bevel"),
+        (Spot::Send, "Send", "lights"),
+        (Spot::Tabs, "Tabs", "tray"),
+        (Spot::Empty, "Empty pages", "device"),
+        (Spot::Cards, "Cards", "sheen"),
+    ];
+    for (spot, row, default) in rows {
+        for id in spot.looks() {
+            let radio = rig.one(
+                &format!("{row}: {}", look_name(id)),
+                AccessibleRole::RadioButton,
+            );
+            assert_eq!(
+                radio.accessible_checked(),
+                Some(id == &default),
+                "{row}: {id} is marked only when it is the current look"
+            );
+        }
+    }
+    let reset = rig.one("Reset to defaults", AccessibleRole::Button);
+    assert_eq!(
+        reset.accessible_enabled(),
+        Some(false),
+        "nothing differs yet"
+    );
+
+    // A click applies and saves the look, and marks it.
+    rig.one("Switches: Square", AccessibleRole::RadioButton)
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    rig.until("Square applied", |r| {
+        r.app.ui.global::<Flavor>().get_switches() == "square"
+    });
+    assert_eq!(
+        Prefs::load(&data_dir).value.flavor.switches,
+        crate::prefs::SwitchLook::Square
+    );
+    assert_eq!(
+        rig.one("Switches: Square", AccessibleRole::RadioButton)
+            .accessible_checked(),
+        Some(true)
+    );
+    assert_eq!(
+        rig.one("Reset to defaults", AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(true),
+        "a look differs"
+    );
+
+    // The arrow keys go on from the clicked choice, and each step is saved.
+    let press = |key: Key| {
+        let window = rig.app.ui.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    };
+    press(Key::RightArrow);
+    rig.until("Right moved to Detent", |r| {
+        r.app.ui.global::<Flavor>().get_switches() == "detent"
+    });
+    press(Key::RightArrow);
+    rig.until("Right moved to Check", |r| {
+        r.app.ui.global::<Flavor>().get_switches() == "check"
+    });
+    assert_eq!(
+        Prefs::load(&data_dir).value.flavor.switches,
+        crate::prefs::SwitchLook::Check
+    );
+    press(Key::RightArrow);
+    rig.until("Right wrapped to Standard", |r| {
+        r.app.ui.global::<Flavor>().get_switches() == "standard"
+    });
+    press(Key::LeftArrow);
+    rig.until("Left went back to Check", |r| {
+        r.app.ui.global::<Flavor>().get_switches() == "check"
+    });
+
+    // Reset to defaults puts every look back, saves it, and turns itself off.
+    rig.one("Reset to defaults", AccessibleRole::Button)
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    rig.until("the defaults", |r| {
+        r.app.ui.global::<Flavor>().get_switches() == "detent"
+    });
+    assert!(Prefs::load(&data_dir).value.flavor.is_default());
+    assert_eq!(
+        rig.one("Reset to defaults", AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(false)
     );
 }
