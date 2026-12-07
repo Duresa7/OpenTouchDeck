@@ -197,6 +197,69 @@ fn a_page_shown_again_soon_waits_for_the_playback_floor() {
     assert_eq!(rig.api.count("playback"), 1);
 }
 
+/// Connect comes only from the open Plugin page, so the first read goes out once sign-in finishes,
+/// even when the page's PreviewVisible never reached the source and nothing was toggled.
+#[test]
+fn the_first_read_goes_out_when_sign_in_finishes() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    rig.tokens.set_phase(ConnectionPhase::Setup);
+    spotify.engine().step();
+    spotify.dispatch(SpotifyPageIntent::Connect).unwrap();
+    spotify.engine().step();
+    assert_eq!(
+        rig.api.calls(),
+        Vec::<String>::new(),
+        "nothing while authorizing"
+    );
+    // The browser sign-in finished.
+    rig.tokens.set_phase(ConnectionPhase::Connected);
+    spotify.engine().step();
+    assert_eq!(rig.api.calls(), ["playback"]);
+    assert_eq!(spotify.page().playback.title, "Track A");
+}
+
+/// Turning Spotify back on starts a new session, so its first read doesn't wait for the last
+/// session's five-second playback floor.
+#[test]
+fn turning_spotify_back_on_reads_at_once() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    spotify
+        .dispatch(SpotifyPageIntent::SetEnabled(false))
+        .unwrap();
+    spotify.engine().step();
+    spotify
+        .dispatch(SpotifyPageIntent::SetEnabled(true))
+        .unwrap();
+    rig.api.take_calls();
+    spotify.engine().step();
+    assert_eq!(rig.api.count("playback"), 1);
+    assert_eq!(text(&spotify, "title"), "Track A");
+}
+
+/// A new session also drops the last one's backoff: the read after Connect goes out at once.
+#[test]
+fn a_new_session_does_not_inherit_the_last_ones_backoff() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    for _ in 0..3 {
+        rig.api.fail(SpotifyError::Transport);
+    }
+    now_playing(&spotify);
+    // Reads at 0, 5 and 15 s fail, which backs off to 20 s.
+    run_for(&rig.clock, &spotify, S(16));
+    assert_eq!(rig.api.count("playback"), 3);
+    rig.tokens.set_phase(ConnectionPhase::Reconnect);
+    spotify.engine().step();
+    rig.tokens.set_phase(ConnectionPhase::Connected);
+    spotify.engine().step();
+    assert_eq!(rig.api.count("playback"), 4);
+    assert_eq!(text(&spotify, "title"), "Track A");
+}
+
 #[test]
 fn a_physical_device_page_creates_no_demand() {
     let (rig, spotify) = rig();

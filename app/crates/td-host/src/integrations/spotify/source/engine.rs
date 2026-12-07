@@ -230,6 +230,8 @@ struct State {
     notice: Option<PageNotice>,
     sample: u64,
     heartbeat: Option<Instant>,
+    /// The last housekeeping found Spotify on and connected.
+    in_session: bool,
 }
 
 impl State {
@@ -305,6 +307,8 @@ impl State {
     /// Ends the account's session view: data, queued commands and in-flight results.
     fn reset_account(&mut self) {
         self.auth += 1;
+        // The next connected step starts a new session, even if no step saw this one end.
+        self.in_session = false;
         self.clear_data();
         self.error = None;
         self.halted = None;
@@ -473,8 +477,18 @@ impl Engine {
 
     fn housekeeping(state: &mut State, phase: ConnectionPhase, now: Instant) -> bool {
         let before = state.sample;
+        let connected = Self::connected(state, phase);
+        if connected && !state.in_session {
+            // Connect finished, Spotify was turned on or the app started with a grant. The last
+            // session's floors and backoff don't hold back this one's first read.
+            state.last_playback = None;
+            state.last_queue = None;
+            state.backoff = None;
+            state.failures = 0;
+        }
+        state.in_session = connected;
         let demand = state.demand();
-        let needs = Self::connected(state, phase) && demand.needs_playback();
+        let needs = connected && demand.needs_playback();
         let needs_queue = needs && demand.needs_queue();
         if needs && !state.demanded {
             let floor = state.last_playback.map(|last| last + PLAYBACK_FLOOR);
@@ -1154,9 +1168,15 @@ impl Engine {
     fn handle(&self, intent: SpotifyPageIntent, done: Option<Done>) -> Result<(), SpotifyError> {
         let tokens = &self.deps.tokens;
         match intent {
-            SpotifyPageIntent::SetEnabled(enabled) => self.set_enabled(enabled),
+            SpotifyPageIntent::SetEnabled(enabled) => {
+                if enabled {
+                    self.page_open();
+                }
+                self.set_enabled(enabled)
+            }
             SpotifyPageIntent::EditClientId(id) => self.edit_client_id(id),
             SpotifyPageIntent::Connect | SpotifyPageIntent::Reconnect => {
+                self.page_open();
                 let client_id = {
                     let state = self.state.lock().unwrap();
                     if !state.settings.enabled {
@@ -1419,6 +1439,13 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Only the open Plugin page turns Spotify on from its switch or connects, so its preview is
+    /// demand from then on, even if its PreviewVisible never reached this source. The first read
+    /// after sign-in then goes out without the page being opened again.
+    fn page_open(&self) {
+        self.state.lock().unwrap().preview = true;
     }
 
     fn enqueue(
