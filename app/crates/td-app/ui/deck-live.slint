@@ -1,7 +1,7 @@
 import { DeckTheme } from "deck-theme.slint";
 import { MeterTile, VolumeTile, NowPlayingStyled } from "deck-styles.slint";
 
-export enum DeckLiveKind { none, graph, bar, now-playing, meter }
+export enum DeckLiveKind { none, graph, bar, now-playing, meter, widget }
 
 export struct DeckLiveData {
     kind: DeckLiveKind,
@@ -70,6 +70,8 @@ export struct DeckLiveData {
     meta-y: float,
     meta-width: float,
     meta-height: float,
+    // A plain widget's bar, 0 to 1, or -1 for no bar.
+    widget-bar: float,
 }
 
 global LiveTheme {
@@ -97,6 +99,18 @@ global LiveTheme {
     out property <float> now-playing-title-h: 38;
     out property <float> now-playing-artist-h: 28;
     out property <float> now-playing-art-radius: 12;
+    // The built-in widget (`ui_widget_build`): the value `widget-value-dy` above the centre, the
+    // caption `widget-caption-dy` below it, and a bar `widget-pad` in from the sides and
+    // `widget-bar-bottom` above the bottom edge.
+    out property <float> widget-value-dy: 18;
+    out property <float> widget-value-h: 48;
+    out property <float> widget-caption-dy: 26;
+    out property <float> widget-caption-h: 30;
+    out property <float> widget-pad: 24;
+    out property <float> widget-bar-h: 8;
+    out property <float> widget-bar-bottom: 24;
+    out property <float> status-dot: 9;
+    out property <float> status-gap: 6;
 }
 
 component LiveText inherits Text {
@@ -330,6 +344,92 @@ component GraphTile inherits Rectangle {
     }
 }
 
+// A plain widget Tile, as `draw_widget` in firmware/components/ui/ui_widget.c draws it: the value
+// in the big font ("--" until one arrives), the caption (the Tile's label when the app sends
+// none) and an optional bar. A stale value dims, and a status light plus "Stale" joins the caption
+// row at full contrast, so stale never rests on the dimming alone.
+component WidgetTile inherits Rectangle {
+    in property <DeckLiveData> value;
+    in property <string> label;
+    in property <length> unit;
+
+    private property <float> fade: root.value.stale ? DeckTheme.stale-opacity : 1;
+    private property <length> inset: DeckTheme.label-inset * root.unit;
+    private property <length> inner-w: max(0px, root.width - 2 * root.inset);
+    private property <length> caption-h: LiveTheme.widget-caption-h * root.unit;
+    private property <length> dot: max(4px, LiveTheme.status-dot * root.unit);
+    private property <length> bar-w: max(0px, root.width - 2 * LiveTheme.widget-pad * root.unit);
+
+    widget-value := LiveText {
+        x: root.inset;
+        width: root.inner-w;
+        height: LiveTheme.widget-value-h * root.unit;
+        y: root.height / 2 - LiveTheme.widget-value-dy * root.unit - self.height / 2;
+        text: root.value.headline != "" ? root.value.headline : "--";
+        color: DeckTheme.ink;
+        font-family: DeckTheme.value-font;
+        font-weight: LiveTheme.weight-semibold;
+        font-size: LiveTheme.font-big * root.unit;
+        horizontal-alignment: center;
+        opacity: root.fade;
+    }
+
+    HorizontalLayout {
+        x: root.inset;
+        width: root.inner-w;
+        y: root.height / 2 + LiveTheme.widget-caption-dy * root.unit - self.height / 2;
+        height: root.caption-h;
+        alignment: center;
+        spacing: LiveTheme.status-gap * root.unit;
+
+        widget-caption := LiveText {
+            min-width: 0px;
+            text: root.value.caption != "" ? root.value.caption : root.label;
+            font-size: LiveTheme.font-label * root.unit;
+            horizontal-alignment: center;
+            opacity: root.fade;
+        }
+
+        if root.value.stale: Rectangle {
+            width: root.dot;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: root.dot;
+                height: root.dot;
+                border-radius: self.width / 2;
+                background: DeckTheme.signal;
+            }
+        }
+
+        if root.value.stale: widget-status := LiveText {
+            min-width: self.preferred-width;
+            horizontal-stretch: 0;
+            text: "Stale";
+            font-size: LiveTheme.font-sub * root.unit;
+        }
+    }
+
+    if root.value.widget-bar >= 0: Rectangle {
+        x: LiveTheme.widget-pad * root.unit;
+        y: root.height - (LiveTheme.widget-bar-bottom + LiveTheme.widget-bar-h) * root.unit;
+        width: root.bar-w;
+        height: LiveTheme.widget-bar-h * root.unit;
+        border-radius: self.height / 2;
+        background: DeckTheme.track;
+
+        if root.value.widget-bar > 0: Rectangle {
+            x: 0px;
+            width: clamp(root.value.widget-bar, 0, 1) * parent.width;
+            height: parent.height;
+            border-radius: parent.border-radius;
+            background: DeckTheme.accent;
+            opacity: root.fade;
+        }
+    }
+}
+
 export component DeckLive inherits Rectangle {
     in property <DeckLiveData> value;
     // A Now playing Tile's decoded cover from the window's image loader, when it has one.
@@ -385,6 +485,7 @@ export component DeckLive inherits Rectangle {
         stale: root.value.stale;
         unit: root.unit;
     }
+    if root.value.kind == DeckLiveKind.widget: WidgetTile { value: root.value; label: root.label; unit: root.unit; }
     if root.value.kind == DeckLiveKind.meter: MeterTile {
         style: root.value.style;
         label: root.label;

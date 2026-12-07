@@ -184,7 +184,13 @@ fn running_with_authority(layout: Value, cached: bool, pushed: bool) -> Running 
     }
     let settable: Settable = Arc::new(|key| key.integration == "volume" && key.stream == "level");
     let authority = LayoutAuthority::new(layouts, settable.clone(), watched.clone());
-    let live = Live::start(watched, links.clone(), service, authority.clone());
+    let live = Live::start(
+        watched,
+        links.clone(),
+        service,
+        authority.clone(),
+        crate::clock::Clock::default(),
+    );
     actions.attach(
         authority.clone(),
         controls,

@@ -96,6 +96,105 @@ pub fn fit_text(text: &str, max_bytes: usize) -> String {
     fitted.trim_end_matches(' ').to_owned()
 }
 
+/// Seconds until a limit resets, as the meter caption prints them: "18 min left", "3 hr left", "Resets in 2 days".
+pub fn format_time_left(seconds: f64) -> String {
+    let seconds = seconds as u64;
+    match seconds {
+        0 => "0 min left".into(),
+        1..3600 => format!("{} min left", (seconds / 60).max(1)),
+        3600..86400 => format!("{} hr left", seconds / 3600),
+        _ => {
+            let days = seconds / 86400;
+            let unit = if days == 1 { "day" } else { "days" };
+            format!("Resets in {days} {unit}")
+        }
+    }
+}
+
+/// A number as the Device's graph headline and ceiling print it, by the `graph_values` vectors in
+/// `schema/live/text-vectors.json`: a percent whole, bytes and byte rates on a B, KB, MB, GB ladder with one decimal
+/// below 10, and other numbers to at most three decimals with their unit after a space. A ceiling drops a `.0`.
+pub fn format_number(value: f64, unit: &str, is_ceiling: bool) -> String {
+    // Negative zero reads as zero.
+    let value = if value == 0.0 { 0.0 } else { value };
+    if unit == "%" {
+        let whole = value.round() as i64;
+        return format!("{whole}%");
+    }
+
+    const RATES: [&str; 4] = ["B/s", "KB/s", "MB/s", "GB/s"];
+    const SIZES: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let unit = match unit {
+        "bytes/s" => "B/s",
+        "bytes" => "B",
+        unit => unit,
+    };
+    let ladder = if RATES.contains(&unit) {
+        Some(RATES)
+    } else if SIZES.contains(&unit) {
+        Some(SIZES)
+    } else {
+        None
+    };
+    if let Some((rates, mut scale)) =
+        ladder.and_then(|rates| Some((rates, rates.iter().position(|&rate| rate == unit)?)))
+    {
+        let mut rate = value;
+        // Steps up a unit when the value, as it will print, reaches 1000: 999.96 KB/s prints
+        // as "1.0 MB/s", not "1000 KB/s".
+        let shown = |rate: f64| {
+            if (rate * 10.0).round().abs() < 100.0 {
+                (rate * 10.0).round() / 10.0
+            } else {
+                rate.round()
+            }
+        };
+        while shown(rate).abs() >= 1_000.0 && scale + 1 < rates.len() {
+            rate /= 1_000.0;
+            scale += 1;
+        }
+        // A small negative value that rounds to zero reads as zero: adding 0.0 turns -0.0 into 0.0.
+        let tenths = (rate * 10.0).round() / 10.0 + 0.0;
+        let whole = rate.round() + 0.0;
+        let rate_unit = rates[scale];
+        return if tenths.abs() < 10.0 && (!is_ceiling || tenths.fract() != 0.0) {
+            format!("{tenths:.1} {rate_unit}")
+        } else {
+            format!("{whole:.0} {rate_unit}")
+        };
+    }
+
+    let mut formatted = if value != 0.0 && value.abs() < 0.001 {
+        format!("{value:.2e}")
+    } else {
+        let decimal = format!("{value:.3}");
+        let decimal = decimal.trim_end_matches('0').trim_end_matches('.');
+        let decimal = if decimal == "-0" { "0" } else { decimal };
+        let (whole, fraction) = decimal.split_once('.').unwrap_or((decimal, ""));
+        let digits = whole.trim_start_matches('-');
+        let mut grouped = String::new();
+        if whole.starts_with('-') {
+            grouped.push('-');
+        }
+        for (index, digit) in digits.chars().enumerate() {
+            if index != 0 && (digits.len() - index).is_multiple_of(3) {
+                grouped.push(',');
+            }
+            grouped.push(digit);
+        }
+        if !fraction.is_empty() {
+            grouped.push('.');
+            grouped.push_str(fraction);
+        }
+        grouped
+    };
+    if !unit.is_empty() {
+        formatted.push(' ');
+        formatted.push_str(unit);
+    }
+    formatted
+}
+
 /// A whole number goes on the wire without a fraction, as `schema/protocol/golden-frames-v2.json` writes it.
 fn wire_number<S: Serializer>(value: f64, serializer: S) -> Result<S::Ok, S::Error> {
     if value.fract() == 0.0 && value.abs() <= VALUE_MAX {

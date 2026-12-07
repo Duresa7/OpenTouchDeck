@@ -132,7 +132,8 @@ async fn assert_downgraded_meter_values(schema: u8) {
                 account: String::new(),
                 stream: stream.into(),
                 sample: 1,
-                ttl_ms: 5_000,
+                // Long enough that no value goes stale while the test runs.
+                ttl_ms: 60_000,
                 value: LiveValue::Number(value),
             },
         );
@@ -204,6 +205,101 @@ async fn assert_downgraded_meter_values(schema: u8) {
         assert!(!widget.stale);
     }
     assert!(deck.view().tiles.iter().all(|tile| tile.live.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_widget_value_goes_stale_when_its_ttl_lapses() {
+    let companion = TestCompanion::start_with_monitors(virtual_support::primary(1920, 1080)).await;
+    let handle = companion.handle();
+    let devices = handle.virtual_devices();
+    let config = devices.add("Desk", VirtualDisplay::Primary).unwrap();
+    devices.wrap_next_carrier(move |inner| {
+        Box::new(OlderDevice {
+            inner,
+            schema: 3,
+            sets: Arc::default(),
+        })
+    });
+    let display = virtual_support::target(devices).await;
+    let deck = devices.display_ready(&display).unwrap();
+
+    let mut layout = Layout::parse(include_bytes!(
+        "../../../../schema/examples/tile-styles.json"
+    ))
+    .unwrap();
+    let Page::Grid { tiles, .. } = &mut layout.pages[0] else {
+        panic!("grid page")
+    };
+    tiles.clear();
+    layout.schema = 1;
+    let mut editor = handle.open_editor(&config.id).unwrap();
+    editor.start(layout).unwrap();
+    let integrations = handle.integrations().summaries();
+    let integration = integrations
+        .iter()
+        .find(|item| item.id == "cliproxyapi")
+        .unwrap();
+    let preset = integration
+        .presets
+        .iter()
+        .find(|preset| preset.id == "five_hour_pct")
+        .unwrap();
+    let tile = editor
+        .place_preset(
+            preset,
+            "cliproxyapi",
+            &integration.streams,
+            true,
+            AddTarget::Auto,
+        )
+        .unwrap();
+    let inject = |sample: u64, value: f64| {
+        companion.live_sample(
+            "cliproxyapi",
+            LiveSample {
+                account: String::new(),
+                stream: "five_hour_pct".into(),
+                sample,
+                ttl_ms: 5_000,
+                value: LiveValue::Number(value),
+            },
+        );
+    };
+    inject(1, 24.0);
+    editor.send(Capabilities::default()).await.unwrap();
+
+    let shown = |value: &str, stale: bool| {
+        let deck = deck.clone();
+        let tile = tile.clone();
+        let value = value.to_owned();
+        async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while deck
+                    .widget_value(&tile)
+                    .is_none_or(|widget| widget.value != value || widget.stale != stale)
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "expected {value:?} with stale {stale}, got {:?}",
+                    deck.widget_value(&tile)
+                )
+            });
+        }
+    };
+    shown("24%", false).await;
+
+    // The source stops reporting: the same sample stays the newest one past its TTL.
+    companion.clock().advance(Duration::from_secs(6));
+    shown("24%", true).await;
+    companion.let_live_rounds_run(2).await;
+    assert!(deck.widget_value(&tile).unwrap().stale);
+
+    inject(2, 30.0);
+    shown("30%", false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

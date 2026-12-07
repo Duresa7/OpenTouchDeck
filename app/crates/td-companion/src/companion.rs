@@ -162,6 +162,7 @@ impl Handle {
             links.clone(),
             integrations.clone(),
             authority.clone(),
+            clock.clone(),
         );
         live.observe_hidden(virtual_devices.observe_hidden());
         let turned_on = integrations.clone();

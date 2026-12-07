@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 #[test]
 fn the_cover_thread_makes_only_covers_for_current_samples_then_wakes_a_round() {
-    let shared = Arc::new(Shared::new(test_authority()));
+    let shared = Arc::new(Shared::new(test_authority(), Clock::default()));
     let fake = Arc::new(FakeControl::default());
     fake.add_picture("sha256:old", noise_png(100, 100, 1));
     fake.add_picture("sha256:new", noise_png(100, 100, 2));
@@ -40,7 +40,7 @@ fn the_cover_thread_makes_only_covers_for_current_samples_then_wakes_a_round() {
 
 #[test]
 fn review_corrupt_picture_is_requested_once_across_rounds() {
-    let shared = Arc::new(Shared::new(test_authority()));
+    let shared = Arc::new(Shared::new(test_authority(), Clock::default()));
     let fake = Arc::new(FakeControl::default());
     fake.add_picture("bad", b"broken".to_vec());
     fake.publish(&[("cover", LiveValue::Image(Some("bad".into())))]);

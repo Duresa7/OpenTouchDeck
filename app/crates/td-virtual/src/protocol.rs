@@ -445,7 +445,9 @@ impl DeckState {
         };
         let mut reply = json!(widget);
         reply["tile"] = json!(set.tile);
-        self.widgets.insert(set.tile.into(), widget);
+        let active = slot(self.orientation);
+        self.widgets[active].insert(set.tile.into(), widget);
+        self.publish_view();
         Ok(reply)
     }
 
@@ -716,9 +718,11 @@ impl DeckState {
                 return refuse("storage", "Could not save the Layout");
             }
         }
+        // The values belong to the Tiles of the Layout this one replaces, as the Firmware
+        // clears its widget table when it rebuilds the deck.
+        deck.widgets[slot(orientation)].clear();
         if orientation == deck.orientation {
             deck.live.bind(&layout, Some(&data));
-            deck.widgets.clear();
         }
         deck.slots[slot(orientation)] = Some(Stored {
             bytes: data,

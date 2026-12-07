@@ -2,7 +2,10 @@ use std::fmt::Write;
 
 use td_core::{
     layout::TileRender,
-    live::{LiveValue, NowPlayingLayout, ScreenSize, SpotifyMarkKind, now_playing_layout_for},
+    live::{
+        LiveValue, NowPlayingLayout, ScreenSize, SpotifyMarkKind, format_number, format_time_left,
+        now_playing_layout_for,
+    },
 };
 use td_virtual::{LiveStreamView, TileView};
 
@@ -48,15 +51,12 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             });
             data.available = latest.is_some();
             data.headline = latest
-                .map_or_else(
-                    || "--".into(),
-                    |value| format_graph_value(value, unit, false),
-                )
+                .map_or_else(|| "--".into(), |value| format_number(value, unit, false))
                 .into();
             data.status = status(data.available, data.stale).into();
             let newest = graph.points(w, h).flatten().last();
             if !percent && newest.is_some() {
-                data.ceiling = format_graph_value(graph.high, unit, true).into();
+                data.ceiling = format_number(graph.high, unit, true).into();
             }
             (data.dot_x, data.dot_y) =
                 newest.map_or((-1.0, -1.0), |(x, y)| (f32::from(x), f32::from(y)));
@@ -78,10 +78,7 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             data.stale = stale(reading);
             data.status = status(data.available, data.stale).into();
             data.headline = latest
-                .map_or_else(
-                    || "--".into(),
-                    |value| format_graph_value(value, "%", false),
-                )
+                .map_or_else(|| "--".into(), |value| format_number(value, "%", false))
                 .into();
             data.meter_level = latest.unwrap_or_default().clamp(0.0, 100.0) as f32;
             data.caption = stream("caption")
@@ -134,6 +131,17 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             apply_now_playing_layout(&mut data, &layout);
             // The cover arrives as an Asset reference on the "cover" stream. The window's image
             // loader decodes it (`TileView::cover`) and the Tile hands it to the look.
+        }
+        None => {
+            if let Some(widget) = &tile.widget {
+                data.kind = DeckLiveKind::Widget;
+                data.available = !widget.value.is_empty();
+                data.headline = widget.value.as_str().into();
+                data.caption = widget.caption.as_str().into();
+                data.widget_bar = widget.bar as f32;
+                data.stale = widget.stale;
+                data.status = if widget.stale { "Stale" } else { "" }.into();
+            }
         }
         _ => {}
     }
@@ -238,102 +246,9 @@ fn status(available: bool, stale: bool) -> &'static str {
 fn format_meter_caption(value: &LiveValue) -> String {
     match value {
         LiveValue::Text(text) => text.clone(),
-        LiveValue::Number(seconds) => {
-            let seconds = *seconds as u64;
-            match seconds {
-                0 => "0 min left".into(),
-                1..3600 => format!("{} min left", (seconds / 60).max(1)),
-                3600..86400 => format!("{} hr left", seconds / 3600),
-                _ => {
-                    let days = seconds / 86400;
-                    let unit = if days == 1 { "day" } else { "days" };
-                    format!("Resets in {days} {unit}")
-                }
-            }
-        }
+        LiveValue::Number(seconds) => format_time_left(*seconds),
         _ => String::new(),
     }
-}
-
-fn format_graph_value(value: f64, unit: &str, is_ceiling: bool) -> String {
-    // Negative zero reads as zero.
-    let value = if value == 0.0 { 0.0 } else { value };
-    if unit == "%" {
-        let whole = value.round() as i64;
-        return format!("{whole}%");
-    }
-
-    const RATES: [&str; 4] = ["B/s", "KB/s", "MB/s", "GB/s"];
-    const SIZES: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let unit = match unit {
-        "bytes/s" => "B/s",
-        "bytes" => "B",
-        unit => unit,
-    };
-    let ladder = if RATES.contains(&unit) {
-        Some(RATES)
-    } else if SIZES.contains(&unit) {
-        Some(SIZES)
-    } else {
-        None
-    };
-    if let Some((rates, mut scale)) =
-        ladder.and_then(|rates| Some((rates, rates.iter().position(|&rate| rate == unit)?)))
-    {
-        let mut rate = value;
-        // Steps up a unit when the value, as it will print, reaches 1000: 999.96 KB/s prints
-        // as "1.0 MB/s", not "1000 KB/s".
-        let shown = |rate: f64| {
-            if (rate * 10.0).round().abs() < 100.0 {
-                (rate * 10.0).round() / 10.0
-            } else {
-                rate.round()
-            }
-        };
-        while shown(rate).abs() >= 1_000.0 && scale + 1 < rates.len() {
-            rate /= 1_000.0;
-            scale += 1;
-        }
-        // A small negative value that rounds to zero reads as zero: adding 0.0 turns -0.0 into 0.0.
-        let tenths = (rate * 10.0).round() / 10.0 + 0.0;
-        let whole = rate.round() + 0.0;
-        let rate_unit = rates[scale];
-        return if tenths.abs() < 10.0 && (!is_ceiling || tenths.fract() != 0.0) {
-            format!("{tenths:.1} {rate_unit}")
-        } else {
-            format!("{whole:.0} {rate_unit}")
-        };
-    }
-
-    let mut formatted = if value != 0.0 && value.abs() < 0.001 {
-        format!("{value:.2e}")
-    } else {
-        let decimal = format!("{value:.3}");
-        let decimal = decimal.trim_end_matches('0').trim_end_matches('.');
-        let decimal = if decimal == "-0" { "0" } else { decimal };
-        let (whole, fraction) = decimal.split_once('.').unwrap_or((decimal, ""));
-        let digits = whole.trim_start_matches('-');
-        let mut grouped = String::new();
-        if whole.starts_with('-') {
-            grouped.push('-');
-        }
-        for (index, digit) in digits.chars().enumerate() {
-            if index != 0 && (digits.len() - index).is_multiple_of(3) {
-                grouped.push(',');
-            }
-            grouped.push(digit);
-        }
-        if !fraction.is_empty() {
-            grouped.push('.');
-            grouped.push_str(fraction);
-        }
-        grouped
-    };
-    if !unit.is_empty() {
-        formatted.push(' ');
-        formatted.push_str(unit);
-    }
-    formatted
 }
 
 // The Firmware (ui_graph.c) rounds the positive and negative bounds independently
@@ -611,20 +526,6 @@ mod tests {
             format_meter_caption(&LiveValue::Text("At midnight".into())),
             "At midnight"
         );
-    }
-
-    #[test]
-    fn graph_text_matches_shared_vectors() {
-        #[derive(serde::Deserialize)]
-        struct Vectors {
-            graph_values: Vec<(f64, String, bool, String)>,
-        }
-        let vectors: Vectors =
-            serde_json::from_str(include_str!("../../../../../schema/live/text-vectors.json"))
-                .expect("graph text vectors are valid JSON");
-        for (value, unit, is_ceiling, expected) in vectors.graph_values {
-            assert_eq!(format_graph_value(value, &unit, is_ceiling), expected);
-        }
     }
 
     #[test]
