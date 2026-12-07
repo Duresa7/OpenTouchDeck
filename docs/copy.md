@@ -699,6 +699,14 @@ The Firmware draws these on the Device's own screen. A gear at the right end of 
 | Start at sign-in hint | Runs in the tray when you sign in to Windows, so your Devices work right away. |
 | Appearance label | Appearance |
 | Appearance options | Match Windows, Light, Dark |
+| Look group heading | Look |
+| Look, switches row and options | Switches: Standard, Square, Detent, Check |
+| Look, buttons row and options | Buttons: Standard, Sheen, Keycap, Bevel |
+| Look, send row and options | Send: Ring, Sweep, Lights, Ticks, Plane |
+| Look, tabs row and options | Tabs: Underline, Tray, Rail, Sheet, Capsule |
+| Look, empty pages row and options | Empty pages: Plain, Halo, Device, Brackets, Quiet |
+| Look, cards row and options | Cards: Flat, Sheen, Bay, Layered |
+| Look, reset link | Reset to defaults |
 | Paired browsers heading | Paired browsers |
 | Paired browsers, empty | No browsers paired. Choose Open in browser in the tray to pair one. |
 | Troubleshooting entry | Troubleshooting |
