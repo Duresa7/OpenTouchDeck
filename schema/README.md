@@ -179,8 +179,8 @@ fields.
 
 Graph Tiles in schema 3 may set `unit` to a string of up to 8 UTF-8 bytes and
 `warn` to a finite number in that unit. The unit `%` fixes the scale at 0–100.
-The Companion omits both fields when sending to Firmware that supports schema 2.
-On schema 1 Firmware, graph Tiles fall back to plain Tiles.
+The Companion omits both fields and sends schema 2 to Firmware that lacks schema 3.
+Firmware without schema 2 refuses the Layout, as it refuses any schema 2 Layout.
 
 The six built-in icon names reproduce milestone 1's media icons.
 
