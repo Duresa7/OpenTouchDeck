@@ -114,6 +114,7 @@ fn tile(id: &str, label: &str, row: u8, col: u8, icon: Option<&str>, action: Act
         streams: None,
         unit: None,
         warn: None,
+        style: None,
         input: false,
         action,
     }

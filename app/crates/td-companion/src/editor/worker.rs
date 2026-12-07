@@ -38,6 +38,11 @@ pub enum Command {
         tile: String,
         field: ActionField,
     },
+    /// Gives a Tile one of its looks (`tile_looks`) as one edit.
+    SetLook {
+        tile: String,
+        look: String,
+    },
     /// Drops the draft's refused Label and Action values.
     DiscardRejected,
     Add {
@@ -161,7 +166,7 @@ impl Command {
         match self {
             Self::Select { .. } => CommandKind::Select,
             Self::Orientation(_) => CommandKind::Orientation,
-            Self::Edit(_) | Self::EditAction { .. } => CommandKind::Edit,
+            Self::Edit(_) | Self::EditAction { .. } | Self::SetLook { .. } => CommandKind::Edit,
             Self::DiscardRejected => CommandKind::DiscardRejected,
             Self::Add { .. } => CommandKind::Add,
             Self::AddGif { .. } => CommandKind::AddGif,
@@ -502,6 +507,10 @@ impl Loop {
             Command::EditAction { tile, field } => {
                 edit_action(session, tile, field).map_err(Into::into)
             }
+            Command::SetLook { tile, look } => session
+                .set_look(&tile, &look)
+                .map(|()| Done::Changed)
+                .map_err(Into::into),
             Command::DiscardRejected => session
                 .discard_rejected()
                 .map(|()| Done::Changed)
@@ -691,6 +700,7 @@ mod tests {
             render: Some(TileRender::Graph),
             streams: Some(BTreeMap::from([("value".into(), StreamType::Number)])),
             warn: None,
+            style: None,
             input: false,
         };
         let streams = vec![DataStream {

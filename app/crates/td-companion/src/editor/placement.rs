@@ -233,6 +233,7 @@ fn plain_tile(id: String, label: String, action: Action, row: u8, col: u8) -> Ti
         streams: None,
         unit: None,
         warn: None,
+        style: None,
         input: false,
     }
 }

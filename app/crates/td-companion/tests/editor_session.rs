@@ -54,6 +54,7 @@ fn preset(render: Option<TileRender>) -> PresetTile {
         render,
         streams: None,
         warn: None,
+        style: None,
         input: false,
     }
 }
@@ -235,6 +236,7 @@ async fn bar_and_now_playing_presets_keep_renderers_without_firmware_and_input_o
             streams: BTreeMap::from([("value".into(), StreamType::Number)]),
             unit: None,
             warn: None,
+            style: None,
             input: false,
             action: binding.clone(),
         },
@@ -263,6 +265,7 @@ async fn bar_and_now_playing_presets_keep_renderers_without_firmware_and_input_o
             streams: BTreeMap::from([("value".into(), StreamType::Number)]),
             unit: None,
             warn: None,
+            style: None,
             input: true,
             action: binding,
         },
@@ -360,6 +363,44 @@ async fn sending_schema_three_to_schema_two_firmware_preserves_the_authored_draf
         .unwrap();
     assert_eq!(read.layout, *layout.for_schemas(&[1, 2]));
     assert_eq!(read.layout.schema, 2);
+    assert_eq!(session.push_report().unwrap().revision, read.revision);
+    assert_eq!(session.draft().unwrap().layout(), &layout);
+    assert!(session.draft().unwrap().is_sent());
+
+    let reopened = handle.open_editor(&device).unwrap();
+    assert_eq!(reopened.draft().unwrap().layout(), &layout);
+    assert!(reopened.draft().unwrap().is_sent());
+}
+
+#[tokio::test]
+async fn sending_schema_four_to_schema_three_firmware_preserves_the_authored_draft() {
+    use td_core::editing::Capabilities;
+    let td = td_companion::testing::TestCompanion::start().await;
+    let device = td.plug_device("mock0001").await;
+    let handle = td.handle();
+    let id = td_companion::devices::DeviceId::parse("mock0001").unwrap();
+    let mut caps = handle.devices().get(&id).unwrap().capabilities.unwrap();
+    caps.layout_schemas = vec![1, 2, 3];
+    handle.devices().set_capability_fixture(&id, Some(caps));
+    let mut session = handle.open_editor(&device).unwrap();
+    let mut layout = Layout::parse(include_bytes!(
+        "../../../../schema/examples/tile-styles.json"
+    ))
+    .unwrap();
+    let Page::Grid { tiles, .. } = &mut layout.pages[0] else {
+        panic!("grid page")
+    };
+    tiles.truncate(2); // The legacy Device fixture has no cover-art slots.
+    session.start(layout.clone()).unwrap();
+    session.send(Capabilities::default()).await.unwrap();
+
+    let read = handle
+        .layout_operations()
+        .read(device.to_string(), layout.orientation)
+        .await
+        .unwrap();
+    assert_eq!(read.layout, *layout.for_schemas(&[1, 2, 3]));
+    assert_eq!(read.layout.schema, 3);
     assert_eq!(session.push_report().unwrap().revision, read.revision);
     assert_eq!(session.draft().unwrap().layout(), &layout);
     assert!(session.draft().unwrap().is_sent());
@@ -1715,6 +1756,7 @@ async fn rejected_actions_labels_fields_duplicate_clear_new_layout_and_graph_bin
                 streams: BTreeMap::from([("value".into(), StreamType::Number)]),
                 unit: None,
                 warn: None,
+                style: None,
                 input: false,
                 action: Action::Widget {
                     source: "this_pc".into(),

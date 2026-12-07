@@ -6,7 +6,8 @@ use td_core::{
 use td_host::integrations::{DataStream, PresetTile};
 
 /// Renderer policy shared by placement and previews. Unsupported graphs fall back to their
-/// plain value; bars and now-playing keep their renderer and can show a Firmware requirement.
+/// plain value; bars, now-playing and meters keep their renderer (older Firmware downgrades
+/// schema 4 meters on send or shows a Firmware requirement).
 pub fn placed_appearance(
     preset: &PresetTile,
     integration: &str,
@@ -28,26 +29,16 @@ pub fn placed_appearance(
         .streams
         .clone()
         .unwrap_or_else(|| BTreeMap::from([("value".into(), StreamType::Number)]));
-    let required: &[(&str, StreamType)] = match render {
-        TileRender::Graph | TileRender::Bar => &[("value", StreamType::Number)],
-        TileRender::NowPlaying => &[
-            ("title", StreamType::Text),
-            ("artist", StreamType::Text),
-            ("cover", StreamType::Image),
-            ("state", StreamType::Number),
-        ],
-        TileRender::Gif => return None,
-    };
-    if required.iter().any(|(key, kind)| {
-        declared.get(*key) != Some(kind)
-            && !(render == TileRender::Graph
-                && *key == "value"
-                && declared.get(*key) == Some(&StreamType::Series))
-    }) || declared.iter().any(|(key, kind)| {
-        !required.iter().any(|(k, t)| {
-            key == k && (kind == t || (render == TileRender::Graph && *kind == StreamType::Series))
-        }) && !(render == TileRender::Bar && key == "muted" && *kind == StreamType::Number)
-    }) {
+    let bindings = TileRender::streams(Some(&render));
+    if bindings
+        .iter()
+        .any(|binding| binding.required && !declared.contains_key(binding.id))
+        || declared.iter().any(|(id, kind)| {
+            !bindings
+                .iter()
+                .any(|binding| binding.id == id && binding.kinds.contains(kind))
+        })
+    {
         return None;
     }
     let (unit, warn) = if render == TileRender::Graph {
@@ -67,6 +58,10 @@ pub fn placed_appearance(
         streams: declared,
         unit,
         warn,
+        style: preset
+            .style
+            .clone()
+            .filter(|style| render.supports_style(style)),
         input: preset.input,
         action,
     })

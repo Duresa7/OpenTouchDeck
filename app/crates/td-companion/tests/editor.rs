@@ -528,6 +528,7 @@ fn preset_fallback_preserves_interactive_renderers_and_refuses_bad_bindings() {
         render: Some(TileRender::Graph),
         streams: None,
         warn: td_core::layout::GraphWarning::new(80.0),
+        style: None,
         input: false,
     };
     let streams = [DataStream {
@@ -551,6 +552,7 @@ fn preset_fallback_preserves_interactive_renderers_and_refuses_bad_bindings() {
         Some(Appearance::Live {
             unit: None,
             warn: None,
+            style: None,
             ..
         })
     ));
@@ -566,6 +568,23 @@ fn preset_fallback_preserves_interactive_renderers_and_refuses_bad_bindings() {
     assert!(placed_appearance(&preset, "volume", &streams, false).is_none());
     preset.input = false;
     assert!(placed_appearance(&preset, "volume", &streams, false).is_some());
+
+    preset.render = Some(TileRender::Meter);
+    preset.style = Some("ring".into());
+    preset.streams = Some(BTreeMap::from([
+        ("value".into(), StreamType::Number),
+        ("caption".into(), StreamType::Text),
+    ]));
+    assert!(matches!(
+        placed_appearance(&preset, "volume", &streams, false),
+        Some(Appearance::Live {
+            render: TileRender::Meter,
+            warn: None,
+            style: Some(style),
+            streams,
+            ..
+        }) if style == "ring" && streams["caption"] == StreamType::Text
+    ));
 }
 
 #[tokio::test]

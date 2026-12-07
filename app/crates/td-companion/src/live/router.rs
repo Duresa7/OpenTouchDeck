@@ -93,10 +93,17 @@ pub fn bindings(layout: &Layout) -> Vec<Binding> {
 }
 
 fn source_of(source: &str, account: &str, field: &str, stream: &str) -> StreamKey {
+    let stream = match (source, stream) {
+        (_, "value") => field,
+        ("cliproxyapi", "caption") => {
+            td_host::integrations::limit_reset_stream(field).unwrap_or(stream)
+        }
+        _ => stream,
+    };
     StreamKey {
         integration: source.to_owned(),
         account: account.to_owned(),
-        stream: if stream == "value" { field } else { stream }.to_owned(),
+        stream: stream.to_owned(),
     }
 }
 
@@ -1095,6 +1102,7 @@ mod tests {
                 streams: Some(BTreeMap::from([("value".to_owned(), *kind)])),
                 unit: None,
                 warn: None,
+                style: None,
                 action: Action::Widget {
                     source: "test".into(),
                     field: (*field).into(),
@@ -1120,6 +1128,32 @@ mod tests {
             .iter()
             .map(|set| set["n"].as_u64().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn each_limit_meter_binds_its_reset_stream_to_caption() {
+        let mut layout = Layout::parse(include_bytes!(
+            "../../../../../schema/examples/tile-styles.json"
+        ))
+        .unwrap();
+        let Page::Grid { tiles, .. } = &mut layout.pages[0] else {
+            panic!("grid page")
+        };
+        let meter = &mut tiles[0];
+        for (percent, reset) in [
+            ("five_hour_pct", "five_hour_reset"),
+            ("seven_day_pct", "seven_day_reset"),
+        ] {
+            meter.action = Action::Widget {
+                source: "cliproxyapi".into(),
+                field: percent.into(),
+                account: "fixture".into(),
+            };
+            let binding = stream_source(meter, "caption").unwrap();
+            assert_eq!(binding.stream, reset);
+            assert_eq!(binding.account, "fixture");
+            assert_eq!(stream_source(meter, "value").unwrap().stream, percent);
+        }
     }
 
     #[test]
