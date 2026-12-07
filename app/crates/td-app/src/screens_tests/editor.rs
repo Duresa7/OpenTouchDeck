@@ -728,6 +728,62 @@ fn at_the_largest_text_size_the_editor_fits_the_narrowest_window() {
 }
 
 #[test]
+fn at_large_text_the_layout_bar_keeps_one_line_and_drops_words_only_for_room() {
+    let rig = Rig::start(2560.0);
+    rig.app
+        .ui
+        .window()
+        .set_size(LogicalSize::new(2560.0, 1440.0));
+    look::apply(
+        &rig.app.ui,
+        &look::Look {
+            text_scale: 2.25,
+            ..Default::default()
+        },
+    );
+    rig.plug("mock0001", BoardKind::Device);
+    rig.plug("mock0002", BoardKind::Device);
+    start_blank(&rig);
+    let line = |rig: &Rig| {
+        let layout = rig.one("Layout", AccessibleRole::Button);
+        let send = rig.one("Send to Device", AccessibleRole::Button);
+        let mid = |e: &ElementHandle| e.absolute_position().y + e.size().height / 2.0;
+        (mid(&layout) - mid(&send)).abs() < 1.0
+    };
+    // The save state in words, as opposed to its mark alone (which carries them aloud).
+    let save_words = |rig: &Rig| {
+        let state = rig.app.ui.get_editor().save_state.to_string();
+        rig.labelled(&state)
+            .into_iter()
+            .any(|e| e.accessible_role() == Some(AccessibleRole::Text) && e.size().width > 100.0)
+    };
+    // The picker says the whole name and the connection, even when the name is cut short.
+    settle(&rig.app);
+    let picker = rig.one("Device", AccessibleRole::Button);
+    let said = picker
+        .accessible_description()
+        .unwrap_or_default()
+        .to_string();
+    let name = rig.app.ui.get_editor().device_name.to_string();
+    assert!(
+        said.starts_with(&name) && said.ends_with("Connected"),
+        "the picker says {said:?}"
+    );
+    // A 2560 px window has room for the save state's words beside a centred picker, though
+    // not for Pages and Preview's as well.
+    assert!(line(&rig), "one line at 2560");
+    assert!(save_words(&rig), "the save state in words at 2560");
+    // At 1280 the words give way, and the bar still holds one line.
+    rig.app
+        .ui
+        .window()
+        .set_size(LogicalSize::new(1280.0, 800.0));
+    settle(&rig.app);
+    assert!(line(&rig), "one line at 1280");
+    assert!(!save_words(&rig), "the save state's mark at 1280");
+}
+
+#[test]
 fn the_corner_handle_follows_the_pointer_one_to_one() {
     use slint::{LogicalPosition, platform::PointerEventButton};
     let rig = Rig::start(960.0);

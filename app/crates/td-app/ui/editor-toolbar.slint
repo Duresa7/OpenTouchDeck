@@ -767,6 +767,8 @@ component PickerList inherits Rectangle {
                 list.content-y - bottom + list.visible-height - 8px);
         }
     }
+    // As tall as its rows; the panel that holds it decides how much of that shows.
+    preferred-height: rows.preferred-height;
     list := ScrollView {
         content-width: self.visible-width;
         content-height: max(self.visible-height, rows.preferred-height);
@@ -897,9 +899,11 @@ export component TilePicker inherits Rectangle {
             if !EditorTools.picker-detail: HorizontalLayout {
                 vertical-stretch: 1;
                 spacing: 8px;
+                // Plugins sits right under the sources, not at the panel's foot.
                 if !root.cover: VerticalLayout {
                     width: 128px * min(1.4, Theme.text-scale);
                     spacing: 2px;
+                    alignment: start;
                     accessible-role: tab-list;
                     accessible-label: "Source";
                     for source[i] in EditorTools.picker-sources: RailItem {
@@ -909,7 +913,7 @@ export component TilePicker inherits Rectangle {
                         chosen => { root.pick-source(source.id); }
                         move(step) => { root.pick-source(EditorTools.picker-sources[mod(i + step + EditorTools.picker-sources.length, EditorTools.picker-sources.length)].id); }
                     }
-                    Rectangle { vertical-stretch: 1; }
+                    Rectangle { height: 6px; }
                     ToolButton {
                         text: "Plugins ›";
                         label: "Plugins";
