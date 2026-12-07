@@ -376,6 +376,20 @@ fn about_shows_the_version_and_licences_lists_crates_fonts_and_trademarks() {
     ));
     assert!(text_containing(&app.ui, "no warranty"));
     assert!(text_containing(&app.ui, "Trademarks"));
+    // Each plugin logo is listed with its source, and the marks belong to their owners.
+    assert!(text_containing(
+        &app.ui,
+        "These marks belong to their owners."
+    ));
+    for logo in [
+        "Windows logo",
+        "Apple logo",
+        "Linux (Tux)",
+        "Brandfetch logo",
+        "CLIProxyAPI icon",
+    ] {
+        assert!(text_containing(&app.ui, logo), "{logo} on Licences");
+    }
     with_role(
         &app.ui,
         "GNU General Public License",

@@ -72,7 +72,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
 const SLINT_LICENSE: &str = "GPL-3.0-only";
 
 /// Licences' Trademarks line. The marks it names are in `ui/marks` (see its README).
-pub const TRADEMARKS: &str = "Windows is a trademark of Microsoft. Linux is a trademark of Linus Torvalds. macOS is a trademark of Apple. Other names and logos belong to their owners. Showing them doesn't mean they endorse Open TouchDeck.";
+pub const TRADEMARKS: &str = "These marks belong to their owners. Windows is a trademark of Microsoft. Apple and macOS are trademarks of Apple. Linux is a trademark of Linus Torvalds. CLIProxyAPI, Brandfetch and OpenAI belong to their owners, as do the logos in Icon packs. Showing them doesn't mean they endorse Open TouchDeck.";
 
 pub(crate) fn fill(ui: &AppWindow) {
     ui.set_version(VERSION.into());

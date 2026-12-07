@@ -1457,8 +1457,7 @@ export component PluginGlyph inherits Rectangle {
         : self.id == "media" ? @image-url("marks/media.svg")
         : self.id == "volume" ? @image-url("marks/volume.svg")
         : self.id == "custom" ? @image-url("marks/custom.svg")
-        : self.id == "cliproxy" ? @image-url("marks/neutral-ai.svg")
-        : self.id == "brandfetch" ? @image-url("marks/neutral-logo.svg")
+        : self.id == "brandfetch" ? @image-url("marks/brandfetch.svg")
         : self.mark;
     property <image> picture: self.mark.width > 0 ? self.mark : self.known;
     accessible-role: none;
@@ -1470,7 +1469,20 @@ export component PluginGlyph inherits Rectangle {
     background: Theme.art;
     border-width: Theme.high-contrast ? 1px : 0;
     border-color: self.enabled ? Theme.stroke : Theme.disabled-text;
-    // Every mark is one colour, tinted to follow the theme.
+    // Every mark but CLIProxyAPI's is one colour, tinted to follow the theme; its icon is a
+    // full-colour picture and keeps its colours.
+    if root.id == "cliproxy" && root.mark.width == 0: Rectangle {
+        width: root.size;
+        height: root.size;
+        border-radius: root.border-radius;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: @image-url("marks/cliproxyapi.png");
+            image-fit: cover;
+        }
+    }
     if root.picture.width > 0: Image {
         width: root.size * 0.5;
         height: root.size * 0.5;
@@ -1478,7 +1490,7 @@ export component PluginGlyph inherits Rectangle {
         image-fit: contain;
         colorize: root.ink;
     }
-    if root.picture.width == 0: Glyph {
+    if root.picture.width == 0 && root.id != "cliproxy": Glyph {
         name: root.id;
         size: root.size * 0.5;
         ink: root.ink;
