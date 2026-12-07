@@ -42,7 +42,8 @@ jobs:
     name: ${{ matrix.language }}
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The Rust analysis takes more than 30 minutes; the other languages take about one.
+    timeout-minutes: ${{ matrix.language == 'rust' && 60 || 30 }}
     permissions:
       contents: read
       security-events: write
