@@ -405,86 +405,99 @@ struct SpotifyHeader {
     bottom: i32,
 }
 
+struct HeaderCandidate {
+    kind: SpotifyMarkKind,
+    mark_w: u16,
+    mark_h: u16,
+    link_w: u16,
+    link_h: u16,
+    meta_s: u16,
+}
+
+const LARGE_HEADER_CANDIDATES: &[HeaderCandidate] = &[
+    HeaderCandidate {
+        kind: SpotifyMarkKind::FullLogo,
+        mark_w: 81,
+        mark_h: 22,
+        link_w: SPOTIFY_LINK_W_LARGE,
+        link_h: SPOTIFY_LINK_H_LARGE,
+        meta_s: SPOTIFY_META_LARGE,
+    },
+    HeaderCandidate {
+        kind: SpotifyMarkKind::FullLogo,
+        mark_w: 74,
+        mark_h: 20,
+        link_w: SPOTIFY_LINK_W_COMPACT,
+        link_h: SPOTIFY_LINK_H_COMPACT,
+        meta_s: SPOTIFY_META_COMPACT,
+    },
+    HeaderCandidate {
+        kind: SpotifyMarkKind::Icon,
+        mark_w: 23,
+        mark_h: 22,
+        link_w: SPOTIFY_LINK_W_COMPACT,
+        link_h: SPOTIFY_LINK_H_COMPACT,
+        meta_s: SPOTIFY_META_COMPACT,
+    },
+];
+
+const COMPACT_HEADER_CANDIDATES: &[HeaderCandidate] = &[
+    HeaderCandidate {
+        kind: SpotifyMarkKind::FullLogo,
+        mark_w: 74,
+        mark_h: 20,
+        link_w: SPOTIFY_LINK_W_COMPACT,
+        link_h: SPOTIFY_LINK_H_COMPACT,
+        meta_s: SPOTIFY_META_COMPACT,
+    },
+    HeaderCandidate {
+        kind: SpotifyMarkKind::Icon,
+        mark_w: 23,
+        mark_h: 22,
+        link_w: SPOTIFY_LINK_W_COMPACT,
+        link_h: SPOTIFY_LINK_H_COMPACT,
+        meta_s: SPOTIFY_META_COMPACT,
+    },
+];
+
 fn spotify_header(x: i32, y: i32, w: u16, large: bool) -> Option<SpotifyHeader> {
     // Prefer the full logo (>= 70 px wide); fall back to the standalone icon (>= 21 px).
     // Exclusion zone is half the icon height (rounded up) on all four sides.
-    let candidates: &[(SpotifyMarkKind, u16, u16, u16, u16, u16)] = if large {
-        &[
-            (
-                SpotifyMarkKind::FullLogo,
-                81,
-                22,
-                SPOTIFY_LINK_W_LARGE,
-                SPOTIFY_LINK_H_LARGE,
-                SPOTIFY_META_LARGE,
-            ),
-            (
-                SpotifyMarkKind::FullLogo,
-                74,
-                20,
-                SPOTIFY_LINK_W_COMPACT,
-                SPOTIFY_LINK_H_COMPACT,
-                SPOTIFY_META_COMPACT,
-            ),
-            (
-                SpotifyMarkKind::Icon,
-                23,
-                22,
-                SPOTIFY_LINK_W_COMPACT,
-                SPOTIFY_LINK_H_COMPACT,
-                SPOTIFY_META_COMPACT,
-            ),
-        ]
+    let candidates = if large {
+        LARGE_HEADER_CANDIDATES
     } else {
-        &[
-            (
-                SpotifyMarkKind::FullLogo,
-                74,
-                20,
-                SPOTIFY_LINK_W_COMPACT,
-                SPOTIFY_LINK_H_COMPACT,
-                SPOTIFY_META_COMPACT,
-            ),
-            (
-                SpotifyMarkKind::Icon,
-                23,
-                22,
-                SPOTIFY_LINK_W_COMPACT,
-                SPOTIFY_LINK_H_COMPACT,
-                SPOTIFY_META_COMPACT,
-            ),
-        ]
+        COMPACT_HEADER_CANDIDATES
     };
 
-    for &(kind, mark_w, mark_h, link_w, link_h, meta_s) in candidates {
-        let clear = mark_h.div_ceil(2);
-        let mark_outer_w = mark_w + 2 * clear;
-        let band_h = (mark_h + 2 * clear).max(link_h).max(meta_s);
-        let min_w = mark_outer_w + link_w + SPOTIFY_HEADER_GAP + meta_s;
+    for c in candidates {
+        let clear = c.mark_h.div_ceil(2);
+        let mark_outer_w = c.mark_w + 2 * clear;
+        let band_h = (c.mark_h + 2 * clear).max(c.link_h).max(c.meta_s);
+        let min_w = mark_outer_w + c.link_w + SPOTIFY_HEADER_GAP + c.meta_s;
         if w >= min_w {
             let mark = PixelRect {
                 x: x + i32::from(clear),
-                y: y + i32::from((band_h - mark_h) / 2),
-                w: mark_w,
-                h: mark_h,
+                y: y + i32::from((band_h - c.mark_h) / 2),
+                w: c.mark_w,
+                h: c.mark_h,
             };
-            let meta_x = x + i32::from(w - meta_s);
-            let link_x = meta_x - i32::from(SPOTIFY_HEADER_GAP + link_w);
+            let meta_x = x + i32::from(w - c.meta_s);
+            let link_x = meta_x - i32::from(SPOTIFY_HEADER_GAP + c.link_w);
             let link = PixelRect {
                 x: link_x,
-                y: y + i32::from((band_h - link_h) / 2),
-                w: link_w,
-                h: link_h,
+                y: y + i32::from((band_h - c.link_h) / 2),
+                w: c.link_w,
+                h: c.link_h,
             };
             let metadata = PixelRect {
                 x: meta_x,
-                y: y + i32::from((band_h - meta_s) / 2),
-                w: meta_s,
-                h: meta_s,
+                y: y + i32::from((band_h - c.meta_s) / 2),
+                w: c.meta_s,
+                h: c.meta_s,
             };
             return Some(SpotifyHeader {
                 mark,
-                mark_kind: kind,
+                mark_kind: c.kind,
                 link,
                 metadata,
                 bottom: y + i32::from(band_h),
@@ -1033,11 +1046,19 @@ pub fn spotify_now_playing_layout(
                     }
                     (None, i32::from(pad_x), inner_w)
                 };
+                let (text_y, text_h) = if art.is_some() {
+                    (mid_y, mid_h)
+                } else {
+                    // Narrow tall Text (1x2) omits art: sit right below the header instead of
+                    // leaving a large void above "Playing".
+                    let top_gap = (mid_h - SPOTIFY_TEXT_MIN_H).min(6);
+                    (mid_y + i32::from(top_gap), (mid_h - top_gap).min(104))
+                };
                 let text = PixelRect {
                     x: text_x,
-                    y: mid_y,
+                    y: text_y,
                     w: text_w,
-                    h: mid_h,
+                    h: text_h,
                 };
                 Some(spotify_build_layout(
                     art,
