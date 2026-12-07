@@ -158,14 +158,32 @@ export async function signFile(path, key, version, { timestamp = Math.floor(Date
   if (!Number.isSafeInteger(timestamp) || timestamp < 0) throw new Error('Invalid timestamp');
   const hash = createHash('blake2b512');
   for await (const chunk of createReadStream(path)) hash.update(chunk);
-  const digest = hash.digest();
-  const signature = sign(null, digest, key.privateKey);
   const comment = `timestamp:${timestamp}\tfile:${name}\tversion:${version}`;
+  return wrap(signatureText(hash.digest(), key, comment));
+}
+
+/** A signed .tdfw contains a header, the length of the raw minisign text and the original ZIP. */
+export function signFirmware(bundle, key, version) {
+  if (!version || version.length > 64 || /[^\x21-\x7e]/.test(version)) {
+    throw new Error('The Firmware version must be 1 to 64 printable ASCII characters');
+  }
+  if (bundle.readUInt32LE(0) !== 0x04034b50) throw new Error('Expected an unsigned Firmware ZIP');
+  const digest = createHash('blake2b512').update(bundle).digest();
+  const signature = Buffer.from(signatureText(digest, key, `kind:firmware\tversion:${version}`), 'utf8');
+  const length = Buffer.alloc(2);
+  length.writeUInt16LE(signature.length);
+  const signed = Buffer.concat([Buffer.from('TD-FIRMWARE-SIGNED-1\n'), length, signature, bundle]);
+  if (signed.length > 5 * 1024 * 1024) throw new Error('The signed Firmware exceeds 5 MiB');
+  return signed;
+}
+
+function signatureText(digest, key, comment) {
+  const signature = sign(null, digest, key.privateKey);
   const signed = Buffer.concat([signature, Buffer.from(comment, 'utf8')]);
   const global = sign(null, signed, key.privateKey);
   if (!verify(null, digest, key.publicKey, signature) || !verify(null, signed, key.publicKey, global)) {
     throw new Error('The new signature did not verify');
   }
   const packet = Buffer.concat([ALG_PREHASHED, key.keyId, signature]);
-  return wrap(`untrusted comment: ${SIGNATURE_COMMENT}\n${packet.toString('base64')}\ntrusted comment: ${comment}\n${global.toString('base64')}\n`);
+  return `untrusted comment: ${SIGNATURE_COMMENT}\n${packet.toString('base64')}\ntrusted comment: ${comment}\n${global.toString('base64')}\n`;
 }

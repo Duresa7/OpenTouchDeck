@@ -1,0 +1,9 @@
+# Sign Firmware bundles with the release key
+
+The release workflow uses the minisign key from [ADR 0005](0005-updater-keeps-the-signing-key.md) in the protected `release` environment. It signs the normal Firmware after the ESP32 build and before compiling the app. The app and the release assets receive the same signed file, pinned by SHA-256.
+
+A signed `.tdfw` starts with `TD-FIRMWARE-SIGNED-1\n`, a two-byte little-endian signature length and that many bytes of plain minisign text. The rest is the original Firmware ZIP. The signature covers every byte of the ZIP. The app requires prehashed Ed25519 and checks the signed comment `kind:firmware<TAB>version:<manifest version>`. The MSI verifier requires its existing timestamp, installer filename and version fields, so the two artifact kinds cannot authorize each other. The embedded signature lets **Install from a file** take one file and keeps the release asset self-contained. [Minisign format](https://jedisct1.github.io/minisign/#signature-format)
+
+The Companion verifies a picked file before creating a selection or starting an install. It refuses older unsigned files because their checksums only establish that the images match a manifest anyone can write. Native consent still applies under [ADR 0006](0006-command-approval-on-the-pc.md).
+
+A tagged release requires a verified bundled signature at build time and again when the Companion loads the bundle. A local build can provide its own unsigned ZIP through `TOUCHDECK_FIRMWARE_BUNDLE`. The build and app check the bundle structure and hashes, and New board setup uses that embedded bundle with the existing confirmation dialog. A local build with no bundle has no bundled recovery image. The release dry run exercises the same local path without a release secret. The Companion checks all picked files with the release key in either build. Source builds can still use their own Firmware by embedding it.

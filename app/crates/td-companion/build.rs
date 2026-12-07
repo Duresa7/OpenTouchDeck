@@ -1,5 +1,8 @@
 use std::{env, fs, path::Path};
 
+#[path = "src/features/firmware/package.rs"]
+mod package;
+
 fn git(args: &[&str]) -> Option<String> {
     let output = std::process::Command::new("git").args(args).output().ok()?;
     output
@@ -20,11 +23,19 @@ fn main() {
     }
     // Each channel embeds its own bundle, and each bundle must be the build its channel names: the normal channel never
     // takes a bundle marked `"radio": true`, and the radio channel takes nothing else.
-    embed_firmware("TOUCHDECK_FIRMWARE_BUNDLE", "bundled.tdfw", false);
+    println!("cargo:rerun-if-env-changed=TOUCHDECK_REQUIRE_SIGNED_FIRMWARE");
+    let require_signature = env::var("TOUCHDECK_REQUIRE_SIGNED_FIRMWARE").as_deref() == Ok("1");
+    embed_firmware(
+        "TOUCHDECK_FIRMWARE_BUNDLE",
+        "bundled.tdfw",
+        false,
+        require_signature,
+    );
     embed_firmware(
         "TOUCHDECK_RADIO_FIRMWARE_BUNDLE",
         "bundled-radio.tdfw",
         true,
+        require_signature,
     );
     for name in ["HEAD", "index"] {
         if let Some(path) = git(&["rev-parse", "--git-path", name]) {
@@ -35,13 +46,13 @@ fn main() {
     println!("cargo:rustc-env=TD_BUILD={sha}");
 }
 
-fn embed_firmware(variable: &str, file: &str, radio: bool) {
+fn embed_firmware(variable: &str, file: &str, radio: bool, require_signature: bool) {
     println!("cargo:rerun-if-env-changed={variable}");
     let bytes = match env::var_os(variable) {
         Some(path) => {
             println!("cargo:rerun-if-changed={}", Path::new(&path).display());
             let bytes = fs::read(path).expect("read bundled Firmware");
-            match td_link::bundle::Bundle::parse(&bytes) {
+            match package::load(&bytes, package::RELEASE_KEY, require_signature) {
                 Err(reason) => panic!("{variable} is not a valid Firmware bundle: {reason}"),
                 Ok(bundle) if bundle.manifest.radio != radio => panic!(
                     "{variable} holds the {} build; it takes the {} build only",
@@ -55,6 +66,7 @@ fn embed_firmware(variable: &str, file: &str, radio: bool) {
                 Ok(_) => bytes,
             }
         }
+        None if require_signature && !radio => panic!("{variable} is required for a release"),
         None => Vec::new(),
     };
     // The release recipe names the SHA-256 it recorded in the release manifest, so the Companion embeds exactly

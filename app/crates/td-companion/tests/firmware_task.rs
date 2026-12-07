@@ -15,8 +15,8 @@ use td_companion::{
     testing::InProcessCompanion,
 };
 
-const NORMAL: &[u8] = include_bytes!("../../td-link/tests/fixtures/touchdeck-test.tdfw");
-const RADIO: &[u8] = include_bytes!("../../td-link/tests/fixtures/touchdeck-test-radio.tdfw");
+const NORMAL: &[u8] = include_bytes!("fixtures/signed-normal.tdfw");
+const RADIO: &[u8] = include_bytes!("fixtures/signed-radio.tdfw");
 
 async fn until(task: &FirmwareTask, done: impl Fn(&TaskView) -> bool) -> TaskView {
     let mut views = task.subscribe();
@@ -230,7 +230,7 @@ async fn a_file_that_is_not_firmware_is_refused_in_words() {
     task.start_from(Source::File, None).await;
     assert_eq!(
         task.view().view.text(),
-        "That file isn't a Firmware file for this Device."
+        "Couldn't verify this Firmware file. Download it from an Open TouchDeck release."
     );
 
     // A file of the other build is refused before any dialog asks.

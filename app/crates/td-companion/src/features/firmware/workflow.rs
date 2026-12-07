@@ -43,7 +43,10 @@ impl Firmware {
             let Some(bytes) = prompt.pick().map_err(|_| FirmwareError::Invalid)? else {
                 return Ok(PickResult { bundle: None });
             };
-            let bundle = Arc::new(Bundle::parse(&bytes).map_err(|_| FirmwareError::Invalid)?);
+            let bundle = Arc::new(
+                package::load(&bytes, service.bundle_key, true)
+                    .map_err(|_| FirmwareError::Invalid)?,
+            );
             let mut random = [0u8; 16];
             getrandom::fill(&mut random).map_err(|_| CommonError::Internal)?;
             let id = random
@@ -186,7 +189,6 @@ impl Firmware {
                 bundle: built,
             });
         }
-        // Picked files are unsigned. Version and build checks cannot establish their origin.
         let from_file = selection != "bundled";
         let same_or_newer = same_or_newer(&bundle.manifest.version, &current);
         let consent = from_file || recovery || switching || !same_or_newer;
@@ -202,9 +204,7 @@ impl Firmware {
             )
         };
         if from_file {
-            question.push_str(
-                "\nThis file isn't signed by Open TouchDeck. It will replace this Device's Firmware.",
-            );
+            question.push_str("\nIt will replace this Device's Firmware.");
         }
         let confirmation = Confirmation {
             question,

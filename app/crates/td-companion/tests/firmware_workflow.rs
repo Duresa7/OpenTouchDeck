@@ -21,18 +21,21 @@ use td_link::bundle::Bundle;
 const NORMAL: &[u8] = include_bytes!("../../td-link/tests/fixtures/touchdeck-test.tdfw");
 const RADIO: &[u8] = include_bytes!("../../td-link/tests/fixtures/touchdeck-test-radio.tdfw");
 const V1: &[u8] = include_bytes!("fixtures/firmware-v1.tdfw");
+const SIGNED_NORMAL: &[u8] = include_bytes!("fixtures/signed-normal.tdfw");
+const SIGNED_RADIO: &[u8] = include_bytes!("fixtures/signed-radio.tdfw");
+const SIGNED_V1: &[u8] = include_bytes!("fixtures/signed-v1.tdfw");
 
 struct Prompt {
-    bytes: &'static [u8],
+    bytes: Vec<u8>,
     seen: Mutex<Vec<Confirmation>>,
     answer: Mutex<Option<bool>>,
     closed: AtomicBool,
     accept_on_close: bool,
 }
 impl Prompt {
-    fn new(bytes: &'static [u8]) -> Self {
+    fn new(bytes: &[u8]) -> Self {
         Self {
-            bytes,
+            bytes: bytes.to_vec(),
             seen: Default::default(),
             answer: Default::default(),
             closed: Default::default(),
@@ -45,7 +48,7 @@ impl Prompt {
 }
 impl Prompter for Prompt {
     fn pick(&self) -> Result<Option<Vec<u8>>, String> {
-        Ok(Some(self.bytes.to_vec()))
+        Ok(Some(self.bytes.clone()))
     }
     fn confirm(&self, confirmation: &Confirmation, closed: &(dyn Fn() -> bool + Sync)) -> bool {
         self.seen.lock().unwrap().push(confirmation.clone());
@@ -103,6 +106,82 @@ fn no_writes(td: &InProcessCompanion, serial: &str, reboots: u32) {
 }
 
 #[tokio::test]
+async fn a_tampered_firmware_file_is_refused_before_creating_a_job() {
+    let mut tampered = SIGNED_NORMAL.to_vec();
+    // Change a ZIP header timestamp byte. The images and manifest still parse.
+    let payload = tampered.len() - NORMAL.len();
+    tampered[payload + 10] ^= 1;
+    assert!(Bundle::parse(&tampered[payload..]).is_ok());
+    assert_refused(&tampered).await;
+}
+
+#[tokio::test]
+async fn an_unsigned_firmware_file_is_refused_before_creating_a_job() {
+    assert_refused(NORMAL).await;
+}
+
+#[tokio::test]
+async fn an_installer_signature_cannot_authorize_a_firmware_file() {
+    assert_refused(include_bytes!("fixtures/signed-wrong-kind.tdfw")).await;
+}
+
+#[tokio::test]
+async fn the_signed_version_must_match_the_firmware_version() {
+    assert_refused(include_bytes!("fixtures/signed-wrong-version.tdfw")).await;
+}
+
+async fn assert_refused(bytes: &[u8]) {
+    let mut td = InProcessCompanion::start().await;
+    let id = td.plug_device("mocka").await;
+    let prompt = Arc::new(Prompt::new(bytes));
+    td.handle.firmware().set_prompter(prompt.clone());
+    let picked = td.handle.firmware().pick(id).await;
+    assert!(
+        matches!(picked, Err(FirmwareError::Invalid)),
+        "picker accepted Firmware that failed signature checks"
+    );
+    assert!(prompt.seen.lock().unwrap().is_empty());
+    assert!(td.handle.jobs().list().is_empty());
+    no_writes(&td, "mocka", 0);
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn signed_and_local_bundled_firmware_install_on_a_new_board() {
+    let mut tampered = SIGNED_V1.to_vec();
+    let payload = SIGNED_V1.len() - V1.len();
+    tampered[payload + 10] ^= 1;
+    assert!(Bundle::parse(&tampered[payload..]).is_ok());
+    let mut td = InProcessCompanion::start().await;
+    let firmware = td.handle.firmware();
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            firmware.set_bundles(Some(&tampered), None);
+        }))
+        .is_err(),
+        "the embedded bundle must pass verification before it can be installed"
+    );
+    td.shutdown().await;
+
+    for bytes in [SIGNED_V1, V1] {
+        let mut td = InProcessCompanion::start().await;
+        let board = td.plug_board("newboard", BoardKind::OtherFirmware).await;
+        let firmware = td.handle.firmware();
+        firmware.set_bundles(Some(bytes), None);
+        firmware.script(vec![ConsentAnswer::Accept]);
+        assert_eq!(firmware.builds().unwrap().version, "1.0.0");
+        let job = firmware
+            .start(Operation::Install, board.id, bundled(None))
+            .unwrap();
+        let done = wait(&td, &job).await;
+        assert_eq!(done.state, JobState::Succeeded, "{:?}", done.error);
+        let result: FirmwareResult = serde_json::from_value(done.result.unwrap()).unwrap();
+        assert_eq!(result.version, "1.0.0");
+        td.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn a_newer_file_waits_for_consent_and_declining_or_cancelling_writes_nothing() {
     for answer in [Some(true), Some(false), None] {
         let mut td = InProcessCompanion::start().await;
@@ -111,7 +190,7 @@ async fn a_newer_file_waits_for_consent_and_declining_or_cancelling_writes_nothi
             .set_version("0.9.0");
         let id = td.plug_device("mocka").await;
         let current = td.device(&id).unwrap().firmware.unwrap();
-        let prompt = Arc::new(Prompt::new(V1));
+        let prompt = Arc::new(Prompt::new(SIGNED_V1));
         td.handle.firmware().set_prompter(prompt.clone());
         let info = td
             .handle
@@ -146,9 +225,8 @@ async fn a_newer_file_waits_for_consent_and_declining_or_cancelling_writes_nothi
             assert_eq!(c.version, info.version);
             assert_eq!(c.build, info.build);
             let text = c.text();
-            assert!(text.contains(
-                "This file isn't signed by Open TouchDeck. It will replace this Device's Firmware."
-            ));
+            assert!(text.contains("It will replace this Device's Firmware."));
+            assert!(!text.contains("isn't signed"));
             assert!(text.contains(&format!(
                 "Current: \"0.9.0\"\nCurrent build: \"{}\"",
                 current.build
@@ -207,7 +285,7 @@ async fn selection_is_target_bound_consumed_on_start_and_decline_releases_the_ho
     let td = InProcessCompanion::start().await;
     let a = td.plug_device("mocka").await;
     let b = td.plug_device("mockb").await;
-    let prompt = Arc::new(Prompt::new(NORMAL));
+    let prompt = Arc::new(Prompt::new(SIGNED_NORMAL));
     td.handle.firmware().set_prompter(prompt.clone());
     let info = td
         .handle
@@ -272,7 +350,7 @@ async fn selection_is_target_bound_consumed_on_start_and_decline_releases_the_ho
 async fn selection_expires_at_ten_minutes_without_starting_a_job() {
     let td = InProcessCompanion::start().await;
     let id = td.plug_device("mocka").await;
-    let prompt = Arc::new(Prompt::new(NORMAL));
+    let prompt = Arc::new(Prompt::new(SIGNED_NORMAL));
     td.handle.firmware().set_prompter(prompt.clone());
     let info = td
         .handle
@@ -301,7 +379,7 @@ async fn cancellation_and_consent_expiry_reject_even_a_late_acceptance() {
         let id = td.plug_device("mocka").await;
         let prompt = Arc::new(Prompt {
             accept_on_close: true,
-            ..Prompt::new(NORMAL)
+            ..Prompt::new(SIGNED_NORMAL)
         });
         td.handle.firmware().set_prompter(prompt.clone());
         let job = td
@@ -361,7 +439,7 @@ async fn downgrade_consent_binds_the_bundle_and_suppresses_input_from_every_devi
     })
     .await;
     let reboots = td.deck("mocka").reboots();
-    let prompt = Arc::new(Prompt::new(V1));
+    let prompt = Arc::new(Prompt::new(SIGNED_V1));
     td.handle.firmware().set_prompter(prompt.clone());
     let info = td
         .handle
@@ -387,7 +465,7 @@ async fn downgrade_consent_binds_the_bundle_and_suppresses_input_from_every_devi
         assert!(
             seen[0]
                 .text()
-                .contains("This file isn't signed by Open TouchDeck.")
+                .contains("It will replace this Device's Firmware.")
         );
         assert_eq!(seen[0].current, "2.0.0");
         assert_eq!(seen[0].version, "1.0.0");
@@ -431,7 +509,7 @@ async fn mismatched_files_are_refused_and_switching_builds_requires_exact_consen
     let id = td.plug_device("mocka").await;
     let builds = td.handle.firmware().builds().unwrap();
     let radio_build = builds.radio.unwrap().build;
-    let prompt = Arc::new(Prompt::new(RADIO));
+    let prompt = Arc::new(Prompt::new(SIGNED_RADIO));
     td.handle.firmware().set_prompter(prompt.clone());
     let info = td
         .handle
@@ -524,7 +602,7 @@ async fn same_build_updates_need_no_prompt_and_report_progress_and_rollback() {
             })
         })
         .await;
-        let prompt = Arc::new(Prompt::new(NORMAL));
+        let prompt = Arc::new(Prompt::new(SIGNED_NORMAL));
         td.handle.firmware().set_prompter(prompt.clone());
         if rollback {
             td.deck("mocka").update_mode("rollback");
@@ -578,7 +656,7 @@ async fn disconnects_before_start_and_during_consent_fail_without_writing() {
     let td = InProcessCompanion::start().await;
     let id = td.plug_device("mocka").await;
     let deck = td.deck("mocka");
-    let prompt = Arc::new(Prompt::new(NORMAL));
+    let prompt = Arc::new(Prompt::new(SIGNED_NORMAL));
     td.handle.firmware().set_prompter(prompt.clone());
     let job = td
         .handle

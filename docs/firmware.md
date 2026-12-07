@@ -309,13 +309,12 @@ with `bootloader.bin`, `partition-table.bin`, `touchdeck.bin`, and a `manifest.j
 that names each file's flash offset, size, and SHA-256 with the image's version and
 `elf_sha256`. `python firmware/tools/make_bundle.py --check <bundle>` reads one back.
 
-The `.tdfw` format carries no signature. In the app, every update from a picked
-file asks for confirmation before writing, regardless of its version or build.
-The native dialog warns that the file isn't signed by Open TouchDeck and will
-replace the Device's Firmware, and compares both versions and builds. Declining
-or cancelling writes nothing. The Firmware bundle embedded in the app keeps
-the existing confirmation rules for downgrades and build switches. Bundle
-signing remains a follow-up.
+Tagged releases sign this ZIP and publish a self-contained `touchdeck.tdfw`
+file. The app verifies a picked file before showing the confirmation dialog,
+which compares both versions and builds. Declining or cancelling writes
+nothing. To use a local build's unsigned ZIP in the app, set
+`TOUCHDECK_FIRMWARE_BUNDLE` to its path when building the app and use the
+bundled Firmware path. See [ADR 0016](adr/0016-sign-firmware-bundles.md).
 
 A flash over the cable writes `ota_0` and resets the boot slot to it, so
 `idf.py flash` always recovers the deck. The local verification harness provides
