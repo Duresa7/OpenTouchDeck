@@ -749,6 +749,18 @@ fn actions_are_refused_while_off_disconnected_or_cooling_down() {
         Err(SpotifyError::Reconnect)
     );
     rig.tokens.set_phase(ConnectionPhase::Connected);
+    rig.api.fail(SpotifyError::RateLimited {
+        retry_after: Some(S(30)),
+    });
+    run_for(&rig.clock, &spotify, S(17));
+    assert_eq!(spotify.page().phase, ConnectionPhase::RateLimited);
+    assert!(matches!(
+        spotify.dispatch(SpotifyPageIntent::PlaybackAction {
+            key: shown,
+            action: PlaybackIntent::Next,
+        }),
+        Err(SpotifyError::RateLimited { .. })
+    ));
     spotify
         .dispatch(SpotifyPageIntent::SetEnabled(false))
         .unwrap();
