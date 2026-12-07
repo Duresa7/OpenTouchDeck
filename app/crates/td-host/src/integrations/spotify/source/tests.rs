@@ -258,6 +258,8 @@ fn the_first_read_goes_out_when_sign_in_finishes() {
 fn turning_spotify_back_on_reads_at_once() {
     let (rig, spotify) = rig();
     playing(&rig, &spotify);
+    // Let the Like control's saved-state read and its request spacing pass first.
+    run_for(&rig.clock, &spotify, S(1));
     spotify
         .dispatch(SpotifyPageIntent::SetEnabled(false))
         .unwrap();
@@ -740,6 +742,8 @@ fn every_successful_command_reads_playback_400_ms_later() {
     for (name, command) in commands {
         let (rig, spotify) = rig();
         playing(&rig, &spotify);
+        // Let the Like control's saved-state read and its request spacing pass first.
+        run_for(&rig.clock, &spotify, S(1));
         rig.api.take_calls();
         spotify.dispatch(command(key(&spotify))).unwrap();
         spotify.engine().step();
@@ -755,6 +759,8 @@ fn every_successful_command_reads_playback_400_ms_later() {
 fn a_skip_that_has_not_landed_is_read_once_more_at_1_5_s() {
     let (rig, spotify) = rig();
     playing(&rig, &spotify);
+    // Let the Like control's saved-state read and its request spacing pass first.
+    run_for(&rig.clock, &spotify, S(1));
     rig.api.take_calls();
     spotify
         .dispatch(SpotifyPageIntent::PlaybackAction {
@@ -779,6 +785,8 @@ fn a_skip_that_has_not_landed_is_read_once_more_at_1_5_s() {
 fn a_skip_that_landed_needs_no_recheck() {
     let (rig, spotify) = rig();
     playing(&rig, &spotify);
+    // Let the Like control's saved-state read and its request spacing pass first.
+    run_for(&rig.clock, &spotify, S(1));
     rig.api.take_calls();
     spotify
         .dispatch(SpotifyPageIntent::PlaybackAction {
@@ -800,6 +808,8 @@ fn a_skip_that_landed_needs_no_recheck() {
 fn quick_commands_share_one_follow_up_read() {
     let (rig, spotify) = rig();
     playing(&rig, &spotify);
+    // Let the Like control's saved-state read and its request spacing pass first.
+    run_for(&rig.clock, &spotify, S(1));
     rig.api.take_calls();
     for percent in [10, 20, 30] {
         spotify
@@ -825,6 +835,8 @@ fn quick_commands_share_one_follow_up_read() {
 fn follow_up_reads_wait_out_a_rate_limit() {
     let (rig, spotify) = rig();
     playing(&rig, &spotify);
+    // Let the Like control's saved-state read and its request spacing pass first.
+    run_for(&rig.clock, &spotify, S(1));
     rig.api.take_calls();
     spotify
         .dispatch(SpotifyPageIntent::PlaybackAction {
@@ -1404,6 +1416,8 @@ fn a_drag_is_refused_while_nothing_plays() {
 fn a_progress_drag_seeks_within_the_track_through_the_guard() {
     let (rig, spotify) = rig();
     playing(&rig, &spotify);
+    // Let the Like control's saved-state read and its request spacing pass first.
+    run_for(&rig.clock, &spotify, S(1));
     let spotify = std::sync::Arc::new(spotify);
     rig.api.take_calls();
     assert_eq!(press(&spotify, "progress", Some(61_500.0)), Ok(()));
