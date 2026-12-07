@@ -1955,14 +1955,14 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Client ID field label | Client ID |
 | Client ID placeholder | Paste your Spotify Client ID |
 | Redirect URI label | Redirect URI |
-| Redirect URI value | `http://127.0.0.1/spotify/callback` |
+| Redirect URI value | `http://127.0.0.1:43827/spotify/callback` |
 | Copy button | Copy (accessible name: Copy Redirect URI) |
 | Copy feedback | Copied |
 | Copy failed | Couldn't copy. Select the Redirect URI and copy it. |
 | Setup disclosure | How to set up Spotify |
 | Setup step 1 | Open the Spotify Developer Dashboard and create a personal-use app with a distinct name and description. |
 | Setup step 2 | Select Web API when prompted and accept Spotify's Developer Terms. |
-| Setup step 3 | In Settings, add `http://127.0.0.1/spotify/callback` as a Redirect URI and save. |
+| Setup step 3 | In Settings, add `http://127.0.0.1:43827/spotify/callback` as a Redirect URI and save. |
 | Setup step 4 | In Users and Access, add your Spotify account if it differs from the app owner. |
 | Setup step 5 | Copy the Client ID from Settings, paste it above, and click Connect Spotify. |
 | Connect button | Connect Spotify |
