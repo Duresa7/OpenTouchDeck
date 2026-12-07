@@ -23,8 +23,9 @@ Lane C implements `SpotifySource` through the existing Integration registry
 and Companion session. It supplies `Demand` from the reported Pages of
 eligible Devices and the open Plugin preview. The source asks `TokenSource`
 for a bearer and retries an explicit Web API 401 once with
-`on_unauthorized`. Send writes serially, coalesce volume, keep cooldowns
-shared and poll once after actions. Resolve row keys against the current view
+`on_unauthorized`. Send writes serially, coalesce volume and keep cooldowns
+shared. Read playback 400 ms after the last action of a burst, and once more
+1.5 s after a skip that hasn't landed. Resolve row keys against the current view
 before issuing a command. Use `device_eligibility` for delivery and controls
 and `tile_eligibility` in the Tile panel. The Device push path already uses
 the same typed reason for Spotify Tiles on physical Devices.

@@ -273,7 +273,7 @@ fn connect_exchanges_with_the_runtime_redirect_and_stores_the_grant() {
     assert_eq!(client, CLIENT);
     assert_eq!(code, "fixture-code");
     assert_eq!(redirect, &query(&url, "redirect_uri").unwrap());
-    assert_ne!(redirect, oauth::REDIRECT_URI);
+    assert_ne!(Url::parse(redirect).unwrap().port().unwrap_or(0), 0);
     assert_eq!(
         query(&url, "code_challenge").unwrap(),
         super::super::oauth::tests::challenge_of(verifier)
@@ -294,6 +294,27 @@ fn connect_exchanges_with_the_runtime_redirect_and_stores_the_grant() {
     assert!(!saved.value.contains("access-0"));
     assert_eq!(h.tokens.access_token().unwrap().expose(), "access-0");
     assert_eq!(h.endpoint.refresh_count(), 0);
+}
+
+#[test]
+fn the_exchange_uses_the_port_sign_in_bound_when_the_registered_one_is_held() {
+    // Held here, or already by another test or program. Either way it's busy.
+    let held = std::net::TcpListener::bind(("127.0.0.1", oauth::REDIRECT_PORT));
+    let h = Harness::new(None);
+    let url = h.begin();
+    let redirect = query(&url, "redirect_uri").unwrap();
+    let port = Url::parse(&redirect).unwrap().port().unwrap();
+    if held.is_ok() {
+        assert_ne!(port, oauth::REDIRECT_PORT);
+    }
+    assert!(ok(&h.approve(&url)));
+    wait_for(|| h.tokens.phase() == ConnectionPhase::Connected);
+    let exchanges = h.endpoint.exchanges.lock().unwrap().clone();
+    let [(_, _, _, exchanged)] = exchanges.as_slice() else {
+        panic!("one exchange expected");
+    };
+    assert_eq!(exchanged, &redirect);
+    drop(held);
 }
 
 #[test]
@@ -375,6 +396,49 @@ fn approved_browser_sign_in_starts_playback_for_existing_preview_demand() {
     assert!(ok(&h.approve(&url)));
     wait_for(|| spotify.page().playback.title == "Track A");
     assert_eq!(spotify.page().phase, ConnectionPhase::Connected);
+}
+
+/// The real worker and sign-in listener: the first read reaches the Web API once the browser
+/// sign-in finishes, with no PreviewVisible from the page and nothing toggled.
+#[test]
+fn approved_sign_in_reads_playback_without_a_toggle() {
+    let h = Harness::new(None);
+    h.endpoint
+        .exchange_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(grant("fixture-token-1", Some("fixture-refresh"), None)));
+    let rig = Rig::default();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    let spotify = h.start_source(&rig);
+    spotify.dispatch(SpotifyPageIntent::Connect).unwrap();
+    let url = h.urls.recv_timeout(WAIT).expect("browser opened");
+    assert!(ok(&h.approve(&url)));
+    wait_for(|| rig.api.count("playback") > 0);
+    wait_for(|| spotify.page().playback.title == "Track A");
+    assert_eq!(spotify.page().phase, ConnectionPhase::Connected);
+}
+
+/// The app starts with a stored grant and the Plugin page open: the worker refreshes the bearer
+/// and reads playback on its own.
+#[test]
+fn a_stored_grant_reads_playback_at_startup_without_a_toggle() {
+    let h = Harness::seeded();
+    h.endpoint
+        .next_refresh(Ok(grant("fixture-token-1", None, None)));
+    let rig = Rig::default();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    let spotify = h.start_source(&rig);
+    spotify
+        .dispatch(SpotifyPageIntent::PreviewVisible(true))
+        .unwrap();
+    wait_for(|| spotify.page().playback.title == "Track A");
+    assert_eq!(rig.api.count("playback"), 1);
+    assert_eq!(h.endpoint.refresh_count(), 1);
+    // No sign-in was needed.
+    assert!(h.endpoint.exchanges.lock().unwrap().is_empty());
 }
 
 #[test]

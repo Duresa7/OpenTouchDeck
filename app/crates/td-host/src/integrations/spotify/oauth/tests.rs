@@ -148,19 +148,35 @@ struct Flow {
 }
 
 impl Flow {
+    /// An attempt on any free port, so tests running in parallel never share a listener.
     fn start() -> Self {
+        Self::on(0)
+    }
+
+    /// An attempt that tries `preferred` first, as sign-in tries the registered port.
+    fn on(preferred: u16) -> Self {
         let clock = FakeClock::new();
         let (browser, urls) = FakeBrowser::new();
-        Self::run(browser, urls, clock)
+        Self::run_on(preferred, browser, urls, clock)
     }
 
     fn run(browser: Arc<FakeBrowser>, urls: Receiver<Url>, clock: Arc<FakeClock>) -> Self {
+        Self::run_on(0, browser, urls, clock)
+    }
+
+    fn run_on(
+        preferred: u16,
+        browser: Arc<FakeBrowser>,
+        urls: Receiver<Url>,
+        clock: Arc<FakeClock>,
+    ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, result) = mpsc::channel();
         let (flag, time) = (cancel.clone(), clock.clone());
         thread::spawn(move || {
             let cancelled = || flag.load(Ordering::SeqCst);
-            let _ = tx.send(authorize(
+            let _ = tx.send(authorize_on(
+                preferred,
                 CLIENT,
                 browser.as_ref(),
                 time.as_ref(),
@@ -260,6 +276,85 @@ fn authorize_url_sends_runtime_redirect_and_challenge_but_never_the_verifier() {
     );
     assert!(!url.as_str().contains(&authorization.verifier));
     assert_ne!(query(&url, "state").unwrap(), authorization.verifier);
+}
+
+#[test]
+fn the_redirect_uri_is_the_one_the_setup_steps_show() {
+    assert_eq!(REDIRECT_URI, "http://127.0.0.1:43827/spotify/callback");
+    let registered = Url::parse(REDIRECT_URI).unwrap();
+    assert_eq!(registered.port(), Some(REDIRECT_PORT));
+    assert_eq!(registered.path(), PATH);
+    assert!(is_runtime_redirect(REDIRECT_URI));
+    let copy = include_str!("../../../../../../../docs/copy.md");
+    assert!(
+        copy.contains(&format!("add `{REDIRECT_URI}` as a Redirect URI")),
+        "docs/copy.md setup step 3 shows another URI"
+    );
+}
+
+#[test]
+fn a_free_preferred_port_is_the_one_sign_in_uses() {
+    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let flow = Flow::on(free);
+    let url = flow.url();
+    assert_eq!(port(&url), free);
+    assert!(ok(&send_callback(&url, &valid(&url))));
+    assert_eq!(
+        flow.finish().unwrap().redirect,
+        format!("http://127.0.0.1:{free}/spotify/callback")
+    );
+}
+
+#[test]
+fn a_taken_port_falls_back_to_a_free_one_that_the_redirect_names() {
+    // Another program holds the preferred port for the whole attempt.
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let taken = held.local_addr().unwrap().port();
+    let flow = Flow::on(taken);
+    let url = flow.url();
+    let bound = port(&url);
+    assert_ne!(bound, taken);
+    assert_ne!(bound, 0);
+    assert_eq!(
+        query(&url, "redirect_uri").unwrap(),
+        format!("http://127.0.0.1:{bound}/spotify/callback")
+    );
+    // The Host check follows the bound port, not the one that was taken.
+    let target = format!("{PATH}?{}", valid(&url));
+    assert!(rejected(
+        &get(bound, &target, &format!("127.0.0.1:{taken}")).unwrap()
+    ));
+    assert!(flow.pending());
+    assert!(ok(&send_callback(&url, &valid(&url))));
+    let authorization = flow.finish().unwrap();
+    assert_eq!(authorization.redirect, query(&url, "redirect_uri").unwrap());
+    drop(held);
+}
+
+#[test]
+fn sign_in_still_listens_while_the_registered_port_is_held() {
+    // Held here, or already by another test or program. Either way it's busy.
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, REDIRECT_PORT));
+    let flow = Flow::on(REDIRECT_PORT);
+    let url = flow.url();
+    let bound = port(&url);
+    if held.is_ok() {
+        assert_ne!(bound, REDIRECT_PORT);
+    }
+    assert_eq!(
+        query(&url, "redirect_uri").unwrap(),
+        format!("http://127.0.0.1:{bound}/spotify/callback")
+    );
+    assert!(ok(&send_callback(&url, &valid(&url))));
+    assert_eq!(
+        flow.finish().unwrap().redirect,
+        query(&url, "redirect_uri").unwrap()
+    );
+    drop(held);
 }
 
 #[test]
@@ -561,7 +656,8 @@ fn exchange_posts_the_pkce_form_with_the_runtime_redirect() {
 fn exchange_refuses_a_redirect_other_than_the_runtime_uri() {
     let endpoint = HttpTokenEndpoint::with_origin("http://127.0.0.1:9");
     for redirect in [
-        REDIRECT_URI,
+        "http://127.0.0.1/spotify/callback",
+        "http://127.0.0.1:0/spotify/callback",
         "http://localhost:49152/spotify/callback",
         "http://127.0.0.1:49152/other",
         "https://127.0.0.1:49152/spotify/callback",

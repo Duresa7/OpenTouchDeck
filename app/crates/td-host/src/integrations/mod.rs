@@ -324,7 +324,7 @@ mod tests {
             assert_eq!(summary.status.state, "error");
             assert_eq!(
                 summary.status.message.as_deref(),
-                Some(spotify::source::copy::STORAGE)
+                Some(spotify::source::copy::SETTINGS_UNREADABLE)
             );
             assert_eq!(
                 SecretTokenStore(secrets.clone()).load().unwrap(),
@@ -335,6 +335,75 @@ mod tests {
                 assert_eq!(std::fs::read(&file).unwrap(), b"{");
             } else {
                 assert!(file.is_dir());
+            }
+        }
+    }
+
+    /// Pasting the Client ID again after a damaged `spotify.json` clears the Problem and reuses the
+    /// kept grant when the ID matches, so Spotify connects with no new sign-in. Another ID deletes
+    /// the grant, as before.
+    #[test]
+    fn pasting_the_client_id_again_reuses_a_matching_grant() {
+        use spotify::{
+            model::{ConnectionPhase, SpotifyPageIntent},
+            source::SpotifySource,
+            tokens::{REFRESH_RECORD_VERSION, RefreshRecord, SecretTokenStore, TokenStore},
+        };
+        const CLIENT: &str = "0123456789abcdef0123456789abcdef";
+        const OTHER: &str = "fedcba9876543210fedcba9876543210";
+        for (pasted, kept) in [(CLIENT, true), (OTHER, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("spotify.json"), r#"{"broken": tru"#).unwrap();
+            let secrets = Arc::new(secrets::MemorySecrets::default());
+            let record = RefreshRecord {
+                version: REFRESH_RECORD_VERSION,
+                client_id: CLIENT.into(),
+                refresh_token: "fixture-refresh".into(),
+                authorized_at: std::time::SystemTime::now(),
+                granted_scopes: Default::default(),
+            };
+            SecretTokenStore(secrets.clone()).save(&record).unwrap();
+            let env = Environment {
+                media_provider: Some(Arc::new(media::fake::FakeMedia::default())),
+                volume: Some(volume::fake::FakeVolume::default().factory()),
+                secrets: secrets.clone(),
+                config_file: Some(dir.path().join("sources.json")),
+                fetch: Arc::new(|| Box::new(crate::sources::HttpFetch::new())),
+                spotify: spotify::source::SpotifyTransport::offline(),
+            };
+            let registry = Registry::new(env).expect("the registry loads");
+            let source = registry.spotify().unwrap();
+            let page = source.page();
+            assert_eq!(page.phase, ConnectionPhase::Error);
+            assert_eq!(page.status, spotify::source::copy::SETTINGS_UNREADABLE);
+
+            source
+                .dispatch(SpotifyPageIntent::EditClientId(pasted.into()))
+                .unwrap();
+            let page = source.page();
+            assert_eq!(
+                page.phase,
+                ConnectionPhase::Off,
+                "{pasted}: the Problem clears"
+            );
+            assert_eq!(
+                SecretTokenStore(secrets.clone()).load().unwrap().is_some(),
+                kept,
+                "{pasted}"
+            );
+
+            source
+                .dispatch(SpotifyPageIntent::SetEnabled(true))
+                .unwrap();
+            let summary = registry.list();
+            let summary = summary.iter().find(|s| s.id == spotify::ID).unwrap();
+            if kept {
+                // Connected on the kept grant: no Connect and no browser sign-in.
+                assert_eq!(source.page().phase, ConnectionPhase::Connected);
+                assert_eq!(summary.status.state, "ok");
+            } else {
+                assert_eq!(source.page().phase, ConnectionPhase::Setup);
+                assert_eq!(summary.status.state, "not_configured");
             }
         }
     }

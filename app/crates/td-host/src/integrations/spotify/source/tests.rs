@@ -1,15 +1,17 @@
 //! Source behaviour on a fake clock with a fake Web API and token source. Nothing here reaches Spotify.
 
 use super::super::model::{
-    BusyAction, ConnectionPhase, NoticeSeverity, PlaybackIntent, PlaybackState, PresetId, RowKey,
-    SavedState, SpotifyError, SpotifyPageIntent, UnavailableReason,
+    BusyAction, ConnectionPhase, NoticeSeverity, PlaybackIntent, PlaybackState, PresetId,
+    RepeatMode, RowKey, SavedState, SpotifyError, SpotifyPageIntent, UnavailableReason,
 };
+use super::engine::{FOLLOW_UP_DELAY, SKIP_RECHECK_DELAY};
 use super::fake::{FakeClock, Rig, TARGET};
 use super::*;
 use std::time::{Duration, Instant};
 use td_core::live::LiveValue;
 
 const S: fn(u64) -> Duration = Duration::from_secs;
+const MS: fn(u64) -> Duration = Duration::from_millis;
 
 fn rig() -> (Rig, Spotify) {
     let rig = Rig::default();
@@ -195,6 +197,69 @@ fn a_page_shown_again_soon_waits_for_the_playback_floor() {
     assert_eq!(rig.api.count("playback"), 0);
     run_for(&rig.clock, &spotify, S(3));
     assert_eq!(rig.api.count("playback"), 1);
+}
+
+/// Connect comes only from the open Plugin page, so the first read goes out once sign-in finishes,
+/// even when the page's PreviewVisible never reached the source and nothing was toggled.
+#[test]
+fn the_first_read_goes_out_when_sign_in_finishes() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    rig.tokens.set_phase(ConnectionPhase::Setup);
+    spotify.engine().step();
+    spotify.dispatch(SpotifyPageIntent::Connect).unwrap();
+    spotify.engine().step();
+    assert_eq!(
+        rig.api.calls(),
+        Vec::<String>::new(),
+        "nothing while authorizing"
+    );
+    // The browser sign-in finished.
+    rig.tokens.set_phase(ConnectionPhase::Connected);
+    spotify.engine().step();
+    assert_eq!(rig.api.calls(), ["playback"]);
+    assert_eq!(spotify.page().playback.title, "Track A");
+}
+
+/// Turning Spotify back on starts a new session, so its first read doesn't wait for the last
+/// session's five-second playback floor.
+#[test]
+fn turning_spotify_back_on_reads_at_once() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    spotify
+        .dispatch(SpotifyPageIntent::SetEnabled(false))
+        .unwrap();
+    spotify.engine().step();
+    spotify
+        .dispatch(SpotifyPageIntent::SetEnabled(true))
+        .unwrap();
+    rig.api.take_calls();
+    spotify.engine().step();
+    assert_eq!(rig.api.count("playback"), 1);
+    assert_eq!(text(&spotify, "title"), "Track A");
+}
+
+/// A new session also drops the last one's backoff: the read after Connect goes out at once.
+#[test]
+fn a_new_session_does_not_inherit_the_last_ones_backoff() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    for _ in 0..3 {
+        rig.api.fail(SpotifyError::Transport);
+    }
+    now_playing(&spotify);
+    // Reads at 0, 5 and 15 s fail, which backs off to 20 s.
+    run_for(&rig.clock, &spotify, S(16));
+    assert_eq!(rig.api.count("playback"), 3);
+    rig.tokens.set_phase(ConnectionPhase::Reconnect);
+    spotify.engine().step();
+    rig.tokens.set_phase(ConnectionPhase::Connected);
+    spotify.engine().step();
+    assert_eq!(rig.api.count("playback"), 4);
+    assert_eq!(text(&spotify, "title"), "Track A");
 }
 
 #[test]
@@ -585,6 +650,144 @@ fn an_explicit_401_refreshes_once_and_retries_once() {
 }
 
 // ---- Actions --------------------------------------------------------------------------------------
+
+#[test]
+fn every_successful_command_reads_playback_400_ms_later() {
+    let commands: [(&str, fn(RowKey) -> SpotifyPageIntent); 6] = [
+        ("next", |key| SpotifyPageIntent::PlaybackAction {
+            key,
+            action: PlaybackIntent::Next,
+        }),
+        ("previous", |key| SpotifyPageIntent::PlaybackAction {
+            key,
+            action: PlaybackIntent::Previous,
+        }),
+        ("play/pause", |key| SpotifyPageIntent::PlaybackAction {
+            key,
+            action: PlaybackIntent::PlayPause,
+        }),
+        ("shuffle", |key| SpotifyPageIntent::PlaybackAction {
+            key,
+            action: PlaybackIntent::Shuffle(true),
+        }),
+        ("repeat", |key| SpotifyPageIntent::PlaybackAction {
+            key,
+            action: PlaybackIntent::Repeat(RepeatMode::Track),
+        }),
+        ("volume", |key| SpotifyPageIntent::SetVolume { key, percent: 30 }),
+    ];
+    assert_eq!(FOLLOW_UP_DELAY, MS(400));
+    for (name, command) in commands {
+        let (rig, spotify) = rig();
+        playing(&rig, &spotify);
+        rig.api.take_calls();
+        spotify.dispatch(command(key(&spotify))).unwrap();
+        spotify.engine().step();
+        assert_eq!(rig.api.calls().len(), 1, "{name} goes out first");
+        run_for(&rig.clock, &spotify, MS(399));
+        assert_eq!(rig.api.count("playback"), 0, "{name}: not before 400 ms");
+        run_for(&rig.clock, &spotify, MS(1));
+        assert_eq!(rig.api.count("playback"), 1, "{name}: read at 400 ms");
+    }
+}
+
+#[test]
+fn a_skip_that_has_not_landed_is_read_once_more_at_1_5_s() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    rig.api.take_calls();
+    spotify
+        .dispatch(SpotifyPageIntent::PlaybackAction {
+            key: key(&spotify),
+            action: PlaybackIntent::Next,
+        })
+        .unwrap();
+    spotify.engine().step();
+    // Spotify still reports Track A at the follow-up read.
+    run_for(&rig.clock, &spotify, FOLLOW_UP_DELAY);
+    assert_eq!(rig.api.count("playback"), 1);
+    let before_recheck = SKIP_RECHECK_DELAY - FOLLOW_UP_DELAY - MS(1);
+    run_for(&rig.clock, &spotify, before_recheck);
+    assert_eq!(rig.api.count("playback"), 1);
+    run_for(&rig.clock, &spotify, MS(1));
+    assert_eq!(rig.api.count("playback"), 2, "the recheck at 1.5 s");
+    run_for(&rig.clock, &spotify, S(10));
+    assert_eq!(rig.api.count("playback"), 2, "only one recheck");
+}
+
+#[test]
+fn a_skip_that_landed_needs_no_recheck() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    rig.api.take_calls();
+    spotify
+        .dispatch(SpotifyPageIntent::PlaybackAction {
+            key: key(&spotify),
+            action: PlaybackIntent::Previous,
+        })
+        .unwrap();
+    spotify.engine().step();
+    rig.api
+        .play("spotify:track:fixtureb", "Track B", PlaybackState::Playing);
+    run_for(&rig.clock, &spotify, FOLLOW_UP_DELAY);
+    assert_eq!(rig.api.count("playback"), 1);
+    assert_eq!(text(&spotify, "title"), "Track B");
+    run_for(&rig.clock, &spotify, S(10));
+    assert_eq!(rig.api.count("playback"), 1);
+}
+
+#[test]
+fn quick_commands_share_one_follow_up_read() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    rig.api.take_calls();
+    for percent in [10, 20, 30] {
+        spotify
+            .dispatch(SpotifyPageIntent::SetVolume {
+                key: key(&spotify),
+                percent,
+            })
+            .unwrap();
+        spotify.engine().step();
+        rig.clock.advance(MS(200));
+    }
+    assert_eq!(rig.api.calls(), ["volume 10", "volume 20", "volume 30"]);
+    // The last volume went out at 400 ms, so the one read waits until 800 ms.
+    run_for(&rig.clock, &spotify, MS(199));
+    assert_eq!(rig.api.count("playback"), 0);
+    run_for(&rig.clock, &spotify, MS(1));
+    assert_eq!(rig.api.count("playback"), 1);
+    run_for(&rig.clock, &spotify, S(10));
+    assert_eq!(rig.api.count("playback"), 1);
+}
+
+#[test]
+fn follow_up_reads_wait_out_a_rate_limit() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    rig.api.take_calls();
+    spotify
+        .dispatch(SpotifyPageIntent::PlaybackAction {
+            key: key(&spotify),
+            action: PlaybackIntent::Next,
+        })
+        .unwrap();
+    spotify.engine().step();
+    rig.api.fail(SpotifyError::RateLimited {
+        retry_after: Some(S(30)),
+    });
+    run_for(&rig.clock, &spotify, FOLLOW_UP_DELAY);
+    assert_eq!(rig.api.count("playback"), 1);
+    assert_eq!(spotify.page().phase, ConnectionPhase::RateLimited);
+    // Neither the skip's recheck nor a retry goes out during the cooldown.
+    run_for(&rig.clock, &spotify, S(29));
+    assert_eq!(rig.api.count("playback"), 1);
+    // One read when it ends, and no recheck piled up behind it.
+    run_for(&rig.clock, &spotify, S(2));
+    assert_eq!(rig.api.count("playback"), 2);
+    run_for(&rig.clock, &spotify, S(10));
+    assert_eq!(rig.api.count("playback"), 2);
+}
 
 #[test]
 fn an_action_goes_to_the_shown_target_and_reconciles_once() {
@@ -1071,6 +1274,33 @@ fn playlist_links_and_client_ids_are_validated() {
     assert!(valid_client_id(fake::CLIENT_ID));
     assert!(!valid_client_id("0123"));
     assert!(!valid_client_id("0123456789abcdef0123456789abcdeg"));
+}
+
+/// A `spotify.json` that can't be parsed at load is its own read failure with its own words,
+/// never the save failure's advice about disk space.
+#[test]
+fn a_settings_file_that_does_not_parse_is_unreadable_not_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spotify.json");
+    std::fs::write(&file, r#"{"broken": tru"#).unwrap();
+    assert_eq!(
+        FileSettings(file.clone()).load(),
+        Err(SpotifyError::SettingsUnreadable)
+    );
+    assert_eq!(
+        copy::error(SpotifyError::SettingsUnreadable),
+        copy::SETTINGS_UNREADABLE
+    );
+    assert_ne!(copy::SETTINGS_UNREADABLE, copy::STORAGE);
+
+    let rig = Rig::default();
+    let mut deps = rig.deps();
+    deps.settings = std::sync::Arc::new(FileSettings(file));
+    let spotify = Spotify::manual(deps);
+    let page = spotify.page();
+    assert_eq!(page.phase, ConnectionPhase::Error);
+    assert_eq!(page.status, copy::SETTINGS_UNREADABLE);
+    assert_eq!(page.details.as_deref(), Some("SettingsUnreadable"));
 }
 
 impl Spotify {

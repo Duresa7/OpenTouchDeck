@@ -34,8 +34,13 @@ pub const IDLE_INTERVAL: Duration = Duration::from_secs(60);
 pub const POLL_JITTER: Duration = Duration::from_millis(1500);
 pub const QUEUE_FLOOR: Duration = Duration::from_secs(30);
 pub const TARGETS_FLOOR: Duration = Duration::from_secs(15);
-/// The one playback read after a successful action waits this long for Spotify to apply it.
+/// A predicted track end is read this long after it, so Spotify has moved on to the next track.
 pub const RECONCILE_DELAY: Duration = Duration::from_secs(1);
+/// The playback read after a successful command waits this long for Spotify to apply it. Commands
+/// that land before it goes out push it back, so a burst shares one read.
+pub const FOLLOW_UP_DELAY: Duration = Duration::from_millis(400);
+/// A skip whose follow-up read still shows the old track is read once more this long after it.
+pub const SKIP_RECHECK_DELAY: Duration = Duration::from_millis(1500);
 /// The shortest gap between two automatic playback reads, also at a predicted track boundary or first demand.
 pub const PLAYBACK_FLOOR: Duration = Duration::from_secs(5);
 /// The shortest gap between two automatic requests of any kind.
@@ -93,13 +98,17 @@ pub trait SettingsStore: Send + Sync {
 pub struct FileSettings(pub PathBuf);
 
 impl SettingsStore for FileSettings {
+    /// A missing file is the defaults. One that can't be read or parsed is
+    /// [`SpotifyError::SettingsUnreadable`], never the save error.
     fn load(&self) -> Result<SpotifySettings, SpotifyError> {
         match std::fs::read(&self.0) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| SpotifyError::Storage),
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|_| SpotifyError::SettingsUnreadable)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(SpotifySettings::default())
             }
-            Err(_) => Err(SpotifyError::Storage),
+            Err(_) => Err(SpotifyError::SettingsUnreadable),
         }
     }
 
@@ -210,6 +219,10 @@ struct State {
     cover_tried: Option<Url>,
     data_expires: Option<Instant>,
     next_playback: Option<Instant>,
+    /// The read that follows the last successful command, apart from the regular cadence.
+    follow_up: Option<Instant>,
+    /// After a skip: the track it left and when to read once more if that's still playing.
+    skip_check: Option<(Identity, Instant)>,
     last_playback: Option<Instant>,
     next_queue: Option<Instant>,
     last_queue: Option<Instant>,
@@ -230,6 +243,8 @@ struct State {
     notice: Option<PageNotice>,
     sample: u64,
     heartbeat: Option<Instant>,
+    /// The last housekeeping found Spotify on and connected.
+    in_session: bool,
 }
 
 impl State {
@@ -282,6 +297,8 @@ impl State {
         self.cover_tried = None;
         self.data_expires = None;
         self.next_playback = None;
+        self.follow_up = None;
+        self.skip_check = None;
         self.next_queue = None;
         self.targets_wanted = false;
         self.saved_wanted = false;
@@ -305,6 +322,8 @@ impl State {
     /// Ends the account's session view: data, queued commands and in-flight results.
     fn reset_account(&mut self) {
         self.auth += 1;
+        // The next connected step starts a new session, even if no step saw this one end.
+        self.in_session = false;
         self.clear_data();
         self.error = None;
         self.halted = None;
@@ -473,8 +492,18 @@ impl Engine {
 
     fn housekeeping(state: &mut State, phase: ConnectionPhase, now: Instant) -> bool {
         let before = state.sample;
+        let connected = Self::connected(state, phase);
+        if connected && !state.in_session {
+            // Connect finished, Spotify was turned on or the app started with a grant. The last
+            // session's floors and backoff don't hold back this one's first read.
+            state.last_playback = None;
+            state.last_queue = None;
+            state.backoff = None;
+            state.failures = 0;
+        }
+        state.in_session = connected;
         let demand = state.demand();
-        let needs = Self::connected(state, phase) && demand.needs_playback();
+        let needs = connected && demand.needs_playback();
         let needs_queue = needs && demand.needs_queue();
         if needs && !state.demanded {
             let floor = state.last_playback.map(|last| last + PLAYBACK_FLOOR);
@@ -482,6 +511,8 @@ impl Engine {
             state.data_expires = None;
         } else if !needs && state.demanded {
             state.next_playback = None;
+            state.follow_up = None;
+            state.skip_check = None;
             state.next_queue = None;
             state.data_expires = Some(now + CACHE_TTL);
         }
@@ -584,7 +615,11 @@ impl Engine {
         if !state.demanded {
             return None;
         }
-        if state.next_playback.is_some_and(|due| due <= now) {
+        if [state.next_playback, state.follow_up]
+            .into_iter()
+            .flatten()
+            .any(|due| due <= now)
+        {
             return Some(Job::Playback);
         }
         if let Some(url) = Self::wanted_cover(state)
@@ -655,6 +690,7 @@ impl Engine {
             }
             if state.demanded {
                 due.extend(state.next_playback);
+                due.extend(state.follow_up);
                 if state.queue_demanded {
                     due.extend(state.next_queue);
                 }
@@ -704,6 +740,7 @@ impl Engine {
                     Ok(snapshot) => {
                         Self::succeeded(&mut state);
                         Self::apply_playback(&mut state, &*self.deps.clock, snapshot, now);
+                        Self::after_read(&mut state, now);
                     }
                     Err(SpotifyError::Idle | SpotifyError::NoActiveTarget) => {
                         Self::succeeded(&mut state);
@@ -722,6 +759,7 @@ impl Engine {
                             saved: SavedState::Unknown,
                         };
                         Self::apply_playback(&mut state, &*self.deps.clock, idle, now);
+                        Self::after_read(&mut state, now);
                     }
                     Err(error) => {
                         // The cooldown or backoff decides when the one retry goes out.
@@ -993,6 +1031,27 @@ impl Engine {
         }
     }
 
+    /// Settles the follow-up read and a skip's recheck once a playback read lands.
+    fn after_read(state: &mut State, now: Instant) {
+        let followed_up = state.follow_up.is_some_and(|due| due <= now);
+        if followed_up {
+            state.follow_up = None;
+        }
+        let Some((from, at)) = state.skip_check.clone() else {
+            return;
+        };
+        if state.identity != from {
+            // The skip landed.
+            state.skip_check = None;
+        } else if followed_up || now >= at {
+            // Still the old track: read once more at the recheck time, never again after it.
+            state.skip_check = None;
+            if now < at {
+                state.follow_up = Some(at);
+            }
+        }
+    }
+
     fn after_command(
         state: &mut State,
         clock: &dyn Clock,
@@ -1053,13 +1112,15 @@ impl Engine {
                 if matches!(command.action, SpotifyAction::Transfer { .. }) {
                     state.targets_wanted = state.preview();
                 }
+                if matches!(
+                    command.action,
+                    SpotifyAction::Next { .. } | SpotifyAction::Previous { .. }
+                ) {
+                    state.skip_check = Some((state.identity.clone(), now + SKIP_RECHECK_DELAY));
+                }
                 if state.demanded {
-                    let reconcile = now + RECONCILE_DELAY;
-                    state.next_playback = Some(
-                        state
-                            .next_playback
-                            .map_or(reconcile, |due| due.min(reconcile)),
-                    );
+                    // The rate-limit, backoff and spacing gates in `take_job` still apply to it.
+                    state.follow_up = Some(now + FOLLOW_UP_DELAY);
                 }
                 state.sample += 1;
                 command.finish(Ok(()));
@@ -1154,9 +1215,15 @@ impl Engine {
     fn handle(&self, intent: SpotifyPageIntent, done: Option<Done>) -> Result<(), SpotifyError> {
         let tokens = &self.deps.tokens;
         match intent {
-            SpotifyPageIntent::SetEnabled(enabled) => self.set_enabled(enabled),
+            SpotifyPageIntent::SetEnabled(enabled) => {
+                if enabled {
+                    self.page_open();
+                }
+                self.set_enabled(enabled)
+            }
             SpotifyPageIntent::EditClientId(id) => self.edit_client_id(id),
             SpotifyPageIntent::Connect | SpotifyPageIntent::Reconnect => {
+                self.page_open();
                 let client_id = {
                     let state = self.state.lock().unwrap();
                     if !state.settings.enabled {
@@ -1421,6 +1488,13 @@ impl Engine {
         }
     }
 
+    /// Only the open Plugin page turns Spotify on from its switch or connects, so its preview is
+    /// demand from then on, even if its PreviewVisible never reached this source. The first read
+    /// after sign-in then goes out without the page being opened again.
+    fn page_open(&self) {
+        self.state.lock().unwrap().preview = true;
+    }
+
     fn enqueue(
         state: &mut State,
         action: SpotifyAction,
@@ -1664,7 +1738,8 @@ impl Engine {
             },
             (ConnectionPhase::Reconnect, _) => (copy::RECONNECT.to_owned(), None),
             (ConnectionPhase::Error, _) if state.unreadable => {
-                (copy::STORAGE.to_owned(), Some("Storage".into()))
+                let error = SpotifyError::SettingsUnreadable;
+                (copy::error(error), Some(format!("{error:?}")))
             }
             (ConnectionPhase::Error, _) => {
                 let error = state

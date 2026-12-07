@@ -19,7 +19,12 @@ use std::{
 };
 use url::Url;
 
-pub const REDIRECT_URI: &str = "http://127.0.0.1/spotify/callback";
+/// The Redirect URI the user registers in the Spotify Developer Dashboard, which refuses a
+/// loopback URI without a port.
+pub const REDIRECT_URI: &str = "http://127.0.0.1:43827/spotify/callback";
+/// The port in [`REDIRECT_URI`]. Sign-in listens there first and takes any free port when
+/// another program holds it; the authorize request and token exchange name the port it got.
+pub const REDIRECT_PORT: u16 = 43827;
 const PATH: &str = "/spotify/callback";
 pub(super) const ACCOUNTS: &str = "https://accounts.spotify.com";
 const TOKEN_PATH: &str = "/api/token";
@@ -283,7 +288,25 @@ pub fn authorize(
     clock: &dyn Clock,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Authorization, SpotifyError> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| SpotifyError::SignIn)?;
+    authorize_on(REDIRECT_PORT, client_id, browser, clock, cancelled)
+}
+
+/// The loopback listener on `preferred`, or on any free port when that one is taken or refused.
+fn bind(preferred: u16) -> Result<TcpListener, SpotifyError> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, preferred))
+        .or_else(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+        .map_err(|_| SpotifyError::SignIn)
+}
+
+/// [`authorize`] with the port to try first. The redirect URI carries the port actually bound.
+fn authorize_on(
+    preferred: u16,
+    client_id: &str,
+    browser: &dyn Browser,
+    clock: &dyn Clock,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Authorization, SpotifyError> {
+    let listener = bind(preferred)?;
     listener
         .set_nonblocking(true)
         .map_err(|_| SpotifyError::SignIn)?;
