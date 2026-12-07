@@ -345,6 +345,7 @@ impl Integration for Registered {
                         ("state".into(), StreamType::Number),
                     ])),
                     warn: None,
+                    style: None,
                     input: false,
                 },
                 PresetTile {
@@ -354,6 +355,7 @@ impl Integration for Registered {
                     render: None,
                     streams: None,
                     warn: None,
+                    style: None,
                     input: false,
                 },
             ],

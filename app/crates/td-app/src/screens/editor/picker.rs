@@ -45,6 +45,7 @@ pub(crate) fn action_unavailable(
         streams: None,
         unit: None,
         warn: None,
+        style: None,
         input: false,
         action,
     };
