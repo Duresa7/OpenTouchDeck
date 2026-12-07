@@ -21,7 +21,9 @@ param(
     # SHA-256 of the td-app.exe the package was built from. Needed for -Expect install.
     [string]$ExeSha256,
     # Released MSI with the startup deletion bug. Needed for -Expect install.
-    [string]$PreviousMsi
+    [string]$PreviousMsi,
+    # This build again with a higher patch version, never released: upgrades from this build onward. Needed for -Expect install.
+    [string]$NextMsi
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -45,6 +47,8 @@ $newTarget = 'touchdeck:io.github.duresa7.touchdeck:app:brandfetch:api_key'
 $legacyTarget = 'app:brandfetch:api_key.touchdeck'
 $decoyTarget = 'touchdeck:io.github.duresa7.touchdeck-extra:app:brandfetch:api_key'
 $legacyDecoyTarget = 'other-app:api_key.touchdeck'
+# Inside the exact prefix, but not an ID the app ever writes.
+$unownedDecoyTarget = 'touchdeck:io.github.duresa7.touchdeck:other:brandfetch:api_key'
 $credentialBytes = [byte[]](65, 0, 37, 255)
 
 $msiPath = (Resolve-Path -LiteralPath $Msi).Path
@@ -417,8 +421,8 @@ if ($Expect -eq 'refuse-old-windows') {
     $summary.refusedMessage = ([regex]::Match($result.Log, 'Open TouchDeck needs Windows 11[^\r\n]*')).Value
 }
 else {
-    if (-not $Version -or $ExeSha256 -notmatch '^[a-f0-9]{64}$' -or -not $PreviousMsi) {
-        throw '-Expect install needs -Version, -ExeSha256 and -PreviousMsi.'
+    if (-not $Version -or $ExeSha256 -notmatch '^[a-f0-9]{64}$' -or -not $PreviousMsi -or -not $NextMsi) {
+        throw '-Expect install needs -Version, -ExeSha256, -PreviousMsi and -NextMsi.'
     }
     $previousPath = (Resolve-Path -LiteralPath $PreviousMsi).Path
     $previous = Read-Package $previousPath
@@ -536,7 +540,7 @@ else {
         Assert-That ((Get-Content -LiteralPath (Join-Path $junction 'keep.txt') -Raw).Trim() -ceq 'Keep the junction target') 'The junction reaches the outside sentinel before uninstall.'
         Set-StartupState 'enabled'
         $null = New-ItemProperty -LiteralPath "HKCU:\$runKey" -Name $decoyRun -PropertyType String -Value 'msi-check' -Force
-        foreach ($target in $newTarget, $legacyTarget, $decoyTarget, $legacyDecoyTarget) {
+        foreach ($target in $newTarget, $legacyTarget, $decoyTarget, $legacyDecoyTarget, $unownedDecoyTarget) {
             [MsiFixtures]::WriteCredential($target, $credentialBytes)
             Assert-That ([MsiFixtures]::ReadCredential($target) -ceq $expectedCredential) 'Credential Manager can read the exact seeded bytes.'
         }
@@ -553,12 +557,14 @@ else {
         Assert-That ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ceq 'Keep the junction target') 'The outside junction target and its sentinel are intact.'
         Assert-That ([MsiFixtures]::ReadCredential($decoyTarget) -ceq $expectedCredential) 'The near-miss prefixed credential is intact.'
         Assert-That ([MsiFixtures]::ReadCredential($legacyDecoyTarget) -ceq $expectedCredential) 'The near-miss legacy-suffix credential is intact.'
+        Assert-That ([MsiFixtures]::ReadCredential($unownedDecoyTarget) -ceq $expectedCredential) 'A credential inside the prefix with an ID the app never writes is intact.'
         Assert-That ((Get-ItemPropertyValue -LiteralPath "HKCU:\$runKey" -Name $decoyRun) -ceq 'msi-check') 'The unrelated Run value is intact.'
         $summary.uninstallExitCode = $result.ExitCode
     } finally {
         Finish-App $app 'fresh-install'
         [MsiFixtures]::DeleteCredential($decoyTarget)
         [MsiFixtures]::DeleteCredential($legacyDecoyTarget)
+        [MsiFixtures]::DeleteCredential($unownedDecoyTarget)
         Remove-ItemProperty -LiteralPath "HKCU:\$runKey" -Name $decoyRun -ErrorAction SilentlyContinue
     }
 
@@ -567,6 +573,57 @@ else {
     $result = Invoke-Msiexec 'uninstall-never-launched' @('/x', $productCode)
     Assert-That ($result.ExitCode -eq 0) 'Uninstall succeeds when the app never created data or startup values.'
     Assert-Uninstalled 'Never-launched uninstall' $productCode
+
+    # With td-app.exe gone, the cleanup action is skipped (docs/packaging.md): uninstall
+    # succeeds and keeps the data and keys, which the user can remove by hand.
+    $result = Invoke-Msiexec 'install-exe-missing' @('/i', ('"{0}"' -f $msiPath))
+    Assert-That ($result.ExitCode -eq 0) 'The current MSI installs for the missing-program case.'
+    $app = Start-InstalledApp 'exe-missing'
+    Finish-App $app 'exe-missing'
+    $files = Write-DataFixtures
+    [MsiFixtures]::WriteCredential($newTarget, $credentialBytes)
+    Remove-Item -LiteralPath $installedExe -Force
+    $result = Invoke-Msiexec 'uninstall-exe-missing' @('/x', $productCode)
+    Assert-That ($result.ExitCode -eq 0) "Uninstall succeeds with td-app.exe missing (got $($result.ExitCode))."
+    Assert-That ((Get-Registration $productCode).State -eq -1) 'Uninstall with td-app.exe missing removed the product.'
+    Assert-That ($result.Log -notmatch 'CustomActionSchedule\(Action=UninstallCleanup,') 'The cleanup action was skipped with td-app.exe missing.'
+    foreach ($file in $files.GetEnumerator()) {
+        Assert-That ((Test-Path -LiteralPath $file.Key) -and
+            (Get-FileHash -LiteralPath $file.Key).Hash -ceq $file.Value) 'Skipped cleanup kept a seeded app data file byte for byte.'
+    }
+    Assert-That ([MsiFixtures]::ReadCredential($newTarget) -ceq $expectedCredential) 'Skipped cleanup kept the seeded credential.'
+    Remove-Item -LiteralPath $localRoot, $roamingRoot -Recurse -Force -ErrorAction SilentlyContinue
+    [MsiFixtures]::DeleteCredential($newTarget)
+    Set-StartupState 'missing'
+
+    # From this build onward the outgoing product runs this package's own conditions. Upgrade
+    # to the same binaries packaged with a higher patch version: nothing may be cleaned up.
+    $nextPath = (Resolve-Path -LiteralPath $NextMsi).Path
+    $nextCode = (Read-Package $nextPath).Properties['ProductCode']
+    Assert-That ($nextCode -ine $productCode) 'The next-version fixture is a related product with its own ProductCode.'
+    $result = Invoke-Msiexec 'install-current-before-next' @('/i', ('"{0}"' -f $msiPath))
+    Assert-That ($result.ExitCode -eq 0) 'The current MSI installs before the upgrade to the next version.'
+    $app = Start-InstalledApp 'current-before-next'
+    Finish-App $app 'current-before-next'
+    Set-StartupState 'enabled'
+    $beforeRun = [MsiFixtures]::ReadStartupValue($runKey)
+    $beforeApproved = [MsiFixtures]::ReadStartupValue($approvedKey)
+    $files = Write-DataFixtures
+    [MsiFixtures]::WriteCredential($newTarget, $credentialBytes)
+    $result = Invoke-Msiexec 'upgrade-to-next' @('/i', ('"{0}"' -f $nextPath))
+    Assert-That ($result.ExitCode -eq 0) "The upgrade from this build to the next version succeeds (got $($result.ExitCode))."
+    Assert-That ((Get-Registration $productCode).State -eq -1 -and (Get-Registration $nextCode).State -eq 5) 'The next version replaces this build.'
+    Assert-That ($result.Log -notmatch 'CustomActionSchedule\(Action=UninstallCleanup,') 'The outgoing build did not run its cleanup action during the upgrade.'
+    Assert-That ([MsiFixtures]::ReadStartupValue($runKey) -ceq $beforeRun) 'The upgrade to the next version preserves the exact Run value.'
+    Assert-That ([MsiFixtures]::ReadStartupValue($approvedKey) -ceq $beforeApproved) 'The upgrade to the next version preserves the exact StartupApproved value.'
+    foreach ($file in $files.GetEnumerator()) {
+        Assert-That ((Test-Path -LiteralPath $file.Key) -and
+            (Get-FileHash -LiteralPath $file.Key).Hash -ceq $file.Value) 'The upgrade to the next version preserves a seeded app data file byte for byte.'
+    }
+    Assert-That ([MsiFixtures]::ReadCredential($newTarget) -ceq $expectedCredential) 'The upgrade to the next version preserves the seeded credential.'
+    $result = Invoke-Msiexec 'uninstall-next' @('/x', $nextCode)
+    Assert-That ($result.ExitCode -eq 0) 'Uninstall succeeds after the upgrade to the next version.'
+    Assert-Uninstalled 'Uninstall after the upgrade to the next version' $nextCode
 
     # Without the bridge, the outgoing MSI removes Run and StartupApproved. The enabled
     # and disabled cases below fail on their raw registry comparisons, before the new app starts.
