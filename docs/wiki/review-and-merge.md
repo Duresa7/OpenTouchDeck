@@ -6,4 +6,6 @@ On 2026-11-13, the process correction was to wait for every check before merging
 
 On 2026-11-13, the review process separated blockers from follow-ups. [#376](https://github.com/Duresa7/OpenTouchDeck/issues/376) retained deferred findings from [PR #372](https://github.com/Duresa7/OpenTouchDeck/pull/372) so they did not disappear or widen that PR. [#401](https://github.com/Duresa7/OpenTouchDeck/issues/401) likewise distinguished the keyboard-address privacy blocker from non-blocking discovery hardening. The lesson was to verify findings against code, send blockers back for correction and record nitpicks with their source and rationale as follow-ups.
 
+On 2026-11-13, [PR #406](https://github.com/Duresa7/OpenTouchDeck/pull/406) (merged as [fe1888c](https://github.com/Duresa7/OpenTouchDeck/commit/fe1888c6eb794d67319731306b75df82b0b4536a)) moved CodeQL from GitHub's default setup into `.github/workflows/codeql.yml`, which skips docs-only pull requests. A skipped CodeQL run on a docs-only PR is therefore expected; the rule to wait for every scheduled check still applies.
+
 Related: [overlapping branches](parallel-edit-conflicts.md), [test crypto alerts](test-crypto-alerts.md), [coding standards](../../CODING_STANDARDS.md).
