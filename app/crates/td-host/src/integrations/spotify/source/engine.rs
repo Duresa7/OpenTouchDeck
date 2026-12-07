@@ -175,6 +175,8 @@ type Identity = Option<(Option<ItemUri>, Option<String>)>;
 #[derive(Default)]
 struct State {
     settings: SpotifySettings,
+    /// The settings file couldn't be read. Shown as a Problem until the user saves.
+    unreadable: bool,
     client_id_draft: String,
     client_id_error: Option<String>,
     /// Rises on Off, Disconnect and Client ID change. Results and commands from an older value are dropped.
@@ -335,10 +337,14 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(deps: Deps) -> Self {
-        let settings = deps.settings.load().unwrap_or_default();
+        let (settings, unreadable) = match deps.settings.load() {
+            Ok(settings) => (settings, false),
+            Err(_) => (SpotifySettings::default(), true),
+        };
         let state = State {
             client_id_draft: settings.client_id.clone(),
             settings,
+            unreadable,
             sample: 1,
             ..State::default()
         };
@@ -396,7 +402,9 @@ impl Engine {
     }
 
     fn shown_phase(state: &State, phase: ConnectionPhase, now: Instant) -> ConnectionPhase {
-        if !state.settings.enabled {
+        if state.unreadable {
+            ConnectionPhase::Error
+        } else if !state.settings.enabled {
             ConnectionPhase::Off
         } else if phase != ConnectionPhase::Connected {
             phase
@@ -1477,6 +1485,7 @@ impl Engine {
             next.enabled = enabled;
             self.deps.settings.save(&next)?;
             state.settings = next;
+            state.unreadable = false;
             if !enabled {
                 // Off keeps the grant and stops all traffic and display data.
                 state.reset_account();
@@ -1503,6 +1512,7 @@ impl Engine {
             let previous = std::mem::replace(&mut next.client_id, id.clone());
             self.deps.settings.save(&next)?;
             state.settings = next;
+            state.unreadable = false;
             if !previous.is_empty() {
                 state.reset_account();
             }
@@ -1521,6 +1531,7 @@ impl Engine {
         change(&mut next)?;
         self.deps.settings.save(&next)?;
         state.settings = next;
+        state.unreadable = false;
         state.playlists_gen = state.next_generation();
         Ok(())
     }
@@ -1547,6 +1558,7 @@ impl Engine {
         next.client_id.clear();
         self.deps.settings.save(&next)?;
         state.settings = next;
+        state.unreadable = false;
         state.client_id_draft.clear();
         state.reset_account();
         drop(state);
@@ -1607,6 +1619,9 @@ impl Engine {
                 None => (copy::CONNECTED.to_owned(), None),
             },
             (ConnectionPhase::Reconnect, _) => (copy::RECONNECT.to_owned(), None),
+            (ConnectionPhase::Error, _) if state.unreadable => {
+                (copy::STORAGE.to_owned(), Some("Storage".into()))
+            }
             (ConnectionPhase::Error, _) => {
                 let error = state
                     .halted

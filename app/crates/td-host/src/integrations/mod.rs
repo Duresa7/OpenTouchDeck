@@ -278,6 +278,61 @@ mod tests {
         assert!(Registry::from_registrations(env, [registration, registration]).is_err());
     }
 
+    /// A damaged or unreadable `spotify.json` leaves Spotify in a Problem state. The other Plugins
+    /// still load, the stored grant survives and the file stays as it was until the user saves.
+    #[test]
+    fn a_damaged_spotify_file_keeps_the_other_plugins_and_the_grant() {
+        use spotify::tokens::{REFRESH_RECORD_VERSION, RefreshRecord, SecretTokenStore, TokenStore};
+        for damaged in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("spotify.json");
+            if damaged {
+                std::fs::write(&file, "{").unwrap();
+            } else {
+                // A directory in its place can't be read as a file.
+                std::fs::create_dir(&file).unwrap();
+            }
+            let secrets = Arc::new(secrets::MemorySecrets::default());
+            let record = RefreshRecord {
+                version: REFRESH_RECORD_VERSION,
+                client_id: "0123456789abcdef0123456789abcdef".into(),
+                refresh_token: "fixture-refresh".into(),
+                authorized_at: std::time::SystemTime::now(),
+                granted_scopes: Default::default(),
+            };
+            SecretTokenStore(secrets.clone()).save(&record).unwrap();
+            let env = Environment {
+                media_provider: Some(Arc::new(media::fake::FakeMedia::default())),
+                volume: Some(volume::fake::FakeVolume::default().factory()),
+                secrets: secrets.clone(),
+                config_file: Some(dir.path().join("sources.json")),
+                fetch: Arc::new(|| Box::new(crate::sources::HttpFetch::new())),
+                spotify: spotify::source::SpotifyTransport::offline(),
+            };
+            let registry = Registry::new(env).expect("the registry loads");
+            let list = registry.list();
+            for id in ["media", "volume", spotify::ID] {
+                assert!(list.iter().any(|s| s.id == id), "{id} is missing");
+            }
+            let summary = list.iter().find(|s| s.id == spotify::ID).unwrap();
+            assert_eq!(summary.status.state, "error");
+            assert_eq!(
+                summary.status.message.as_deref(),
+                Some(spotify::source::copy::STORAGE)
+            );
+            assert_eq!(
+                SecretTokenStore(secrets.clone()).load().unwrap(),
+                Some(record),
+                "the stored grant survives"
+            );
+            if damaged {
+                assert_eq!(std::fs::read(&file).unwrap(), b"{");
+            } else {
+                assert!(file.is_dir());
+            }
+        }
+    }
+
     /// `UI_WIDGET_CAPTION_MAX` in `firmware/components/td_ui_core/include/ui_widget_state.h`.
     const FIRMWARE_CAPTION_MAX_BYTES: usize = 16;
 

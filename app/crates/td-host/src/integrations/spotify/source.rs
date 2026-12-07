@@ -576,17 +576,22 @@ fn create(env: &Environment) -> Result<Box<dyn Integration>, Error> {
         Some(file) => Arc::new(FileSettings(file.with_file_name("spotify.json"))),
         None => Arc::new(MemorySettings::default()),
     };
-    let loaded = settings.load().map_err(|_| Error::Storage)?;
-    let tokens = Arc::new(SpotifyTokens::new(
-        TokenDeps {
-            endpoint: env.spotify.endpoint.clone(),
-            store: Arc::new(SecretTokenStore(env.secrets.clone())),
-            browser: env.spotify.browser.clone(),
-            clock: Arc::new(tokens::SystemClock),
-        },
-        loaded.enabled,
-        (!loaded.client_id.is_empty()).then_some(loaded.client_id.as_str()),
-    ));
+    let deps = TokenDeps {
+        endpoint: env.spotify.endpoint.clone(),
+        store: Arc::new(SecretTokenStore(env.secrets.clone())),
+        browser: env.spotify.browser.clone(),
+        clock: Arc::new(tokens::SystemClock),
+    };
+    // Unreadable settings leave Spotify in a Problem state and the grant untouched. The
+    // other Plugins still load, and the file is rewritten only when the user saves.
+    let tokens = Arc::new(match settings.load() {
+        Ok(loaded) => SpotifyTokens::new(
+            deps,
+            loaded.enabled,
+            (!loaded.client_id.is_empty()).then_some(loaded.client_id.as_str()),
+        ),
+        Err(_) => SpotifyTokens::with_unknown_client(deps, false),
+    });
     let api = env.spotify.api.clone();
     let spotify = Spotify::start(Deps {
         api,

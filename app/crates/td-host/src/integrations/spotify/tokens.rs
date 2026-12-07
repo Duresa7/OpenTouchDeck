@@ -200,6 +200,9 @@ struct State {
     reconnect: bool,
     /// The store failed. Requests stay blocked until Disconnect succeeds.
     blocked: bool,
+    /// The Plugin settings couldn't be read, so the stored grant's Client ID can't be checked.
+    /// The grant is left alone until a Client ID is saved.
+    client_unknown: bool,
     /// Bumped by disconnect, Client ID change, an ended grant and each new grant.
     /// Results started under an older generation are discarded.
     generation: u64,
@@ -266,6 +269,20 @@ impl SpotifyTokens {
         }))
     }
 
+    /// The token source when the Plugin settings couldn't be read. The stored grant is neither
+    /// used nor deleted; the first saved Client ID keeps it when it matches and deletes it otherwise.
+    pub fn with_unknown_client(deps: TokenDeps, enabled: bool) -> Self {
+        Self(Arc::new(Inner {
+            deps,
+            state: Mutex::new(State {
+                enabled,
+                client_unknown: true,
+                ..State::default()
+            }),
+            refreshed: Condvar::new(),
+        }))
+    }
+
     /// Delete the grant when the saved Client ID changes. Late results for the old ID are discarded.
     pub fn set_client_id(&self, client_id: &str) -> Result<(), SpotifyError> {
         let mut state = self.0.lock();
@@ -319,6 +336,16 @@ impl Inner {
     }
 
     fn change_client(&self, state: &mut State, client_id: &str) -> Result<(), SpotifyError> {
+        if std::mem::take(&mut state.client_unknown)
+            && valid_client_id(client_id)
+            && let Ok(Some(record)) = self.deps.store.load()
+            && record.client_id == client_id
+        {
+            state.invalidate();
+            state.client_id = Some(client_id.to_owned());
+            state.record = Some(record);
+            return Ok(());
+        }
         let purged = self.purge(state);
         state.client_id = valid_client_id(client_id).then(|| client_id.to_owned());
         purged?;

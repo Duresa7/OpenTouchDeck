@@ -697,6 +697,42 @@ fn a_late_exchange_after_off_disconnect_or_id_change_is_discarded() {
     }
 }
 
+/// Unreadable Plugin settings: the stored grant is kept, unused, until a Client ID is saved.
+#[test]
+fn an_unknown_client_id_keeps_the_grant_until_one_is_saved() {
+    let unknown = |id: Option<&str>| {
+        let secrets = Arc::new(Secrets::default());
+        SecretTokenStore(secrets.clone())
+            .save(&record(CLIENT, "refresh-1"))
+            .unwrap();
+        let clock = FakeClock::new();
+        let (browser, _urls) = FakeBrowser::new();
+        let tokens = SpotifyTokens::with_unknown_client(
+            TokenDeps {
+                endpoint: Arc::new(FakeEndpoint::default()),
+                store: Arc::new(SecretTokenStore(secrets.clone())),
+                browser,
+                clock,
+            },
+            true,
+        );
+        assert_eq!(tokens.phase(), ConnectionPhase::Setup);
+        assert!(SecretTokenStore(secrets.clone()).load().unwrap().is_some());
+        if let Some(id) = id {
+            let _ = tokens.set_client_id(id);
+        }
+        (tokens, SecretTokenStore(secrets).load().unwrap())
+    };
+    let (tokens, stored) = unknown(Some(CLIENT));
+    assert!(stored.is_some());
+    assert_eq!(tokens.phase(), ConnectionPhase::Connected);
+    let (tokens, stored) = unknown(Some(OTHER_CLIENT));
+    assert!(stored.is_none());
+    assert_eq!(tokens.phase(), ConnectionPhase::Setup);
+    let (_, stored) = unknown(None);
+    assert!(stored.is_some());
+}
+
 #[test]
 fn a_client_id_change_deletes_the_grant() {
     let h = Harness::seeded();
