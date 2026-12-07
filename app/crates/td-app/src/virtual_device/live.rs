@@ -16,6 +16,12 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
     let reading = stream("value");
     let unit = f64::from(screen.w.min(screen.h)) / 600.0;
     let mut data = DeckLiveData {
+        style: tile
+            .style
+            .as_deref()
+            .or_else(|| tile.render.and_then(TileRender::default_style))
+            .unwrap_or_default()
+            .into(),
         pressed_part: tile.pressed_part().unwrap_or_default().into(),
         ..DeckLiveData::default()
     };
@@ -47,12 +53,7 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
                     |value| format_graph_value(value, unit, false),
                 )
                 .into();
-            data.status = match (data.available, data.stale) {
-                (false, _) => "No data",
-                (true, true) => "Stale",
-                (true, false) => "",
-            }
-            .into();
+            data.status = status(data.available, data.stale).into();
             let newest = graph.points(w, h).flatten().last();
             if !percent && newest.is_some() {
                 data.ceiling = format_graph_value(graph.high, unit, true).into();
@@ -69,6 +70,32 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
                         && (graph.low..=graph.high).contains(warn)
                 })
                 .map_or(-1.0, |warn| f32::from(graph.y(warn, h)));
+        }
+        Some(TileRender::Meter) => {
+            data.kind = DeckLiveKind::Meter;
+            let latest = number(reading);
+            data.available = latest.is_some();
+            data.stale = stale(reading);
+            data.status = status(data.available, data.stale).into();
+            data.headline = latest
+                .map_or_else(
+                    || "--".into(),
+                    |value| format_graph_value(value, "%", false),
+                )
+                .into();
+            data.meter_level = latest.unwrap_or_default().clamp(0.0, 100.0) as f32;
+            data.caption = stream("caption")
+                .map(|caption| format_meter_caption(&caption.value))
+                .unwrap_or_default()
+                .into();
+            if TileRender::LIMIT_STYLES.contains(&data.style.as_str()) {
+                data.tone = match latest.unwrap_or_default() {
+                    level if level >= 90.0 => "critical",
+                    level if level >= 80.0 => "warn",
+                    _ => "",
+                }
+                .into();
+            }
         }
         Some(TileRender::Bar) => {
             data.kind = DeckLiveKind::Bar;
@@ -133,6 +160,34 @@ fn text(stream: Option<&LiveStreamView>) -> Option<&str> {
 
 fn stale(stream: Option<&LiveStreamView>) -> bool {
     stream.is_some_and(|stream| stream.stale)
+}
+
+fn status(available: bool, stale: bool) -> &'static str {
+    match (available, stale) {
+        (false, _) => "No data",
+        (true, true) => "Stale",
+        (true, false) => "",
+    }
+}
+
+fn format_meter_caption(value: &LiveValue) -> String {
+    match value {
+        LiveValue::Text(text) => text.clone(),
+        LiveValue::Number(seconds) => {
+            let seconds = *seconds as u64;
+            match seconds {
+                0 => "0 min left".into(),
+                1..3600 => format!("{} min left", (seconds / 60).max(1)),
+                3600..86400 => format!("{} hr left", seconds / 3600),
+                _ => {
+                    let days = seconds / 86400;
+                    let unit = if days == 1 { "day" } else { "days" };
+                    format!("Resets in {days} {unit}")
+                }
+            }
+        }
+        _ => String::new(),
+    }
 }
 
 fn format_graph_value(value: f64, unit: &str, is_ceiling: bool) -> String {
@@ -374,6 +429,123 @@ mod tests {
                 "{name} path runs"
             );
         }
+    }
+
+    #[test]
+    fn styled_tiles_render_live_meter_values_and_preserve_media_styles() {
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicU64, Ordering},
+            },
+            time::{Duration, Instant},
+        };
+        use td_core::Layout;
+        use td_link::{
+            Session, SessionConfig,
+            live::{LiveSet, layout_ref, set_live},
+            xfer,
+        };
+
+        let layout = Layout::parse(include_bytes!(
+            "../../../../../schema/examples/tile-styles.json"
+        ))
+        .unwrap();
+        let screen = ScreenSize { w: 1024, h: 600 };
+        let elapsed = Arc::new(AtomicU64::new(0));
+        let clock = elapsed.clone();
+        let start = Instant::now();
+        let (deck, carrier) = td_virtual::Deck::open_with_clock(
+            "020000000001".into(),
+            "Deck".into(),
+            screen,
+            None,
+            move || start + Duration::from_millis(clock.load(Ordering::Relaxed)),
+        )
+        .unwrap();
+        let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+        session.identity(Duration::from_secs(2)).unwrap();
+        xfer::put_layout(&session, layout.orientation, &layout).unwrap();
+        let reference = layout_ref(&layout.to_canonical_json());
+        let mut count = 0;
+        let mut send = |stream, number| {
+            count += 1;
+            set_live(
+                &session,
+                &LiveSet {
+                    layout: &reference,
+                    page: "page",
+                    tile: "limits",
+                    stream,
+                    n: count,
+                    ttl_ms: 1000,
+                    value: &LiveValue::Number(number),
+                },
+            )
+            .unwrap();
+            elapsed.fetch_add(500, Ordering::Relaxed);
+        };
+        let missing = render(&deck.view().tiles[0], screen);
+        assert_eq!(missing.kind, DeckLiveKind::Meter);
+        assert_eq!(missing.status, "No data");
+        assert_eq!(missing.headline, "--");
+
+        send("caption", 1080.0);
+        for (raw, level, tone, headline) in [
+            (-1.0, 0.0, "", "-1%"),
+            (79.0, 79.0, "", "79%"),
+            (80.0, 80.0, "warn", "80%"),
+            (90.0, 90.0, "critical", "90%"),
+            (101.0, 100.0, "critical", "101%"),
+        ] {
+            send("value", raw);
+            let live = render(&deck.view().tiles[0], screen);
+            assert_eq!(live.style, "bar");
+            assert_eq!(live.meter_level, level);
+            assert_eq!(live.tone, tone);
+            assert_eq!(live.headline, headline);
+            assert!(live.status.is_empty());
+        }
+        let view = deck.view();
+        let mut meter = view.tiles[0].clone();
+        meter.style = Some("split".into());
+        assert!(render(&meter, screen).tone.is_empty());
+        meter.style = None;
+        assert_eq!(render(&meter, screen).style, "bar");
+        let mut bar = view.tiles[2].clone();
+        let mut playing = view.tiles[3].clone();
+        assert_eq!(render(&bar, screen).style, "rail");
+        assert_eq!(render(&playing, screen).style, "poster");
+        bar.style = None;
+        playing.style = None;
+        assert_eq!(render(&bar, screen).style, "pill");
+        assert_eq!(render(&playing, screen).style, "split");
+
+        elapsed.fetch_add(500, Ordering::Relaxed);
+        let stale = render(&deck.view().tiles[0], screen);
+        assert_eq!(stale.status, "Stale");
+        assert_eq!(stale.caption, "18 min left");
+    }
+
+    #[test]
+    fn meter_caption_formats_seconds_and_preserves_text() {
+        for (seconds, caption) in [
+            (0.0, "0 min left"),
+            (1.0, "1 min left"),
+            (18.0 * 60.0, "18 min left"),
+            (3599.0, "59 min left"),
+            (3600.0, "1 hr left"),
+            (3.0 * 3600.0, "3 hr left"),
+            (86399.0, "23 hr left"),
+            (86400.0, "Resets in 1 day"),
+            (4.0 * 86400.0, "Resets in 4 days"),
+        ] {
+            assert_eq!(format_meter_caption(&LiveValue::Number(seconds)), caption);
+        }
+        assert_eq!(
+            format_meter_caption(&LiveValue::Text("At midnight".into())),
+            "At midnight"
+        );
     }
 
     #[test]
