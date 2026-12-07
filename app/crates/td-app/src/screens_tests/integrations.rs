@@ -250,7 +250,7 @@ fn show_all_opens_the_category_that_holds_more_than_one_row() {
     let shown = list_count(&rig, "Icons").unwrap();
     assert!(shown < icons, "the All tab shows one row of {icons} Icons");
     // The plugins' sections fit in a row, so they offer no Show all.
-    assert!(!rig.has("Show all Audio, 2"));
+    assert!(!rig.has("Show all Audio, 3"));
 
     rig.press(&format!("Show all Icons, {icons}"));
     rig.until("the Icons tab", |r| {
@@ -296,7 +296,8 @@ fn the_arrow_keys_move_between_tiles_across_sections() {
         back(&rig);
     };
     from_media(&[], "plugin:media");
-    from_media(&[Key::RightArrow], "plugin:volume");
+    from_media(&[Key::RightArrow], "plugin:spotify");
+    from_media(&[Key::RightArrow, Key::RightArrow], "plugin:volume");
     // Left at the first tile stays there.
     from_media(&[Key::LeftArrow], "plugin:media");
     // Down goes to the next section, in the same column or its last tile.
@@ -307,7 +308,10 @@ fn the_arrow_keys_move_between_tiles_across_sections() {
         "plugin:custom",
     );
     // Right past a section's last tile goes on to the next section's first.
-    from_media(&[Key::RightArrow, Key::RightArrow], "plugin:pc");
+    from_media(
+        &[Key::RightArrow, Key::RightArrow, Key::RightArrow],
+        "plugin:pc",
+    );
     // Up comes back.
     from_media(&[Key::DownArrow, Key::DownArrow, Key::UpArrow], "plugin:pc");
 }
@@ -404,55 +408,60 @@ fn the_plugins_tab_lists_every_plugin_by_category_and_opens_their_pages() {
     assert_eq!(rig.app.ui.get_page(), Page::Plugins);
     rig.until("the plugin list and the curated icon packs", |r| {
         has_tile(r, "CLIProxyAPI")
-            && has_tile(r, "Spotify")
+            && tab_count(r, "Audio") == 3
             && slint::Model::row_count(&r.app.ui.global::<crate::IconPacks>().get_curated()) > 0
     });
 
-    // The six plugins by category, then the icon sources. Each tile opens its page and says
-    // its state in its name.
-    assert_eq!(list_count(&rig, "Audio"), Some(3));
-    assert_eq!(list_count(&rig, "System"), Some(1));
-    assert_eq!(list_count(&rig, "Developer"), Some(2));
-    for name in [
-        "Media",
-        "Volume",
-        "Spotify",
-        "PC",
-        "CLIProxyAPI",
-        "Custom",
-        "Brandfetch",
-    ] {
-        let state = tile_state(&rig, name);
-        assert!(
-            [
-                "On",
-                "Off",
-                "Connected",
-                "Waiting",
-                "Not set up",
-                "Problem: needs attention"
-            ]
-            .contains(&state.as_str()),
-            "{name} says {state:?}"
-        );
-    }
-    assert_eq!(
-        tile(&rig, "CLIProxyAPI").accessible_label().unwrap(),
-        "CLIProxyAPI, Off"
-    );
+    // The six plugins by category, then the icon sources. Check each category on its own tab so
+    // the test does not depend on how many tiles fit in one All-tab row.
+    assert!(rig.has("Audio, 3"));
+    assert!(rig.has("System, 1"));
+    assert!(rig.has("Developer, 2"));
     let icons = tab_count(&rig, "Icons");
     assert!(icons >= 1, "Brandfetch leads the Icons");
 
-    // A category shows its own tiles alone, and its tab counts them.
-    rig.one("Developer, 2", AccessibleRole::Tab)
+    for (category, names) in [
+        ("Audio", &["Media", "Spotify", "Volume"][..]),
+        ("System", &["PC"][..]),
+        ("Developer", &["CLIProxyAPI", "Custom"][..]),
+        ("Icons", &["Brandfetch"][..]),
+    ] {
+        pick_tab(&rig, category);
+        rig.until(&format!("{category} tiles"), |r| {
+            names.iter().all(|name| has_tile(r, name))
+        });
+        for name in names {
+            let state = tile_state(&rig, name);
+            assert!(
+                [
+                    "On",
+                    "Off",
+                    "Connected",
+                    "Waiting",
+                    "Not set up",
+                    "Problem: needs attention"
+                ]
+                .contains(&state.as_str()),
+                "{name} says {state:?}"
+            );
+        }
+        if category == "Developer" {
+            assert_eq!(
+                tile(&rig, "CLIProxyAPI").accessible_label().unwrap(),
+                "CLIProxyAPI, Off"
+            );
+            assert!(!has_tile(&rig, "Media"));
+            assert!(rig.labelled("Audio").is_empty());
+        }
+    }
+
+    // Switching back to All brings every category back, and its tab counts all six plugins plus
+    // the icon sources.
+    rig.one(&format!("All, {}", 6 + icons), AccessibleRole::Tab)
         .invoke_accessible_default_action();
-    rig.until("only Developer", |r| {
-        !has_tile(r, "Media") && has_tile(r, "Custom")
+    rig.until("every category", |r| {
+        has_tile(r, "Media") && has_tile(r, "CLIProxyAPI")
     });
-    assert!(rig.labelled("Audio").is_empty());
-    rig.one(&format!("All, {}", 5 + icons), AccessibleRole::Tab)
-        .invoke_accessible_default_action();
-    rig.until("every category", |r| has_tile(r, "Media"));
 
     // The search hides the tiles it doesn't name.
     rig.one("Search plugins", AccessibleRole::TextInput)

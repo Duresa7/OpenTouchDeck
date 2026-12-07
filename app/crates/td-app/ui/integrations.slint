@@ -157,7 +157,7 @@ global Catalogue {
         return id == "this_pc" ? "pc" : id == "cliproxyapi" ? "cliproxy" : id;
     }
     public pure function cat-of(id: string) -> string {
-        return id == "media" || id == "volume" ? "audio" : id == "this_pc" ? "system" : "dev";
+        return id == "media" || id == "volume" || id == "spotify" ? "audio" : id == "this_pc" ? "system" : "dev";
     }
     // A line only where the name can't stand alone.
     public pure function desc-of(row: IntegrationRow) -> string {
