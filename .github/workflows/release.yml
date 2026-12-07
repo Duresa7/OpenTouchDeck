@@ -645,6 +645,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install for the current user, check, and uninstall
         shell: pwsh
+        # Shorter than the job limit, so a hang fails this step and the diagnostics below still upload.
+        timeout-minutes: 12
         env:
           PACKAGED_EXE_SHA256: ${{ steps.files.outputs.exe-sha256 }}
         run: |
