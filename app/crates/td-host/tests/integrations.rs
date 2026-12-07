@@ -116,6 +116,8 @@ fn registry_schema_presets_config_and_summaries_never_contain_secret_values() {
     for id in ["five_hour_pct", "seven_day_pct"] {
         let preset = s.presets.iter().find(|p| p.id == id).unwrap();
         assert_eq!(preset.warn.map(f64::from), Some(80.0));
+        let stream = s.streams.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(stream.unit.as_deref(), Some("%"));
     }
     for summary in summaries.into_iter().filter(|s| s.id == "cliproxyapi") {
         let i = r.get(&summary.id).unwrap();

@@ -82,7 +82,8 @@ impl Entry {
 }
 
 const NUM_GRAPH: &[Draw] = &[Draw::Number, Draw::Graph];
-const NUM_BAR: &[Draw] = &[Draw::Number, Draw::Bar];
+// A usage limit: its number, a bar, or a graph with the limit's warn line.
+const LIMIT: &[Draw] = &[Draw::Number, Draw::Bar, Draw::Graph];
 const TEXT: &[Draw] = &[];
 
 const fn one(field: &'static str, old: &'static str, draw: &'static [Draw]) -> [Shows; 1] {
@@ -298,7 +299,7 @@ pub const ENTRIES: &[Entry] = &[
                 name: "Used",
                 field: "five_hour_pct",
                 old: "5-hour used",
-                draw: NUM_BAR,
+                draw: LIMIT,
             },
             Shows {
                 name: "Resets in",
@@ -320,7 +321,7 @@ pub const ENTRIES: &[Entry] = &[
                 name: "Used",
                 field: "seven_day_pct",
                 old: "7-day used",
-                draw: NUM_BAR,
+                draw: LIMIT,
             },
             Shows {
                 name: "Resets in",
@@ -573,6 +574,11 @@ mod tests {
         assert_eq!(names("this_pc:disk"), ["Busy", "Read", "Write"]);
         assert_eq!(names("cliproxyapi:requests"), ["All", "OK", "Failed"]);
         assert_eq!(names("cliproxyapi:status"), ["Status", "Plan"]);
+        // A usage limit can be drawn as a graph, which carries its warn line.
+        assert_eq!(
+            entry("cliproxyapi:limit5").unwrap().shows[0].draw,
+            [Draw::Number, Draw::Bar, Draw::Graph]
+        );
         let ram_used = classify(&widget("this_pc", "ram_used_bytes", None)).unwrap();
         assert_eq!(
             (ram_used.entry.as_str(), ram_used.shows),

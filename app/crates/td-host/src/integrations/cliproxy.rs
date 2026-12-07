@@ -5,10 +5,18 @@ use serde_json::json;
 use std::time::Instant;
 use td_core::live::LiveValue;
 
-const LIVE_TTL_MS: u64 = 60_000;
+/// How long a reading stays fresh: two poll intervals and a margin, so the next poll (which
+/// starts `interval_s` after the last one finished) lands before it expires.
+fn live_ttl_ms(interval_s: u64) -> u64 {
+    interval_s.saturating_mul(2_000).saturating_add(30_000)
+}
 
-fn graph_sample(reading: &crate::sources::Reading, now_ms: u64) -> Option<LiveSample> {
-    let remaining = LIVE_TTL_MS.saturating_sub(now_ms.saturating_sub(reading.updated));
+fn graph_sample(
+    reading: &crate::sources::Reading,
+    now_ms: u64,
+    interval_s: u64,
+) -> Option<LiveSample> {
+    let remaining = live_ttl_ms(interval_s).saturating_sub(now_ms.saturating_sub(reading.updated));
     if reading.stale || remaining == 0 {
         return None;
     }
@@ -367,7 +375,7 @@ impl Integration for CliProxyIntegration {
         let now_ms = crate::sources::unix_ms(std::time::SystemTime::now());
         self.readings
             .iter()
-            .filter_map(|reading| graph_sample(reading, now_ms))
+            .filter_map(|reading| graph_sample(reading, now_ms, self.settings.interval_s))
             .collect()
     }
     fn delivered(&mut self, delivery: Delivery) {
@@ -391,12 +399,18 @@ mod tests {
             1_000,
             false,
         );
-        let sample = graph_sample(&reading, 2_000).unwrap();
+        let sample = graph_sample(&reading, 2_000, 60).unwrap();
         assert_eq!(sample.value, LiveValue::Number(42.0));
-        assert_eq!(sample.ttl_ms, 59_000);
+        assert_eq!(sample.ttl_ms, 149_000);
         assert_eq!(sample.sample, 1_000);
-        assert!(graph_sample(&reading, 61_000).is_none());
+        // The next poll starts an interval after the last one finished, so a reading must
+        // outlive one interval plus the poll's own time, at any interval.
+        for interval_s in [60, 300] {
+            let next_poll = 1_000 + interval_s * 1_000 + 20_000;
+            assert!(graph_sample(&reading, next_poll, interval_s).is_some());
+            assert!(graph_sample(&reading, 1_000 + live_ttl_ms(interval_s), interval_s).is_none());
+        }
         reading.stale = true;
-        assert!(graph_sample(&reading, 2_000).is_none());
+        assert!(graph_sample(&reading, 2_000, 60).is_none());
     }
 }
