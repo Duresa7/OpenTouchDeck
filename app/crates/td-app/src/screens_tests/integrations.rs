@@ -404,17 +404,19 @@ fn the_plugins_tab_lists_every_plugin_by_category_and_opens_their_pages() {
     assert_eq!(rig.app.ui.get_page(), Page::Plugins);
     rig.until("the plugin list and the curated icon packs", |r| {
         has_tile(r, "CLIProxyAPI")
+            && has_tile(r, "Spotify")
             && slint::Model::row_count(&r.app.ui.global::<crate::IconPacks>().get_curated()) > 0
     });
 
-    // The five plugins by category, then the icon sources. Each tile opens its page and says
+    // The six plugins by category, then the icon sources. Each tile opens its page and says
     // its state in its name.
-    assert_eq!(list_count(&rig, "Audio"), Some(2));
+    assert_eq!(list_count(&rig, "Audio"), Some(3));
     assert_eq!(list_count(&rig, "System"), Some(1));
     assert_eq!(list_count(&rig, "Developer"), Some(2));
     for name in [
         "Media",
         "Volume",
+        "Spotify",
         "PC",
         "CLIProxyAPI",
         "Custom",

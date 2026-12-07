@@ -1903,7 +1903,10 @@ Spotify belongs in Audio alongside Media and Volume. Its Tiles run on the Virtua
 | Quota exceeded | This Spotify developer account reached its request limit. Retry later. |
 | Rate limited (429) | Spotify received too many requests. Retry in {time}. |
 | Sign-in timed out | Spotify sign-in timed out. Connect Spotify again. |
-| Credential store or storage unavailable | Windows Credential Manager isn't available. Restart Open TouchDeck, then retry. |
+| Keychain unavailable, Windows | Windows Credential Manager isn't available. Restart Open TouchDeck, then retry. |
+| Keychain unavailable, Linux | No system keychain is available. Start GNOME Keyring or KWallet, then retry. |
+| Keychain unavailable, elsewhere | No system keychain is available. Start it, then retry. |
+| Settings couldn't be saved or read | Couldn't save the Spotify settings on this PC. Check that the disk has free space, then retry. |
 | Sign-in failed or cancelled | Couldn't sign in to Spotify. Connect Spotify again. |
 | Browser failed to open | Couldn't open the browser. Open it, then connect Spotify again. |
 | Sign-in declined | Spotify sign-in was declined. Connect Spotify again to allow access. |

@@ -17,8 +17,16 @@ pub const SCOPE: &str = "Reconnect Spotify to allow this.";
 pub const NO_TARGET: &str = "Open Spotify on a playback device, then retry.";
 pub const QUOTA: &str = "This Spotify developer account reached its request limit. Retry later.";
 pub const TIMEOUT: &str = "Spotify sign-in timed out. Connect Spotify again.";
+/// The keychain message for this platform, as the Brandfetch "No keychain" rows in copy.md.
+#[cfg(windows)]
 pub const CREDENTIALS: &str =
     "Windows Credential Manager isn't available. Restart Open TouchDeck, then retry.";
+#[cfg(target_os = "linux")]
+pub const CREDENTIALS: &str =
+    "No system keychain is available. Start GNOME Keyring or KWallet, then retry.";
+#[cfg(not(any(windows, target_os = "linux")))]
+pub const CREDENTIALS: &str = "No system keychain is available. Start it, then retry.";
+pub const STORAGE: &str = "Couldn't save the Spotify settings on this PC. Check that the disk has free space, then retry.";
 pub const SIGN_IN: &str = "Couldn't sign in to Spotify. Connect Spotify again.";
 pub const BROWSER: &str = "Couldn't open the browser. Open it, then connect Spotify again.";
 pub const DENIED: &str = "Spotify sign-in was declined. Connect Spotify again to allow access.";
@@ -67,7 +75,8 @@ pub fn error(error: SpotifyError) -> String {
         SpotifyError::Idle => IDLE.into(),
         SpotifyError::Transport | SpotifyError::InvalidResponse => UNREACHABLE.into(),
         SpotifyError::InvalidClientId => CLIENT_ID.into(),
-        SpotifyError::Credentials | SpotifyError::Storage => CREDENTIALS.into(),
+        SpotifyError::Credentials => CREDENTIALS.into(),
+        SpotifyError::Storage => STORAGE.into(),
         SpotifyError::SignIn | SpotifyError::Cancelled => SIGN_IN.into(),
         SpotifyError::SignInTimeout => TIMEOUT.into(),
         SpotifyError::Browser => BROWSER.into(),

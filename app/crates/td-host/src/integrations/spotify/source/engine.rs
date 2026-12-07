@@ -1508,30 +1508,34 @@ impl Engine {
     }
 
     /// Applies stored settings from the Plugin config: the switch and Client ID.
+    /// The switch is applied even when the Client ID change fails; the first error is returned.
     pub fn configure(&self, enabled: bool, client_id: &str) -> Result<(), SpotifyError> {
-        let current = self.settings();
-        if current.client_id != client_id.trim() {
-            if client_id.trim().is_empty() {
-                let mut state = self.state.lock().unwrap();
-                let mut next = state.settings.clone();
-                next.client_id.clear();
-                self.deps.settings.save(&next)?;
-                state.settings = next;
-                state.client_id_draft.clear();
-                state.reset_account();
-                drop(state);
-                match self.deps.tokens.set_client_id("") {
-                    Ok(()) | Err(SpotifyError::InvalidClientId) => {}
-                    Err(error) => return Err(error),
-                }
-            } else {
-                self.edit_client_id(client_id.to_owned())?;
-            }
-        }
-        self.set_enabled(enabled)?;
+        let id = self.configure_client_id(client_id);
+        let switch = self.set_enabled(enabled);
         self.poke();
         self.changed();
-        Ok(())
+        id.and(switch)
+    }
+
+    fn configure_client_id(&self, client_id: &str) -> Result<(), SpotifyError> {
+        if self.settings().client_id == client_id.trim() {
+            return Ok(());
+        }
+        if !client_id.trim().is_empty() {
+            return self.edit_client_id(client_id.to_owned());
+        }
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.settings.clone();
+        next.client_id.clear();
+        self.deps.settings.save(&next)?;
+        state.settings = next;
+        state.client_id_draft.clear();
+        state.reset_account();
+        drop(state);
+        match self.deps.tokens.set_client_id("") {
+            Ok(()) | Err(SpotifyError::InvalidClientId) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// The validated Spotify link for a row the page shows, or `Stale` once the row is gone.

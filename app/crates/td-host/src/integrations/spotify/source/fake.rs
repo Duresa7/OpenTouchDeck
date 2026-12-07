@@ -65,6 +65,8 @@ pub struct FakeTokens {
     pub phase: Mutex<ConnectionPhase>,
     pub scopes: Mutex<BTreeSet<String>>,
     pub calls: Mutex<Vec<String>>,
+    /// Answers the next `set_client_id` with this error.
+    pub client_id_error: Mutex<Option<SpotifyError>>,
     issued: Mutex<u32>,
 }
 
@@ -83,6 +85,7 @@ impl Default for FakeTokens {
                 .into(),
             ),
             calls: Mutex::default(),
+            client_id_error: Mutex::default(),
             issued: Mutex::new(1),
         }
     }
@@ -144,6 +147,9 @@ impl TokenSource for FakeTokens {
 
     fn set_client_id(&self, client_id: &str) -> Result<(), SpotifyError> {
         self.log(&format!("set_client_id {client_id}"));
+        if let Some(error) = self.client_id_error.lock().unwrap().take() {
+            return Err(error);
+        }
         self.disconnect()
     }
 

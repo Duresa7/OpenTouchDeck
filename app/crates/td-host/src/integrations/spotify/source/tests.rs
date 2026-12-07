@@ -922,3 +922,17 @@ impl Spotify {
         self.engine.settings()
     }
 }
+
+#[test]
+fn the_switch_is_applied_when_the_client_id_change_fails() {
+    let (rig, spotify) = rig();
+    *rig.tokens.client_id_error.lock().unwrap() = Some(SpotifyError::Credentials);
+    let other = "fedcba9876543210fedcba9876543210";
+    assert_eq!(
+        spotify.engine().configure(false, other),
+        Err(SpotifyError::Credentials)
+    );
+    let settings = spotify.engine().settings();
+    assert!(!settings.enabled, "the switch change is kept");
+    assert_eq!(settings.client_id, other);
+}
