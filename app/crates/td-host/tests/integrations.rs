@@ -113,7 +113,12 @@ fn registry_schema_presets_config_and_summaries_never_contain_secret_values() {
             .iter()
             .any(|f| f.name == "management_key" && f.secret)
     );
-    assert!(s.presets.iter().any(|p| p.id == "five_hour_pct"));
+    for id in ["five_hour_pct", "seven_day_pct"] {
+        let preset = s.presets.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(preset.warn.map(f64::from), Some(80.0));
+        let stream = s.streams.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(stream.unit.as_deref(), Some("%"));
+    }
     for summary in summaries.into_iter().filter(|s| s.id == "cliproxyapi") {
         let i = r.get(&summary.id).unwrap();
         i.configure(config("https://hub.example")).unwrap();
@@ -647,5 +652,43 @@ fn cliproxy_set_enabled_keeps_the_saved_url_as_written_and_its_key() {
             .unwrap()
             .value,
         "fixture-key"
+    );
+}
+
+/// A Bar Tile takes a fraction from 0 to 1, and the Device refuses anything else. No "Draw as"
+/// choice may pair a Bar with a percent stream, which runs from 0 to 100.
+#[test]
+fn draw_as_never_offers_a_bar_for_a_percent_stream() {
+    use td_core::tile_catalog::{Draw, ENTRIES};
+    let r = registry(Recorder::default(), None);
+    let mut checked = 0;
+    for summary in r.list() {
+        for entry in ENTRIES.iter().filter(|e| e.source == summary.id) {
+            for shows in entry.shows {
+                // Every choice names a stream the Integration publishes, so the unit check below
+                // can't pass by finding nothing.
+                let stream = summary
+                    .streams
+                    .iter()
+                    .find(|d| d.id == shows.field)
+                    .unwrap_or_else(|| {
+                        panic!("{} shows {}, which isn't a stream", entry.id, shows.field)
+                    });
+                checked += 1;
+                if shows.draw.contains(&Draw::Bar) {
+                    assert_ne!(
+                        stream.unit.as_deref(),
+                        Some("%"),
+                        "{} offers a Bar for the percent stream {}",
+                        entry.id,
+                        shows.field
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        checked > 0,
+        "the catalog has entries for the registered Integrations"
     );
 }

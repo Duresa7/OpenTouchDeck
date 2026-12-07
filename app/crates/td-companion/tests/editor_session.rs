@@ -53,6 +53,7 @@ fn preset(render: Option<TileRender>) -> PresetTile {
         action: serde_json::json!({"type":"widget","source":"volume","field":"level","account":""}),
         render,
         streams: None,
+        warn: None,
         input: false,
     }
 }
@@ -157,9 +158,11 @@ async fn preset_preview_matches_one_by_one_placement_with_sentence_case_label_an
     assert_eq!(preview.label, "Five hour pct");
     assert_eq!((preview.row_span, preview.col_span), (1, 1));
     assert_eq!(s.selection().1, Some(id.as_str()));
-    assert_eq!(s.draft().unwrap().layout().schema, 2);
+    assert_eq!(preview.unit.as_deref(), Some("%"));
+    assert_eq!(s.draft().unwrap().layout().schema, 3);
     let plain = s.preset_tile(&p, "volume", &streams(), false).unwrap();
     assert_eq!(plain.render, None);
+    assert_eq!(plain.unit, None);
     assert_eq!(plain.action, preview.action);
     for (name, expected) in [
         ("a very long preset tile name", "A very long pres"),
@@ -230,6 +233,8 @@ async fn bar_and_now_playing_presets_keep_renderers_without_firmware_and_input_o
         appearance: Appearance::Live {
             render: TileRender::Graph,
             streams: BTreeMap::from([("value".into(), StreamType::Number)]),
+            unit: None,
+            warn: None,
             input: false,
             action: binding.clone(),
         },
@@ -256,6 +261,8 @@ async fn bar_and_now_playing_presets_keep_renderers_without_firmware_and_input_o
         appearance: Appearance::Live {
             render: TileRender::Bar,
             streams: BTreeMap::from([("value".into(), StreamType::Number)]),
+            unit: None,
+            warn: None,
             input: true,
             action: binding,
         },
@@ -329,6 +336,51 @@ async fn import_opens_its_orientation_and_graph_export_import_round_trips() {
     assert_eq!(s.draft().unwrap().layout().name, "Tall");
     s.select_orientation(Orientation::Landscape);
     assert_eq!(s.export().unwrap(), graph);
+}
+
+#[tokio::test]
+async fn sending_schema_three_to_schema_two_firmware_preserves_the_authored_draft() {
+    use td_core::editing::Capabilities;
+    let td = td_companion::testing::TestCompanion::start().await;
+    let device = td.plug_device("mock0001").await;
+    let handle = td.handle();
+    let id = td_companion::devices::DeviceId::parse("mock0001").unwrap();
+    let mut caps = handle.devices().get(&id).unwrap().capabilities.unwrap();
+    caps.layout_schemas = vec![1, 2];
+    handle.devices().set_capability_fixture(&id, Some(caps));
+    let mut session = handle.open_editor(&device).unwrap();
+    let layout = Layout::parse(include_bytes!("../../../../schema/examples/graph.json")).unwrap();
+    session.start(layout.clone()).unwrap();
+    session.send(Capabilities::default()).await.unwrap();
+
+    let read = handle
+        .layout_operations()
+        .read(device.to_string(), layout.orientation)
+        .await
+        .unwrap();
+    assert_eq!(read.layout, *layout.for_schemas(&[1, 2]));
+    assert_eq!(read.layout.schema, 2);
+    assert_eq!(session.push_report().unwrap().revision, read.revision);
+    assert_eq!(session.draft().unwrap().layout(), &layout);
+    assert!(session.draft().unwrap().is_sent());
+
+    let reopened = handle.open_editor(&device).unwrap();
+    assert_eq!(reopened.draft().unwrap().layout(), &layout);
+    assert!(reopened.draft().unwrap().is_sent());
+}
+
+#[tokio::test]
+async fn sending_schema_three_to_a_v1_device_is_refused_like_schema_two() {
+    use td_core::editing::Capabilities;
+    let td = td_companion::testing::TestCompanion::start().await;
+    let device = td.plug_device_v1("mock0001").await;
+    let handle = td.handle();
+    let mut session = handle.open_editor(&device).unwrap();
+    let layout = Layout::parse(include_bytes!("../../../../schema/examples/graph.json")).unwrap();
+    session.start(layout.clone()).unwrap();
+    assert!(session.send(Capabilities::default()).await.is_err());
+    assert_eq!(session.draft().unwrap().layout(), &layout);
+    assert!(!session.draft().unwrap().is_sent());
 }
 
 #[tokio::test]
@@ -1661,6 +1713,8 @@ async fn rejected_actions_labels_fields_duplicate_clear_new_layout_and_graph_bin
             appearance: Appearance::Live {
                 render: TileRender::Graph,
                 streams: BTreeMap::from([("value".into(), StreamType::Number)]),
+                unit: None,
+                warn: None,
                 input: false,
                 action: Action::Widget {
                     source: "this_pc".into(),

@@ -6207,7 +6207,7 @@ dependencies = [
 
 [[package]]
 name = "td-app"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "embed-resource",
  "gif",
@@ -6237,7 +6237,7 @@ dependencies = [
 
 [[package]]
 name = "td-companion"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -6283,7 +6283,7 @@ dependencies = [
 
 [[package]]
 name = "td-core"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -6296,7 +6296,7 @@ dependencies = [
 
 [[package]]
 name = "td-host"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -6333,7 +6333,7 @@ dependencies = [
 
 [[package]]
 name = "td-link"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "aes-gcm",
  "espflash",
@@ -6360,7 +6360,7 @@ dependencies = [
 
 [[package]]
 name = "td-updater"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "base64 0.22.1",
  "blake2",

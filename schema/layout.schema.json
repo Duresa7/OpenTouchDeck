@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Duresa7/OpenTouchDeck/schema/layout.schema.json",
-  "title": "TouchDeck layout versions 1 and 2",
+  "title": "TouchDeck layout versions 1, 2 and 3",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -14,7 +14,8 @@
     "schema": {
       "enum": [
         1,
-        2
+        2,
+        3
       ],
       "x-rules": {
         "enum": "layout.schema-version"
@@ -283,6 +284,18 @@
         },
         "streams": {
           "type": "object"
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 8,
+          "pattern": "^[^\\x00-\\x1F\\x7F]*$",
+          "x-rules": {
+            "maxLength": "tile.unit",
+            "pattern": "string.control-character"
+          }
+        },
+        "warn": {
+          "type": "number"
         },
         "input": {
           "const": true,
@@ -571,7 +584,7 @@
       "if": {
         "properties": {
           "schema": {
-            "const": 2
+            "enum": [2, 3]
           }
         }
       },
@@ -678,6 +691,57 @@
                         }
                       }
                     ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "pages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "tiles": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "if": {
+                    "required": ["render"],
+                    "properties": { "render": { "const": "graph" } }
+                  },
+                  "else": {
+                    "properties": { "unit": false, "warn": false }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schema": { "enum": [1, 2] }
+        }
+      },
+      "then": {
+        "properties": {
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tiles": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": { "unit": false, "warn": false }
                   }
                 }
               }

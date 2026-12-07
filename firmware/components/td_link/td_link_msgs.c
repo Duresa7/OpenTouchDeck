@@ -36,7 +36,7 @@ esp_err_t td_link_extend(const td_link_extension_t *extension)
 
 cJSON *td_link_capabilities(void)
 {
-    cJSON *caps = cJSON_Parse("{\"screen\":[1024,600],\"grid\":[8,8],\"pages\":8,\"tiles\":64,\"layout_bytes\":32768,\"layout_schemas\":[1,2],\"tile_kinds\":[\"static\",\"graph\",\"photo-frame\",\"clock\",\"bar\",\"now-playing\"],\"asset_bytes\":32768,\"formats\":[\"tdi1\",\"jpeg\"],\"image\":[256,256],\"gif_frames\":0,\"gif_pixels\":0,\"photo_bytes\":131072,\"live_hz\":0,\"live_total_hz\":0,\"series\":0,\"text_bytes\":0,\"streams\":0}");
+    cJSON *caps = cJSON_Parse("{\"screen\":[1024,600],\"grid\":[8,8],\"pages\":8,\"tiles\":64,\"layout_bytes\":32768,\"layout_schemas\":[1,2,3],\"tile_kinds\":[\"static\",\"graph\",\"photo-frame\",\"clock\",\"bar\",\"now-playing\"],\"asset_bytes\":32768,\"formats\":[\"tdi1\",\"jpeg\"],\"image\":[256,256],\"gif_frames\":0,\"gif_pixels\":0,\"photo_bytes\":131072,\"live_hz\":0,\"live_total_hz\":0,\"series\":0,\"text_bytes\":0,\"streams\":0}");
     cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(caps, "live_hz"), UI_LIVE_HZ);
     cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(caps, "live_total_hz"), UI_LIVE_TOTAL_HZ);
     cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(caps, "series"), UI_LIVE_SERIES_MAX);

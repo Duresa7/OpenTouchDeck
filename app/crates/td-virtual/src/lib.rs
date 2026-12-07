@@ -27,7 +27,7 @@ use std::{
 };
 use td_core::{
     Event, Frame, InputPhase, KeyEngine, Layout, ModState, Orientation, Role,
-    layout::{Action, Page, Tile, TileRender},
+    layout::{Action, GraphWarning, Page, Tile, TileRender},
     live::{PixelRect, ScreenSize, cell_rect},
 };
 use tokio::sync::watch;
@@ -105,6 +105,8 @@ pub struct TileView {
     pub rect: PixelRect,
     pub label: String,
     pub render: Option<TileRender>,
+    pub unit: Option<String>,
+    pub warn: Option<GraphWarning>,
     pub live: Vec<LiveStreamView>,
     pub asset: Option<String>,
     pub gif: bool,
@@ -709,6 +711,8 @@ impl State {
                     }),
                     label: tile.label.clone(),
                     render: tile.render,
+                    unit: tile.unit.clone(),
+                    warn: tile.warn,
                     live: self.live.views(
                         index,
                         position,

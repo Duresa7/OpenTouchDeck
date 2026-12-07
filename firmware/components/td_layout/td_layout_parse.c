@@ -201,7 +201,7 @@ static bool scan_digits(scan_t *s)
 
 /* An integer is 0, or an optional minus and a nonzero digit and more digits. A fraction, an exponent or -0 is valid
  * JSON but breaks json.integer-form. */
-static bool scan_number(scan_t *s)
+static bool scan_number(scan_t *s, bool warning)
 {
     const uint8_t *start = s->p;
     bool integer = true;
@@ -230,7 +230,7 @@ static bool scan_number(scan_t *s)
             return false;
         }
     }
-    if (!integer || (s->p - start == 2 && start[0] == '-' && start[1] == '0')) {
+    if (!warning && (!integer || (s->p - start == 2 && start[0] == '-' && start[1] == '0'))) {
         const uint8_t *after = s->p;
         s->p = start;
         soft(s, "json.integer-form", "a number is not written as a JSON integer");
@@ -249,7 +249,22 @@ static bool scan_literal(scan_t *s, const char *word)
     return true;
 }
 
-static bool scan_value(scan_t *s);
+static bool scan_value(scan_t *s, bool warning);
+
+/* The grammar scan has validated the key's escapes. Match "warn" before cJSON decodes it. */
+static bool warning_key(const uint8_t *key, const uint8_t *end)
+{
+    for (const char *c = "warn"; *c != '\0'; c++) {
+        if (key < end && *key == (uint8_t)*c) {
+            key++;
+        } else if (end - key >= 6 && key[0] == '\\' && key[1] == 'u' && hex4(key + 2) == *c) {
+            key += 6;
+        } else {
+            return false;
+        }
+    }
+    return key == end;
+}
 
 static bool scan_container(scan_t *s, uint8_t close)
 {
@@ -265,18 +280,21 @@ static bool scan_container(scan_t *s, uint8_t close)
         return true;
     }
     for (;;) {
+        bool warning = false;
         if (close == '}') {
             skip_ws(s);
+            const uint8_t *key = s->p;
             if (s->p >= s->end || *s->p != '"' || !scan_string(s)) {
                 return false;
             }
+            warning = warning_key(key + 1, s->p - 1);
             skip_ws(s);
             if (s->p >= s->end || *s->p != ':') {
                 return false;
             }
             s->p++;
         }
-        if (!scan_value(s)) {
+        if (!scan_value(s, warning)) {
             return false;
         }
         skip_ws(s);
@@ -296,7 +314,7 @@ static bool scan_container(scan_t *s, uint8_t close)
     }
 }
 
-static bool scan_value(scan_t *s)
+static bool scan_value(scan_t *s, bool warning)
 {
     skip_ws(s);
     if (s->p >= s->end) {
@@ -317,7 +335,7 @@ static bool scan_value(scan_t *s)
         return scan_literal(s, "null");
     default:
         if (*s->p == '-' || (*s->p >= '0' && *s->p <= '9')) {
-            return scan_number(s);
+            return scan_number(s, warning);
         }
         return false;
     }
@@ -326,7 +344,7 @@ static bool scan_value(scan_t *s)
 static bool scan_text(const char *json, size_t len, td_layout_error_t *err)
 {
     scan_t s = { .p = (const uint8_t *)json, .start = (const uint8_t *)json, .end = (const uint8_t *)json + len };
-    bool ok = scan_value(&s);
+    bool ok = scan_value(&s, false);
     if (ok) {
         skip_ws(&s);
         ok = s.p == s.end;
@@ -714,16 +732,17 @@ static bool check_streams(const cJSON *tile, td_layout_error_t *err)
     return true;
 }
 
-static bool check_tile(const cJSON *t, int page, int index, bool v2, td_layout_error_t *err)
+static bool check_tile(const cJSON *t, int page, int index, uint8_t schema, td_layout_error_t *err)
 {
-    static const char *const members[] = { "id", "label", "row", "col", "rowSpan", "colSpan", "icon", "action", "asset", "render", "streams", "input" };
+    static const char *const members[] = { "id", "label", "row", "col", "rowSpan", "colSpan", "icon", "action",
+                                           "asset", "render", "streams", "input", "unit", "warn" };
     char where[48];
     char field[64];
     snprintf(where, sizeof where, "/pages/%d/tiles/%d", page, index);
     if (!cJSON_IsObject(t)) {
         return fail(err, "shape.type", "%s must be object", where);
     }
-    if (!check_some_members(t, where, members, v2 ? 12 : 8, 8, err)) {
+    if (!check_some_members(t, where, members, schema == 3 ? 14 : schema == 2 ? 12 : 8, 8, err)) {
         return false;
     }
 #define FIELD(name) (snprintf(field, sizeof field, "%s/%s", where, name), field)
@@ -762,6 +781,23 @@ static bool check_tile(const cJSON *t, int page, int index, bool v2, td_layout_e
     const bool graph = cJSON_IsString(render) && strcmp(render->valuestring, "graph") == 0;
     const bool bar = cJSON_IsString(render) && strcmp(render->valuestring, "bar") == 0;
     const bool media = cJSON_IsString(render) && strcmp(render->valuestring, "now-playing") == 0;
+    const cJSON *unit = member(t, "unit");
+    const cJSON *warn = member(t, "warn");
+    if (!graph && (unit != NULL || warn != NULL)) {
+        return fail(err, "shape.unknown-field", "%s/unit and warn are only allowed on graph Tiles", where);
+    }
+    if (unit != NULL) {
+        snprintf(field, sizeof field, "%s/unit", where);
+        if (!check_text(unit, field, 0, NULL, NULL, NULL, err)) {
+            return false;
+        }
+        if (strlen(unit->valuestring) > 8) {
+            return fail(err, "tile.unit", "%s/unit must be at most 8 UTF-8 bytes", where);
+        }
+    }
+    if (warn != NULL && (!cJSON_IsNumber(warn) || !isfinite(warn->valuedouble))) {
+        return fail(err, "shape.type", "%s/warn must be a finite number", where);
+    }
     if (render && !graph && !bar && !media && (!gif || !cJSON_IsString(asset))) {
         return fail(err, "icon.format", "%s/render must be graph, or gif with an Asset reference", where);
     }
@@ -793,7 +829,7 @@ static bool is_kind(const cJSON *page, const char *kind)
     return cJSON_IsString(v) && strcmp(v->valuestring, kind) == 0;
 }
 
-static bool check_page(const cJSON *p, int index, bool v2, td_layout_error_t *err)
+static bool check_page(const cJSON *p, int index, uint8_t schema, td_layout_error_t *err)
 {
     static const char *const grid[] = { "id", "title", "kind", "rows", "cols", "tiles" };
     static const char *const dashboard[] = { "id", "title", "kind", "source" };
@@ -832,7 +868,7 @@ static bool check_page(const cJSON *p, int index, bool v2, td_layout_error_t *er
 #undef FIELD
     int i = 0;
     for (const cJSON *t = tiles->child; t != NULL; t = t->next, i++) {
-        if (!check_tile(t, index, i, v2, err)) {
+        if (!check_tile(t, index, i, schema, err)) {
             return false;
         }
     }
@@ -849,8 +885,8 @@ static bool check_schema(const cJSON *root, td_layout_error_t *err)
         return false;
     }
     const cJSON *schema = member(root, "schema");
-    if (!cJSON_IsNumber(schema) || (schema->valuedouble != 1 && schema->valuedouble != 2)) {
-        return fail(err, "layout.schema-version", "/schema must be equal to constant 1");
+    if (!cJSON_IsNumber(schema) || (schema->valuedouble != 1 && schema->valuedouble != 2 && schema->valuedouble != 3)) {
+        return fail(err, "layout.schema-version", "/schema must be 1, 2 or 3");
     }
     if (!check_text(member(root, "name"), "/name", 24, "name.too-long", "name.blank", NULL, err)) {
         return false;
@@ -874,7 +910,7 @@ static bool check_schema(const cJSON *root, td_layout_error_t *err)
     }
     int i = 0;
     for (const cJSON *p = pages->child; p != NULL; p = p->next, i++) {
-        if (!check_page(p, i, schema->valuedouble == 2, err)) {
+        if (!check_page(p, i, (uint8_t)schema->valueint, err)) {
             return false;
         }
     }
@@ -898,6 +934,42 @@ static size_t string_size(const char *s)
     return n;
 }
 
+static size_t number_size(const cJSON *value)
+{
+    char buf[32];
+    if (value->string == NULL || strcmp(value->string, "warn") != 0) {
+        return (size_t)snprintf(buf, sizeof buf, "%.0f", value->valuedouble);
+    }
+
+    /* A warning may be fractional. Count the shortest round-tripping precision
+     * with JSON.stringify's choice of decimal or exponent notation. */
+    size_t len = 0;
+    for (int digits = 1; digits <= 17; digits++) {
+        len = (size_t)snprintf(buf, sizeof buf, "%.*g", digits, value->valuedouble);
+        if (strtod(buf, NULL) == value->valuedouble) {
+            break;
+        }
+    }
+    if (value->valuedouble == 0.0) {
+        return 1;
+    }
+    const char *exp = strchr(buf, 'e');
+    if (exp == NULL) {
+        return len;
+    }
+    const int exponent = atoi(exp + 1);
+    if (exponent < -6 || exponent >= 21) {
+        return len - (exp[2] == '0' ? 1 : 0);
+    }
+    const size_t sign = buf[0] == '-';
+    const size_t digits = (size_t)(exp - buf) - sign - (strchr(buf, '.') != NULL);
+    const int decimal = exponent + 1;
+    if (decimal <= 0) {
+        return sign + 2 + (size_t)-decimal + digits;
+    }
+    return sign + (digits > (size_t)decimal ? digits + 1 : (size_t)decimal);
+}
+
 static size_t compact_size(const cJSON *v)
 {
     if (cJSON_IsObject(v) || cJSON_IsArray(v)) {
@@ -917,8 +989,7 @@ static size_t compact_size(const cJSON *v)
         return string_size(v->valuestring);
     }
     if (cJSON_IsNumber(v)) {
-        char buf[32];
-        return (size_t)snprintf(buf, sizeof buf, "%.0f", v->valuedouble);
+        return number_size(v);
     }
     if (cJSON_IsTrue(v) || cJSON_IsNull(v)) {
         return 4;
@@ -1116,6 +1187,7 @@ static bool build(const cJSON *root, td_layout_t **out, td_layout_error_t *err)
         for (const cJSON *t = tiles != NULL ? tiles->child : NULL; t != NULL; t = t->next, tile_count++) {
             const cJSON *a = member(t, "action");
             strings += text_bytes(member(t, "id")) + text_bytes(member(t, "label")) + text_bytes(member(t, "icon")) + text_bytes(member(t, "asset"));
+            strings += text_bytes(member(t, "unit"));
             const cJSON *streams = member(t, "streams");
             for (const cJSON *s = streams != NULL ? streams->child : NULL; s != NULL; s = s->next, stream_count++) {
                 strings += strlen(s->string) + 1;
@@ -1183,6 +1255,12 @@ static bool build(const cJSON *root, td_layout_t **out, td_layout_error_t *err)
                                                                           : UI_RENDER_GRAPH;
             const cJSON *streams = member(t, "streams");
             tile_out->input = cJSON_IsTrue(member(t, "input"));
+            tile_out->unit = put(&next, member(t, "unit"));
+            const cJSON *warn = member(t, "warn");
+            tile_out->has_warn = cJSON_IsNumber(warn);
+            if (tile_out->has_warn) {
+                tile_out->warn = warn->valuedouble;
+            }
             tile_out->streams = stream_out;
             for (const cJSON *s = streams != NULL ? streams->child : NULL; s != NULL; s = s->next, stream_out++) {
                 const size_t n = strlen(s->string) + 1;

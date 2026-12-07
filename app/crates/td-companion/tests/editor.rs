@@ -527,21 +527,33 @@ fn preset_fallback_preserves_interactive_renderers_and_refuses_bad_bindings() {
         action: serde_json::json!({"type":"widget","source":"volume","field":"level","account":""}),
         render: Some(TileRender::Graph),
         streams: None,
+        warn: td_core::layout::GraphWarning::new(80.0),
         input: false,
     };
     let streams = [DataStream {
         id: "level".into(),
         kind: "numeric".into(),
-        unit: None,
+        unit: Some("%".into()),
         settable: true,
     }];
-    assert!(placed_appearance(&preset, "volume", &streams, true).is_some());
+    assert!(matches!(
+        placed_appearance(&preset, "volume", &streams, true),
+        Some(Appearance::Live { unit: Some(unit), warn: Some(warn), .. })
+            if unit == "%" && f64::from(warn) == 80.0
+    ));
     assert!(placed_appearance(&preset, "volume", &streams, false).is_none());
     assert!(placed_appearance(&preset, "other", &streams, true).is_none());
     assert!(placed_appearance(&preset, "volume", &[], true).is_none());
     preset.render = Some(TileRender::Bar);
     preset.input = true;
-    assert!(placed_appearance(&preset, "volume", &streams, false).is_some());
+    assert!(matches!(
+        placed_appearance(&preset, "volume", &streams, false),
+        Some(Appearance::Live {
+            unit: None,
+            warn: None,
+            ..
+        })
+    ));
     preset.streams = Some(BTreeMap::from([("value".into(), StreamType::Series)]));
     assert!(placed_appearance(&preset, "volume", &streams, true).is_none());
     preset.render = Some(TileRender::NowPlaying);

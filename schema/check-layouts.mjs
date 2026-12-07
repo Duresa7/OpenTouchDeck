@@ -124,6 +124,9 @@ function semanticErrors(layout) {
     const occupied = new Map();
     for (const [tileIndex, tile] of page.tiles.entries()) {
       addId(tile.id, `${pageLocation} tile ${tileIndex} "${tile.id}"`);
+      if (tile.unit !== undefined && Buffer.byteLength(tile.unit, 'utf8') > 8) {
+        errors.push(fail('tile.unit', `/pages/${pageIndex}/tiles/${tileIndex}/unit must be at most 8 UTF-8 bytes`));
+      }
       if (tile.action.type === 'page' && !pageIds.has(tile.action.page)) {
         errors.push(fail('action.page-missing', `page "${page.id}" tile "${tile.id}" references missing page "${tile.action.page}"`));
       }
@@ -208,7 +211,7 @@ function scanSource(text) {
         errors.push(fail('json.duplicate-member', `${top.pointer || '/'} repeats the member name ${JSON.stringify(top.member)}`));
       }
       top.members.add(top.member);
-    } else if (/^-?\d/.test(token) && !integerToken.test(token)) {
+    } else if (/^-?\d/.test(token) && top?.member !== 'warn' && !integerToken.test(token)) {
       errors.push(fail('json.integer-form', `${valuePointer() || '/'} is written as ${token}; numbers must be JSON integers`));
     }
   }

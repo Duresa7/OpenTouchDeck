@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "name": "Graph",
   "orientation": "landscape",
   "pages": [
@@ -19,6 +19,8 @@
           "colSpan": 1,
           "icon": null,
           "render": "graph",
+          "unit": "%",
+          "warn": 80.5,
           "streams": {
             "value": "number"
           },
@@ -38,6 +40,7 @@
           "colSpan": 1,
           "icon": null,
           "render": "graph",
+          "unit": "B/s",
           "streams": {
             "value": "series"
           },

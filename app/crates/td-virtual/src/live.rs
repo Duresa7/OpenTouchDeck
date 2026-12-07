@@ -30,7 +30,7 @@ pub struct LiveStreamView {
     pub value: LiveValue,
     pub stale: bool,
     // The Firmware keeps a rolling series even when the stream receives individual numbers.
-    number_history: VecDeque<f64>,
+    number_history: VecDeque<Option<f64>>,
     // The view pairs a pressed control with the live stream that enables it.
     control: Option<ControlLook>,
     settled_level: Option<f64>,
@@ -172,7 +172,10 @@ impl LiveStreamView {
             LiveValue::Series(values) => values.as_slice(),
             _ => &[],
         };
-        self.number_history.iter().chain(series).copied()
+        self.number_history
+            .iter()
+            .map(|sample| sample.unwrap_or(f64::NAN))
+            .chain(series.iter().copied())
     }
 }
 
@@ -195,11 +198,28 @@ impl Rate {
 
 struct Update {
     view: LiveStreamView,
-    arrived: Instant,
-    ttl_ms: u32,
+    expires: Instant,
+    next_gap: Option<Instant>,
     n: u32,
     digest: u32,
     bar_settle: Option<BarSettle>,
+}
+
+impl Update {
+    fn sample_gaps(&mut self, now: Instant) -> bool {
+        let Some(next) = self.next_gap.filter(|&next| next <= now) else {
+            return false;
+        };
+        let ticks = 1 + now.duration_since(next).as_secs();
+        self.next_gap = Some(next + Duration::from_secs(ticks));
+        let history = &mut self.view.number_history;
+        // Only the last 32 slots matter, even if the app skipped several redraws.
+        let missing = ticks.min(u64::from(SERIES)) as usize;
+        let discard = (history.len() + missing).saturating_sub(SERIES as usize);
+        history.drain(..discard);
+        history.resize(history.len() + missing, None);
+        true
+    }
 }
 
 struct BarSettle {
@@ -397,13 +417,13 @@ impl Live {
             .iter_mut()
             .filter_map(|slot| slot.update.as_mut())
         {
-            if !update.view.stale
-                && (!online
-                    || now.duration_since(update.arrived)
-                        >= Duration::from_millis(update.ttl_ms.into()))
-            {
+            if !update.view.stale && (!online || now >= update.expires) {
+                update.next_gap = update.next_gap.map(|next| next.min(now));
                 update.view.stale = true;
                 changed = true;
+            }
+            if update.view.stale {
+                changed |= update.sample_gaps(now);
             }
             if update
                 .bar_settle
@@ -423,6 +443,7 @@ impl Live {
         page: usize,
         tile: usize,
         value: LiveValue,
+        render: Option<TileRender>,
     ) -> Result<bool, Refusal> {
         let slot = self
             .slots
@@ -448,18 +469,24 @@ impl Live {
         self.rate.record(window);
         let (mut number_history, bar_settle) = slot.update.take().map_or_else(
             || (VecDeque::new(), None),
-            |last| {
+            |mut last| {
+                last.sample_gaps(now);
                 let settle = last
                     .bar_settle
                     .filter(|settle| !settle.confirmed_by(&value));
                 (last.view.number_history, settle)
             },
         );
+        let expires = now + Duration::from_millis(set.ttl_ms.into());
+        let mut next_gap = None;
         if let LiveValue::Number(number) = value {
             if number_history.len() == SERIES as usize {
                 number_history.pop_front();
             }
-            number_history.push_back(number);
+            number_history.push_back(Some(number));
+            if render == Some(TileRender::Graph) {
+                next_gap = Some(expires);
+            }
         }
         slot.update = Some(Update {
             view: LiveStreamView {
@@ -470,8 +497,8 @@ impl Live {
                 control: None,
                 settled_level: None,
             },
-            arrived: now,
-            ttl_ms: set.ttl_ms,
+            expires,
+            next_gap,
             n: set.n,
             digest,
             bar_settle,
@@ -707,7 +734,7 @@ impl super::State {
             return Err(Refusal::Rule("type"));
         }
         check_value(&value, entry.render, &set.stream)?;
-        if self.live.accept(&set, page, tile, value)? {
+        if self.live.accept(&set, page, tile, value, entry.render)? {
             self.publish_view();
         }
         Ok(json!({"ok":true,"n":set.n}))

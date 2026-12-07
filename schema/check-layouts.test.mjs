@@ -202,7 +202,7 @@ test('64 tiles fit and a 65th tile fails the tile count', () => {
 });
 
 for (const [name, mutate, key] of [
-  ['unsupported version', (x) => { x.schema = 3; }, 'layout.schema-version'],
+  ['unsupported version', (x) => { x.schema = 4; }, 'layout.schema-version'],
   ['string version', (x) => { x.schema = '1'; }, 'layout.schema-version'],
   ['unknown orientation', (x) => { x.orientation = 'upside_down'; }, 'layout.orientation'],
   ['no pages', (x) => { x.pages = []; }, 'layout.page-count'],
