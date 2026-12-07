@@ -4,6 +4,7 @@
 // StyleTheme adds flat RGB565 reservoir tints for the liquid-level meter style, and
 // SpotifyTheme holds the light, dark and High contrast tokens for the Spotify variant.
 import { DeckTheme } from "deck-theme.slint";
+import { MediaGlyphs } from "media-glyphs.slint";
 import { Theme } from "theme.slint";
 
 export global StyleTheme {
@@ -3483,6 +3484,23 @@ component NowPlayingText inherits Rectangle {
 //       black on pure white (light), and black/white monochrome in High contrast.
 // ---------------------------------------------------------------------------
 
+// A Spotify Tile control icon from the shared set the Spotify Plugin page uses (Lucide strokes
+// on a 24 px grid), so the Tile and the page draw the same controls. It takes the theme's ink.
+component SpotifyControlIcon inherits Path {
+    in property <color> color;
+
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.color;
+    stroke-width: max(1.5px, self.width / 12);
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    accessible-role: none;
+}
+
 component SpotifyMark inherits Rectangle {
     in property <bool> full-logo: true;
 
@@ -3824,22 +3842,13 @@ component NowPlayingSpotify inherits Rectangle {
                 horizontal-alignment: center;
             }
 
-            // Crisp external-link arrow glyph.
-            Path {
-                width: 11 * root.unit;
-                height: 11 * root.unit;
+            // The shared external-link icon.
+            SpotifyControlIcon {
+                width: 13 * root.unit;
+                height: 13 * root.unit;
                 y: (parent.height - self.height) / 2;
-                viewbox-x: 0;
-                viewbox-y: 0;
-                viewbox-width: 16;
-                viewbox-height: 16;
-                commands: "M5 3 H13 V11 M13 3 L3 13";
-                fill: transparent;
-                stroke: link-btn.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.link-fg;
-                stroke-width: max(1.5px, 1.8 * root.unit);
-                stroke-line-cap: round;
-                stroke-line-join: round;
-                accessible-role: none;
+                color: link-btn.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.link-fg;
+                commands: MediaGlyphs.open-external;
             }
         }
     }
@@ -3941,9 +3950,9 @@ component NowPlayingSpotify inherits Rectangle {
         accessible-role: none;
 
         for glyph[index] in [
-            "\u{F048}",
-            root.state == 1 ? "\u{F04B}" : "\u{F04C}",
-            "\u{F051}"
+            MediaGlyphs.previous,
+            root.state == 1 ? MediaGlyphs.play : MediaGlyphs.pause,
+            MediaGlyphs.next
         ]: Rectangle {
             private property <string> part-name: index == 0 ? "previous" : index == 1 ? "play_pause" : "next";
             private property <bool> is-pressed: root.pressed-part == self.part-name;
@@ -3976,18 +3985,17 @@ component NowPlayingSpotify inherits Rectangle {
                     : SpotifyTheme.control-border;
             accessible-role: none;
 
-            StyleGlyph {
+            control-icon := SpotifyControlIcon {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(parent.height * 0.56, 26 * root.unit);
                 height: self.width;
-                font-size: self.width;
                 color: parent.is-pressed
                     ? SpotifyTheme.pressed-fg
                     : parent.accented-primary
                         ? SpotifyTheme.primary-fg
                         : SpotifyTheme.button-fg;
-                text: glyph;
+                commands: glyph;
             }
         }
     }
@@ -4014,18 +4022,17 @@ component NowPlayingSpotify inherits Rectangle {
             : (self.accented && !root.hc ? SpotifyTheme.primary-bg : SpotifyTheme.control-border);
         accessible-role: none;
 
-        StyleGlyph {
+        single-icon := SpotifyControlIcon {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: min(parent.height * 0.54, 26 * root.unit);
             height: self.width;
-            font-size: self.width;
             color: single-play.is-pressed
                 ? SpotifyTheme.pressed-fg
                 : single-play.accented
                     ? SpotifyTheme.primary-fg
                     : SpotifyTheme.button-fg;
-            text: root.state == 1 ? "\u{F04B}" : "\u{F04C}";
+            commands: root.state == 1 ? MediaGlyphs.play : MediaGlyphs.pause;
         }
     }
 }

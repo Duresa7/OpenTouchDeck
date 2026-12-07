@@ -611,6 +611,48 @@ mod tests {
     }
 
     #[test]
+    fn spotify_tile_controls_use_the_shared_playback_icons() {
+        use crate::{DeckTile, VirtualWindow};
+        use i_slint_backend_testing::ElementHandle;
+        use slint::{ComponentHandle, LogicalSize, ModelRc, VecModel};
+
+        crate::ui_tests::init();
+        let ui = VirtualWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1024.0, 600.0));
+        ui.set_screen_w(1024.0);
+        ui.set_screen_h(600.0);
+        // A 4x1 Tile: the three controls sit right of the text.
+        let layout = now_playing_layout_for(968, 145, "pads", "spotify");
+        let mut live = DeckLiveData {
+            kind: DeckLiveKind::NowPlaying,
+            style: "pads".into(),
+            variant: "spotify".into(),
+            title: "Track".into(),
+            artist: "Artist".into(),
+            state: 2,
+            ..DeckLiveData::default()
+        };
+        apply_now_playing_layout(&mut live, &layout);
+        ui.set_tiles(ModelRc::new(VecModel::from(vec![DeckTile {
+            left: 0.02,
+            top: 0.15,
+            width: 968.0 / 1024.0,
+            height: 145.0 / 600.0,
+            name: "Spotify".into(),
+            label: "Spotify".into(),
+            live,
+            ..DeckTile::default()
+        }])));
+        ui.show().unwrap();
+
+        // Previous, pause and next are the shared MediaGlyphs paths, not font glyphs.
+        let icons: Vec<_> =
+            ElementHandle::find_by_element_id(&ui, "NowPlayingSpotify::control-icon").collect();
+        assert_eq!(icons.len(), 3, "three shared control icons");
+        assert!(icons.iter().all(|icon| icon.size().width > 0.0));
+    }
+
+    #[test]
     fn plain_poster_keeps_cached_cover_when_state_stream_is_missing() {
         use crate::{DeckTile, VirtualWindow};
         use i_slint_backend_testing::ElementHandle;
