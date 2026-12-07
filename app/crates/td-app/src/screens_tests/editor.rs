@@ -1677,3 +1677,34 @@ fn a_sideways_scroll_on_the_canvas_turns_one_page_a_gesture() {
     }
     rig.until("the next Page", |r| index(r) == start);
 }
+
+/// After typing, a click on a Page is pointer use again, so the Pages list's keyboard outline
+/// (the "white bar") stays off.
+#[test]
+fn a_click_on_a_page_after_typing_draws_no_keyboard_outline() {
+    let rig = Rig::start(1280.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+    rig.type_and_enter("Page name", "Media");
+    rig.until("the Page name", |r| {
+        r.app.ui.get_editor().page_title == "Media"
+    });
+    let theme = rig.app.ui.global::<Theme>();
+    assert!(theme.get_via_keyboard(), "typing counts as the keyboard");
+    let page = rig
+        .app
+        .ui
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::ListItem)
+        .find_all()
+        .into_iter()
+        .find(|e| e.accessible_label().unwrap_or_default().contains("Media"))
+        .expect("the Page in the Pages list");
+    page.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(&rig.app);
+    assert!(
+        !rig.app.ui.global::<Theme>().get_via_keyboard(),
+        "a click on a Page is pointer use, so no keyboard outline shows"
+    );
+}

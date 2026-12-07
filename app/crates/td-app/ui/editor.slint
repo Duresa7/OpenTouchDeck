@@ -282,6 +282,8 @@ component Filmstrip inherits Rectangle {
 
                     entry-touch := TouchArea {
                         clicked => {
+                            // Pointer use: the keyboard's outline stays off after this click.
+                            Theme.pointer();
                             root.menu-for = -1;
                             root.on-add = false;
                             root.select-page(page.id);
@@ -393,6 +395,7 @@ component Filmstrip inherits Rectangle {
                     add-touch := TouchArea {
                         enabled: root.editor.can-add-page;
                         clicked => {
+                            Theme.pointer();
                             root.add-page();
                         }
                     }
