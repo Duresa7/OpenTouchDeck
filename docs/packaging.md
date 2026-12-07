@@ -42,7 +42,7 @@ firmware -> firmware signature -> build -> sign hooks and package -> updater sig
 | Stage | Job | What it does |
 |---|---|---|
 | 1. Firmware | `firmware`, ubuntu-24.04 (`espressif/idf:v6.1`) | Builds the normal ESP32-S3 Firmware with no cache, checks it is radio-free (`firmware/tools/radio_guard.py normal` and `firmware/tools/test_radio_guard.py`), packs and checks `touchdeck.tdfw` (`firmware/tools/make_bundle.py`), and uploads it as `firmware-bundle` with its SHA-256 |
-| Firmware signature | `firmware-signature`, ubuntu-24.04 | Checks the bundle's recorded digest. For an annotated tag on `main`, signs it in the `release` environment with the updater key. Uploads the prepared bundle as `firmware-for-app` and records its SHA-256. Dry runs prepare the unsigned bundle for a local build. |
+| Firmware signature | `firmware-signature`, ubuntu-24.04 | Checks the bundle's recorded digest. For an annotated tag on `main`, signs it in the `release` environment with the updater key. Dry runs sign and verify a copy with a throwaway key. Uploads the bundle for the app as `firmware-for-app` and records its SHA-256. |
 | 2. Build | `build`, windows-latest | For a tag, checks that the tag is annotated, is `v` plus the version of `td-app` and that its commit is on `main`. Downloads `firmware-for-app` and builds with the pinned Rust toolchain. `TOUCHDECK_FIRMWARE_BUNDLE` and `TOUCHDECK_FIRMWARE_BUNDLE_SHA256` pin the exact bundle, and `TOUCHDECK_REQUIRE_SIGNED_FIRMWARE=1` requires the release signature on a tag. The job checks the program's version resource and Windows GUI subsystem with `app/scripts/check_exe.ps1`. |
 | 3. Upload | same job | Uploads the unsigned program as the workflow artifact `unsigned-binaries` |
 | 4. Sign the programs | `sign hook (programs)` | Has the selected provider sign every program, or passes them through. Uploads `binaries` |
@@ -71,7 +71,9 @@ git tag -a v2.0.0 -m "<notes>"
 git push origin v2.0.0
 ```
 
-Approve the `release` environment when the run asks, then review the draft on the Releases page. If the source needs a fix, ship the next version instead of moving the tag.
+The tagged release asks for `release` environment approval twice for minisign. Approve the Firmware signature before the app builds, then approve the updater signature after the MSI is packaged. Review the draft on the Releases page. If the source needs a fix, ship the next version instead of moving the tag.
+
+The tagged app bundles signed Firmware. **Install from a file** also accepts custom unsigned Firmware ZIPs after a warning, with **Cancel** selected by default. The app refuses picked files with invalid signatures before asking for consent. [ADR 0016](adr/0016-sign-firmware-bundles.md).
 
 A **pre-release** is the same, with a tag such as `v2.0.0-preview.1` after `python app/scripts/release_version.py bump 2.0.0-preview.1` has merged. When you publish its draft, tick **Set as a pre-release** and untick **Set as the latest release**. The 1.x updater reads `releases/latest/download/latest.json`, and GitHub's latest release never points at a pre-release; a 2.0 release has no `latest.json` anyway. The 2.0 updater skips pre-releases, so nobody is moved onto one, while a copy running a pre-release is offered the final: `2.0.0` is newer than `2.0.0-preview.1`.
 
@@ -81,7 +83,7 @@ A **dry run** runs the same jobs and never publishes. Start one from the Actions
 gh workflow run release.yml --ref <branch>
 ```
 
-A pull request that changes the pipeline's own files (the two workflows, `app/installer/`, `.github/release-signer/` and the two check scripts) starts a dry run too. A dry run embeds the build's SHA-256-pinned unsigned Firmware and makes the MSI updater signature with a throwaway key that is deleted in the same step. The Authenticode hooks pass files through and the publish job is skipped. The run needs no secret or approval, and its artifacts expire after three days.
+A pull request that changes the pipeline's own files (the two workflows, `app/installer/`, `.github/release-signer/` and the two check scripts) starts a dry run too. A dry run signs and verifies a Firmware copy with a throwaway key and embeds the build's SHA-256-pinned unsigned Firmware. The MSI updater signature uses its own throwaway key. The Authenticode hooks pass files through and the publish job is skipped. The run needs no secret or approval, and its artifacts expire after three days.
 
 ### Sign hooks
 

@@ -483,6 +483,9 @@ A Device's page in Settings, under **Devices**. The pencil beside the Device's n
 | Firmware file expired | That file expired. Choose it again, then retry. |
 | Firmware file could not be verified | Couldn't verify this Firmware file. Download it from an Open TouchDeck release. |
 | Firmware file confirmation | It will replace this Device's Firmware. |
+| Unsigned Firmware file dialog title | Install your own Firmware? |
+| Unsigned Firmware file warning | It isn't signed by Open TouchDeck. Only install Firmware you built or trust. |
+| Unsigned Firmware file buttons (default Cancel) | Install, Cancel |
 | Firmware file, a file dialog is already open | A file dialog is already open on this PC. Close it, then retry. |
 | Restart button | Restart |
 | Restart progress | Restarting… |

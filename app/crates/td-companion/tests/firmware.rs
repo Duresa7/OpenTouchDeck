@@ -576,6 +576,7 @@ async fn overlapping_file_pickers_are_rejected() {
             self.0.confirm(
                 &Confirmation {
                     question: "pick".into(),
+                    unsigned: false,
                     target: String::new(),
                     name: String::new(),
                     port: String::new(),

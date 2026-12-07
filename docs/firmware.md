@@ -310,11 +310,15 @@ that names each file's flash offset, size, and SHA-256 with the image's version 
 `elf_sha256`. `python firmware/tools/make_bundle.py --check <bundle>` reads one back.
 
 Tagged releases sign this ZIP and publish a self-contained `touchdeck.tdfw`
-file. The app verifies a picked file before showing the confirmation dialog,
-which compares both versions and builds. Declining or cancelling writes
-nothing. To use a local build's unsigned ZIP in the app, set
-`TOUCHDECK_FIRMWARE_BUNDLE` to its path when building the app and use the
-bundled Firmware path. See [ADR 0016](adr/0016-sign-firmware-bundles.md).
+file. The app verifies picked signed files and refuses files with invalid signatures
+before asking for consent. You can also pick a plain unsigned Firmware ZIP to
+install a custom build. The confirmation dialog compares both versions and
+builds. For an unsigned file it shows a warning and defaults to **Cancel**.
+Declining or cancelling writes nothing. To embed a local build's ZIP in the app,
+set `TOUCHDECK_FIRMWARE_BUNDLE` to its path when building the app.
+See [ADR 0016](adr/0016-sign-firmware-bundles.md).
+
+`td-link` is a developer and recovery tool. Its `update` and `recover` commands do not verify bundle signatures.
 
 A flash over the cable writes `ota_0` and resets the boot slot to it, so
 `idf.py flash` always recovers the deck. The local verification harness provides

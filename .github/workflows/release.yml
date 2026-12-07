@@ -5,8 +5,8 @@ name: release
 #   firmware -> firmware signature -> build -> sign hooks and package -> updater signature -> verify -> publish
 #
 # A v2 tag on main runs every stage and ends with a draft release. A run from the Actions tab, or a pull request
-# that touches these files, is a dry run: it builds, packages and verifies the same way, signs the update with a
-# throwaway key, and never publishes.
+# that touches these files, is a dry run. It checks Firmware and updater signatures with throwaway keys and
+# never publishes.
 #
 # Every job runs on a GitHub-hosted runner and none restores a cache.
 # The MSI ships the native app, including the Companion in-process with the normal Firmware bundle embedded.
@@ -140,10 +140,9 @@ jobs:
       FIRMWARE_VERSION: ${{ needs.firmware.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'push'
         with:
           ref: ${{ needs.firmware.outputs.revision }}
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name != 'push' && 1 || 0 }}
           persist-credentials: false
           sparse-checkout: .github/release-signer
           filter: blob:none
@@ -157,7 +156,6 @@ jobs:
           [ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)" ]
           git merge-base --is-ancestor HEAD origin/main
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: github.event_name == 'push'
         with:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -177,9 +175,20 @@ jobs:
         run: |
           node .github/release-signer/cli.mjs sign-firmware --firmware-version "$FIRMWARE_VERSION" \
             raw-firmware/touchdeck.tdfw firmware-for-app/touchdeck.tdfw
-      - name: Keep the local-build Firmware for a dry run
+      - name: Sign and verify the Firmware with a throwaway key
         if: github.event_name != 'push'
-        run: cp raw-firmware/touchdeck.tdfw firmware-for-app/touchdeck.tdfw
+        run: |
+          set -euo pipefail
+          temp=$(mktemp -d "$RUNNER_TEMP/dry-run-firmware.XXXXXX")
+          trap 'rm -rf "$temp"' EXIT
+          key="$temp/firmware.key"
+          signed="$temp/touchdeck.tdfw"
+          node .github/release-signer/cli.mjs generate --write-keys "$key" >/dev/null
+          node .github/release-signer/cli.mjs sign-firmware --firmware-version "$FIRMWARE_VERSION" \
+            --private-key-path "$key" raw-firmware/touchdeck.tdfw "$signed" >/dev/null
+          node .github/release-signer/cli.mjs verify-firmware --firmware-version "$FIRMWARE_VERSION" \
+            "$signed" "$key.pub"
+          cp raw-firmware/touchdeck.tdfw firmware-for-app/touchdeck.tdfw
       - name: Record the Firmware digest for the app and release
         id: bundle
         run: |

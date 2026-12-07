@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use td_core::{Layout, Orientation, Pong, Request, Settings};
 use td_link::asset::{asset_space, delete_asset, list_assets, put_asset};
+use td_link::bundle::{Bundle, SignedBundleParts};
 use td_link::discover::{Candidate, candidate_ports, discover, probe_transport};
 use td_link::mock::MOCK_PORT;
 use td_link::xfer::{check_layout_orientation, get_layout, put_layout};
@@ -189,6 +190,11 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
         .unwrap_or(0.0)
 }
 
+fn parse_firmware_bundle(bytes: &[u8]) -> Result<Bundle, String> {
+    let payload = SignedBundleParts::split(bytes)?.map_or(bytes, |parts| parts.payload);
+    Bundle::parse(payload)
+}
+
 fn run(args: &Args) -> Result<bool, String> {
     match args.command.as_str() {
         "discover-identities" => {
@@ -200,8 +206,8 @@ fn run(args: &Args) -> Result<bool, String> {
                 .rest
                 .first()
                 .ok_or("update/recover needs a .tdfw bundle")?;
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-            let bundle = td_link::bundle::Bundle::parse(&bytes)?;
+            let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+            let bundle = parse_firmware_bundle(&bytes)?;
             let port = match &args.port {
                 Some(p) => p.clone(),
                 None if args.mock => MOCK_PORT.into(),
@@ -460,6 +466,26 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use td_link::bundle::SIGNED_HEADER;
+
+    #[test]
+    fn reads_a_signed_firmware_bundle() {
+        let signed = include_bytes!("../../../td-companion/tests/fixtures/signed-normal.tdfw");
+        let bundle = parse_firmware_bundle(signed).unwrap();
+        let unsigned =
+            parse_firmware_bundle(include_bytes!("../../tests/fixtures/touchdeck-test.tdfw"))
+                .unwrap();
+        assert_eq!(bundle.manifest.version, unsigned.manifest.version);
+        assert_eq!(bundle.app(), unsigned.app());
+
+        let mut oversized_length = signed.to_vec();
+        let length_offset = SIGNED_HEADER.len();
+        oversized_length[length_offset..length_offset + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert_eq!(
+            parse_firmware_bundle(&oversized_length).err().as_deref(),
+            Some("incomplete Firmware signature")
+        );
+    }
 
     #[test]
     fn a_png_becomes_a_tdi1_asset_and_other_files_keep_their_bytes() {

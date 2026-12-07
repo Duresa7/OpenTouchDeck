@@ -8,7 +8,7 @@ Approval covers every action that starts a process: commands, program launches, 
 
 The same native dialog confirms Firmware writes that cannot be undone: installing on a New board, repair, downgrades and build switches. Every update from a picked `.tdfw` file also requires confirmation, regardless of its version or build. The dialog says the file will replace the Device's Firmware. It names the target and its port, and shows the current Firmware version and build if known alongside the bundle's version and build. Consent binds to that target and bundle. The Job waits for confirmation, and declining or cancelling writes nothing. Same-or-newer updates from the bundle embedded in the app stay one click. While a native approval or Firmware confirmation dialog shows, the Companion suppresses key input from every Device so it cannot answer the dialog.
 
-[ADR 0016](0016-sign-firmware-bundles.md) adds signature verification before a picked file can reach consent.
+[ADR 0016](0016-sign-firmware-bundles.md) requires signature verification before a picked signed file can reach consent. A picked unsigned Firmware ZIP adds a warning and defaults to **Cancel** in the consent dialog.
 
 ## Considered options
 

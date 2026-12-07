@@ -44,6 +44,8 @@ const SIGNED_TEST_BUNDLE: &[u8] = include_bytes!("../../../tests/fixtures/signed
 #[derive(Clone, Debug)]
 pub struct Confirmation {
     pub question: String,
+    /// True for an unsigned Firmware file picked by the user.
+    pub unsigned: bool,
     pub target: String,
     pub name: String,
     pub port: String,
@@ -56,8 +58,13 @@ pub struct Confirmation {
 }
 impl Confirmation {
     pub fn text(&self) -> String {
+        let warning = if self.unsigned {
+            "\nIt isn't signed by Open TouchDeck. Only install Firmware you built or trust."
+        } else {
+            ""
+        };
         format!(
-            "{}\nTarget: {} ({})\nPort: {}\nCurrent: {}\nCurrent build: {}\nBundle: {} ({} build)\nBuild: {}",
+            "{}{warning}\nTarget: {} ({})\nPort: {}\nCurrent: {}\nCurrent build: {}\nBundle: {} ({} build)\nBuild: {}",
             self.question,
             shown(&self.name),
             shown(&self.target),
@@ -181,6 +188,7 @@ struct Picked {
     target: DeviceId,
     until: Instant,
     bundle: Arc<Bundle>,
+    unsigned: bool,
 }
 #[derive(Clone)]
 pub struct Firmware {

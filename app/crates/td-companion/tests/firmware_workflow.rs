@@ -116,8 +116,13 @@ async fn a_tampered_firmware_file_is_refused_before_creating_a_job() {
 }
 
 #[tokio::test]
-async fn an_unsigned_firmware_file_is_refused_before_creating_a_job() {
-    assert_refused(NORMAL).await;
+async fn an_unsigned_firmware_file_installs_after_warning_and_confirmation() {
+    check_file_consent(V1, &[Some(true)], true).await;
+}
+
+#[tokio::test]
+async fn cancelling_an_unsigned_firmware_install_writes_nothing() {
+    check_file_consent(V1, &[Some(false)], true).await;
 }
 
 #[tokio::test]
@@ -183,14 +188,18 @@ async fn signed_and_local_bundled_firmware_install_on_a_new_board() {
 
 #[tokio::test]
 async fn a_newer_file_waits_for_consent_and_declining_or_cancelling_writes_nothing() {
-    for answer in [Some(true), Some(false), None] {
+    check_file_consent(SIGNED_V1, &[Some(true), Some(false), None], false).await;
+}
+
+async fn check_file_consent(bytes: &[u8], answers: &[Option<bool>], unsigned: bool) {
+    for &answer in answers {
         let mut td = InProcessCompanion::start().await;
         td.ports
             .board("mocka", BoardKind::Device)
             .set_version("0.9.0");
         let id = td.plug_device("mocka").await;
         let current = td.device(&id).unwrap().firmware.unwrap();
-        let prompt = Arc::new(Prompt::new(SIGNED_V1));
+        let prompt = Arc::new(Prompt::new(bytes));
         td.handle.firmware().set_prompter(prompt.clone());
         let info = td
             .handle
@@ -226,7 +235,12 @@ async fn a_newer_file_waits_for_consent_and_declining_or_cancelling_writes_nothi
             assert_eq!(c.build, info.build);
             let text = c.text();
             assert!(text.contains("It will replace this Device's Firmware."));
-            assert!(!text.contains("isn't signed"));
+            assert_eq!(
+                text.contains(
+                    "It isn't signed by Open TouchDeck. Only install Firmware you built or trust."
+                ),
+                unsigned
+            );
             assert!(text.contains(&format!(
                 "Current: \"0.9.0\"\nCurrent build: \"{}\"",
                 current.build

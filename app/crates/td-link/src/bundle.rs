@@ -2,6 +2,31 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 
+pub const SIGNED_HEADER: &[u8] = b"TD-FIRMWARE-SIGNED-1\n";
+
+/// The signature text and the original ZIP in a signed release bundle.
+pub struct SignedBundleParts<'a> {
+    pub signature: &'a [u8],
+    pub payload: &'a [u8],
+}
+
+impl<'a> SignedBundleParts<'a> {
+    /// Reads the signed header when present. The caller decides whether to verify the signature.
+    pub fn split(bytes: &'a [u8]) -> Result<Option<Self>, &'static str> {
+        let Some(rest) = bytes.strip_prefix(SIGNED_HEADER) else {
+            return Ok(None);
+        };
+        let (length, rest) = rest
+            .split_first_chunk::<2>()
+            .ok_or("missing Firmware signature")?;
+        let length = usize::from(u16::from_le_bytes(*length));
+        let (signature, payload) = rest
+            .split_at_checked(length)
+            .ok_or("incomplete Firmware signature")?;
+        Ok(Some(Self { signature, payload }))
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Manifest {
     pub format: u32,

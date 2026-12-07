@@ -167,3 +167,25 @@ test('the CLI embeds a firmware-only signature over the unchanged bundle', async
   await writeFile(file, bundle);
   await assert.rejects(verifyInstaller(file, signature, tauri.publicKey), /Invalid installer signature/);
 });
+
+test('the CLI verifies a firmware signature made with a fresh key', async t => {
+  const dir = await folder(t);
+  const input = fileURLToPath(new URL('../../app/crates/td-link/tests/fixtures/touchdeck-test.tdfw', import.meta.url));
+  const output = join(dir, 'signed.tdfw');
+  const key = join(dir, 'disposable.key');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('TAURI_')));
+  const cli = args => run(process.execPath, [CLI, ...args], { env });
+  const verify = (version, publicKey = `${key}.pub`) => cli(['verify-firmware', '--firmware-version', version, output, publicKey]);
+  await cli(['generate', '--write-keys', key]);
+  await cli(['sign-firmware', '--firmware-version', 'test-only', '--private-key-path', key, input, output]);
+  await verify('test-only');
+  await assert.rejects(verify('other'), /signature comment does not match the version/);
+  const otherKey = join(dir, 'other.pub');
+  await writeFile(otherKey, tauri.publicKey);
+  await assert.rejects(verify('test-only', otherKey), /Invalid Firmware signature or public key/);
+
+  const signed = await readFile(output);
+  signed[signed.length - 1] ^= 1;
+  await writeFile(output, signed);
+  await assert.rejects(verify('test-only'), /Firmware signature does not verify/);
+});
