@@ -7,7 +7,7 @@ import { DeckTheme } from "deck-theme.slint";
 export { EditorFocus }
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, Body, Details, InfoBar, ProgressBar, SectionTitle, Severity } from "controls.slint";
+import { ActionButton, BackButton, Body, Details, InfoBar, ProgressBar, SectionTitle, Severity } from "controls.slint";
 import { Icons } from "action-glyphs.slint";
 
 // One Page in the filmstrip.
@@ -1197,6 +1197,9 @@ export component EditorScreen inherits Rectangle {
     in property <[CanvasTile]> tiles;
     in property <[CanvasCell]> cells;
     in property <[EditorDevice]> devices;
+    // "" for no way back; else where Back leads ("Devices" or a Device's name).
+    in property <string> back-label;
+    callback back();
     // The window's width: the filmstrip folds by itself below 720 px.
     in property <length> window-width;
     // The person's choice in a wide window, kept in `window.json`.
@@ -1266,6 +1269,17 @@ export component EditorScreen inherits Rectangle {
             padding-left: root.ready ? 16px : Theme.page-margin;
             padding-right: root.ready ? 16px : Theme.page-margin;
             spacing: 8px;
+
+            // The way back, on the same left edge as the Layout menu (or the Device) under it.
+            if root.back-label != "": HorizontalLayout {
+                alignment: start;
+                BackButton {
+                    label: root.back-label;
+                    clicked => {
+                        root.back();
+                    }
+                }
+            }
 
             // With no Layout open: the Device alone, on the page edge.
             if !root.ready: HorizontalLayout {

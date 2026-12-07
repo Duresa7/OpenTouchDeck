@@ -431,21 +431,13 @@ export component AppWindow inherits Window {
                             }
                         }
                         if root.page == Page.layout: VerticalLayout {
-                            // Layout opened from a Device: "← Devices" or "← Desk" leads back.
-                            if root.back-label != "": HorizontalLayout {
-                                vertical-stretch: 0;
-                                alignment: start;
-                                padding-left: Theme.page-margin;
-                                padding-top: 12px;
-                                padding-bottom: 4px;
-                                BackButton {
-                                    label: root.back-label;
-                                    clicked => {
-                                        root.back(true);
-                                    }
-                                }
-                            }
                             EditorScreen {
+                                // Layout opened from a Device: "← Devices" or "← Desk" leads back,
+                                // on the editor's own edge, above its Layout menu.
+                                back-label: root.back-label;
+                                back => {
+                                    root.back(true);
+                                }
                                 editor: root.editor;
                                 pages: root.editor-pages;
                                 thumbs: root.editor-thumbs;
