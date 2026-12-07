@@ -262,13 +262,64 @@ pub fn cell_at(
     ])
 }
 
+/// The four Now playing tile looks. Unknown values resolve to `Split`, matching `NowPlayingStyled`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NowPlayingStyle {
+    Split,
+    Poster,
+    Pads,
+    Text,
+}
+
+impl NowPlayingStyle {
+    pub fn parse(style: &str) -> Self {
+        match style {
+            "poster" => Self::Poster,
+            "pads" => Self::Pads,
+            "text" => Self::Text,
+            _ => Self::Split,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Split => "split",
+            Self::Poster => "poster",
+            Self::Pads => "pads",
+            Self::Text => "text",
+        }
+    }
+}
+
+/// Which official Spotify mark fits the Tile's attribution header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpotifyMarkKind {
+    /// Official full logo (icon + wordmark), minimum 70 px wide.
+    FullLogo,
+    /// Official standalone icon, minimum 21 px wide.
+    Icon,
+}
+
 /// Tile-local now-playing geometry. There is no progress bar on the Device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NowPlayingLayout {
     pub art: Option<PixelRect>,
+    /// Corner radius in design pixels (12 for plain; 4 on small/medium and 8 on large Spotify Tiles).
+    pub art_radius: u16,
     pub text_x: i32,
+    pub text_y: i32,
     pub text_w: u16,
+    pub text_h: u16,
     pub controls: bool,
+    /// Bounding rectangle of the transport control strip, when present.
+    pub controls_rect: Option<PixelRect>,
+    /// Inner rectangle of the Spotify brand mark (excluding clear space), when present.
+    pub mark: Option<PixelRect>,
+    pub mark_kind: Option<SpotifyMarkKind>,
+    /// Track link hit region (`"open_spotify"`), when present.
+    pub link: Option<PixelRect>,
+    /// Full metadata hit region (`"metadata"`), when present.
+    pub metadata: Option<PixelRect>,
     /// Wire part name and its half-open rectangle.
     pub parts: Vec<(&'static str, PixelRect)>,
 }
@@ -287,6 +338,12 @@ pub fn now_playing_layout(w: u16, h: u16) -> NowPlayingLayout {
     let text_x = art.map_or(20, |r| r.x + i32::from(r.w) + 20);
     let text_w = w.saturating_sub(20 + text_x as u16);
     let controls = h >= 200 && text_w >= 180;
+    let controls_rect = controls.then_some(PixelRect {
+        x: text_x,
+        y: i32::from(h) - 76,
+        w: text_w,
+        h: 56,
+    });
     let parts = if controls {
         let each = text_w / 3;
         ["previous", "play_pause", "next"]
@@ -309,11 +366,782 @@ pub fn now_playing_layout(w: u16, h: u16) -> NowPlayingLayout {
     };
     NowPlayingLayout {
         art,
+        art_radius: 12,
         text_x,
+        text_y: art.map_or(20, |r| r.y),
         text_w,
+        text_h: if controls {
+            (i32::from(h) - 96).max(0) as u16
+        } else {
+            h.saturating_sub(40)
+        },
         controls,
+        controls_rect,
+        mark: None,
+        mark_kind: None,
+        link: None,
+        metadata: None,
         parts,
     }
+}
+
+const SPOTIFY_ART_MIN: u16 = 48;
+const SPOTIFY_ART_MAX: u16 = 256;
+const SPOTIFY_LINK_W_LARGE: u16 = 124;
+const SPOTIFY_LINK_H_LARGE: u16 = 32;
+const SPOTIFY_META_LARGE: u16 = 32;
+const SPOTIFY_LINK_W_COMPACT: u16 = 112;
+const SPOTIFY_LINK_H_COMPACT: u16 = 30;
+const SPOTIFY_META_COMPACT: u16 = 30;
+const SPOTIFY_HEADER_GAP: u16 = 6;
+const SPOTIFY_TEXT_MIN_W: u16 = 140;
+const SPOTIFY_TEXT_MIN_H: u16 = 44;
+
+struct SpotifyHeader {
+    mark: PixelRect,
+    mark_kind: SpotifyMarkKind,
+    link: PixelRect,
+    metadata: PixelRect,
+    bottom: i32,
+}
+
+fn spotify_header(x: i32, y: i32, w: u16, large: bool) -> Option<SpotifyHeader> {
+    // Prefer the full logo (>= 70 px wide); fall back to the standalone icon (>= 21 px).
+    // Exclusion zone is half the icon height (rounded up) on all four sides.
+    let candidates: &[(SpotifyMarkKind, u16, u16, u16, u16, u16)] = if large {
+        &[
+            (
+                SpotifyMarkKind::FullLogo,
+                81,
+                22,
+                SPOTIFY_LINK_W_LARGE,
+                SPOTIFY_LINK_H_LARGE,
+                SPOTIFY_META_LARGE,
+            ),
+            (
+                SpotifyMarkKind::FullLogo,
+                74,
+                20,
+                SPOTIFY_LINK_W_COMPACT,
+                SPOTIFY_LINK_H_COMPACT,
+                SPOTIFY_META_COMPACT,
+            ),
+            (
+                SpotifyMarkKind::Icon,
+                23,
+                22,
+                SPOTIFY_LINK_W_COMPACT,
+                SPOTIFY_LINK_H_COMPACT,
+                SPOTIFY_META_COMPACT,
+            ),
+        ]
+    } else {
+        &[
+            (
+                SpotifyMarkKind::FullLogo,
+                74,
+                20,
+                SPOTIFY_LINK_W_COMPACT,
+                SPOTIFY_LINK_H_COMPACT,
+                SPOTIFY_META_COMPACT,
+            ),
+            (
+                SpotifyMarkKind::Icon,
+                23,
+                22,
+                SPOTIFY_LINK_W_COMPACT,
+                SPOTIFY_LINK_H_COMPACT,
+                SPOTIFY_META_COMPACT,
+            ),
+        ]
+    };
+
+    for &(kind, mark_w, mark_h, link_w, link_h, meta_s) in candidates {
+        let clear = mark_h.div_ceil(2);
+        let mark_outer_w = mark_w + 2 * clear;
+        let band_h = (mark_h + 2 * clear).max(link_h).max(meta_s);
+        let min_w = mark_outer_w + link_w + SPOTIFY_HEADER_GAP + meta_s;
+        if w >= min_w {
+            let mark = PixelRect {
+                x: x + i32::from(clear),
+                y: y + i32::from((band_h - mark_h) / 2),
+                w: mark_w,
+                h: mark_h,
+            };
+            let meta_x = x + i32::from(w - meta_s);
+            let link_x = meta_x - i32::from(SPOTIFY_HEADER_GAP + link_w);
+            let link = PixelRect {
+                x: link_x,
+                y: y + i32::from((band_h - link_h) / 2),
+                w: link_w,
+                h: link_h,
+            };
+            let metadata = PixelRect {
+                x: meta_x,
+                y: y + i32::from((band_h - meta_s) / 2),
+                w: meta_s,
+                h: meta_s,
+            };
+            return Some(SpotifyHeader {
+                mark,
+                mark_kind: kind,
+                link,
+                metadata,
+                bottom: y + i32::from(band_h),
+            });
+        }
+    }
+    None
+}
+
+fn spotify_build_layout(
+    art: Option<PixelRect>,
+    art_radius: u16,
+    text: PixelRect,
+    controls: bool,
+    controls_rect: PixelRect,
+    header: SpotifyHeader,
+) -> NowPlayingLayout {
+    let mut parts = Vec::with_capacity(5);
+    if controls {
+        let each = controls_rect.w / 3;
+        for (i, name) in ["previous", "play_pause", "next"].into_iter().enumerate() {
+            parts.push((
+                name,
+                PixelRect {
+                    x: controls_rect.x + i as i32 * i32::from(each),
+                    y: controls_rect.y,
+                    w: if i == 2 {
+                        controls_rect.w - 2 * each
+                    } else {
+                        each
+                    },
+                    h: controls_rect.h,
+                },
+            ));
+        }
+    } else {
+        parts.push(("play_pause", controls_rect));
+    }
+    parts.push(("open_spotify", header.link));
+    parts.push(("metadata", header.metadata));
+    NowPlayingLayout {
+        art,
+        art_radius,
+        text_x: text.x,
+        text_y: text.y,
+        text_w: text.w,
+        text_h: text.h,
+        controls,
+        controls_rect: Some(controls_rect),
+        mark: Some(header.mark),
+        mark_kind: Some(header.mark_kind),
+        link: Some(header.link),
+        metadata: Some(header.metadata),
+        parts,
+    }
+}
+
+/// Computes the Spotify-compliant layout for a Tile of `(w, h)` design pixels and `style`,
+/// returning `None` when the Tile cannot fit the required art, brand mark with clear space,
+/// track link, full-metadata trigger and transport controls without overlap.
+pub fn spotify_now_playing_layout(
+    w: u16,
+    h: u16,
+    style: NowPlayingStyle,
+) -> Option<NowPlayingLayout> {
+    let large = w >= 400 && h >= 240;
+    let art_radius = if large { 8 } else { 4 };
+
+    match style {
+        NowPlayingStyle::Split => {
+            let pad = if large { 16 } else { 12 };
+            let art_s = h
+                .checked_sub(2 * pad)?
+                .min(((u32::from(w.checked_sub(2 * pad)?) * 2) / 5) as u16)
+                .min(SPOTIFY_ART_MAX);
+            if art_s < SPOTIFY_ART_MIN {
+                return None;
+            }
+            let art = PixelRect {
+                x: i32::from(pad),
+                y: i32::from((h - art_s) / 2),
+                w: art_s,
+                h: art_s,
+            };
+            let col_x = art.x + i32::from(art.w + pad);
+            let col_w = w.checked_sub(u16::try_from(col_x).ok()?.checked_add(pad)?)?;
+            let header = spotify_header(col_x, if large { 6 } else { 2 }, col_w, large)?;
+            let body_y = header.bottom + 4;
+            let body_bottom = i32::from(h.checked_sub(pad)?);
+            if body_bottom <= body_y {
+                return None;
+            }
+            let body_h = u16::try_from(body_bottom - body_y).ok()?;
+            if body_h >= SPOTIFY_TEXT_MIN_H + 8 + 52 && col_w >= 174 {
+                let controls_rect = PixelRect {
+                    x: col_x,
+                    y: body_bottom - 52,
+                    w: col_w,
+                    h: 52,
+                };
+                let text = PixelRect {
+                    x: col_x,
+                    y: body_y,
+                    w: col_w,
+                    h: u16::try_from(controls_rect.y - body_y - 8).ok()?,
+                };
+                Some(spotify_build_layout(
+                    Some(art),
+                    art_radius,
+                    text,
+                    true,
+                    controls_rect,
+                    header,
+                ))
+            } else {
+                if body_h < SPOTIFY_TEXT_MIN_H {
+                    return None;
+                }
+                let ctrl_h = body_h.min(52);
+                if ctrl_h < 44 {
+                    return None;
+                }
+                if col_w >= SPOTIFY_TEXT_MIN_W + 12 + 168 {
+                    let ctrl_w = 180.min(col_w - SPOTIFY_TEXT_MIN_W - 12);
+                    let controls_rect = PixelRect {
+                        x: col_x + i32::from(col_w - ctrl_w),
+                        y: body_y + i32::from((body_h - ctrl_h) / 2),
+                        w: ctrl_w,
+                        h: ctrl_h,
+                    };
+                    let text = PixelRect {
+                        x: col_x,
+                        y: body_y,
+                        w: col_w - ctrl_w - 12,
+                        h: body_h,
+                    };
+                    Some(spotify_build_layout(
+                        Some(art),
+                        art_radius,
+                        text,
+                        true,
+                        controls_rect,
+                        header,
+                    ))
+                } else if col_w >= SPOTIFY_TEXT_MIN_W + 10 + 52 {
+                    let ctrl_w = 56.min(col_w - SPOTIFY_TEXT_MIN_W - 10);
+                    let controls_rect = PixelRect {
+                        x: col_x + i32::from(col_w - ctrl_w),
+                        y: body_y + i32::from((body_h - ctrl_h) / 2),
+                        w: ctrl_w,
+                        h: ctrl_h,
+                    };
+                    let text = PixelRect {
+                        x: col_x,
+                        y: body_y,
+                        w: col_w - ctrl_w - 10,
+                        h: body_h,
+                    };
+                    Some(spotify_build_layout(
+                        Some(art),
+                        art_radius,
+                        text,
+                        false,
+                        controls_rect,
+                        header,
+                    ))
+                } else {
+                    None
+                }
+            }
+        }
+        NowPlayingStyle::Poster => {
+            let pad = if large { 16 } else { 12 };
+            if h >= 220 {
+                let inner_w = w.checked_sub(2 * pad)?;
+                let header =
+                    spotify_header(i32::from(pad), if large { 4 } else { 2 }, inner_w, large)?;
+                if w >= 380 {
+                    let dock_h: u16 = 72;
+                    let dock_y = i32::from(h.checked_sub(dock_h)?);
+                    if dock_y <= header.bottom {
+                        return None;
+                    }
+                    let stage_h = u16::try_from(dock_y - header.bottom).ok()?;
+                    let art_s = stage_h.saturating_sub(16).min(inner_w).min(SPOTIFY_ART_MAX);
+                    if art_s < SPOTIFY_ART_MIN {
+                        return None;
+                    }
+                    let art = PixelRect {
+                        x: i32::from((w - art_s) / 2),
+                        y: header.bottom + i32::from((stage_h - art_s) / 2),
+                        w: art_s,
+                        h: art_s,
+                    };
+                    let ctrl_w = (inner_w / 2).clamp(174, 216);
+                    let text_w = inner_w.checked_sub(ctrl_w + 14)?;
+                    if text_w < SPOTIFY_TEXT_MIN_W {
+                        return None;
+                    }
+                    let controls_rect = PixelRect {
+                        x: i32::from(pad + inner_w - ctrl_w),
+                        y: dock_y + 12,
+                        w: ctrl_w,
+                        h: 48,
+                    };
+                    let text = PixelRect {
+                        x: i32::from(pad),
+                        y: dock_y + 10,
+                        w: text_w,
+                        h: 52,
+                    };
+                    Some(spotify_build_layout(
+                        Some(art),
+                        art_radius,
+                        text,
+                        true,
+                        controls_rect,
+                        header,
+                    ))
+                } else {
+                    if inner_w < SPOTIFY_TEXT_MIN_W {
+                        return None;
+                    }
+                    let dock_h: u16 = if h >= 260 { 112 } else { 104 };
+                    let ctrl_h: u16 = 44;
+                    let dock_y = i32::from(h.checked_sub(dock_h)?);
+                    if dock_y <= header.bottom {
+                        return None;
+                    }
+                    let stage_h = u16::try_from(dock_y - header.bottom).ok()?;
+                    let art_s = stage_h.saturating_sub(12).min(inner_w).min(SPOTIFY_ART_MAX);
+                    if art_s < SPOTIFY_ART_MIN {
+                        return None;
+                    }
+                    let art = PixelRect {
+                        x: i32::from((w - art_s) / 2),
+                        y: header.bottom + i32::from((stage_h - art_s) / 2),
+                        w: art_s,
+                        h: art_s,
+                    };
+                    let controls_rect = PixelRect {
+                        x: i32::from(pad),
+                        y: i32::from(h - 10 - ctrl_h),
+                        w: inner_w,
+                        h: ctrl_h,
+                    };
+                    let text = PixelRect {
+                        x: i32::from(pad),
+                        y: dock_y + 6,
+                        w: inner_w,
+                        h: 44,
+                    };
+                    Some(spotify_build_layout(
+                        Some(art),
+                        art_radius,
+                        text,
+                        inner_w >= 174,
+                        controls_rect,
+                        header,
+                    ))
+                }
+            } else {
+                let art_s = h
+                    .checked_sub(2 * pad)?
+                    .min(((u32::from(w.checked_sub(2 * pad)?) * 2) / 5) as u16)
+                    .min(SPOTIFY_ART_MAX);
+                if art_s < SPOTIFY_ART_MIN {
+                    return None;
+                }
+                let art = PixelRect {
+                    x: i32::from(pad),
+                    y: i32::from((h - art_s) / 2),
+                    w: art_s,
+                    h: art_s,
+                };
+                let panel_x = art.x + i32::from(art.w) + 18;
+                let panel_w = w.checked_sub(u16::try_from(panel_x).ok()?.checked_add(pad)?)?;
+                let header = spotify_header(panel_x, 2, panel_w, false)?;
+                let body_y = header.bottom + 4;
+                let body_bottom = i32::from(h.checked_sub(pad)?);
+                if body_bottom <= body_y {
+                    return None;
+                }
+                let body_h = u16::try_from(body_bottom - body_y).ok()?;
+                if body_h < SPOTIFY_TEXT_MIN_H {
+                    return None;
+                }
+                let ctrl_h = body_h.min(52);
+                if ctrl_h < 44 {
+                    return None;
+                }
+                if panel_w >= SPOTIFY_TEXT_MIN_W + 12 + 168 {
+                    let ctrl_w = 180.min(panel_w - SPOTIFY_TEXT_MIN_W - 12);
+                    let controls_rect = PixelRect {
+                        x: panel_x + i32::from(panel_w - ctrl_w),
+                        y: body_y + i32::from((body_h - ctrl_h) / 2),
+                        w: ctrl_w,
+                        h: ctrl_h,
+                    };
+                    let text = PixelRect {
+                        x: panel_x,
+                        y: body_y,
+                        w: panel_w - ctrl_w - 12,
+                        h: body_h,
+                    };
+                    Some(spotify_build_layout(
+                        Some(art),
+                        art_radius,
+                        text,
+                        true,
+                        controls_rect,
+                        header,
+                    ))
+                } else if panel_w >= SPOTIFY_TEXT_MIN_W + 10 + 52 {
+                    let ctrl_w = 56.min(panel_w - SPOTIFY_TEXT_MIN_W - 10);
+                    let controls_rect = PixelRect {
+                        x: panel_x + i32::from(panel_w - ctrl_w),
+                        y: body_y + i32::from((body_h - ctrl_h) / 2),
+                        w: ctrl_w,
+                        h: ctrl_h,
+                    };
+                    let text = PixelRect {
+                        x: panel_x,
+                        y: body_y,
+                        w: panel_w - ctrl_w - 10,
+                        h: body_h,
+                    };
+                    Some(spotify_build_layout(
+                        Some(art),
+                        art_radius,
+                        text,
+                        false,
+                        controls_rect,
+                        header,
+                    ))
+                } else {
+                    None
+                }
+            }
+        }
+        NowPlayingStyle::Pads => {
+            let pad = if large { 16 } else { 12 };
+            if h >= 210 {
+                let inner_w = w.checked_sub(2 * pad)?;
+                let pads_h: u16 = if large { 56 } else { 48 };
+                let pads_y = i32::from(h.checked_sub(pad + pads_h)?);
+                let controls_rect = PixelRect {
+                    x: i32::from(pad),
+                    y: pads_y,
+                    w: inner_w,
+                    h: pads_h,
+                };
+                let three = inner_w >= 174;
+                if w >= 360 {
+                    let top_h = u16::try_from(pads_y - 12 - i32::from(pad)).ok()?;
+                    let art_s = top_h
+                        .min(((u32::from(inner_w) * 2) / 5) as u16)
+                        .min(SPOTIFY_ART_MAX);
+                    if art_s < SPOTIFY_ART_MIN {
+                        return None;
+                    }
+                    let art = PixelRect {
+                        x: i32::from(pad),
+                        y: i32::from(pad) + i32::from((top_h - art_s) / 2),
+                        w: art_s,
+                        h: art_s,
+                    };
+                    let col_x = art.x + i32::from(art.w + pad);
+                    let col_w = w.checked_sub(u16::try_from(col_x).ok()?.checked_add(pad)?)?;
+                    let header = spotify_header(col_x, if large { 6 } else { 2 }, col_w, large)?;
+                    let text_y = header.bottom + 6;
+                    let text_h = u16::try_from(pads_y - 10 - text_y).ok()?;
+                    if text_h < SPOTIFY_TEXT_MIN_H || col_w < SPOTIFY_TEXT_MIN_W {
+                        return None;
+                    }
+                    let text = PixelRect {
+                        x: col_x,
+                        y: text_y,
+                        w: col_w,
+                        h: text_h,
+                    };
+                    Some(spotify_build_layout(
+                        Some(art),
+                        art_radius,
+                        text,
+                        three,
+                        controls_rect,
+                        header,
+                    ))
+                } else {
+                    let header = spotify_header(i32::from(pad), 2, inner_w, false)?;
+                    let mid_y = header.bottom + 4;
+                    let mid_bottom = pads_y - 8;
+                    if mid_bottom <= mid_y {
+                        return None;
+                    }
+                    let mid_h = u16::try_from(mid_bottom - mid_y).ok()?;
+                    if inner_w >= 240 {
+                        let art_s = mid_h.min(inner_w - 10 - SPOTIFY_TEXT_MIN_W).min(112);
+                        if art_s < SPOTIFY_ART_MIN || mid_h < SPOTIFY_TEXT_MIN_H {
+                            return None;
+                        }
+                        let art = PixelRect {
+                            x: i32::from(pad),
+                            y: mid_y + i32::from((mid_h - art_s) / 2),
+                            w: art_s,
+                            h: art_s,
+                        };
+                        let text = PixelRect {
+                            x: art.x + i32::from(art.w + 10),
+                            y: mid_y,
+                            w: inner_w - art_s - 10,
+                            h: mid_h,
+                        };
+                        Some(spotify_build_layout(
+                            Some(art),
+                            art_radius,
+                            text,
+                            three,
+                            controls_rect,
+                            header,
+                        ))
+                    } else {
+                        if inner_w < SPOTIFY_TEXT_MIN_W {
+                            return None;
+                        }
+                        let text_h: u16 = 46;
+                        let gap: u16 = 8;
+                        let art_s = mid_h.checked_sub(text_h + gap + 4)?.min(inner_w).min(120);
+                        if art_s < SPOTIFY_ART_MIN {
+                            return None;
+                        }
+                        let stack_h = art_s + gap + text_h;
+                        let stack_y = mid_y + i32::from((mid_h - stack_h) / 2);
+                        let art = PixelRect {
+                            x: i32::from((w - art_s) / 2),
+                            y: stack_y,
+                            w: art_s,
+                            h: art_s,
+                        };
+                        let text = PixelRect {
+                            x: i32::from(pad),
+                            y: art.y + i32::from(art.h + gap),
+                            w: inner_w,
+                            h: text_h,
+                        };
+                        Some(spotify_build_layout(
+                            Some(art),
+                            art_radius,
+                            text,
+                            three,
+                            controls_rect,
+                            header,
+                        ))
+                    }
+                }
+            } else {
+                let art_s = h
+                    .checked_sub(2 * pad)?
+                    .min(((u32::from(w.checked_sub(2 * pad)?) * 2) / 5) as u16)
+                    .min(SPOTIFY_ART_MAX);
+                if art_s < SPOTIFY_ART_MIN {
+                    return None;
+                }
+                let art = PixelRect {
+                    x: i32::from(pad),
+                    y: i32::from((h - art_s) / 2),
+                    w: art_s,
+                    h: art_s,
+                };
+                let col_x = art.x + i32::from(art.w + pad);
+                let col_w = w.checked_sub(u16::try_from(col_x).ok()?.checked_add(pad)?)?;
+                let header = spotify_header(col_x, 0, col_w, false)?;
+                let pads_h: u16 = 42;
+                let pads_y = i32::from(h.checked_sub(pad + pads_h)?);
+                let text_y = header.bottom + 2;
+                let text_h = u16::try_from(pads_y - 4 - text_y).ok()?;
+                if col_w < SPOTIFY_TEXT_MIN_W || text_h < SPOTIFY_TEXT_MIN_H {
+                    return None;
+                }
+                let controls_rect = PixelRect {
+                    x: col_x,
+                    y: pads_y,
+                    w: col_w,
+                    h: pads_h,
+                };
+                let text = PixelRect {
+                    x: col_x,
+                    y: text_y,
+                    w: col_w,
+                    h: text_h,
+                };
+                Some(spotify_build_layout(
+                    Some(art),
+                    art_radius,
+                    text,
+                    col_w >= 200,
+                    controls_rect,
+                    header,
+                ))
+            }
+        }
+        NowPlayingStyle::Text => {
+            let pad_x = if large { 20 } else { 14 };
+            let pad_y = if large { 14 } else { 10 };
+            let inner_w = w.checked_sub(2 * pad_x)?;
+            let header =
+                spotify_header(i32::from(pad_x), if large { 4 } else { 2 }, inner_w, large)?;
+            if h >= 210 {
+                let ctrl_h: u16 = if large { 50 } else { 44 };
+                let ctrl_y = i32::from(h.checked_sub(pad_y + ctrl_h)?);
+                let controls_rect = PixelRect {
+                    x: i32::from(pad_x),
+                    y: ctrl_y,
+                    w: inner_w,
+                    h: ctrl_h,
+                };
+                let mid_y = header.bottom + 8;
+                let mid_bottom = ctrl_y - 12;
+                if mid_bottom <= mid_y {
+                    return None;
+                }
+                let mid_h = u16::try_from(mid_bottom - mid_y).ok()?;
+                if mid_h < SPOTIFY_TEXT_MIN_H {
+                    return None;
+                }
+                let (art, text_x, text_w) = if w >= 380 && h >= 220 {
+                    let art_s = mid_h.min(96);
+                    if art_s < SPOTIFY_ART_MIN {
+                        return None;
+                    }
+                    let text_w = inner_w.checked_sub(art_s + 16)?;
+                    if text_w < SPOTIFY_TEXT_MIN_W {
+                        return None;
+                    }
+                    let art = PixelRect {
+                        x: i32::from(pad_x),
+                        y: mid_y + i32::from((mid_h - art_s) / 2),
+                        w: art_s,
+                        h: art_s,
+                    };
+                    (Some(art), i32::from(pad_x + art_s + 16), text_w)
+                } else {
+                    if inner_w < SPOTIFY_TEXT_MIN_W {
+                        return None;
+                    }
+                    (None, i32::from(pad_x), inner_w)
+                };
+                let text = PixelRect {
+                    x: text_x,
+                    y: mid_y,
+                    w: text_w,
+                    h: mid_h,
+                };
+                Some(spotify_build_layout(
+                    art,
+                    art_radius,
+                    text,
+                    inner_w >= 174,
+                    controls_rect,
+                    header,
+                ))
+            } else {
+                let body_y = header.bottom + 4;
+                let body_bottom = i32::from(h.checked_sub(pad_y)?);
+                if body_bottom <= body_y {
+                    return None;
+                }
+                let body_h = u16::try_from(body_bottom - body_y).ok()?;
+                if body_h < SPOTIFY_TEXT_MIN_H {
+                    return None;
+                }
+                let ctrl_h = body_h.min(50);
+                if ctrl_h < 44 {
+                    return None;
+                }
+                if inner_w >= SPOTIFY_TEXT_MIN_W + 14 + 174 {
+                    let ctrl_w = 186.min(inner_w - SPOTIFY_TEXT_MIN_W - 14);
+                    let controls_rect = PixelRect {
+                        x: i32::from(pad_x + inner_w - ctrl_w),
+                        y: body_y + i32::from((body_h - ctrl_h) / 2),
+                        w: ctrl_w,
+                        h: ctrl_h,
+                    };
+                    let text = PixelRect {
+                        x: i32::from(pad_x),
+                        y: body_y,
+                        w: inner_w - ctrl_w - 14,
+                        h: body_h,
+                    };
+                    Some(spotify_build_layout(
+                        None,
+                        art_radius,
+                        text,
+                        true,
+                        controls_rect,
+                        header,
+                    ))
+                } else if inner_w >= SPOTIFY_TEXT_MIN_W + 12 + 52 {
+                    let ctrl_w = 56.min(inner_w - SPOTIFY_TEXT_MIN_W - 12);
+                    let controls_rect = PixelRect {
+                        x: i32::from(pad_x + inner_w - ctrl_w),
+                        y: body_y + i32::from((body_h - ctrl_h) / 2),
+                        w: ctrl_w,
+                        h: ctrl_h,
+                    };
+                    let text = PixelRect {
+                        x: i32::from(pad_x),
+                        y: body_y,
+                        w: inner_w - ctrl_w - 12,
+                        h: body_h,
+                    };
+                    Some(spotify_build_layout(
+                        None,
+                        art_radius,
+                        text,
+                        false,
+                        controls_rect,
+                        header,
+                    ))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Whether a Tile of `size` (in 1024×600 design pixels) and `style` can fit the Spotify variant's
+/// required art (when not omitted for limited space), brand mark with clear space, track link,
+/// full-metadata trigger and transport controls.
+pub fn spotify_variant_fits(size: ScreenSize, style: &str) -> bool {
+    spotify_now_playing_layout(size.w, size.h, NowPlayingStyle::parse(style)).is_some()
+}
+
+/// Tile-local now-playing geometry for a given `style` (`"split"`, `"poster"`, `"pads"`, `"text"`)
+/// and source `variant` (`""` or `"spotify"`). Unknown variants fall back to the plain look.
+pub fn now_playing_layout_for(w: u16, h: u16, style: &str, variant: &str) -> NowPlayingLayout {
+    if variant != "spotify" {
+        return now_playing_layout(w, h);
+    }
+    let style = NowPlayingStyle::parse(style);
+    spotify_now_playing_layout(w, h, style).unwrap_or_else(|| NowPlayingLayout {
+        art: None,
+        art_radius: if w >= 400 && h >= 240 { 8 } else { 4 },
+        text_x: 0,
+        text_y: 0,
+        text_w: 0,
+        text_h: 0,
+        controls: false,
+        controls_rect: None,
+        mark: None,
+        mark_kind: None,
+        link: None,
+        metadata: None,
+        parts: Vec::new(),
+    })
 }
 
 /// Centered source crop for a cover; smaller images retain their native size.
@@ -371,6 +1199,29 @@ impl PixelRect {
             && y >= self.y
             && i64::from(x) < i64::from(self.x) + i64::from(self.w)
             && i64::from(y) < i64::from(self.y) + i64::from(self.h)
+    }
+
+    /// Whether two half-open rectangles share at least one pixel.
+    pub fn intersects(self, other: PixelRect) -> bool {
+        self.w > 0
+            && self.h > 0
+            && other.w > 0
+            && other.h > 0
+            && i64::from(self.x) < i64::from(other.x) + i64::from(other.w)
+            && i64::from(other.x) < i64::from(self.x) + i64::from(self.w)
+            && i64::from(self.y) < i64::from(other.y) + i64::from(other.h)
+            && i64::from(other.y) < i64::from(self.y) + i64::from(self.h)
+    }
+
+    /// Expands the rectangle outward by `margin` pixels on all four sides.
+    pub fn expanded(self, margin: u16) -> PixelRect {
+        let m = i32::from(margin);
+        PixelRect {
+            x: self.x - m,
+            y: self.y - m,
+            w: self.w.saturating_add(margin.saturating_mul(2)),
+            h: self.h.saturating_add(margin.saturating_mul(2)),
+        }
     }
 }
 

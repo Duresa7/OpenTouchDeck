@@ -292,3 +292,246 @@ fn outside_points_orientation_and_cover_crops() {
     );
     assert!(td_core::live::bar_layout(71, 200, true).capture.is_none());
 }
+
+#[test]
+fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_include_link_and_mark() {
+    use td_core::live::{SpotifyMarkKind, now_playing_layout_for, spotify_variant_fits};
+
+    let within_tile = |r: PixelRect, w: u16, h: u16| {
+        r.x >= 0
+            && r.y >= 0
+            && r.w > 0
+            && r.h > 0
+            && i64::from(r.x) + i64::from(r.w) <= i64::from(w)
+            && i64::from(r.y) + i64::from(r.h) <= i64::from(h)
+    };
+
+    let styles = ["split", "poster", "pads", "text"];
+    let sizes = [
+        (476, 306), // 4x3 grid 2x2 (large)
+        (476, 145), // 4x3 grid 2x1 (medium wide)
+        (230, 306), // 4x3 grid 1x2 (medium narrow tall)
+        (312, 226), // 3x2 grid 1x1 (medium)
+        (640, 226), // 3x2 grid 2x1 (wide)
+        (722, 145), // 4x3 grid 3x1 (very wide short)
+        (968, 306), // 4x3 grid 4x2 (very large)
+    ];
+
+    for style in styles {
+        let mut tested_any = false;
+        for (w, h) in sizes {
+            let size = ScreenSize { w, h };
+            if !spotify_variant_fits(size, style) {
+                continue;
+            }
+            tested_any = true;
+            let layout = now_playing_layout_for(w, h, style, "spotify");
+            let large = w >= 400 && h >= 240;
+
+            // Art aspect ratio, radius, and omission rules.
+            if style != "text" || (w >= 380 && h >= 220) {
+                let art = layout
+                    .art
+                    .unwrap_or_else(|| panic!("{style} {w}x{h} must include album art"));
+                assert!(
+                    within_tile(art, w, h),
+                    "{style} {w}x{h} art {art:?} outside tile"
+                );
+                assert_eq!(art.w, art.h, "{style} {w}x{h} art must stay 1:1 uncropped");
+                assert!(
+                    (48..=256).contains(&art.w),
+                    "{style} {w}x{h} art size {} out of range",
+                    art.w
+                );
+                let expected_radius = if large { 8 } else { 4 };
+                assert_eq!(
+                    layout.art_radius, expected_radius,
+                    "{style} {w}x{h} art corner radius"
+                );
+            } else {
+                // Limited-space text look may omit art per Spotify design guidelines.
+                assert_eq!(
+                    layout.art, None,
+                    "text {w}x{h} should omit art in limited space"
+                );
+            }
+
+            // Spotify mark with official minimum sizes and half-icon-height clear space.
+            let mark = layout
+                .mark
+                .unwrap_or_else(|| panic!("{style} {w}x{h} missing Spotify mark"));
+            let kind = layout
+                .mark_kind
+                .unwrap_or_else(|| panic!("{style} {w}x{h} missing Spotify mark kind"));
+            match kind {
+                SpotifyMarkKind::FullLogo => {
+                    assert!(
+                        mark.w >= 70,
+                        "{style} {w}x{h} full logo width {} < 70",
+                        mark.w
+                    );
+                }
+                SpotifyMarkKind::Icon => {
+                    assert!(
+                        mark.w >= 21 && mark.h >= 21,
+                        "{style} {w}x{h} icon size {}x{} < 21",
+                        mark.w,
+                        mark.h
+                    );
+                }
+            }
+            let clear = mark.h.div_ceil(2);
+            let exclusion = mark.expanded(clear);
+            assert!(
+                within_tile(exclusion, w, h),
+                "{style} {w}x{h} mark exclusion {exclusion:?} exceeds tile"
+            );
+
+            // Track link and full-metadata hit regions exist and are hittable.
+            let link = layout
+                .link
+                .unwrap_or_else(|| panic!("{style} {w}x{h} missing track link region"));
+            assert!(
+                within_tile(link, w, h),
+                "{style} {w}x{h} link {link:?} outside tile"
+            );
+            assert_eq!(
+                layout.part_at(
+                    link.x + i32::from(link.w) / 2,
+                    link.y + i32::from(link.h) / 2,
+                    2
+                ),
+                Some("open_spotify"),
+                "{style} {w}x{h} link center must hit open_spotify"
+            );
+            assert_eq!(
+                layout.part_at(
+                    link.x + i32::from(link.w) / 2,
+                    link.y + i32::from(link.h) / 2,
+                    0
+                ),
+                None,
+                "{style} {w}x{h} idle link must not fire"
+            );
+
+            let meta = layout
+                .metadata
+                .unwrap_or_else(|| panic!("{style} {w}x{h} missing full-metadata region"));
+            assert!(
+                within_tile(meta, w, h),
+                "{style} {w}x{h} metadata {meta:?} outside tile"
+            );
+            assert_eq!(
+                layout.part_at(
+                    meta.x + i32::from(meta.w) / 2,
+                    meta.y + i32::from(meta.h) / 2,
+                    1
+                ),
+                Some("metadata"),
+                "{style} {w}x{h} metadata center must hit metadata"
+            );
+
+            // Transport controls exist.
+            let transport: Vec<_> = layout
+                .parts
+                .iter()
+                .filter(|(name, _)| matches!(*name, "previous" | "play_pause" | "next"))
+                .collect();
+            assert!(
+                !transport.is_empty(),
+                "{style} {w}x{h} must have at least one transport control"
+            );
+
+            // Text region sits inside tile and clear of art and mark exclusion.
+            let text_rect = PixelRect {
+                x: layout.text_x,
+                y: layout.text_y,
+                w: layout.text_w,
+                h: layout.text_h,
+            };
+            assert!(
+                within_tile(text_rect, w, h),
+                "{style} {w}x{h} text {text_rect:?} outside tile"
+            );
+            assert!(
+                !text_rect.intersects(exclusion),
+                "{style} {w}x{h} text {text_rect:?} enters mark exclusion {exclusion:?}"
+            );
+            if let Some(art) = layout.art {
+                assert!(
+                    !art.intersects(exclusion),
+                    "{style} {w}x{h} art {art:?} enters mark exclusion {exclusion:?}"
+                );
+                assert!(
+                    !art.intersects(text_rect),
+                    "{style} {w}x{h} text {text_rect:?} overlaps art {art:?}"
+                );
+            }
+
+            // No part intersects art, mark exclusion, or any other part.
+            for (i, (name, rect)) in layout.parts.iter().enumerate() {
+                assert!(
+                    within_tile(*rect, w, h),
+                    "{style} {w}x{h} part {name} {rect:?} outside tile"
+                );
+                if let Some(art) = layout.art {
+                    assert!(
+                        !rect.intersects(art),
+                        "{style} {w}x{h} part {name} {rect:?} intersects art {art:?}"
+                    );
+                }
+                assert!(
+                    !rect.intersects(exclusion),
+                    "{style} {w}x{h} part {name} {rect:?} intersects mark exclusion {exclusion:?}"
+                );
+                for (other_name, other_rect) in &layout.parts[i + 1..] {
+                    assert!(
+                        !rect.intersects(*other_rect),
+                        "{style} {w}x{h} parts {name} {rect:?} and {other_name} {other_rect:?} overlap"
+                    );
+                }
+            }
+        }
+        assert!(tested_any, "no eligible test size exercised for {style}");
+    }
+}
+
+#[test]
+fn spotify_variant_fits_refuses_too_small_sizes_and_gates_by_style() {
+    use td_core::live::spotify_variant_fits;
+
+    for style in ["split", "poster", "pads", "text", "unknown"] {
+        for (w, h) in [(0, 0), (100, 100), (180, 145), (230, 145), (220, 180)] {
+            assert!(
+                !spotify_variant_fits(ScreenSize { w, h }, style),
+                "{style} must refuse too-small {w}x{h}"
+            );
+        }
+        for (w, h) in [(476, 145), (476, 306), (640, 226), (968, 306)] {
+            assert!(
+                spotify_variant_fits(ScreenSize { w, h }, style),
+                "{style} must accept eligible {w}x{h}"
+            );
+        }
+    }
+
+    // Narrow tall 1x2 (230x306) is too narrow for side-by-side split, but vertical looks fit.
+    let tall_narrow = ScreenSize { w: 230, h: 306 };
+    assert!(!spotify_variant_fits(tall_narrow, "split"));
+    assert!(spotify_variant_fits(tall_narrow, "poster"));
+    assert!(spotify_variant_fits(tall_narrow, "pads"));
+    assert!(spotify_variant_fits(tall_narrow, "text"));
+}
+
+#[test]
+fn now_playing_layout_for_keeps_plain_geometry_for_empty_and_unknown_variants() {
+    use td_core::live::{now_playing_layout, now_playing_layout_for};
+
+    for (w, h) in [(230, 145), (476, 145), (476, 306)] {
+        let plain = now_playing_layout(w, h);
+        for style in ["split", "poster", "pads", "text"] {
+            assert_eq!(now_playing_layout_for(w, h, style, ""), plain);
+            assert_eq!(now_playing_layout_for(w, h, style, "other"), plain);
+        }
+    }
+}
