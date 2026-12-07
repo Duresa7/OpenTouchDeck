@@ -4,6 +4,11 @@ Historical notes seeded on 2026-11-13 and last linted on 2026-12-07. Each entry 
 
 When adding history, date each claim and cite its issue or PR. Pin code claims to a commit in this repository. Append later decisions and mark earlier claims superseded instead of rewriting them. Keep one topic per page, link related pages, and add every page to this index. Cite sources rather than copying them.
 
+## Roadmap and workflow
+
+- [Roadmap](roadmap.md): Releases through v2.0.2, 2.0.3 in flight, 2.0.4 scope, Later areas, Firmware radio pause and decisions in effect (2026-12-07).
+- [Resume work](resume.md): Step-by-step entry point for a new agent session picking up unfinished work (2026-12-07).
+
 ## Native app
 
 - [2.0 plan](native-app-plan.md): The architecture decision, changed cutover timing, milestone scopes, M1 closure and the 2.0 releases through v2.0.2 (2026-12-07).

@@ -35,6 +35,7 @@
 ## Resume notes
 
 - On a branch you work on for more than one session, keep `.verify/<branch>/NOTES.md` (git-ignored) current: the goal, the ticket or PR, what is done, what is next, and any open question. Update it at every commit and each finished step, because a usage or credit limit can end a turn without warning. When told to resume from notes, read the note, `git status` and `git log origin/main..HEAD` first, then continue.
+- For starting or picking up unfinished work across sessions, follow [docs/wiki/resume.md](docs/wiki/resume.md).
 
 ## Agent skills
 
