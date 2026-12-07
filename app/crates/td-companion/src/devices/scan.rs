@@ -623,6 +623,53 @@ mod tests {
     }
 
     #[test]
+    fn the_first_scan_after_replug_probes_a_known_device_without_backoff() {
+        use crate::{
+            devices::{BoardKind, Config, DeviceManager},
+            events::Events,
+        };
+
+        let manager = DeviceManager::new(Events::default());
+        let config = Config::mock(None);
+        let ports = config.mock.as_ref().unwrap().0.clone();
+        assert!(manager.inner.config.set(config).is_ok());
+        let inner = &manager.inner;
+
+        ports.plug("mock0001", BoardKind::Device);
+        let listed = ports.list();
+        let port = &listed[0].port;
+        let id = DeviceId::parse("mock0001").unwrap();
+        let expected = vec![(port.clone(), id.clone())];
+        assert_eq!(inner.reconcile(listed.clone()), expected);
+        inner.apply(port, &id, probe(&ports, port));
+        assert!(matches!(
+            manager.get(&id).unwrap().link,
+            LinkState::Connected { .. }
+        ));
+
+        inner.reconcile(Vec::new());
+        assert!(matches!(
+            manager.get(&id).unwrap().link,
+            LinkState::Lost {
+                reason: LostReason::Unplugged,
+                ..
+            }
+        ));
+        assert_eq!(
+            inner.reconcile(listed.clone()),
+            expected,
+            "the returning port must be due on its first scan"
+        );
+
+        // A scan with the port still present must honour a manual Disconnect.
+        assert_eq!(
+            manager.disconnect(&id).unwrap().link,
+            LinkState::Disconnected
+        );
+        assert!(inner.reconcile(listed).is_empty());
+    }
+
+    #[test]
     fn quick_drops_back_off_to_the_retry_cap() {
         let waits: Vec<u64> = (0..9).map(|n| relink_wait(n).as_millis() as u64).collect();
         assert_eq!(

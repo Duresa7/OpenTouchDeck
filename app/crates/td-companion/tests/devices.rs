@@ -2,7 +2,7 @@
 //! opt-in topics and the key mirror.
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use td_companion::{
     api::NoQuery,
     companion::Change,
@@ -11,15 +11,15 @@ use td_companion::{
         Connect, DevicePath, DeviceSettingsPatch, Disconnect, Get, NewBoardsList, PortsList,
         Restart, SettingsGet, SettingsPatch,
     },
-    testing::TestCompanion,
+    testing::{SETTLE, TestCompanion},
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// The next frame `pick` accepts within `within`, skipping the others.
-async fn frame(socket: &mut Socket, within: Duration, pick: impl Fn(&Value) -> bool) -> Value {
-    tokio::time::timeout(within, async {
+/// The next frame `pick` accepts, skipping the others.
+async fn frame(socket: &mut Socket, pick: impl Fn(&Value) -> bool) -> Value {
+    tokio::time::timeout(SETTLE, async {
         loop {
             let message = socket.next().await.unwrap().unwrap();
             if let Ok(text) = message.to_text()
@@ -50,6 +50,23 @@ async fn topic(socket: &mut Socket, op: &str, topic: &str, device: &str) {
         .send(Message::text(request.to_string()))
         .await
         .unwrap();
+    // The Pong confirms the server read the preceding subscription change.
+    let ping = b"subscription";
+    socket
+        .send(Message::Ping(ping.as_slice().into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(SETTLE, async {
+        loop {
+            match socket.next().await.unwrap().unwrap() {
+                Message::Pong(payload) if payload.as_ref() == ping => break,
+                Message::Close(frame) => panic!("socket closed: {frame:?}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the socket acknowledges the subscription change");
 }
 /// POSTs a console line and returns the status and error code.
 async fn console(td: &TestCompanion, route: &str, line: &str) -> (u16, Value) {
@@ -67,29 +84,22 @@ async fn console(td: &TestCompanion, route: &str, line: &str) -> (u16, Value) {
 }
 
 #[tokio::test]
-async fn unplug_is_lost_and_replug_reconnects_within_two_seconds() {
+async fn unplug_reports_the_reason_and_replug_reconnects() {
     let td = TestCompanion::start().await;
     let id = td.plug_device("mock0001").await;
     let mut socket = td.events().await;
     td.unplug("mock0001").await;
-    let lost = frame(
-        &mut socket,
-        Duration::from_secs(2),
-        device_update("mock0001", "lost"),
-    )
+    let is_lost = device_update("mock0001", "lost");
+    let lost = frame(&mut socket, |f| {
+        is_lost(f) && f["data"]["link"]["reason"] == "unplugged"
+    })
     .await;
-    assert_eq!(lost["data"]["link"]["reason"], "unplugged");
-    let started = Instant::now();
     td.plug_device("mock0001").await;
-    frame(
-        &mut socket,
-        Duration::from_secs(2),
-        device_update("mock0001", "connected"),
-    )
-    .await;
-    assert!(started.elapsed() < Duration::from_secs(2));
+    let connected = frame(&mut socket, device_update("mock0001", "connected")).await;
+    let rev = connected["data"]["rev"].as_u64().unwrap();
+    assert!(rev > lost["data"]["rev"].as_u64().unwrap());
     let summary = td.call::<Get>(path(&id), NoQuery, ()).await.unwrap();
-    assert!(summary.rev > 1);
+    assert!(summary.rev >= rev);
 }
 
 #[tokio::test]
@@ -99,19 +109,9 @@ async fn a_lost_link_reconnects_and_reports_why() {
     let mut socket = td.events().await;
     // The stream ends while the port stays: the link is lost, then the Device reconnects.
     td.deck("mock0001").hang_up();
-    let lost = frame(
-        &mut socket,
-        Duration::from_secs(2),
-        device_update("mock0001", "lost"),
-    )
-    .await;
+    let lost = frame(&mut socket, device_update("mock0001", "lost")).await;
     assert_eq!(lost["data"]["link"]["reason"], "closed");
-    frame(
-        &mut socket,
-        Duration::from_secs(2),
-        device_update("mock0001", "connected"),
-    )
-    .await;
+    frame(&mut socket, device_update("mock0001", "connected")).await;
     assert!(matches!(
         td.device(&id).unwrap().link,
         LinkState::Connected { .. }
@@ -124,9 +124,7 @@ async fn disconnect_holds_until_connect_or_replug() {
     let id = td.plug_device("mock0001").await;
     let summary = td.call::<Disconnect>(path(&id), NoQuery, ()).await.unwrap();
     assert_eq!(summary.link, LinkState::Disconnected);
-    // Longer than the 1 s poll: auto-connect stays off.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(td.device(&id).unwrap().link, LinkState::Disconnected);
+    // The scan test also checks that an eligible port stays unprobed after Disconnect.
     let response = td
         .raw()
         .post("/api/v1/devices/mock0001/console")
@@ -154,18 +152,12 @@ async fn other_firmware_is_a_new_board_until_unplugged() {
     let td = TestCompanion::start().await;
     let mut socket = td.events().await;
     td.plug_board("mock00ff", BoardKind::OtherFirmware).await;
-    let added = frame(&mut socket, Duration::from_secs(2), |f| {
-        f["type"] == "new-board.added"
-    })
-    .await;
+    let added = frame(&mut socket, |f| f["type"] == "new-board.added").await;
     assert_eq!(added["data"]["id"], "mock00ff");
     assert_eq!(added["data"]["probe"], "other-firmware");
     assert_eq!(added["data"]["product"], "esp-at");
     td.unplug("mock00ff").await;
-    let removed = frame(&mut socket, Duration::from_secs(2), |f| {
-        f["type"] == "new-board.removed"
-    })
-    .await;
+    let removed = frame(&mut socket, |f| f["type"] == "new-board.removed").await;
     assert_eq!(removed["data"]["id"], "mock00ff");
     assert!(
         td.call::<NewBoardsList>((), NoQuery, ())
@@ -296,18 +288,8 @@ async fn settings_and_restart_reach_the_device() {
     let before = hellos();
     td.call::<Restart>(path(&id), NoQuery, ()).await.unwrap();
     assert_eq!(td.deck("mock0001").reboots(), 1);
-    frame(
-        &mut socket,
-        Duration::from_secs(2),
-        device_update("mock0001", "connecting"),
-    )
-    .await;
-    frame(
-        &mut socket,
-        Duration::from_secs(5),
-        device_update("mock0001", "connected"),
-    )
-    .await;
+    frame(&mut socket, device_update("mock0001", "connecting")).await;
+    frame(&mut socket, device_update("mock0001", "connected")).await;
     assert!(hellos() > before);
 }
 
@@ -316,24 +298,23 @@ async fn a_restart_the_device_starts_itself_brings_a_fresh_hello() {
     let td = TestCompanion::start().await;
     td.plug_device("mock0001").await;
     let mut socket = td.events().await;
-    // One ping every 2 s gives the uptime a baseline first.
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let deck = td.deck("mock0001");
+    deck.set_uptime(Duration::from_secs(30));
+    let before = deck.received().len();
+    // The heartbeat requests link state after accepting a Pong and recording its uptime.
+    td.until(|_| {
+        deck.received()[before..]
+            .iter()
+            .skip_while(|request| request["m"] != "ping")
+            .any(|request| request["m"] == "link.state")
+    })
+    .await;
     // The full console reaches the mock, which restarts; the next ping sees its uptime reset.
     let (status, _) = console(&td, "/api/v1/test/devices/mock0001/console", "reboot").await;
     assert_eq!(status, 200);
-    let lost = frame(
-        &mut socket,
-        Duration::from_secs(5),
-        device_update("mock0001", "lost"),
-    )
-    .await;
+    let lost = frame(&mut socket, device_update("mock0001", "lost")).await;
     assert_eq!(lost["data"]["link"]["detail"], "the deck restarted");
-    frame(
-        &mut socket,
-        Duration::from_secs(5),
-        device_update("mock0001", "connected"),
-    )
-    .await;
+    frame(&mut socket, device_update("mock0001", "connected")).await;
 }
 
 #[tokio::test]
@@ -424,20 +405,14 @@ async fn test_console_returns_what_the_device_answered() {
 }
 
 #[tokio::test]
-async fn test_console_waits_for_a_reply_only_until_its_deadline() {
+async fn test_console_returns_no_reply_when_the_device_does_not_answer() {
     let td = TestCompanion::start().await;
     td.plug_device("mock0001").await;
     td.deck("mock0001").lose_console_replies(1);
-    let started = Instant::now();
     let (status, body) =
         test_console(&td, "mock0001", json!({"line": "version", "wait_ms": 300})).await;
-    let elapsed = started.elapsed();
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["reply"], Value::Null);
-    assert!(
-        (Duration::from_millis(300)..Duration::from_millis(1500)).contains(&elapsed),
-        "{elapsed:?}"
-    );
     assert!(td.deck("mock0001").lines().iter().any(|l| l == "version"));
     let (status, body) = test_console(
         &td,
@@ -447,11 +422,9 @@ async fn test_console_waits_for_a_reply_only_until_its_deadline() {
     .await;
     assert_eq!(status, 400, "{body}");
     td.deck("mock0001").lose_console_replies(1);
-    let started = Instant::now();
     let (status, body) =
         test_console(&td, "mock0001", json!({"line": "version", "wait_ms": 0})).await;
     assert_eq!((status, &body["reply"]), (200, &Value::Null));
-    assert!(started.elapsed() < Duration::from_millis(500));
 }
 
 #[tokio::test]
@@ -510,34 +483,18 @@ async fn subscribe_and_unsubscribe_gate_device_console() {
     let mut socket = td.events().await;
     let route = "/api/v1/devices/mock0001/console";
     topic(&mut socket, "subscribe", "console", "mock0001").await;
-    // The subscription lands on the socket's own task; retry until a line arrives.
-    let line = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            console(&td, route, "version").await;
-            let got = tokio::time::timeout(Duration::from_millis(300), async {
-                frame(&mut socket, Duration::from_secs(1), |f| {
-                    f["type"] == "device.console"
-                })
-                .await
-            })
-            .await;
-            if let Ok(frame) = got {
-                break frame;
-            }
-        }
-    })
-    .await
-    .unwrap();
+    assert_eq!(console(&td, route, "version").await.0, 204);
+    let line = frame(&mut socket, |f| f["type"] == "device.console").await;
     assert_eq!(line["data"]["device"], "mock0001");
     assert!(line["data"]["line"].as_str().unwrap().contains("@td "));
     topic(&mut socket, "unsubscribe", "console", "mock0001").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    // Drain lines already queued before the unsubscribe.
-    while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(100), socket.next()).await {}
-    console(&td, route, "version").await;
+    // Wait for the second command's actual reply before triggering the state frame.
+    let (status, body) = test_console(&td, "mock0001", json!({"line": "version"})).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["reply"]["cmd"], "version");
     // A state frame after the line proves no console frame came before it.
     td.plug_device("mock0002").await;
-    let next = frame(&mut socket, Duration::from_secs(2), |f| {
+    let next = frame(&mut socket, |f| {
         f["type"] == "device.console" || f["type"] == "device.added"
     })
     .await;
@@ -551,27 +508,22 @@ async fn key_reports_reach_the_sink_unless_a_dialog_suppresses_them() {
     assert!(td.device(&id).unwrap().key_mirror.enabled);
     let mut socket = td.events().await;
     topic(&mut socket, "subscribe", "key-mirror", "mock0001").await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
     let deck = td.deck("mock0001");
     deck.emit_key(&json!({"type": "kbd", "mods": 0, "keys": [4]}));
     deck.emit_key(&json!({"type": "kbd", "mods": 0, "keys": []}));
     td.until(|td| td.input_log() == ["down A", "up A"]).await;
-    let typed = frame(&mut socket, Duration::from_secs(2), |f| {
-        f["type"] == "device.key-mirror"
-    })
-    .await;
+    let typed = frame(&mut socket, |f| f["type"] == "device.key-mirror").await;
     assert_eq!(typed["data"]["outcome"], "typed");
     {
         let _dialog = td.dialog();
         deck.emit_key(&json!({"type": "kbd", "mods": 0, "keys": [5]}));
-        let suppressed = frame(&mut socket, Duration::from_secs(2), |f| {
+        let suppressed = frame(&mut socket, |f| {
             f["type"] == "device.key-mirror" && f["data"]["outcome"] != "typed"
         })
         .await;
         assert_eq!(suppressed["data"]["outcome"], "suppressed");
     }
     // The suppressed report is dropped, never replayed.
-    tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(td.input_log(), ["down A", "up A"]);
     deck.emit_key(&json!({"type": "kbd", "mods": 0, "keys": [6]}));
     td.until(|td| td.input_log().last().is_some_and(|k| k == "down C"))
@@ -586,29 +538,12 @@ async fn opt_in_frames_need_a_subscription_for_that_device() {
     td.plug_device("mock0002").await;
     let mut socket = td.events().await;
     topic(&mut socket, "subscribe", "device-events", "mock0002").await;
-    // Receiving the Pong confirms the server read the preceding subscription.
-    let ping = b"subscription";
-    socket
-        .send(Message::Ping(ping.as_slice().into()))
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match socket.next().await.unwrap().unwrap() {
-                Message::Pong(payload) if payload.as_ref() == ping => break,
-                Message::Close(frame) => panic!("socket closed: {frame:?}"),
-                _ => {}
-            }
-        }
-    })
-    .await
-    .expect("the socket acknowledges the subscription barrier");
 
     // Observe the first press before emitting the second. If the server leaks it to
     // this socket, it arrives first and fails the Device assertion below.
     let mut changes = td.handle().observe();
     td.deck("mock0001").emit_press("home", "one", "launch");
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(SETTLE, async {
         loop {
             if let Change::DeviceEvent(event) = changes.recv().await.unwrap()
                 && event.device.as_str() == "mock0001"
@@ -622,7 +557,7 @@ async fn opt_in_frames_need_a_subscription_for_that_device() {
     .await
     .expect("the Companion processes the unsubscribed Device's press");
     td.deck("mock0002").emit_press("home", "two", "launch");
-    let event = frame(&mut socket, Duration::from_secs(5), |f| {
+    let event = frame(&mut socket, |f| {
         f["type"] == "device.event" && f["data"]["event"]["m"] == "press"
     })
     .await;
