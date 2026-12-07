@@ -98,7 +98,8 @@ fn motion_override() -> bool {
 }
 
 /// Whether the system asks for less motion, as last applied to the main window. The Virtual
-/// Device's window reads it when it draws.
+/// Device's window reads it when it draws, which only Windows builds do.
+#[cfg(any(windows, test))]
 pub(crate) fn reduce_motion() -> bool {
     REDUCE_MOTION.get()
 }
