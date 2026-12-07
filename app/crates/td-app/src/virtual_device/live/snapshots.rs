@@ -140,3 +140,231 @@ fn live_tile_snapshots() {
         assert_eq!((png.info().width, png.info().height), (1920, 1080));
     }
 }
+
+/// Generates a vivid 256x256 synthetic square album cover with a crisp outer frame and geometric
+/// horizon so any accidental cropping, blurring or stretching is immediately visible in snapshots.
+fn synthetic_album_art() -> slint::Image {
+    use slint::{Rgba8Pixel, SharedPixelBuffer};
+
+    const SIDE: u32 = 256;
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(SIDE, SIDE);
+    let pixels = buf.make_mut_slice();
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let border = x < 6 || y < 6 || x >= SIDE - 6 || y >= SIDE - 6;
+            let inner_ring = x < 12 || y < 12 || x >= SIDE - 12 || y >= SIDE - 12;
+            let dx = x as f32 - 128.0;
+            let dy = y as f32 - 104.0;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let (r, g, b) = if border {
+                // Distinct bright teal outer frame — disappears if the artwork is cropped.
+                (40, 220, 195)
+            } else if inner_ring {
+                (18, 24, 38)
+            } else if dist < 44.0 {
+                // Warm amber sun.
+                (250, 196, 72)
+            } else if dist < 52.0 {
+                // Sun halo ring.
+                (244, 114, 96)
+            } else if y > 160 {
+                // Deep ocean horizon with subtle horizontal bands.
+                let band = if (y / 8) % 2 == 0 { 16 } else { 0 };
+                (24 + band, 44 + band, 92 + band)
+            } else {
+                // Sunset sky gradient.
+                let t = y as f32 / 160.0;
+                (
+                    (36.0 + 180.0 * t) as u8,
+                    (28.0 + 64.0 * t) as u8,
+                    (96.0 + 48.0 * (1.0 - t)) as u8,
+                )
+            };
+            pixels[(y * SIDE + x) as usize] = Rgba8Pixel { r, g, b, a: 255 };
+        }
+    }
+    slint::Image::from_rgba8(buf)
+}
+
+#[test]
+#[ignore = "renders 12 Spotify look snapshots (4 looks x light/dark/high-contrast) via TOUCHDECK_SNAPSHOT_DIR"]
+fn spotify_tile_look_snapshots() {
+    use slint::{ModelRc, VecModel, language::ColorScheme};
+    use td_core::live::{cell_rect, now_playing_layout_for, spotify_variant_fits};
+
+    use crate::{DeckLiveData, DeckLiveKind, DeckTile, Theme};
+
+    let dir = PathBuf::from(env::var_os("TOUCHDECK_SNAPSHOT_DIR").expect("snapshot directory"));
+    fs::create_dir_all(&dir).unwrap();
+
+    let mut builder = EventLoop::<SlintEvent>::with_user_event();
+    builder.with_any_thread(true);
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("software".into())
+        .with_winit_event_loop_builder(builder)
+        .select()
+        .unwrap();
+
+    let screen = ScreenSize { w: 1920, h: 1080 };
+    let cover = synthetic_album_art();
+
+    fn build_tiles(style: &str, screen: ScreenSize, cover: &slint::Image) -> ModelRc<DeckTile> {
+        let unit = f64::from(screen.w.min(screen.h)) / 600.0;
+        let long_title =
+            "Midnight Transmission Over The Pacific (Extended Anniversary Studio Remaster)";
+        let long_artist = "The Electronic Cartographers featuring Aurora Borealis Chamber Ensemble";
+
+        let mut specs: Vec<([u8; 4], i32, &str)> = vec![
+            // Large 2x2 (476x306 design px): 8 px radius, full logo, 3 controls.
+            ([0, 0, 2, 2], 2, ""),
+            // Medium 2x1 (476x145 design px): 4 px radius (text omits art in limited space).
+            ([0, 2, 1, 2], 2, ""),
+            // Medium 2x1 Paused with pressed metadata trigger.
+            ([2, 0, 1, 2], 1, "metadata"),
+        ];
+        // Add a tall-narrow 1x2 (230x306, standalone Spotify icon) for vertical-friendly looks,
+        // or a second 2x1 Paused tile with pressed track link for side-by-side split.
+        if spotify_variant_fits(ScreenSize { w: 230, h: 306 }, style) {
+            specs.push(([1, 2, 2, 1], 2, "open_spotify"));
+        } else {
+            specs.push(([1, 2, 1, 2], 1, "open_spotify"));
+        }
+
+        let tiles: Vec<DeckTile> = specs
+            .into_iter()
+            .map(|(cell, state, pressed)| {
+                let rect = cell_rect(screen, false, [3, 4], cell).unwrap();
+                let dw = (f64::from(rect.w) / unit) as u16;
+                let dh = (f64::from(rect.h) / unit) as u16;
+                let layout = now_playing_layout_for(dw, dh, style, "spotify");
+                let mut live = DeckLiveData {
+                    kind: DeckLiveKind::NowPlaying,
+                    style: style.into(),
+                    variant: "spotify".into(),
+                    title: long_title.into(),
+                    artist: long_artist.into(),
+                    state,
+                    cover: cover.clone(),
+                    pressed_part: pressed.into(),
+                    ..DeckLiveData::default()
+                };
+                super::apply_now_playing_layout(&mut live, &layout);
+                DeckTile {
+                    left: rect.x as f32 / f32::from(screen.w),
+                    top: rect.y as f32 / f32::from(screen.h),
+                    width: f32::from(rect.w) / f32::from(screen.w),
+                    height: f32::from(rect.h) / f32::from(screen.h),
+                    name: format!("Spotify {style}").into(),
+                    label: format!("Spotify {style}").into(),
+                    live,
+                    ..DeckTile::default()
+                }
+            })
+            .collect();
+        ModelRc::new(VecModel::from(tiles))
+    }
+
+    fn apply_case(
+        ui: &VirtualWindow,
+        style: &str,
+        theme_name: &str,
+        scheme: ColorScheme,
+        hc: bool,
+        screen: ScreenSize,
+        cover: &slint::Image,
+    ) {
+        ui.set_appearance(scheme);
+        ui.global::<Theme>().set_high_contrast(hc);
+        ui.set_page_title(format!("Spotify · {style} · {theme_name}").into());
+        ui.set_tiles(build_tiles(style, screen, cover));
+    }
+
+    let cases: Vec<(&'static str, &'static str, ColorScheme, bool, String)> =
+        ["split", "poster", "pads", "text"]
+            .into_iter()
+            .flat_map(|style| {
+                [
+                    ("light", ColorScheme::Light, false),
+                    ("dark", ColorScheme::Dark, false),
+                    ("high-contrast", ColorScheme::Dark, true),
+                ]
+                .into_iter()
+                .map(move |(theme_name, scheme, hc)| {
+                    (
+                        style,
+                        theme_name,
+                        scheme,
+                        hc,
+                        format!("{style}-{theme_name}.png"),
+                    )
+                })
+            })
+            .collect();
+
+    for (_, _, _, _, filename) in &cases {
+        let path = dir.join(filename);
+        if path.exists() {
+            fs::remove_file(&path).unwrap();
+        }
+    }
+
+    let ui = VirtualWindow::new().unwrap();
+    ui.window()
+        .set_size(PhysicalSize::new(u32::from(screen.w), u32::from(screen.h)));
+    ui.set_screen_w(f32::from(screen.w));
+    ui.set_screen_h(f32::from(screen.h));
+    ui.set_page_index(0);
+    ui.set_page_count(1);
+    ui.set_strips(true);
+
+    let first = &cases[0];
+    apply_case(&ui, first.0, first.1, first.2, first.3, screen, &cover);
+    ui.show().unwrap();
+    let _snapshots = snapshot_timer(dir.clone(), "request", ui.as_weak());
+    fs::write(dir.join("request"), &first.4).unwrap();
+
+    let weak = ui.as_weak();
+    let started = Instant::now();
+    let index = std::cell::Cell::new(0usize);
+    let cases_for_timer = cases.clone();
+    let dir_for_timer = dir.clone();
+    let cover_for_timer = cover.clone();
+    let steps = Timer::default();
+    steps.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+        let current = index.get();
+        if started.elapsed() > Duration::from_secs(30) {
+            slint::quit_event_loop().unwrap();
+            return;
+        }
+        if dir_for_timer.join(&cases_for_timer[current].4).exists() {
+            let next = current + 1;
+            if next >= cases_for_timer.len() {
+                slint::quit_event_loop().unwrap();
+            } else {
+                index.set(next);
+                let case = &cases_for_timer[next];
+                apply_case(
+                    &weak.unwrap(),
+                    case.0,
+                    case.1,
+                    case.2,
+                    case.3,
+                    screen,
+                    &cover_for_timer,
+                );
+                fs::write(dir_for_timer.join("request"), &case.4).unwrap();
+            }
+        }
+    });
+    slint::run_event_loop().unwrap();
+    ui.hide().unwrap();
+
+    for (_, _, _, _, filename) in &cases {
+        let path = dir.join(filename);
+        assert!(path.exists(), "missing snapshot {}", path.display());
+        let file = fs::File::open(&path).unwrap();
+        let png = png::Decoder::new(file).read_info().unwrap();
+        assert_eq!((png.info().width, png.info().height), (1920, 1080));
+    }
+}

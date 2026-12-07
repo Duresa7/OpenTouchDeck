@@ -14,6 +14,8 @@ their official logos (the operator's decision, 2026-12-07, accepting the tradema
 | `media.svg` | Media | Lucide `music` | ISC |
 | `volume.svg` | Volume | Lucide `volume-2` | ISC |
 | `custom.svg` | Custom | Lucide `braces` | ISC |
+| `spotify-full-green.svg`, `spotify-full-white.svg`, `spotify-full-black.svg` | Spotify full logo (Now playing attribution) | Spotify Design & Branding Guidelines (`2024-spotify-full-logo.zip`, `Full_Logo_*_RGB.svg`, unmodified) | Spotify Developer Terms of Service; trademark of Spotify AB (not open-source licensed) |
+| `spotify-icon-green.svg`, `spotify-icon-white.svg`, `spotify-icon-black.svg` | Spotify icon (compact Now playing attribution) | Spotify Design & Branding Guidelines (`2024-spotify-logo-icon.zip`, `Primary_Logo_*_RGB.svg`, unmodified) | Spotify Developer Terms of Service; trademark of Spotify AB (not open-source licensed) |
 
 `LICENSE-lucide.txt` is Lucide's licence, which the ISC files need beside them. Simple Icons
 withdrew the Windows mark at its owner's request, so the four squares are drawn here. The

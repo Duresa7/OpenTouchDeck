@@ -50,6 +50,26 @@ export struct DeckLiveData {
     text-width: float,
     controls: bool,
     controls-y: float,
+    // Spotify variant geometry from now_playing_layout_for (0 / false for plain looks).
+    art-radius: float,
+    text-y: float,
+    text-height: float,
+    controls-x: float,
+    controls-width: float,
+    controls-height: float,
+    mark-x: float,
+    mark-y: float,
+    mark-width: float,
+    mark-height: float,
+    mark-full: bool,
+    link-x: float,
+    link-y: float,
+    link-width: float,
+    link-height: float,
+    meta-x: float,
+    meta-y: float,
+    meta-width: float,
+    meta-height: float,
 }
 
 global LiveTheme {
@@ -336,10 +356,29 @@ export component DeckLive inherits Rectangle {
         art-x: root.value.art-x;
         art-y: root.value.art-y;
         art-size: root.value.art-size;
+        art-radius: root.value.art-radius;
         text-x: root.value.text-x;
+        text-y: root.value.text-y;
         text-width: root.value.text-width;
+        text-height: root.value.text-height;
         controls: root.value.controls;
+        controls-x: root.value.controls-x;
         controls-y: root.value.controls-y;
+        controls-width: root.value.controls-width;
+        controls-height: root.value.controls-height;
+        mark-x: root.value.mark-x;
+        mark-y: root.value.mark-y;
+        mark-width: root.value.mark-width;
+        mark-height: root.value.mark-height;
+        mark-full: root.value.mark-full;
+        link-x: root.value.link-x;
+        link-y: root.value.link-y;
+        link-width: root.value.link-width;
+        link-height: root.value.link-height;
+        meta-x: root.value.meta-x;
+        meta-y: root.value.meta-y;
+        meta-width: root.value.meta-width;
+        meta-height: root.value.meta-height;
         pressed-part: root.value.pressed-part;
         stale: root.value.stale;
         unit: root.unit;

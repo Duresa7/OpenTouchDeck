@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use td_core::{
     layout::TileRender,
-    live::{LiveValue, ScreenSize, now_playing_layout},
+    live::{LiveValue, NowPlayingLayout, ScreenSize, SpotifyMarkKind, now_playing_layout_for},
 };
 use td_virtual::{LiveStreamView, TileView};
 
@@ -124,24 +124,65 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             }
             .into();
             data.artist = text(stream("artist")).unwrap_or_default().into();
-            let layout = now_playing_layout(
+            let layout = now_playing_layout_for(
                 (f64::from(tile.rect.w) / unit) as u16,
                 (f64::from(tile.rect.h) / unit) as u16,
+                data.style.as_str(),
+                data.variant.as_str(),
             );
-            if let Some(art) = layout.art {
-                data.art_x = art.x as f32;
-                data.art_y = art.y as f32;
-                data.art_size = f32::from(art.w);
-            }
-            data.text_x = layout.text_x as f32;
-            data.text_width = f32::from(layout.text_w);
-            data.controls = layout.controls;
-            data.controls_y = layout.parts[0].1.y as f32;
+            apply_now_playing_layout(&mut data, &layout);
             // #435 resolves the "cover" stream's Asset reference into data.cover.
         }
         _ => {}
     }
     data
+}
+
+/// Copies Rust-computed now-playing geometry onto `DeckLiveData` so Slint draws art, mark,
+/// track link, full-metadata trigger and transport parts at the exact hit-tested rectangles.
+pub(super) fn apply_now_playing_layout(data: &mut DeckLiveData, layout: &NowPlayingLayout) {
+    if let Some(art) = layout.art {
+        data.art_x = art.x as f32;
+        data.art_y = art.y as f32;
+        data.art_size = f32::from(art.w);
+    } else {
+        data.art_x = 0.0;
+        data.art_y = 0.0;
+        data.art_size = 0.0;
+    }
+    data.art_radius = f32::from(layout.art_radius);
+    data.text_x = layout.text_x as f32;
+    data.text_y = layout.text_y as f32;
+    data.text_width = f32::from(layout.text_w);
+    data.text_height = f32::from(layout.text_h);
+    data.controls = layout.controls;
+    if let Some(controls) = layout.controls_rect {
+        data.controls_x = controls.x as f32;
+        data.controls_y = controls.y as f32;
+        data.controls_width = f32::from(controls.w);
+        data.controls_height = f32::from(controls.h);
+    } else if let Some((_, first)) = layout.parts.first() {
+        data.controls_y = first.y as f32;
+    }
+    if let Some(mark) = layout.mark {
+        data.mark_x = mark.x as f32;
+        data.mark_y = mark.y as f32;
+        data.mark_width = f32::from(mark.w);
+        data.mark_height = f32::from(mark.h);
+        data.mark_full = matches!(layout.mark_kind, Some(SpotifyMarkKind::FullLogo));
+    }
+    if let Some(link) = layout.link {
+        data.link_x = link.x as f32;
+        data.link_y = link.y as f32;
+        data.link_width = f32::from(link.w);
+        data.link_height = f32::from(link.h);
+    }
+    if let Some(meta) = layout.metadata {
+        data.meta_x = meta.x as f32;
+        data.meta_y = meta.y as f32;
+        data.meta_width = f32::from(meta.w);
+        data.meta_height = f32::from(meta.h);
+    }
 }
 
 fn number(stream: Option<&LiveStreamView>) -> Option<f64> {
@@ -560,5 +601,25 @@ mod tests {
         for (value, unit, is_ceiling, expected) in vectors.graph_values {
             assert_eq!(format_graph_value(value, &unit, is_ceiling), expected);
         }
+    }
+
+    #[test]
+    fn apply_now_playing_layout_maps_spotify_geometry_fields() {
+        let layout = now_playing_layout_for(476, 306, "poster", "spotify");
+        let mut data = DeckLiveData {
+            kind: DeckLiveKind::NowPlaying,
+            style: "poster".into(),
+            variant: "spotify".into(),
+            ..DeckLiveData::default()
+        };
+        apply_now_playing_layout(&mut data, &layout);
+        assert_eq!(data.art_radius, 8.0);
+        assert!(data.art_size >= 48.0);
+        assert!(data.mark_width >= 70.0);
+        assert!(data.mark_full);
+        assert!(data.link_width > 0.0 && data.link_height > 0.0);
+        assert!(data.meta_width > 0.0 && data.meta_height > 0.0);
+        assert!(data.controls);
+        assert!(data.controls_width > 0.0 && data.controls_height > 0.0);
     }
 }
