@@ -1,5 +1,4 @@
-//! The notification-area icon: left-click, Enter or Space opens the app's window; the menu has
-//! Open, Start at sign-in and Quit.
+//! The notification-area icon opens the app's window and offers Virtual Device controls.
 //!
 //! The tray lives in the Companion crate, but the window it opens belongs to the program that
 //! hosts the Companion (td-app). The host hands [`start`] an [`OpenHook`] that opens its window,
@@ -20,6 +19,9 @@ pub use windows::{TRAY_ICON_RESOURCE, Tray};
 /// Opens, restores and brings the host's window to the front. The tray calls it on its own
 /// thread for left-click, keyboard activation and the Open item, so it must be callable from
 /// any thread and must not block.
+///
+/// In the window host, use the restored placement to decide whether to hide the Virtual Device
+/// before showing the main window. This hook is the same entry point for every tray Open action.
 pub type OpenHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Sets the fixed, version-independent AppUserModelID for the process. Call it at startup,
@@ -33,11 +35,18 @@ pub fn set_app_identity() -> std::io::Result<()> {
 /// joins the tray thread within 2 s. Call it after [`set_app_identity`]. The executable must embed `app/icons/app/tray.ico` as icon resource
 /// [`TRAY_ICON_RESOURCE`] and the Common Controls v6 manifest.
 #[cfg(windows)]
-pub fn start(handle: &crate::companion::Handle, open: OpenHook) -> Tray {
-    windows::start(menu::Actions {
-        handle: handle.clone(),
-        open,
-    })
+pub fn start(
+    handle: &crate::companion::Handle,
+    open: OpenHook,
+    runtime: &tokio::runtime::Handle,
+) -> Tray {
+    windows::start(
+        menu::Actions {
+            handle: handle.clone(),
+            open,
+        },
+        runtime.clone(),
+    )
 }
 
 /// Turns Start at sign-in on the first time an installed copy starts (`--packaged`), unless the

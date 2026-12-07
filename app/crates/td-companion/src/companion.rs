@@ -305,6 +305,26 @@ impl Handle {
     pub fn icon_packs(&self) -> crate::icon_packs::Service {
         crate::icon_packs::Service(self.clone())
     }
+    /// Blocking. The frames of a prepared `sha256:` GIF Asset in this PC's Asset store, for the
+    /// editor's preview, decoded once by the pass that checks it is a normalized GIF, as the
+    /// store does. `None` when this PC doesn't hold it, as for a Layout read from a Device.
+    pub fn prepared_gif(
+        &self,
+        asset: &str,
+    ) -> Option<Result<td_host::deck_assets::GifFrames, td_host::deck_assets::AssetError>> {
+        let id = asset.strip_prefix("sha256:")?;
+        let bytes = self.assets.get(id)?;
+        Some(td_host::deck_assets::decode_stored_gif(
+            &bytes,
+            td_virtual::gif_decode_limits(),
+        ))
+    }
+    /// Blocking. Stores a prepared Asset, as the editor does once it has prepared a file, and
+    /// returns its content hash.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn put_asset(&self, file: &[u8]) -> Result<String, crate::store::PutError> {
+        self.assets.put(file)
+    }
     pub fn icon_picker(&self) -> crate::icon_picker::IconPickerSession {
         crate::icon_picker::IconPickerSession::new(self.clone())
     }
@@ -348,6 +368,8 @@ impl Handle {
     }
     fn stop_workers(&self) {
         if !self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            #[cfg(any(test, feature = "test-hooks"))]
+            self.checkpoints.close();
             self.actions.stop();
             self.devices.stop();
             self.live.stop();

@@ -1,0 +1,570 @@
+// The Plugins page as app tiles: each plugin and Icon pack is a coloured square with its mark,
+// its name under it and a badge for its state. The same coloured art heads the plugin's or the
+// pack's own page. Rust fills nothing here; integrations.slint places the tiles.
+import { Theme } from "theme.slint";
+import { Focus } from "focus.slint";
+import { InfoTips } from "controls.slint";
+
+// Each plugin's and pack's colours, in one place: the lab's "Tile colours" table (r4proto
+// REPORT.md). `key` is the plugin's mark id (media, volume, pc, cliproxy, custom, brandfetch) or
+// "pack:<prefix>". A fill is two stops, top to bottom, per theme; the white ink clears 4:1 on
+// every stop. An imported pack takes the slate default. A contrast theme ignores all of this and
+// uses the system colours.
+export global TileColours {
+    // The top stop.
+    pure public function top(key: string) -> color {
+        return Theme.dark ? (
+            key == "media" ? #d94b6a
+            : key == "volume" ? #337fd1
+            : key == "pc" ? (Theme.os == "linux" ? #fcc624 : Theme.os == "macos" ? #3a3a3c : #0078d4)
+            : key == "cliproxy" ? #7a5bd4
+            : key == "custom" ? #1f8a85
+            : key == "brandfetch" ? #0a74e0
+            : key == "pack:lucide" ? #cc544b
+            : key == "pack:skill-icons" ? #566a88
+            : key == "pack:simple-icons" ? #5e6875
+            : key == "pack:tabler" ? #2d7ab8
+            : key == "pack:logos" ? #bf642e
+            : key == "pack:devicon" ? #2d825d
+            : key == "pack:fa6-brands" ? #4273ad
+            : key == "pack:mdi" ? #247c99
+            : key == "pack:ph" ? #3f8057
+            : key == "pack:heroicons" ? #6e5ac2
+            : key == "pack:bi" ? #7852ba
+            : key == "pack:iconoir" ? #41758c
+            : key == "pack:feather" ? #3c79a8
+            : #5e6875)
+            : (key == "media" ? #dc4565
+            : key == "volume" ? #2b7bd4
+            : key == "pc" ? (Theme.os == "linux" ? #fcc624 : Theme.os == "macos" ? #3a3a3c : #0078d4)
+            : key == "cliproxy" ? #7654d6
+            : key == "custom" ? #1a8782
+            : key == "brandfetch" ? #0a74e0
+            : key == "pack:lucide" ? #d15147
+            : key == "pack:skill-icons" ? #4b5e7d
+            : key == "pack:simple-icons" ? #545d6b
+            : key == "pack:tabler" ? #2676b8
+            : key == "pack:logos" ? #c46229
+            : key == "pack:devicon" ? #277f59
+            : key == "pack:fa6-brands" ? #3a6ba8
+            : key == "pack:mdi" ? #1e7896
+            : key == "pack:ph" ? #397d52
+            : key == "pack:heroicons" ? #6853c0
+            : key == "pack:bi" ? #724ab8
+            : key == "pack:iconoir" ? #396f87
+            : key == "pack:feather" ? #3474a6
+            : #545d6b);
+    }
+    // The bottom stop.
+    pure public function bottom(key: string) -> color {
+        return Theme.dark ? (
+            key == "media" ? #b83252
+            : key == "volume" ? #2260ab
+            : key == "pc" ? (Theme.os == "linux" ? #e8ae0c : Theme.os == "macos" ? #1c1c1e : #0067b8)
+            : key == "cliproxy" ? #5b3db5
+            : key == "custom" ? #146b67
+            : key == "brandfetch" ? #0066d6
+            : key == "pack:lucide" ? #ab3c35
+            : key == "pack:skill-icons" ? #3f506b
+            : key == "pack:simple-icons" ? #47505c
+            : key == "pack:tabler" ? #1f5d94
+            : key == "pack:logos" ? #9e4c1e
+            : key == "pack:devicon" ? #1e6647
+            : key == "pack:fa6-brands" ? #2f5a8f
+            : key == "pack:mdi" ? #18607a
+            : key == "pack:ph" ? #2d6342
+            : key == "pack:heroicons" ? #5340a3
+            : key == "pack:bi" ? #5d399c
+            : key == "pack:iconoir" ? #2f5b70
+            : key == "pack:feather" ? #2b5e87
+            : #47505c)
+            : (key == "media" ? #bd2c4d
+            : key == "volume" ? #1c5ca8
+            : key == "pc" ? (Theme.os == "linux" ? #e8ae0c : Theme.os == "macos" ? #1c1c1e : #0067b8)
+            : key == "cliproxy" ? #5837b5
+            : key == "custom" ? #116662
+            : key == "brandfetch" ? #0066d6
+            : key == "pack:lucide" ? #b03932
+            : key == "pack:skill-icons" ? #364661
+            : key == "pack:simple-icons" ? #3e4652
+            : key == "pack:tabler" ? #1a5991
+            : key == "pack:logos" ? #a3491a
+            : key == "pack:devicon" ? #1a6142
+            : key == "pack:fa6-brands" ? #285387
+            : key == "pack:mdi" ? #145b75
+            : key == "pack:ph" ? #285e3d
+            : key == "pack:heroicons" ? #4d3a9e
+            : key == "pack:bi" ? #573299
+            : key == "pack:iconoir" ? #285469
+            : key == "pack:feather" ? #245882
+            : #3e4652);
+    }
+    pure public function ink(key: string) -> color {
+        // Tux's yellow takes a dark mark; every other fill takes white.
+        return key == "pc" && Theme.os == "linux" ? #1a1a1a : #ffffff;
+    }
+}
+
+// Where the keyboard goes next in the tile grid. A tile whose `section` and `slot` match takes
+// the focus each time `ticket` changes.
+export global TileNav {
+    in-out property <int> section;
+    in-out property <int> slot;
+    in-out property <int> ticket;
+    public function aim(section: int, slot: int) {
+        self.section = section;
+        self.slot = slot;
+        self.ticket += 1;
+    }
+}
+
+// The page's own colour behind the tiles, so a badge's ring cuts it out of the art.
+global PageInk {
+    out property <brush> ink: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #282828 : #f9f9f9;
+}
+
+// A 24-unit stroke icon.
+component Stroke inherits Path {
+    in property <length> size;
+    in property <brush> ink;
+    in property <float> weight: 2;
+    width: self.size;
+    height: self.size;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: self.ink;
+    stroke-width: self.size * self.weight / 24;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+// The coloured square of a plugin or a pack: its mark at half the size, or a pack's first four
+// icons, two by two. In a contrast theme it is the window colour with a text-coloured edge.
+export component TileArt inherits Rectangle {
+    // The colour key: see TileColours.
+    in property <string> key;
+    // The mark: media, volume, pc, cliproxy, custom, brandfetch, or pack.
+    in property <string> mark;
+    in property <length> box: 56px * Theme.icon-scale;
+    in property <[image]> samples;
+    // Kept for callers: the square draws every pack's icons in its ink.
+    in property <bool> mono: true;
+    // The pointer is over it, or it is pressed: the fill steps up, or down.
+    in property <bool> hover;
+    in property <bool> pressed;
+    property <brush> ink: Theme.high-contrast ? Theme.contrast.window-text : TileColours.ink(self.key);
+    property <length> grid: self.box * 0.62;
+    property <length> cell: (self.grid - 3px * Theme.icon-scale) / 2;
+    property <image> picture: self.mark == "pc" ? (Theme.os == "linux" ? @image-url("marks/linux.svg") : Theme.os == "macos" ? @image-url("marks/macos.svg") : @image-url("marks/windows.svg"))
+        : self.mark == "media" ? @image-url("marks/media.svg")
+        : self.mark == "volume" ? @image-url("marks/volume.svg")
+        : self.mark == "custom" ? @image-url("marks/custom.svg")
+        : self.mark == "brandfetch" ? @image-url("marks/brandfetch.svg")
+        : @image-url("marks/custom.svg");
+    accessible-role: none;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    width: self.box;
+    height: self.box;
+    // The corners of an app icon: 22 % of the side, as the fill's path draws them.
+    border-radius: self.box * 0.22;
+    background: Theme.high-contrast ? Theme.contrast.window : transparent;
+    border-width: Theme.high-contrast ? (self.hover || self.pressed ? 2.5px : 1.5px) : 0;
+    border-color: Theme.high-contrast && self.pressed ? Theme.contrast.highlight : Theme.contrast.window-text;
+
+    // The gradient as a rounded square of its own: a gradient background draws square corners
+    // whatever its radius. The path's corners are the same 22 % of the side.
+    if !Theme.high-contrast: Path {
+        width: root.box;
+        height: root.box;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M22 0H78A22 22 0 0 1 100 22V78A22 22 0 0 1 78 100H22A22 22 0 0 1 0 78V22A22 22 0 0 1 22 0Z";
+        fill: @linear-gradient(180deg, TileColours.top(root.key) 0%, TileColours.bottom(root.key) 100%);
+        stroke: transparent;
+    }
+
+    // Hover lifts the fill a little, a press darkens it. Colour only, so reduced motion keeps it.
+    Rectangle {
+        border-radius: root.border-radius;
+        background: Theme.high-contrast ? transparent : root.pressed ? #00000029 : root.hover ? #ffffff1a : transparent;
+        animate background {
+            duration: Theme.fade(120ms);
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+    }
+
+    // A faint rim, as on an app icon.
+    if !Theme.high-contrast: Rectangle {
+        border-radius: root.border-radius;
+        border-width: 1px;
+        border-color: Theme.dark ? #ffffff1f : #00000014;
+    }
+
+    if root.mark != "pack" && root.mark != "cliproxy": Image {
+        width: root.box * 0.5;
+        height: root.box * 0.5;
+        source: root.picture;
+        image-fit: contain;
+        colorize: root.ink;
+    }
+    // CLIProxyAPI's icon is a full-colour picture: it fills the square in its own colours, in a
+    // contrast theme too, inside the square's edge.
+    if root.mark == "cliproxy": Rectangle {
+        width: root.box - 2 * root.border-width;
+        height: self.width;
+        border-radius: root.border-radius - root.border-width;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: @image-url("marks/cliproxyapi.png");
+            image-fit: cover;
+        }
+    }
+
+    // A pack shows its own icons once they are read; until then a plain grid mark.
+    if root.mark == "pack" && root.samples.length == 0: Stroke {
+        size: root.box * 0.5;
+        ink: root.ink;
+        commands: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z";
+    }
+    if root.mark == "pack" && root.samples.length > 0: Rectangle {
+        width: root.grid;
+        height: root.grid;
+        // One icon fills the grid; two sit in one centred row; a third centres under them.
+        for sample[index] in root.samples: Image {
+            visible: index < 4;
+            x: root.samples.length == 1 ? 0 : root.samples.length == 3 && index == 2 ? (root.grid - root.cell) / 2 : mod(index, 2) * (root.cell + 3px * Theme.icon-scale);
+            y: root.samples.length == 1 ? 0 : root.samples.length == 2 ? (root.grid - root.cell) / 2 : floor(index / 2) * (root.cell + 3px * Theme.icon-scale);
+            width: root.samples.length == 1 ? root.grid : root.cell;
+            height: root.samples.length == 1 ? root.grid : root.cell;
+            source: sample;
+            image-fit: contain;
+            // On the coloured square every pack draws in the ink, colour packs too.
+            colorize: root.ink;
+        }
+    }
+}
+
+// The badge at the art's top-right corner. `kind`: get, busy, installed (a pack), or good, bad,
+// wait, idle (a plugin's dot). A ring in the page's colour cuts it out of the art.
+component Badge inherits Rectangle {
+    in property <string> kind;
+    // The art's side.
+    in property <length> box;
+    property <bool> pack: self.kind == "get" || self.kind == "busy" || self.kind == "installed";
+    property <length> size: (self.pack ? 20px : 10px) * Theme.icon-scale;
+    // Its centre sits this far in from the art's corner.
+    property <length> inset: self.pack ? 4px : 3px;
+    property <bool> hollow: self.kind == "idle" || (Theme.high-contrast && self.kind != "good" && self.kind != "installed");
+    x: root.box - self.inset - (self.size + 4px) / 2;
+    y: self.inset - (self.size + 4px) / 2;
+    width: self.size + 4px;
+    height: self.size + 4px;
+    border-radius: self.width / 2;
+    background: PageInk.ink;
+
+    Rectangle {
+        width: root.size;
+        height: root.size;
+        border-radius: self.width / 2;
+        background: Theme.high-contrast ? (root.kind == "good" || root.kind == "installed" ? Theme.contrast.window-text : Theme.contrast.window)
+            : root.kind == "get" ? Theme.dialog
+            : root.kind == "busy" ? Theme.accent
+            : root.kind == "installed" || root.kind == "good" ? Theme.good
+            : root.kind == "bad" ? Theme.critical
+            : root.kind == "wait" ? Theme.caution
+            : Theme.panel;
+        border-width: root.kind == "get" ? 1px : root.hollow ? 1.5px : 0;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : root.kind == "get" ? Theme.control-stroke : Theme.secondary-text;
+
+        if root.kind == "get" || root.kind == "busy": Stroke {
+            size: 12px * Theme.icon-scale;
+            weight: 2.4;
+            ink: Theme.high-contrast ? Theme.contrast.window-text : root.kind == "busy" ? Theme.accent-text : Theme.accent;
+            commands: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3";
+        }
+        if root.kind == "installed": Stroke {
+            size: 12px * Theme.icon-scale;
+            weight: 3;
+            ink: Theme.high-contrast ? Theme.contrast.window : Theme.panel;
+            commands: "M20 6 9 17l-5-5";
+        }
+    }
+}
+
+// One plugin or pack in the grid. Enter, Space or a click opens its page; the arrow keys ask the
+// grid for the next tile with `step`. Its state is in its accessible name and in a tooltip.
+export component PluginTile inherits Rectangle {
+    in property <string> key;
+    in property <string> mark;
+    in property <[image]> samples;
+    in property <bool> mono: true;
+    in property <string> name;
+    // The state in words: "On", "Problem: needs attention", "Not installed".
+    in property <string> state;
+    // What is wrong or what it waits for, in the Companion's words, for screen readers.
+    in property <string> detail;
+    // The badge: see Badge.
+    in property <string> badge;
+    // A Problem says so under the name too: the dot alone is too quiet.
+    in property <bool> attention;
+    // Where it sits: which section of the page, and its place in that section.
+    in property <int> section;
+    in property <int> slot;
+    // Set by Store during a "Show all" reveal so tiles enter as one non-uniform wave.
+    in property <bool> waving;
+    in property <duration> wave-elapsed: 1000ms;
+    callback open();
+    // An arrow key: -1, 0 or 1 across and down.
+    callback step(int, int);
+    property <length> art: 56px * Theme.icon-scale;
+    // Room over the art for a pack's badge, and the name's line box. Store's Grid row adds these
+    // up: the badge room, art, 6 px, two lines, 4 px.
+    property <length> badge-room: 8px * Theme.icon-scale;
+    property <length> line: Theme.body * 1.35;
+    property <int> asked: TileNav.ticket;
+    // The tooltip's number while this tile holds it.
+    property <int> tip: -1;
+    // Shrinking gaps (35, 30, 25, 20, 15 ms) capped at slot 5 so the wave finishes in 275 ms;
+    // under reduced motion every delay and offset drops to zero and the group fades in 120 ms.
+    property <duration> wave-delay: Theme.reduce-motion ? 0ms : self.slot == 0 ? 0ms : self.slot == 1 ? 35ms : self.slot == 2 ? 65ms : self.slot == 3 ? 90ms : self.slot == 4 ? 110ms : 125ms;
+    property <duration> wave-span: Theme.reduce-motion ? 120ms : self.slot == 0 ? 180ms : self.slot == 1 ? 170ms : self.slot == 2 ? 160ms : self.slot == 3 ? 155ms : 150ms;
+    property <length> wave-rise: Theme.reduce-motion ? 0px : self.slot == 0 ? 8px : self.slot <= 2 ? 6px : 4px;
+    property <float> wave-p: self.waving ? clamp((self.wave-elapsed - self.wave-delay) / self.wave-span, 0, 1) : 1;
+    property <float> wave-eased: self.waving ? 1 - pow(1 - self.wave-p, 5) : 1;
+    property <length> wave-dy: self.waving ? (1 - self.wave-eased) * self.wave-rise : 0px;
+    function show-tip() {
+        if !InfoTips.pinned {
+            root.tip = InfoTips.show(root.state, root.absolute-position.x + (root.width - root.art) / 2, root.absolute-position.y + root.badge-room, root.art, root.art + 8px, 0, false);
+        }
+    }
+    changed asked => {
+        if TileNav.section == self.section && TileNav.slot == self.slot {
+            keys.focus();
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: self.name + ", " + self.state;
+    accessible-description: self.detail;
+    accessible-action-default => {
+        self.open();
+    }
+    forward-focus: keys;
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                root.open();
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.step(1, 0);
+                return accept;
+            }
+            if event.text == Key.LeftArrow {
+                root.step(-1, 0);
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                root.step(0, 1);
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                root.step(0, -1);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            Theme.pointer();
+            InfoTips.close-now();
+            root.open();
+        }
+        changed has-hover => {
+            if self.has-hover {
+                if InfoTips.warm && !InfoTips.pinned && !self.pressed {
+                    root.show-tip();
+                }
+            } else if !InfoTips.pinned {
+                InfoTips.hide(root.tip);
+            }
+        }
+        changed pressed => {
+            if self.pressed && !InfoTips.pinned {
+                InfoTips.hide(root.tip);
+            }
+        }
+    }
+
+    // The state in words for the pointer: waits briefly on first hover, then opens at once when
+    // moving between neighbouring tiles while the tooltip group is warm.
+    Timer {
+        interval: 500ms;
+        running: touch.has-hover && !touch.pressed && !InfoTips.warm && !(InfoTips.open && InfoTips.owner == root.tip);
+        triggered => {
+            root.show-tip();
+        }
+    }
+
+    // While pressed the art sinks to 96 % about its centre and darkens; with reduced motion only
+    // its colour changes. (Its size moves rather than a transform, which would square the corners.)
+    property <length> art-now: touch.pressed && !Theme.reduce-motion ? root.art * 0.96 : root.art;
+    animate art-now {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    TileArt {
+        x: (root.width - self.width) / 2;
+        y: root.badge-room + (root.art - self.height) / 2 + root.wave-dy;
+        opacity: root.waving ? root.wave-eased : 1;
+        key: root.key;
+        mark: root.mark;
+        box: root.art-now;
+        samples: root.samples;
+        mono: root.mono;
+        hover: touch.has-hover;
+        pressed: touch.pressed;
+
+        if root.badge != "": Badge {
+            kind: root.badge;
+            box: root.art-now;
+        }
+    }
+
+    Text {
+        x: 4px;
+        y: root.badge-room + root.art + 6px + root.wave-dy;
+        opacity: root.waving ? root.wave-eased : 1;
+        width: root.width - 8px;
+        height: root.attention ? root.line : 2 * root.line;
+        accessible-role: none;
+        text: root.name;
+        font-size: Theme.body;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: top;
+        wrap: root.attention ? no-wrap : word-wrap;
+        overflow: elide;
+    }
+
+    if root.attention: Text {
+        x: 4px;
+        y: root.badge-room + root.art + 6px + root.line + root.wave-dy;
+        opacity: root.waving ? root.wave-eased : 1;
+        width: root.width - 8px;
+        height: root.line;
+        accessible-role: none;
+        text: "Needs attention";
+        font-size: Theme.caption;
+        color: Theme.critical;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if keys.has-focus && Theme.via-keyboard: Rectangle {
+        x: -2px;
+        y: -2px;
+        width: root.width + 4px;
+        height: root.height + 4px;
+        border-width: 2px;
+        border-radius: Theme.radius-card + 2px;
+        border-color: Theme.focus-ring;
+    }
+}
+
+// "Show all (14) ›" beside a section's title: it opens that category's tab.
+export component ShowAll inherits Rectangle {
+    in property <string> section;
+    in property <int> count;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: "Show all " + self.section + ", " + self.count;
+    accessible-action-default => {
+        self.clicked();
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-width: row.preferred-width + 8px;
+    height: max(Theme.control-height - 4px, row.preferred-height);
+    border-radius: Theme.radius;
+    background: touch.pressed && !Theme.high-contrast ? Theme.selected : touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent;
+    animate background { duration: Theme.fade(120ms); }
+    transform-scale: touch.pressed && !Theme.reduce-motion ? 0.97 : 1;
+    animate transform-scale {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
+    row := HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 4px;
+        Text {
+            accessible-role: none;
+            text: "Show all (" + root.count + ")";
+            font-size: Theme.body;
+            color: Theme.high-contrast ? Theme.contrast.hotlight : Theme.accent;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Stroke {
+                size: 14px * Theme.icon-scale;
+                ink: Theme.high-contrast ? Theme.contrast.hotlight : Theme.accent;
+                commands: "M9 18l6-6-6-6";
+            }
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            Theme.pointer();
+            root.clicked();
+        }
+    }
+
+    if keys.has-focus && Theme.via-keyboard: Rectangle {
+        x: -2px;
+        y: -2px;
+        width: root.width + 4px;
+        height: root.height + 4px;
+        border-width: 2px;
+        border-radius: Theme.radius + 2px;
+        border-color: Theme.focus-ring;
+    }
+}

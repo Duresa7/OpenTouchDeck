@@ -15,8 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::client::IntoClientRequest};
-/// How long a `plug` or `unplug` helper waits for the Companion to notice.
-const SETTLE: Duration = Duration::from_secs(5);
+/// How long a test waits for the Companion to reach an expected state.
+pub const SETTLE: Duration = Duration::from_secs(5);
 enum Ports {
     Mock,
     Real { device_console: bool },
@@ -653,6 +653,7 @@ impl TestCompanion {
 }
 impl Drop for TestCompanion {
     fn drop(&mut self) {
+        self.ctx.checkpoints.close();
         self.ctx.devices.stop();
         self.task.abort();
     }

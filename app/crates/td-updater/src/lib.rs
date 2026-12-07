@@ -19,6 +19,8 @@ pub const PUBLIC_KEY: &str = include_str!("../updater.pub");
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const RELEASES: &str = "https://api.github.com/repos/Duresa7/OpenTouchDeck/releases";
 const DOWNLOADS: &str = "https://github.com/Duresa7/OpenTouchDeck/releases/download";
+/// A release's page, by its tag.
+const RELEASE_PAGES: &str = "https://github.com/Duresa7/OpenTouchDeck/releases/tag";
 const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 10;
 const MAX_FEED: u64 = 2 * 1024 * 1024;
@@ -49,6 +51,15 @@ pub enum Failure {
     Signature,
     #[error("update file I/O failed: {0}")]
     Io(#[from] io::Error),
+}
+
+/// A release newer than this app, found by a check that downloads nothing: where this app
+/// can't install updates itself, people get it from its page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewerRelease {
+    pub version: Version,
+    /// The release's page on GitHub, built from the tag rather than taken from the feed.
+    pub page: String,
 }
 
 #[derive(Debug)]
@@ -243,7 +254,16 @@ impl<H: HttpClient, C: Clock> Updater<H, C> {
         {
             return None;
         }
-        self.last_check = Some(now);
+        self.check_now(cancelled)
+    }
+
+    /// Checks at once, whatever the automatic-check setting and the last check's time. About's
+    /// Check now asks for this; the next automatic check counts from it.
+    pub fn check_now(&mut self, cancelled: &dyn Fn() -> bool) -> Option<UpdateResult> {
+        if cancelled() {
+            return None;
+        }
+        self.last_check = Some(self.clock.now());
         let result = self.check(cancelled);
         if cancelled() {
             return None;
@@ -317,20 +337,42 @@ impl<H: HttpClient, C: Clock> Updater<H, C> {
         Err(Failure::Feed("release pagination limit exceeded".into()))
     }
 
-    fn check(&self, cancelled: &dyn Fn() -> bool) -> Result<Option<UpdateReady>, Failure> {
+    /// Checks at once for a newer release and downloads nothing, for a system the installer
+    /// doesn't run on. Like [`Self::check_now`], the next automatic check counts from it.
+    /// `Ok(None)` when this app is the newest.
+    pub fn newer_release(
+        &mut self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<NewerRelease>, Failure> {
+        check_cancelled(cancelled)?;
+        self.last_check = Some(self.clock.now());
+        Ok(self
+            .newer(cancelled)?
+            .map(|(version, release)| NewerRelease {
+                version,
+                page: format!("{RELEASE_PAGES}/{}", release.tag_name),
+            }))
+    }
+
+    /// The newest release when it is newer than this app.
+    fn newer(&self, cancelled: &dyn Fn() -> bool) -> Result<Option<(Version, Release)>, Failure> {
         let Some((version, release)) = self.newest(cancelled)? else {
             return Ok(None);
         };
         match version.cmp_precedence(&self.current) {
-            std::cmp::Ordering::Less => {
-                return Err(Failure::LowerVersion {
-                    current: self.current.clone(),
-                    available: version,
-                });
-            }
-            std::cmp::Ordering::Equal => return Ok(None),
-            std::cmp::Ordering::Greater => {}
+            std::cmp::Ordering::Less => Err(Failure::LowerVersion {
+                current: self.current.clone(),
+                available: version,
+            }),
+            std::cmp::Ordering::Equal => Ok(None),
+            std::cmp::Ordering::Greater => Ok(Some((version, release))),
         }
+    }
+
+    fn check(&self, cancelled: &dyn Fn() -> bool) -> Result<Option<UpdateReady>, Failure> {
+        let Some((version, release)) = self.newer(cancelled)? else {
+            return Ok(None);
+        };
         let filename = format!("OpenTouchDeck-{version}-windows-x64.msi");
         let msi = release.asset(&filename)?;
         let signature = release.asset(&format!("{filename}.sig"))?;

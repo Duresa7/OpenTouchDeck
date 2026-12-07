@@ -1394,7 +1394,7 @@ async fn native_send_readback_mismatch_never_marks_the_draft_as_saved() {
     let (td, mut s) = session().await;
     s.start(blank()).unwrap();
     s.send(Capabilities::default()).await.unwrap();
-    td.checkpoints().hold(Checkpoint::BeforeEditorReadback);
+    let hold = td.checkpoints().hold(Checkpoint::BeforeEditorReadback);
     let pending = s.begin_send(Capabilities::default()).unwrap();
     td.until(|td| td.checkpoints().waiting(Checkpoint::BeforeEditorReadback))
         .await;
@@ -1405,8 +1405,7 @@ async fn native_send_readback_mismatch_never_marks_the_draft_as_saved() {
         &remote,
     )
     .await;
-    td.checkpoints()
-        .release(Checkpoint::BeforeEditorReadback, false);
+    drop(hold);
     assert!(matches!(
         s.finish_send(pending.wait().await),
         Err(td_companion::editor::SessionError::Editor(
@@ -1876,7 +1875,7 @@ async fn lost_readback_keeps_reverted_draft_unconfirmed_and_preserves_conditiona
     s.send(Capabilities::default()).await.unwrap();
     let original = s.export().unwrap();
     s.edit(Edit::Name { name: "B".into() }).unwrap();
-    td.checkpoints().hold(Checkpoint::BeforeEditorReadback);
+    let hold = td.checkpoints().hold(Checkpoint::BeforeEditorReadback);
     let pending = s.begin_send(Capabilities::default()).unwrap();
     td.until(|td| td.checkpoints().waiting(Checkpoint::BeforeEditorReadback))
         .await;
@@ -1887,8 +1886,7 @@ async fn lost_readback_keeps_reverted_draft_unconfirmed_and_preserves_conditiona
         "B"
     );
     s.import("original.json", original.as_bytes()).unwrap();
-    td.checkpoints()
-        .release(Checkpoint::BeforeEditorReadback, true);
+    hold.release(true);
     let error = s.finish_send(pending.wait().await).unwrap_err();
     assert_eq!(error.refusal().unwrap().code, "device.timeout");
     assert_eq!(s.save_state(), SaveState::Unconfirmed);
@@ -1928,14 +1926,15 @@ async fn stale_send_receipts_cannot_mutate_a_newer_load_on_any_outcome() {
         s.send(Capabilities::default()).await.unwrap();
         let mut c = b.clone();
         c.name = "Obsolete C".into();
-        if outcome == "conflict" {
+        let hold = if outcome == "conflict" {
             td.deck("mock0001")
                 .seed_layout(Orientation::Landscape, Some(c.to_canonical_json()));
+            None
         } else {
-            td.checkpoints().hold(Checkpoint::BeforeEditorReadback);
-        }
+            Some(td.checkpoints().hold(Checkpoint::BeforeEditorReadback))
+        };
         let pending = s.begin_send(Capabilities::default()).unwrap();
-        if outcome != "conflict" {
+        if let Some(hold) = hold {
             td.until(|td| td.checkpoints().waiting(Checkpoint::BeforeEditorReadback))
                 .await;
             let bytes = match outcome {
@@ -1946,8 +1945,7 @@ async fn stale_send_receipts_cannot_mutate_a_newer_load_on_any_outcome() {
             };
             td.deck("mock0001")
                 .seed_layout(Orientation::Landscape, bytes);
-            td.checkpoints()
-                .release(Checkpoint::BeforeEditorReadback, outcome == "timeout");
+            hold.release(outcome == "timeout");
         }
         let receipt = pending.wait().await;
         // Same values and same revision as the original baseline, but a NEW observation.

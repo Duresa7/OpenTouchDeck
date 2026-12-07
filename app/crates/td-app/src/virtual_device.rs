@@ -1,6 +1,12 @@
 use td_companion::companion::Handle;
 
 #[cfg(any(windows, test))]
+mod control_state;
+#[cfg(all(test, feature = "mock", windows))]
+mod controls_snapshots;
+#[cfg(test)]
+mod controls_tests;
+#[cfg(any(windows, test))]
 mod floating;
 #[cfg(any(windows, test))]
 mod images;
@@ -21,24 +27,57 @@ pub(crate) use windows::{creating, inactive_attributes};
 pub(crate) fn start(
     companion: Handle,
     runtime: tokio::runtime::Handle,
+    opener: crate::Opener,
 ) -> Result<Host, slint::PlatformError> {
-    Ok(Host(Some(
-        slint::spawn_local(async move {
-            if let Err(error) = windows::run(companion, runtime).await {
-                eprintln!("Open TouchDeck: Virtual Device: {error}");
-            }
-        })
-        .map_err(|error| slint::PlatformError::Other(error.to_string()))?,
-    )))
+    let (actions, requests) = tokio::sync::mpsc::channel(8);
+    let sender = actions.clone();
+    Ok(Host {
+        actions,
+        task: Some(
+            slint::spawn_local(async move {
+                if let Err(error) = windows::run(companion, runtime, opener, sender, requests).await
+                {
+                    eprintln!("Open TouchDeck: Virtual Device: {error}");
+                }
+            })
+            .map_err(|error| slint::PlatformError::Other(error.to_string()))?,
+        ),
+    })
 }
 
 #[cfg(windows)]
-pub(crate) struct Host(Option<slint::JoinHandle<()>>);
+pub(crate) struct Host {
+    actions: tokio::sync::mpsc::Sender<windows::WindowAction>,
+    task: Option<slint::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl Host {
+    pub(crate) fn link_opener(&self, state: &crate::window::State) {
+        let actions = self.actions.clone();
+        state.on_reveal(move |ui| {
+            use slint::ComponentHandle;
+            if actions
+                .try_send(windows::WindowAction::OpenApp(ui.as_weak()))
+                .is_err()
+            {
+                crate::window::reveal(ui);
+            }
+        });
+        let actions = self.actions.clone();
+        state.on_placed(move |ui| {
+            use slint::ComponentHandle;
+            // A full queue already holds work that re-reads the window; the next move or
+            // restore re-checks again.
+            let _ = actions.try_send(windows::WindowAction::RecheckCover(ui.as_weak()));
+        });
+    }
+}
 
 #[cfg(windows)]
 impl Drop for Host {
     fn drop(&mut self) {
-        if let Some(task) = self.0.take() {
+        if let Some(task) = self.task.take() {
             task.abort();
         }
     }
@@ -51,6 +90,7 @@ pub(crate) struct Host;
 pub(crate) fn start(
     companion: Handle,
     _runtime: tokio::runtime::Handle,
+    _opener: crate::Opener,
 ) -> Result<Host, slint::PlatformError> {
     if companion.virtual_devices().get().is_some() {
         eprintln!("Open TouchDeck: Virtual Device windows are not supported on this platform.");
@@ -70,13 +110,19 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
         static PHOTO: RefCell<Option<(Arc<Photo>, Image)>> = const { RefCell::new(None) };
     }
 
+    thread_local! {
+        // The system's clock conventions, read once per thread.
+        static LOCALE: td_virtual::ClockLocale = td_virtual::system_clock_locale();
+    }
+
     let (clock, photo) = match &view.overlay.idle {
         IdleView::Clock(time) => {
-            let text = time.map_or_else(
-                || "--:--".into(),
-                |time| format!("{:02}:{:02}", time.hour, time.minute),
-            );
-            (text, Image::default())
+            let (text, settings, moment) = LOCALE.with(|locale| {
+                crate::screens::virtual_page::clock::overlay(&view.overlay.clock, *time, *locale)
+            });
+            ui.set_clock_settings(settings);
+            ui.set_clock_moment(moment);
+            (text.to_string(), Image::default())
         }
         IdleView::Photo(photo) => (
             String::new(),
@@ -107,8 +153,68 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
     ui.set_idle_photo_height(photo_size.height as f32 / height);
     ui.set_dim_opacity(f32::from(view.overlay.dim_percent) / 100.0);
     ui.set_asleep(matches!(view.overlay.idle, IdleView::Asleep));
+    // The system's animations setting, as the main window follows it.
+    ui.set_reduce_motion(crate::look::reduce_motion());
+    ui.set_device_name(view.name.as_str().into());
 
     tiles::render(ui, view);
+}
+
+#[cfg(any(windows, test))]
+fn cancel_pointer_grab(ui: &crate::VirtualWindow) {
+    use slint::{ComponentHandle, platform::WindowEvent};
+
+    // TouchArea receives Cancel and clears its button state even if no release arrives.
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+}
+
+/// Ends the deck's press without a release, so the press can't click a Tile.
+#[cfg(any(windows, test))]
+fn cancel_press(ui: &crate::VirtualWindow) {
+    cancel_pointer_grab(ui);
+    ui.invoke_touch_cancel();
+}
+
+/// Plays one step of the primary touch contact as public pointer events.
+///
+/// Slint's own touch handling keeps a contact until the platform ends it, and Windows
+/// doesn't end one that loses capture, so the deck feeds its contact in as the left button.
+#[cfg(any(windows, test))]
+fn forward_touch(
+    ui: &crate::VirtualWindow,
+    step: control_state::TouchStep,
+    position: slint::LogicalPosition,
+) {
+    use control_state::TouchStep;
+    use slint::{
+        ComponentHandle,
+        platform::{PointerEventButton, WindowEvent},
+    };
+
+    let window = ui.window();
+    let press = || {
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+    };
+    match step {
+        TouchStep::Press => press(),
+        TouchStep::Move => window.dispatch_event(WindowEvent::PointerMoved { position }),
+        TouchStep::Release => {
+            window.dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            });
+            // A lifted finger leaves no hover behind, as with Slint's own touch handling.
+            window.dispatch_event(WindowEvent::PointerExited);
+        }
+        TouchStep::Cancel => cancel_press(ui),
+        TouchStep::CancelAndPress => {
+            cancel_press(ui);
+            press();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -196,6 +302,7 @@ mod tests {
         super::render(
             &ui,
             &View {
+                name: "Desk".into(),
                 screen: ScreenSize { w: 1920, h: 1080 },
                 online: true,
                 page: PageView {
@@ -206,11 +313,13 @@ mod tests {
                     full_screen: false,
                     bounce: 0,
                 },
+                controls: 0,
                 tiles: Vec::new(),
                 modifiers: [ModState::Off; 4],
                 overlay: Overlay {
                     idle: IdleView::Photo(photo),
                     dim_percent: 0,
+                    clock: Default::default(),
                 },
             },
         );
@@ -232,6 +341,55 @@ mod tests {
             "photo y {} is not centred",
             position.y
         );
+    }
+
+    #[test]
+    fn the_virtual_device_follows_the_systems_animations_setting() {
+        use slint::ComponentHandle;
+        crate::ui_tests::init();
+        let main = crate::AppWindow::new().unwrap();
+        let (deck, _carrier) = td_virtual::Deck::open(
+            "020000000002".into(),
+            "Desk".into(),
+            ScreenSize { w: 800, h: 480 },
+            None,
+        )
+        .unwrap();
+        let ui = crate::VirtualWindow::new().unwrap();
+        for reduce in [true, false] {
+            crate::look::apply(
+                &main,
+                &crate::look::Look {
+                    reduce_motion: reduce,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(main.global::<crate::Theme>().get_reduce_motion(), reduce);
+            super::render(&ui, &deck.view());
+            assert_eq!(
+                ui.get_reduce_motion(),
+                reduce,
+                "the deck's overlays follow it"
+            );
+        }
+    }
+
+    #[test]
+    fn the_window_title_follows_a_rename() {
+        crate::ui_tests::init();
+        let (deck, _carrier) = td_virtual::Deck::open(
+            "020000000002".into(),
+            "Desk".into(),
+            ScreenSize { w: 800, h: 480 },
+            None,
+        )
+        .unwrap();
+        let ui = crate::VirtualWindow::new().unwrap();
+        super::render(&ui, &deck.view());
+        assert_eq!(ui.get_device_name(), "Desk");
+        deck.set_name("Kitchen");
+        super::render(&ui, &deck.view());
+        assert_eq!(ui.get_device_name(), "Kitchen");
     }
 
     fn rendered_window() -> crate::VirtualWindow {

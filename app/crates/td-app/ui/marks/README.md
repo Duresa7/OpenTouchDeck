@@ -1,0 +1,35 @@
+# Plugin marks
+
+The marks on the Plugins tiles and plugin pages. Each SVG draws in black, and the window tints it
+with `colorize`. The PC plugin shows the running system's mark (`Theme.os`). The plugins use
+their official logos (the operator's decision, 2026-12-07, accepting the trademark risk).
+
+| File | Shows | Source | Licence |
+| --- | --- | --- | --- |
+| `windows.svg` | PC on Windows | The Windows logo (four squares), drawn for Open TouchDeck | Trademark of Microsoft |
+| `macos.svg` | PC on macOS | Simple Icons `apple`, simple-icons 16.38.1 | CC0-1.0; trademark of Apple |
+| `linux.svg` | PC on Linux | Simple Icons `linux` (Tux), simple-icons 16.38.1 | CC0-1.0; trademark of Linus Torvalds |
+| `brandfetch.svg` | Brandfetch | Simple Icons `brandfetch`, simple-icons 16.38.1 | CC0-1.0; trademark of Brandfetch |
+| `cliproxyapi.png` | CLIProxyAPI | The project's icon, `src-tauri/icons/icon.png` in router-for-me/EasyCLIProxyAPI (also its GitHub avatar), resized to 256 px | MIT (Router-For.ME); it shows OpenAI's mark, a trademark of OpenAI |
+| `media.svg` | Media | Lucide `music` | ISC |
+| `volume.svg` | Volume | Lucide `volume-2` | ISC |
+| `custom.svg` | Custom | Lucide `braces` | ISC |
+
+`LICENSE-lucide.txt` is Lucide's licence, which the ISC files need beside them. Simple Icons
+withdrew the Windows mark at its owner's request, so the four squares are drawn here. The
+CLIProxyAPI icon is a full-colour picture and draws in its own colours; the other marks draw in
+white on the brand colour of their tile (`TileColours` in `ui/plugin-tiles.slint`). Every mark is
+listed with its source on the Licences page, which says the marks belong to their owners.
+
+## Tile picker icons
+
+`ui/action-glyphs.slint` draws one icon per Tile action and per source in the Tile picker, as path
+data rather than files. They are Lucide icons (ISC, `LICENSE-lucide.txt` here): `keyboard`,
+`skip-forward`, `arrow-big-up`, `app-window`, `globe`, `layers`, `terminal`, `image`, `tag`,
+`music`, `volume-2`, `cpu`, `memory-stick`, `gauge`, `hard-drive`, `arrow-down`, `arrow-up`,
+`user`, `activity`, `braces`, `zap`, `monitor` and `sparkles`, some simplified.
+
+## Trademarks
+
+The Licences page carries the notice in `about::TRADEMARKS` (`src/about.rs`) and lists each mark
+with its source. Simple Icons' CC0 covers the drawings, not the trademarks they show.

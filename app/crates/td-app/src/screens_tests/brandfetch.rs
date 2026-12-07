@@ -1,5 +1,6 @@
 //! Brandfetch logos' page, headless, against the in-process Companion in mock mode: the key lives
 //! in memory and Test key gets a recorded answer, so nothing reaches Brandfetch.
+use super::integrations::{has_tile, press_tile, tile};
 use super::*;
 use crate::{Brandfetch, Integrations};
 use std::cell::RefCell;
@@ -32,13 +33,20 @@ fn switched_on(rig: &Rig) -> bool {
 }
 
 fn open_list(rig: &Rig) {
-    rig.app.ui.set_page(Page::Integrations);
-    rig.until("the Integrations list", |r| r.has("Open Brandfetch logos"));
+    rig.go(Page::Plugins, "");
+    rig.until("the Plugins list", |r| has_tile(r, "Brandfetch"));
 }
+
+const SWITCH: &str = "Brandfetch on";
 
 fn open(rig: &Rig) {
     open_list(rig);
-    rig.press("Open Brandfetch logos");
+    open_page(rig);
+}
+
+/// Opens the page from its tile in the list.
+fn open_page(rig: &Rig) {
+    press_tile(rig, "Brandfetch");
     // Opening reads the settings again; the fields take input once that's done.
     rig.until("the page with its settings read", |r| {
         page_id(r) == "brandfetch" && page(r).get_loaded() && !page(r).get_busy() && r.has("Keys")
@@ -48,12 +56,22 @@ fn open(rig: &Rig) {
 /// Flips the switch once it takes input: it is disabled while an operation runs.
 fn flip(rig: &Rig) {
     rig.until("the switch to be enabled", |r| {
-        r.one("Brandfetch logos", AccessibleRole::Switch)
-            .accessible_enabled()
-            == Some(true)
+        r.one(SWITCH, AccessibleRole::Switch).accessible_enabled() == Some(true)
     });
-    rig.one("Brandfetch logos", AccessibleRole::Switch)
+    rig.one(SWITCH, AccessibleRole::Switch)
         .invoke_accessible_default_action();
+}
+
+fn back(rig: &Rig) {
+    rig.press("Back to Plugins");
+    rig.until("the list", |r| {
+        page_id(r).is_empty() && has_tile(r, "Brandfetch")
+    });
+}
+
+/// The tile's name and state in the list, as a screen reader hears it: "Brandfetch, Off".
+fn row_status(rig: &Rig) -> String {
+    tile(rig, "Brandfetch").accessible_label().unwrap().into()
 }
 
 fn type_in(rig: &Rig, label: &str, text: &str) {
@@ -117,24 +135,22 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
     open(&rig);
     assert_eq!(status(&rig), (None, false));
     assert!(key_field(&rig));
-    assert_eq!(
-        rig.one("Test key", AccessibleRole::Button)
-            .accessible_enabled(),
-        Some(false)
-    );
+    assert!(!rig.has("Test key"), "nothing to test yet");
     assert!(rig.has("No Brandfetch logos yet"));
-    assert!(rig.text_containing("Logos you pick are saved on this PC and on your Devices, like files you download yourself. They don't expire."));
-    assert!(rig.text_containing(
-        "Logos come from Brandfetch through your own API key, so your Brandfetch terms apply."
-    ));
-    assert!(!rig.text_containing("30 days"));
     assert_eq!(
         rig.one("Refresh logos", AccessibleRole::Button)
             .accessible_enabled(),
         Some(false)
     );
-    assert!(rig.text_containing("Logos stay the trademarks of their owners."));
-    assert!(rig.text_containing("100 Brand API requests in total"));
+    // The terms and the hard limit sit behind the Keys card's ⓘ.
+    assert_eq!(
+        rig.one("About Brandfetch keys", AccessibleRole::Button)
+            .accessible_description()
+            .unwrap(),
+        "You use your own Brandfetch account. A free one allows 100 requests in total."
+    );
+    // naming.md keeps one info icon on Brandfetch, on Keys.
+    assert!(!rig.has("About API key"));
 
     // The client ID: Enter saves it, and the field shows it, as it isn't a secret.
     rig.type_and_enter("Client ID", CLIENT_ID);
@@ -150,12 +166,14 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
 
     // One that isn't a client ID is refused under its field, and the saved one stays.
     type_in(&rig, "Client ID", "not a client id");
-    rig.press_when_enabled("Save the client ID");
+    rig.press("Save keys");
     rig.until("the problem", |r| {
         r.text_containing("That doesn't look like a client ID.")
     });
     assert!(page(&rig).get_client_id_notice().contains("client ID"));
     assert_eq!(status(&rig).0.as_deref(), Some(CLIENT_ID));
+    // Typing the saved one back leaves nothing for Save keys.
+    type_in(&rig, "Client ID", CLIENT_ID);
 
     // The key: its words never reach the accessibility tree, and once saved the field goes.
     type_in(&rig, "API key", KEY);
@@ -166,24 +184,25 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
         ""
     );
     assert_no_key(&rig);
-    rig.press_when_enabled("Save the API key");
+    rig.press("Save keys");
     rig.until("the key to save", |r| {
         status(r).1 && r.has("API key: Saved") && !key_field(r)
     });
     assert_eq!(page(&rig).get_key_notice(), "");
     assert_no_key(&rig);
 
-    rig.press_when_enabled("Refresh logos");
+    rig.press("Refresh logos");
     assert_eq!(
-        rig.one("Refreshing logos…", AccessibleRole::Button)
+        rig.one("Refresh logos", AccessibleRole::Button)
             .accessible_enabled(),
-        Some(false)
+        Some(false),
+        "one refresh at a time"
     );
     rig.until("no picked logos to refresh", |r| {
         r.has("No logos to refresh.")
     });
     // Test key asks the recorded Brand API, through the session's worker.
-    rig.press_when_enabled("Test key");
+    rig.press("Test key");
     rig.until("the test result", |r| {
         page(r).get_result() == "Brandfetch accepted the key."
     });
@@ -205,12 +224,12 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
 
     // Replace shows an empty field; keeping the saved one puts "Saved" back. The switch's
     // operation publishes its view before the page takes input again, so wait for Replace.
-    rig.press_when_enabled("Replace the API key");
+    rig.press("Replace the API key");
     rig.until("the key field", |r| {
         key_field(r) && !r.has("API key: Saved")
     });
     assert_eq!(
-        rig.one("Save the API key", AccessibleRole::Button)
+        rig.one("Save keys", AccessibleRole::Button)
             .accessible_enabled(),
         Some(false),
         "a new field starts empty"
@@ -220,17 +239,17 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
 
     // A replacement that isn't a key is refused and stays in its field. Keeping the saved one
     // then drops that draft and its problem, and the saved key stays.
-    rig.press_when_enabled("Replace the API key");
+    rig.press("Replace the API key");
     rig.until("the key field", key_field);
     type_in(&rig, "API key", "not a key");
-    rig.press_when_enabled("Save the API key");
+    rig.press("Save keys");
     rig.until("the problem", |r| {
         page(r)
             .get_key_notice()
             .contains("doesn't look like an API key")
     });
     assert!(key_field(&rig), "the draft stays to be corrected");
-    rig.press_when_enabled("Keep the saved API key");
+    rig.press("Keep the saved API key");
     rig.until("Saved", |r| {
         r.has("API key: Saved") && page(r).get_key_notice().is_empty()
     });
@@ -248,15 +267,11 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
     rig.until("the key to go", |r| !status(r).1 && key_field(r));
     // A new key test result waits for a new key, and the switch waits for one.
     assert_eq!(page(&rig).get_result(), "");
-    assert_eq!(
-        rig.one("Test key", AccessibleRole::Button)
-            .accessible_enabled(),
-        Some(false)
-    );
+    assert!(!rig.has("Test key"));
     assert_eq!(page(&rig).get_line(), "Finish setup");
     assert!(switched_on(&rig), "forgetting the key keeps the switch");
 
-    rig.press_when_enabled("Forget the client ID");
+    rig.press("Forget the client ID");
     rig.until("the question", |r| r.has("Forget the client ID?"));
     rig.press("Forget");
     rig.until("the client ID to go", |r| {
@@ -269,7 +284,7 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
     assert_eq!(page(&rig).get_line(), ABOUT);
 
     // The portal opens in the browser through the window's link helper.
-    rig.press("Get a client ID and API key from Brandfetch");
+    rig.press("Get keys from Brandfetch");
     assert_eq!(
         *opened.borrow(),
         ["https://developers.brandfetch.com/dashboard/keys"]
@@ -278,21 +293,28 @@ fn save_test_and_forget_both_values_without_showing_the_key() {
 }
 
 #[test]
-fn turning_it_on_from_the_list_before_setup_opens_its_page() {
+fn set_up_in_the_list_opens_its_page_and_on_before_setup_waits() {
     let rig = Rig::start(960.0);
     open_list(&rig);
     rig.until("the settings to be read", |r| page(r).get_loaded());
+    // Without its keys the tile says it isn't set up, and opens the page that sets it up.
+    assert_eq!(row_status(&rig), "Brandfetch, Not set up");
+    press_tile(&rig, "Brandfetch");
+    rig.until("its page", |r| {
+        page_id(r) == "brandfetch" && r.has("Keys") && !page(r).get_busy()
+    });
+    assert_eq!(rig.app.ui.get_sub(), "plugin:brandfetch");
+    assert!(rig.has("Not set up"));
     flip(&rig);
-    rig.until("its page, on and waiting", |r| {
-        page_id(r) == "brandfetch" && switched_on(r) && page(r).get_line() == "Finish setup"
+    rig.until("on and waiting", |r| {
+        switched_on(r) && page(r).get_line() == "Finish setup"
     });
     assert_eq!(page(&rig).get_tone(), "wait");
 }
 
 fn reopen(rig: &Rig) {
-    rig.press("Integrations");
-    rig.until("the list", |r| page_id(r).is_empty());
-    open(rig);
+    back(rig);
+    open_page(rig);
 }
 
 #[test]
@@ -311,7 +333,7 @@ fn a_change_made_elsewhere_shows_when_the_page_opens() {
     assert_no_key(&rig);
 
     // A test result belongs to the key it tested: reopening keeps it while that key stays...
-    rig.press_when_enabled("Test key");
+    rig.press("Test key");
     rig.until("the result", |r| {
         page(r).get_result() == "Brandfetch accepted the key."
     });
@@ -324,7 +346,7 @@ fn a_change_made_elsewhere_shows_when_the_page_opens() {
     reopen(&rig);
     assert!(rig.has("API key: Saved"));
     assert_eq!(page(&rig).get_result(), "");
-    rig.press_when_enabled("Test key");
+    rig.press("Test key");
     rig.until("the result", |r| !page(r).get_result().is_empty());
     brandfetch.forget_key().unwrap();
     reopen(&rig);
@@ -340,19 +362,10 @@ fn a_change_sent_while_the_page_reloads_keeps_its_problem() {
     use td_companion::checkpoints::Checkpoint;
     let rig = Rig::start(960.0);
     open(&rig);
-    rig.press("Integrations");
-    rig.until("the list", |r| page_id(r).is_empty());
+    back(&rig);
     let points = rig.handle().checkpoints().clone();
-    points.hold_once(Checkpoint::BrandfetchOperation);
-    // Lets the held worker go if an assertion fails, so the Companion can still shut down.
-    struct Release(td_companion::checkpoints::Checkpoints);
-    impl Drop for Release {
-        fn drop(&mut self) {
-            self.0.release(Checkpoint::BrandfetchOperation, false);
-        }
-    }
-    let _release = Release(points.clone());
-    rig.press("Open Brandfetch logos");
+    let hold = points.hold_once(Checkpoint::BrandfetchOperation);
+    press_tile(&rig, "Brandfetch");
     rig.until("the reload to wait", |_| {
         points.waiting(Checkpoint::BrandfetchOperation)
     });
@@ -367,13 +380,12 @@ fn a_change_sent_while_the_page_reloads_keeps_its_problem() {
         );
     }
     assert_eq!(
-        rig.one("Brandfetch logos", AccessibleRole::Switch)
-            .accessible_enabled(),
+        rig.one(SWITCH, AccessibleRole::Switch).accessible_enabled(),
         Some(false)
     );
     // A Save that got through anyway queues behind the reload, and its problem survives it.
     page(&rig).invoke_save_client_id("not a client id".into());
-    points.release(Checkpoint::BrandfetchOperation, false);
+    drop(hold);
     rig.until("the problem, with nothing busy", |r| {
         !page(r).get_busy() && page(r).get_client_id_notice().contains("client ID")
     });
@@ -406,11 +418,11 @@ fn a_replacement_stored_before_a_failed_read_leaves_no_draft() {
             .unwrap();
     });
     open(&rig);
-    rig.press_when_enabled("Replace the API key");
+    rig.press("Replace the API key");
     rig.until("the key field", key_field);
     damage_settings(&rig);
     type_in(&rig, "API key", KEY);
-    rig.press_when_enabled("Save the API key");
+    rig.press("Save keys");
     rig.until("Saved, with the read problem", |r| {
         r.has("API key: Saved") && !key_field(r) && !page(r).get_page_notice().is_empty()
     });
@@ -425,8 +437,8 @@ fn a_replacement_stored_before_a_failed_read_leaves_no_draft() {
     assert_no_key(&rig);
 }
 
-/// With both values saved and the preferences unwritable, a flip from the list fails. The row
-/// says so, and so does the page after it opens, until the next flip.
+/// With both values saved and the preferences unwritable, a flip fails. The page says so, the
+/// row in the list says so too, and the page still does after it opens again, until the next flip.
 #[test]
 fn a_switch_that_cannot_be_written_says_so_in_the_list_and_on_the_page() {
     let rig = Rig::start_with(960.0, |handle| {
@@ -440,24 +452,30 @@ fn a_switch_that_cannot_be_written_says_so_in_the_list_and_on_the_page() {
     rig.until("the settings to be read", |r| {
         page(r).get_loaded() && page(r).get_ready()
     });
+    assert_eq!(row_status(&rig), "Brandfetch, Off");
+    open_page(&rig);
     damage_settings(&rig);
     flip(&rig);
-    rig.until("the problem on the row", |r| {
+    rig.until("the problem", |r| {
         page(r).get_tone() == "bad" && !page(r).get_busy()
     });
     let line = page(&rig).get_line();
     assert!(line.starts_with("Couldn't save the Brandfetch settings."));
+    assert_eq!(page(&rig).get_switch_notice(), line);
     assert!(rig.text_containing(&line));
-    assert_eq!(page_id(&rig), "", "a ready switch stays in the list");
     assert!(
-        !rig.one("Brandfetch logos", AccessibleRole::Switch)
+        !rig.one(SWITCH, AccessibleRole::Switch)
             .accessible_checked()
             .unwrap()
     );
-    rig.press("Open Brandfetch logos");
-    rig.until("the page, done reading", |r| {
-        page_id(r) == "brandfetch" && !page(r).get_busy()
-    });
+
+    back(&rig);
+    assert_eq!(row_status(&rig), "Brandfetch, Problem: needs attention");
+    assert_eq!(
+        tile(&rig, "Brandfetch").accessible_description().unwrap(),
+        line
+    );
+    open_page(&rig);
     assert_eq!(page(&rig).get_switch_notice(), line);
     assert!(rig.text_containing(&line));
 
@@ -471,15 +489,14 @@ fn a_switch_that_cannot_be_written_says_so_in_the_list_and_on_the_page() {
     });
     assert!(switched_on(&rig));
     assert_eq!(
-        rig.one("Brandfetch logos", AccessibleRole::Switch)
-            .accessible_checked(),
+        rig.one(SWITCH, AccessibleRole::Switch).accessible_checked(),
         Some(true)
     );
     assert_eq!(page(&rig).get_switch_notice(), "");
     assert_eq!(page(&rig).get_page_notice(), "");
-    rig.press("Integrations");
-    rig.until("the list after retrying", |r| page_id(r).is_empty());
+    back(&rig);
     assert_ne!(page(&rig).get_tone(), "bad");
+    assert_eq!(row_status(&rig), "Brandfetch, On");
     assert!(!rig.text_containing(&line));
     assert_no_key(&rig);
 }
@@ -506,21 +523,21 @@ fn at_the_largest_text_size_the_page_fits_the_narrowest_window() {
     );
     open(&rig);
     rig.until("Saved", |r| r.has("API key: Saved"));
-    rig.press_when_enabled("Test key");
+    rig.press("Test key");
     rig.until("the result", |r| {
         page(r).get_result() == "Brandfetch accepted the key."
     });
     super::integrations::fits(&rig, "Brandfetch");
 
-    rig.press_when_enabled("Forget the API key");
+    rig.press("Forget the API key");
     rig.until("the question", |r| r.has("Forget the API key?"));
     super::integrations::fits(&rig, "Brandfetch forgetting its key");
     rig.press("Cancel");
 
-    rig.press_when_enabled("Replace the API key");
+    rig.press("Replace the API key");
     rig.until("the key field", key_field);
     type_in(&rig, "Client ID", "not a client id");
-    rig.press_when_enabled("Save the client ID");
+    rig.press("Save keys");
     rig.until("the problem", |r| {
         !page(r).get_client_id_notice().is_empty()
     });

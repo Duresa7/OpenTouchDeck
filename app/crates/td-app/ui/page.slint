@@ -2,22 +2,20 @@
 // control in view. Fluent's ScrollView does neither on its own.
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-
-// Where the control that just took focus is on screen, so its page can scroll it into view.
-export global Focus {
-    out property <length> top;
-    out property <length> bottom;
-    out property <int> moves;
-    public function show(top: length, height: length) {
-        self.top = top;
-        self.bottom = top + height;
-        self.moves += 1;
-    }
-}
+import { Focus } from "focus.slint";
+import { BackButton } from "controls.slint";
+export { Focus }
 
 export component ScrollingPage inherits Rectangle {
     // What screen readers call the page.
     in property <string> title;
+    // A detail or settings page: its content keeps to one 760 px column on the page's left edge.
+    // Other pages stop at 1,200 px. Both grow with the text.
+    in property <bool> narrow;
+    // "← Devices" above the page's content, on the page's left edge. "" leaves it out. The
+    // window sets both for pages that don't draw their own back arrow.
+    in property <string> nav-back-label;
+    callback nav-back();
 
     property <length> step: 40px * Theme.text-scale;
     property <length> lowest: min(0, scroll.visible-height - scroll.content-height);
@@ -63,26 +61,44 @@ export component ScrollingPage inherits Rectangle {
 
         scroll := ScrollView {
             content-width: scroll.visible-width;
-            content-height: max(scroll.visible-height, column.preferred-height);
-            column := VerticalLayout {
-                width: scroll.visible-width;
+            content-height: max(scroll.visible-height, frame.preferred-height);
+            // Every page starts on the same 32 px edge, so titles and the back arrow never jump
+            // between screens.
+            frame := VerticalLayout {
+                width: min(scroll.visible-width, (root.narrow ? Theme.column : Theme.wide-column) + 2 * Theme.page-margin);
+                x: 0;
                 alignment: start;
-                padding: 24px;
-                padding-top: 28px;
-                spacing: 12px;
-                @children
+                padding-left: Theme.page-margin;
+                padding-right: Theme.page-margin;
+                padding-top: 24px;
+                padding-bottom: 32px;
+                spacing: 8px;
+                if root.nav-back-label != "": HorizontalLayout {
+                    alignment: start;
+                    BackButton {
+                        label: root.nav-back-label;
+                        clicked => {
+                            root.nav-back();
+                        }
+                    }
+                }
+                column := VerticalLayout {
+                    alignment: start;
+                    spacing: 12px;
+                    @children
+                }
             }
         }
     }
 
     // The page itself is a Tab stop, so pages without links still scroll from the keyboard.
-    if keys.has-focus: Rectangle {
+    if keys.has-focus && Theme.via-keyboard: Rectangle {
         x: 2px;
         y: 2px;
         width: root.width - 4px;
         height: root.height - 4px;
         border-width: 2px;
         border-radius: 6px;
-        border-color: Theme.focus;
+        border-color: Theme.focus-ring;
     }
 }

@@ -2,7 +2,7 @@
 //! a Device page opens and dropped when it closes, which stops its polling. This module only maps
 //! the session's view to the `BluetoothKeyboard` global and sends the block's callbacks back.
 use super::{Screens, connected, needs_firmware_text, shown_name, sync, wake};
-use crate::{AppWindow, BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost, Page};
+use crate::{AppWindow, BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost};
 use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::{
     mem::{Discriminant, discriminant},
@@ -144,8 +144,8 @@ impl Screens {
 
     /// Follows the open physical Device page, or drops the session when none is open.
     pub(crate) fn refresh_bluetooth(&self, ui: &AppWindow, device: Option<&DeviceSummary>) {
-        let device = device
-            .filter(|d| ui.get_page() == Page::Settings && d.carrier != Some(Carrier::Virtual));
+        // `device` is the open Device page's, on whichever tab it opened.
+        let device = device.filter(|d| d.carrier != Some(Carrier::Virtual));
         let global = ui.global::<BluetoothKeyboard>();
         let mut slot = self.keyboard.borrow_mut();
         if slot
@@ -241,7 +241,7 @@ pub(crate) fn keyboard_view(
     if view.problem == Some(BluetoothProblem::NeedsFirmware) {
         return BluetoothKeyboardView {
             shown: true,
-            needs: format!("{} See Firmware, below.", needs_firmware_text(name)).into(),
+            needs: format!("{} See the Firmware tab.", needs_firmware_text(name)).into(),
             ..BluetoothKeyboardView::default()
         };
     }
@@ -434,7 +434,7 @@ mod tests {
         );
         assert_eq!(
             view.needs,
-            "Desk's Firmware can't change this yet. See Firmware, below."
+            "Desk's Firmware can't change this yet. See the Firmware tab."
         );
         assert!(!view.switch_enabled);
     }

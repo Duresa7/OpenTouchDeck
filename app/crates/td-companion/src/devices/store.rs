@@ -1,4 +1,4 @@
-//! `devices.json`: every known Device with its id, name and setup state.
+//! `devices.json`: every known Device with its id, name, setup state and any name kept on this PC.
 use super::{DeviceId, SetupState};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -8,6 +8,9 @@ pub(super) struct Saved {
     pub id: DeviceId,
     pub name: Option<String>,
     pub setup: SetupState,
+    /// The name kept on this PC because the board's Firmware can't store one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pc_name: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 struct File {
@@ -54,12 +57,21 @@ mod tests {
             id: DeviceId::parse("a0b1c2d3e4f5").unwrap(),
             name: Some("Desk".into()),
             setup: SetupState::Ready,
+            pc_name: Some("Left".into()),
         };
         save(&path, &[saved]).unwrap();
         let loaded = load(&path);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, "a0b1c2d3e4f5");
         assert_eq!(loaded[0].name.as_deref(), Some("Desk"));
+        assert_eq!(loaded[0].pc_name.as_deref(), Some("Left"));
+        // A file from before PC names loads without one.
+        std::fs::write(
+            &path,
+            br#"{"version":1,"devices":[{"id":"a0b1c2d3e4f5","name":"Desk","setup":"ready"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&path)[0].pc_name, None);
         std::fs::write(&path, br#"{"version":1,"devices":[{"id":"BAD!"}]}"#).unwrap();
         assert!(load(&path).is_empty());
     }

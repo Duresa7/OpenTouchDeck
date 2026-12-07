@@ -1,12 +1,15 @@
-// Integrations: the list of Integrations with their switches, then the icon sources, and one
-// settings page that each Integration's schema fills. Rust fills the `Integrations` global from
-// the Companion's Integrations session (td-app `screens/integrations.rs`).
+// Plugins: the store list (every plugin and Icon pack by category, with search), one page per
+// plugin that its schema fills, and one page per Icon pack. Rust fills the `Integrations` global
+// from the Companion's Integrations session (td-app `screens/integrations.rs`). The code still
+// says Integration where the window says plugin.
 import { Theme } from "theme.slint";
-import { ActionButton, Body, Card, Details, GroupTitle, Hint, InfoBar, MultiLineField, PageTitle, PasswordField, SettingBlock, Severity, StackedRow, SwitchRow, TableCell, TextField } from "controls.slint";
+import { ActionButton, Details, EndButtons, FocusOutline, Glyph, Hint, InfoBar, Link, MultiLineField, PageTitle, PasswordField, Severity, TableCell, TextField, ToggleSwitch } from "controls.slint";
 import { ScrollingPage } from "page.slint";
-import { BackToIntegrations, IntegrationItem, StatusText } from "integration-item.slint";
-import { IconPacksPage, IconPacksRow } from "icon-packs.slint";
-import { BrandfetchPage, BrandfetchRow } from "brandfetch.slint";
+import { CardTitle, LocalBareSwitch, PluginBack, PluginCard, PluginRowBlock, PluginStatus, Press, RowLine } from "integration-item.slint";
+import { IconPackItem, IconPackMeta, IconPacks, PackPage } from "icon-packs.slint";
+import { PluginTile, ShowAll, TileArt, TileNav } from "plugin-tiles.slint";
+import { Brandfetch, BrandfetchPage } from "brandfetch.slint";
+import { ActionGlyph } from "action-glyphs.slint";
 
 // One Integration in the list.
 export struct IntegrationRow {
@@ -103,13 +106,19 @@ export global Integrations {
     // What the last switch flip said, when it failed.
     in property <string> notice;
     in property <string> notice-detail;
-    // The page shown: "" for the list, "icon-packs", "brandfetch", or an Integration's id.
+    // The Integration whose page the session has open: "", "icon-packs" (the packs are loaded),
+    // "brandfetch", or an Integration's id. The window shows what `IntegrationsPage.sub` says.
     in-out property <string> page-id;
     in property <IntegrationPage> page;
     in property <[IntegrationField]> fields;
     in property <[IntegrationSecret]> secrets;
     in property <[DeliveryProblem]> deliveries;
     in property <[UsageAccount]> accounts;
+    // The Tiles the open plugin adds to the picker, by name: "CPU use", "Memory use". Empty falls
+    // back to the names this file knows.
+    in property <[string]> tiles;
+    // Add one to put the cursor in the list's search field (Ctrl+F on the Plugins tab).
+    in-out property <int> search-asked;
     // The secret whose Forget waits for an answer, or "".
     in-out property <string> confirming-forget;
     callback flip(string, bool);
@@ -124,6 +133,90 @@ export global Integrations {
     callback save();
     callback check();
     callback show-approval();
+    // The list's search: true when `words` doesn't hold `query`. Both arrive in lower case; trim
+    // the query. Left unset, nothing is ever hidden.
+    pure callback search-misses(words: string, query: string) -> bool;
+    // How many packs of a kind come before pack `upto` and hold `query` (all when it's empty).
+    // Counted in Rust, so any number of packs takes its place in the grid.
+    pure callback packs-before(curated: bool, upto: int, query: string) -> int;
+}
+
+// The list's state and its sums. Slint has no loops, so the plugin sum is written out (up to 16
+// plugins); packs are counted in Rust.
+global Catalogue {
+    // What the search field holds, as typed and in lower case.
+    in-out property <string> typed;
+    in-out property <string> query;
+    // all, audio, system, dev or icons.
+    in-out property <string> cat: "all";
+    public pure function name-of(row: IntegrationRow) -> string {
+        return row.id == "this_pc" ? "PC" : row.name;
+    }
+    // The id the window's navigation and the marks use.
+    public pure function nav-of(id: string) -> string {
+        return id == "this_pc" ? "pc" : id == "cliproxyapi" ? "cliproxy" : id;
+    }
+    public pure function cat-of(id: string) -> string {
+        return id == "media" || id == "volume" ? "audio" : id == "this_pc" ? "system" : "dev";
+    }
+    // A line only where the name can't stand alone.
+    public pure function desc-of(row: IntegrationRow) -> string {
+        return row.id == "media" ? "Now playing"
+            : row.id == "volume" ? ""
+            : row.id == "this_pc" ? "CPU, memory, disk, network"
+            : row.id == "cliproxyapi" ? "AI account limits"
+            : row.id == "custom" ? "A value from a URL or command"
+            : row.line;
+    }
+    public pure function cat-name(cat: string) -> string {
+        return cat == "audio" ? "Audio" : cat == "system" ? "System" : cat == "dev" ? "Developer" : cat == "icons" ? "Icons" : "All";
+    }
+    public pure function hides(words: string) -> bool {
+        return self.query != "" && Integrations.search-misses(words.to-lowercase(), self.query);
+    }
+    public pure function row-words(row: IntegrationRow) -> string {
+        return self.name-of(row) + " " + self.desc-of(row) + " " + self.cat-name(self.cat-of(row.id));
+    }
+    public pure function pack-words(pack: IconPackItem) -> string {
+        return IconPacks.short-name(pack.name) + " " + pack.name + " icons icon pack";
+    }
+    // A tile's state in words, for its accessible name and its tooltip.
+    public pure function state-of(row: IntegrationRow) -> string {
+        return row.tone == "bad" ? "Problem: needs attention" : row.tone == "wait" ? "Waiting" : !row.checked ? "Off" : row.id == "cliproxyapi" ? "Connected" : "On";
+    }
+    public pure function pack-state(pack: IconPackItem) -> string {
+        return pack.installing ? "Installing" : pack.installed ? "Installed" : "Not installed";
+    }
+    public pure function pack-badge(pack: IconPackItem) -> string {
+        return pack.installing ? "busy" : pack.installed ? "installed" : "get";
+    }
+    public pure function brandfetch-shown(filtered: bool) -> bool {
+        return !filtered || !self.hides("Brandfetch brand logos icons");
+    }
+
+    pure function row-hit(cat: string, k: int, upto: int, filtered: bool) -> int {
+        return k < upto && k < Integrations.rows.length && self.cat-of(Integrations.rows[k].id) == cat && (!filtered || !self.hides(self.row-words(Integrations.rows[k]))) ? 1 : 0;
+    }
+    // How many plugins of a category come before row `upto`.
+    public pure function rows-before(cat: string, upto: int, filtered: bool) -> int {
+        return self.row-hit(cat, 0, upto, filtered) + self.row-hit(cat, 1, upto, filtered) + self.row-hit(cat, 2, upto, filtered) + self.row-hit(cat, 3, upto, filtered)
+            + self.row-hit(cat, 4, upto, filtered) + self.row-hit(cat, 5, upto, filtered) + self.row-hit(cat, 6, upto, filtered) + self.row-hit(cat, 7, upto, filtered)
+            + self.row-hit(cat, 8, upto, filtered) + self.row-hit(cat, 9, upto, filtered) + self.row-hit(cat, 10, upto, filtered) + self.row-hit(cat, 11, upto, filtered)
+            + self.row-hit(cat, 12, upto, filtered) + self.row-hit(cat, 13, upto, filtered) + self.row-hit(cat, 14, upto, filtered) + self.row-hit(cat, 15, upto, filtered);
+    }
+    // How many packs of a kind come before pack `upto`.
+    public pure function packs-before(curated: bool, upto: int, filtered: bool) -> int {
+        return Integrations.packs-before(curated, upto, filtered ? self.query : "");
+    }
+    pure function icons(filtered: bool) -> int {
+        return (self.brandfetch-shown(filtered) ? 1 : 0) + self.packs-before(true, 100000, filtered) + self.packs-before(false, 100000, filtered);
+    }
+    // How many rows a category holds, with or without the search.
+    public pure function count(cat: string, filtered: bool) -> int {
+        return cat == "all" ? self.rows-before("audio", 16, filtered) + self.rows-before("system", 16, filtered) + self.rows-before("dev", 16, filtered) + self.icons(filtered)
+            : cat == "icons" ? self.icons(filtered)
+            : self.rows-before(cat, 16, filtered);
+    }
 }
 
 // The last outcome, shown under the part of the page it came from. Show it only when
@@ -134,20 +227,877 @@ component Outcome inherits InfoBar {
     details: Integrations.page.notice-kind == "error" ? Integrations.page.notice-detail : "";
 }
 
+// ---------------------------------------------------------------------------------------------
+// The store list.
+// ---------------------------------------------------------------------------------------------
+
+// The search field: a magnifier, then what you type. Esc empties it before it does anything else.
+component SearchField inherits Rectangle {
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    // Ctrl+F puts the cursor here.
+    property <int> asked: Integrations.search-asked;
+    changed asked => {
+        input.focus();
+    }
+    // The words survive a visit to a plugin's page and a change of layout.
+    init => {
+        input.text = Catalogue.typed;
+    }
+    property <length> glyph: 16px * Theme.icon-scale;
+    accessible-role: text-input;
+    accessible-label: "Search plugins";
+    accessible-value: input.text;
+    accessible-placeholder-text: "Search";
+    accessible-action-set-value(text) => {
+        input.text = text;
+        self.edited(text);
+    }
+    forward-focus: input;
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: input.has-focus && !Theme.high-contrast ? Theme.accent : Theme.stroke-strong;
+    background: Theme.high-contrast ? Theme.contrast.window : input.has-focus ? Theme.field-focused : Theme.control;
+
+    if input.has-focus && !Theme.high-contrast: Rectangle {
+        x: 1px;
+        y: parent.height - 2px;
+        width: parent.width - 2px;
+        height: 2px;
+        background: Theme.accent;
+    }
+
+    Glyph {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        name: "search";
+        size: root.glyph;
+        ink: Theme.secondary-text;
+    }
+
+    if input.text == "": Text {
+        x: input.x;
+        width: input.width;
+        height: parent.height;
+        accessible-role: none;
+        text: "Search";
+        font-size: Theme.body;
+        color: Theme.tertiary-text;
+        vertical-alignment: center;
+    }
+
+    input := TextInput {
+        x: 12px + root.glyph + 8px;
+        width: parent.width - self.x - 12px;
+        height: parent.height;
+        accessible-role: none;
+        single-line: true;
+        font-size: Theme.body;
+        color: Theme.text;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.accent-text;
+        vertical-alignment: center;
+        edited => {
+            root.edited(self.text);
+        }
+        key-pressed(event) => {
+            if event.text == Key.Escape && self.text != "" {
+                self.text = "";
+                root.edited("");
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// One category in the bar: its name and how many it holds.
+component CategoryTab inherits Rectangle {
+    in property <string> name;
+    in property <int> count;
+    in property <bool> selected;
+    // The bar has the keyboard focus and this is its tab.
+    in property <bool> focused;
+    // Draws its own static bar when wrapped; on one line CategoryBar slides a shared bar.
+    in property <bool> local-bar;
+    callback chosen();
+    callback place(length, length);
+    function report() {
+        if self.selected {
+            self.place(self.x, self.width);
+        }
+    }
+    init => {
+        self.report();
+    }
+    changed x => {
+        self.report();
+    }
+    changed width => {
+        self.report();
+    }
+    changed selected => {
+        self.report();
+    }
+    accessible-role: tab;
+    accessible-label: self.name + ", " + self.count;
+    accessible-item-selectable: true;
+    accessible-item-selected: self.selected;
+    accessible-action-default => {
+        self.chosen();
+    }
+    horizontal-stretch: 0;
+    min-width: content.min-width;
+    height: Theme.control-height;
+    border-radius: Theme.radius;
+    background: self.selected || touch.pressed ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    border-width: Theme.high-contrast && touch.has-hover && !self.selected ? 2px : 0;
+    border-color: Theme.text;
+    animate background { duration: Theme.fade(120ms); }
+
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        count-max := Text {
+            accessible-role: none;
+            text: "99";
+            font-size: Theme.caption;
+        }
+    }
+
+    content := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        Text {
+            accessible-role: none;
+            text: root.name;
+            font-size: Theme.body;
+            color: root.selected ? Theme.selected-text : touch.has-hover ? Theme.text : Theme.secondary-text;
+            animate color { duration: Theme.fade(120ms); }
+            vertical-alignment: center;
+        }
+
+        Text {
+            accessible-role: none;
+            min-width: count-max.preferred-width;
+            text: root.count;
+            font-size: Theme.caption;
+            color: root.selected && Theme.high-contrast ? Theme.selected-text : Theme.tertiary-text;
+            horizontal-alignment: left;
+            vertical-alignment: center;
+        }
+    }
+
+    // The accent bar under the chosen category when wrapped. A contrast theme's fill already says it.
+    if root.local-bar && root.selected && !Theme.high-contrast: Rectangle {
+        x: (parent.width - 16px) / 2;
+        y: parent.height - 3px;
+        width: 16px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            Theme.pointer();
+            root.chosen();
+        }
+    }
+
+    if root.focused: FocusOutline {
+        on-fill: root.selected;
+    }
+}
+
+// The category bar: one Tab stop, and the arrow keys move between categories.
+component CategoryBar inherits Rectangle {
+    callback picked(string, int);
+    property <[string]> ids: ["all", "audio", "system", "dev", "icons"];
+    property <int> current: Catalogue.cat == "audio" ? 1 : Catalogue.cat == "system" ? 2 : Catalogue.cat == "dev" ? 3 : Catalogue.cat == "icons" ? 4 : 0;
+    // One line of pills while they fit; else All, Audio and System over Developer and Icons.
+    property <bool> wraps: self.width < measure.min-width;
+    property <length> gap: 4px;
+    property <bool> armed;
+    property <length> mark-x;
+    property <length> mark-width;
+    pure function index-of(id: string) -> int {
+        return id == "audio" ? 1 : id == "system" ? 2 : id == "dev" ? 3 : id == "icons" ? 4 : 0;
+    }
+    function select-id(id: string) {
+        let next = self.index-of(id);
+        let dir = next > self.current ? 1 : next < self.current ? -1 : 0;
+        self.armed = !Theme.via-keyboard && dir != 0;
+        if dir != 0 {
+            self.picked(id, dir);
+        }
+    }
+    Timer {
+        interval: 200ms;
+        running: root.armed;
+        triggered => {
+            root.armed = false;
+        }
+    }
+    accessible-role: tab-list;
+    accessible-label: "Categories";
+    forward-focus: keys;
+    height: self.wraps ? 2 * Theme.control-height + self.gap : Theme.control-height;
+
+    // The pills' words on one line, unseen and unheard: their width decides `wraps`.
+    // A zero-size box, so the row's width never becomes the bar's own minimum.
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        measure := HorizontalLayout {
+            spacing: root.gap;
+            for id in root.ids: HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                Text {
+                    accessible-role: none;
+                    text: Catalogue.cat-name(id);
+                    font-size: Theme.body;
+                }
+
+                Text {
+                    accessible-role: none;
+                    text: "99";
+                    font-size: Theme.caption;
+                }
+            }
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                root.armed = false;
+                root.picked(root.ids[mod(root.current + 1, 5)], 0);
+                return accept;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.UpArrow {
+                root.armed = false;
+                root.picked(root.ids[mod(root.current + 4, 5)], 0);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.armed = false;
+                root.picked("all", 0);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.armed = false;
+                root.picked("icons", 0);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if !root.wraps: HorizontalLayout {
+        alignment: start;
+        spacing: root.gap;
+        for id in root.ids: CategoryTab {
+            name: Catalogue.cat-name(id);
+            count: Catalogue.count(id, false);
+            selected: Catalogue.cat == id;
+            focused: keys.has-focus && Catalogue.cat == id;
+            chosen => {
+                root.select-id(id);
+            }
+            place(x, width) => {
+                root.mark-x = x;
+                root.mark-width = width;
+            }
+        }
+    }
+    if !root.wraps && !Theme.high-contrast && root.mark-width > 0: Rectangle {
+        x: root.mark-x + root.mark-width / 2 - 8px;
+        y: root.height - 3px;
+        width: 16px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        animate x {
+            duration: root.armed ? Theme.move(150ms) : 0ms;
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+    }
+    if root.wraps: VerticalLayout {
+        spacing: root.gap;
+        HorizontalLayout {
+            alignment: start;
+            spacing: root.gap;
+            for id in ["all", "audio", "system"]: CategoryTab {
+                name: Catalogue.cat-name(id);
+                count: Catalogue.count(id, false);
+                selected: Catalogue.cat == id;
+                focused: keys.has-focus && Catalogue.cat == id;
+                local-bar: true;
+                chosen => {
+                    root.select-id(id);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            spacing: root.gap;
+            for id in ["dev", "icons"]: CategoryTab {
+                name: Catalogue.cat-name(id);
+                count: Catalogue.count(id, false);
+                selected: Catalogue.cat == id;
+                focused: keys.has-focus && Catalogue.cat == id;
+                local-bar: true;
+                chosen => {
+                    root.select-id(id);
+                }
+            }
+        }
+    }
+}
+
+// The grid every section shares: how many columns, each cell's width and each row's height.
+// Cells keep their width; the grid adds columns up to its cap and then stops.
+struct Grid {
+    cols: int,
+    // How many tiles a section shows on the All tab: one row, as many as the columns.
+    first: int,
+    cell: length,
+    gap: length,
+    row: length,
+}
+
+// A section's name, with "Show all (N) ›" at its right on the All tab when it holds more than one
+// row of tiles.
+component SectionHead inherits HorizontalLayout {
+    in property <string> cat;
+    in property <int> count;
+    in property <bool> more;
+    callback expand(string);
+    spacing: 16px;
+    Text {
+        horizontal-stretch: 1;
+        accessible-role: AccessibleRole.text;
+        accessible-label: self.text;
+        text: Catalogue.cat-name(root.cat);
+        font-size: Theme.body-large;
+        font-weight: Theme.semibold;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if root.more: ShowAll {
+        section: Catalogue.cat-name(root.cat);
+        count: root.count;
+        clicked => {
+            root.expand(root.cat);
+        }
+    }
+}
+
+// The tiles of one section. Each tile places itself by its slot; on the All tab only the first
+// row shows.
+component TileGrid inherits Rectangle {
+    in property <Grid> grid;
+    in property <string> title;
+    in property <int> shown;
+    accessible-role: list;
+    accessible-label: self.title;
+    accessible-item-count: self.shown;
+    width: self.grid.cols * self.grid.cell + (self.grid.cols - 1) * self.grid.gap;
+    height: ceil(self.shown / self.grid.cols) * (self.grid.row + 4px) - 4px;
+    @children
+}
+
+// Audio, System or Developer: the plugins of one category.
+component PluginSection inherits VerticalLayout {
+    in property <string> cat;
+    in property <int> section;
+    in property <Grid> grid;
+    in property <bool> waving;
+    in property <duration> wave-elapsed: 1000ms;
+    callback open(IntegrationRow);
+    callback step(int, int, int, int);
+    callback expand(string);
+    property <int> count: Catalogue.count(self.cat, true);
+    property <int> shown: Catalogue.cat == "all" ? min(self.count, self.grid.first) : self.count;
+    spacing: 4px;
+    if Catalogue.cat == "all": SectionHead {
+        cat: root.cat;
+        count: root.count;
+        more: root.count > root.grid.first;
+        expand(cat) => {
+            root.expand(cat);
+        }
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        TileGrid {
+            grid: root.grid;
+            title: Catalogue.cat-name(root.cat);
+            shown: root.shown;
+            for row[index] in Integrations.rows: Rectangle {
+                property <int> slot: Catalogue.rows-before(root.cat, index, true);
+                if Catalogue.cat-of(row.id) == root.cat && !Catalogue.hides(Catalogue.row-words(row)) && self.slot < root.shown: PluginTile {
+                    x: mod(parent.slot, root.grid.cols) * (root.grid.cell + root.grid.gap);
+                    y: floor(parent.slot / root.grid.cols) * (root.grid.row + 4px);
+                    width: root.grid.cell;
+                    height: root.grid.row;
+                    key: Catalogue.nav-of(row.id);
+                    mark: Catalogue.nav-of(row.id);
+                    name: Catalogue.name-of(row);
+                    state: Catalogue.state-of(row);
+                    detail: row.tone == "bad" || row.tone == "wait" ? row.line : "";
+                    badge: row.tone == "bad" ? "bad" : row.tone == "wait" ? "wait" : row.checked ? "good" : "idle";
+                    attention: row.tone == "bad";
+                    section: root.section;
+                    slot: parent.slot;
+                    waving: root.waving;
+                    wave-elapsed: root.wave-elapsed;
+                    open => {
+                        root.open(row);
+                    }
+                    step(dx, dy) => {
+                        root.step(root.section, parent.slot, dx, dy);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Icons: Brandfetch, then every Icon pack.
+component IconsSection inherits VerticalLayout {
+    in property <Grid> grid;
+    in property <int> section;
+    in property <bool> waving;
+    in property <duration> wave-elapsed: 1000ms;
+    callback open(string);
+    callback step(int, int, int, int);
+    callback expand(string);
+    property <int> count: Catalogue.count("icons", true);
+    property <int> shown: Catalogue.cat == "all" ? min(self.count, self.grid.first) : self.count;
+    property <int> lead: Catalogue.brandfetch-shown(true) ? 1 : 0;
+    property <int> curated: Catalogue.packs-before(true, 100000, true);
+    property <string> brandfetch-state: Brandfetch.tone == "bad" ? "Problem: needs attention"
+        : Brandfetch.enabled ? "On"
+        : Brandfetch.loaded && !Brandfetch.ready ? "Not set up" : "Off";
+    spacing: 4px;
+    if Catalogue.cat == "all" && root.count > 0: SectionHead {
+        cat: "icons";
+        count: root.count;
+        more: root.count > root.grid.first;
+        expand(cat) => {
+            root.expand(cat);
+        }
+    }
+
+    if root.count > 0: HorizontalLayout {
+        alignment: start;
+        TileGrid {
+            grid: root.grid;
+            title: "Icons";
+            shown: root.shown;
+            if Catalogue.brandfetch-shown(true): PluginTile {
+                x: 0;
+                y: 0;
+                width: root.grid.cell;
+                height: root.grid.row;
+                key: "brandfetch";
+                mark: "brandfetch";
+                name: "Brandfetch";
+                state: root.brandfetch-state;
+                detail: Brandfetch.tone == "bad" ? Brandfetch.line : "";
+                badge: Brandfetch.tone == "bad" ? "bad" : Brandfetch.enabled ? "good" : Brandfetch.loaded && !Brandfetch.ready ? "wait" : "idle";
+                attention: Brandfetch.tone == "bad";
+                section: root.section;
+                slot: 0;
+                waving: root.waving;
+                wave-elapsed: root.wave-elapsed;
+                open => {
+                    root.open("plugin:brandfetch");
+                }
+                step(dx, dy) => {
+                    root.step(root.section, 0, dx, dy);
+                }
+            }
+            for pack[index] in IconPacks.curated: Rectangle {
+                property <int> slot: root.lead + Catalogue.packs-before(true, index, true);
+                if !Catalogue.hides(Catalogue.pack-words(pack)) && self.slot < root.shown: PluginTile {
+                    x: mod(parent.slot, root.grid.cols) * (root.grid.cell + root.grid.gap);
+                    y: floor(parent.slot / root.grid.cols) * (root.grid.row + 4px);
+                    width: root.grid.cell;
+                    height: root.grid.row;
+                    key: "pack:" + pack.prefix;
+                    mark: "pack";
+                    samples: IconPacks.curated-meta[index].samples;
+                    mono: IconPacks.curated-meta[index].mono;
+                    name: IconPacks.short-name(pack.name);
+                    state: Catalogue.pack-state(pack);
+                    badge: Catalogue.pack-badge(pack);
+                    section: root.section;
+                    slot: parent.slot;
+                    waving: root.waving;
+                    wave-elapsed: root.wave-elapsed;
+                    open => {
+                        root.open("pack:" + pack.prefix);
+                    }
+                    step(dx, dy) => {
+                        root.step(root.section, parent.slot, dx, dy);
+                    }
+                }
+            }
+            for pack[index] in IconPacks.imported: Rectangle {
+                property <int> slot: root.lead + root.curated + Catalogue.packs-before(false, index, true);
+                if !Catalogue.hides(Catalogue.pack-words(pack)) && self.slot < root.shown: PluginTile {
+                    x: mod(parent.slot, root.grid.cols) * (root.grid.cell + root.grid.gap);
+                    y: floor(parent.slot / root.grid.cols) * (root.grid.row + 4px);
+                    width: root.grid.cell;
+                    height: root.grid.row;
+                    key: "pack:" + pack.prefix;
+                    mark: "pack";
+                    samples: IconPacks.imported-meta[index].samples;
+                    mono: IconPacks.imported-meta[index].mono;
+                    name: IconPacks.short-name(pack.name);
+                    state: Catalogue.pack-state(pack);
+                    badge: Catalogue.pack-badge(pack);
+                    section: root.section;
+                    slot: parent.slot;
+                    waving: root.waving;
+                    wave-elapsed: root.wave-elapsed;
+                    open => {
+                        root.open("pack:" + pack.prefix);
+                    }
+                    step(dx, dy) => {
+                        root.step(root.section, parent.slot, dx, dy);
+                    }
+                }
+            }
+        }
+    }
+
+    if IconPacks.error != "": InfoBar {
+        text: IconPacks.error;
+        severity: Severity.error;
+        details: IconPacks.error-detail;
+    }
+    if IconPacks.error != "" && IconPacks.can-retry: HorizontalLayout {
+        alignment: start;
+        ActionButton {
+            text: "Retry";
+            enabled: !IconPacks.busy;
+            clicked => {
+                IconPacks.retry();
+            }
+        }
+    }
+
+    // Your own Iconify file becomes a pack in this list.
+    if Catalogue.query == "": HorizontalLayout {
+        alignment: start;
+        padding-top: 8px;
+        Link {
+            text: IconPacks.importing ? "Importing…" : "Import an Icon pack file";
+            label: "Import an Icon pack file";
+            enabled: !IconPacks.busy;
+            open => {
+                IconPacks.import();
+            }
+        }
+    }
+}
+
+// The list: the title, the categories with the search, then one section of tiles per category.
+// The arrow keys move between tiles, across sections too.
+component Store inherits VerticalLayout {
+    in property <length> avail;
+    // The width the content takes: the grid's own width once it has a few columns, so the search
+    // and "Show all" end where the tiles end.
+    out property <length> fit: self.grid.cols >= 4 ? max(self.grid-width, min(self.avail, 520px * Theme.text-scale)) : self.avail;
+    callback open(string);
+    callback open-plugin(IntegrationRow);
+    init => {
+        if !IconPacks.loaded {
+            IconPacks.load();
+        }
+    }
+    // The grid's width: never past 1160 px of content at any text size, and at most nine
+    // columns of about 122 px. Past it the page leaves the rest of the window empty.
+    property <length> list: min(self.avail, 1160px);
+    property <int> cols: max(1, min(9, floor((self.list + 8px) / (120px * Theme.text-scale + 8px))));
+    property <Grid> grid: {
+        cols: self.cols,
+        first: self.cols,
+        cell: min((self.list - (self.cols - 1) * 8px) / self.cols, 136px * Theme.text-scale),
+        gap: 8px,
+        // PluginTile's: the badge's room, the art, a 6 px gap, two lines of name and 4 px.
+        row: 8px * Theme.icon-scale + 56px * Theme.icon-scale + 6px + 2 * Theme.body * 1.35 + 4px,
+    };
+    property <length> grid-width: self.grid.cols * self.grid.cell + (self.grid.cols - 1) * 8px;
+    // The search sits beside the categories while both fit.
+    property <bool> wide: self.fit >= 700px * Theme.text-scale;
+    // Grid entrance choreography: tab switch glides the container ±8 px (160 ms, tiles static);
+    // "Show all" keeps the container static and reveals the tiles as a non-uniform wave (275 ms).
+    // Both stop on search typing and skip after a key press.
+    property <duration> enter-began;
+    property <bool> enter-running;
+    // 0 = "Show all" tile wave; ±1 = category tab switch direction.
+    property <int> enter-dir;
+    property <duration> enter-span: self.enter-dir == 0 ? (Theme.reduce-motion ? 120ms : 275ms) : (Theme.reduce-motion ? 120ms : 160ms);
+    property <duration> enter-elapsed: self.enter-running ? max(0ms, animation-tick() - self.enter-began) : 1000ms;
+    property <float> tab-progress: self.enter-running && self.enter-dir != 0 ? clamp(self.enter-elapsed / self.enter-span, 0, 1) : 1;
+    property <float> tab-eased: 1 - pow(1 - self.tab-progress, 5);
+    property <bool> waving: self.enter-running && self.enter-dir == 0;
+    function play-enter(dir: int) {
+        if Theme.via-keyboard {
+            self.enter-running = false;
+            return;
+        }
+        self.enter-dir = dir;
+        self.enter-began = animation-tick();
+        self.enter-running = true;
+        // Restart: setting running false then true in one handler changes nothing.
+        if enter-timer.running { enter-timer.restart(); } else { enter-timer.running = true; }
+    }
+    function pick-tab(cat: string, dir: int) {
+        Catalogue.cat = cat;
+        if dir != 0 {
+            self.play-enter(dir);
+        } else {
+            self.enter-running = false;
+        }
+    }
+    function expand-cat(cat: string) {
+        Catalogue.cat = cat;
+        self.play-enter(0);
+    }
+    enter-timer := Timer {
+        interval: root.enter-span + 40ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.enter-running = false;
+        }
+    }
+    spacing: 24px;
+
+    pure function cat-at(section: int) -> string {
+        return section == 0 ? "audio" : section == 1 ? "system" : section == 2 ? "dev" : "icons";
+    }
+    // How many tiles a section shows now: none when its category is hidden.
+    pure function shown(section: int) -> int {
+        if section < 0 || section > 3 || (Catalogue.cat != "all" && Catalogue.cat != self.cat-at(section)) {
+            return 0;
+        }
+        return Catalogue.cat == "all" ? min(Catalogue.count(self.cat-at(section), true), self.grid.first) : Catalogue.count(self.cat-at(section), true);
+    }
+    // The nearest section after (`by` 1) or before (-1) that shows a tile, or -1.
+    pure function neighbour(section: int, by: int) -> int {
+        return self.shown(section + by) > 0 ? section + by
+            : self.shown(section + 2 * by) > 0 ? section + 2 * by
+            : self.shown(section + 3 * by) > 0 ? section + 3 * by : -1;
+    }
+    // Moves the focus one tile across or down, from tile `slot` of `section`.
+    function step(section: int, slot: int, dx: int, dy: int) {
+        let cols = self.grid.cols;
+        let count = self.shown(section);
+        let column = mod(slot, cols);
+        if dx > 0 {
+            if slot + 1 < count {
+                TileNav.aim(section, slot + 1);
+            } else if self.neighbour(section, 1) >= 0 {
+                TileNav.aim(self.neighbour(section, 1), 0);
+            }
+        } else if dx < 0 {
+            if slot > 0 {
+                TileNav.aim(section, slot - 1);
+            } else if self.neighbour(section, -1) >= 0 {
+                TileNav.aim(self.neighbour(section, -1), self.shown(self.neighbour(section, -1)) - 1);
+            }
+        } else if dy > 0 {
+            if slot + cols < count {
+                TileNav.aim(section, slot + cols);
+            } else if floor(slot / cols) < floor((count - 1) / cols) {
+                // The row below is short: its last tile.
+                TileNav.aim(section, count - 1);
+            } else if self.neighbour(section, 1) >= 0 {
+                TileNav.aim(self.neighbour(section, 1), min(column, self.shown(self.neighbour(section, 1)) - 1));
+            }
+        } else if dy < 0 {
+            if slot >= cols {
+                TileNav.aim(section, slot - cols);
+            } else if self.neighbour(section, -1) >= 0 {
+                let above = self.neighbour(section, -1);
+                let last = self.shown(above) - 1;
+                TileNav.aim(above, min(floor(last / cols) * cols + column, last));
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 12px;
+        PageTitle {
+            text: "Plugins";
+        }
+
+        // On its own line it keeps a search box's width (the window's, when narrower), so it
+        // doesn't run the full column at large text.
+        if !root.wide: HorizontalLayout {
+            SearchField {
+                max-width: 280px * min(1.6, Theme.text-scale);
+                edited(text) => {
+                    root.enter-running = false;
+                    Catalogue.typed = text;
+                    Catalogue.query = text.to-lowercase();
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 0.001;
+                min-width: 0px;
+                preferred-width: 0px;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 16px;
+            // Its pills wrap to a second line rather than widen the page.
+            CategoryBar {
+                horizontal-stretch: 1;
+                min-width: 0;
+                picked(cat, dir) => {
+                    root.pick-tab(cat, dir);
+                }
+            }
+
+            if root.wide: VerticalLayout {
+                alignment: start;
+                horizontal-stretch: 0;
+                SearchField {
+                    width: 280px;
+                    edited(text) => {
+                        root.enter-running = false;
+                        Catalogue.typed = text;
+                        Catalogue.query = text.to-lowercase();
+                    }
+                }
+            }
+        }
+    }
+
+    if Integrations.notice != "": InfoBar {
+        text: Integrations.notice;
+        severity: Severity.error;
+        details: Integrations.notice-detail;
+    }
+
+    Rectangle {
+        min-height: sections.min-height;
+        preferred-height: sections.preferred-height;
+        sections := VerticalLayout {
+            x: root.enter-running && root.enter-dir != 0 && !Theme.reduce-motion ? (1 - root.tab-eased) * 8px * root.enter-dir : 0px;
+            width: parent.width;
+            opacity: root.enter-running && root.enter-dir != 0 ? root.tab-eased : 1;
+            spacing: 20px;
+            if (Catalogue.cat == "all" || Catalogue.cat == "audio") && Catalogue.count("audio", true) > 0: PluginSection {
+                cat: "audio";
+                section: 0;
+                grid: root.grid;
+                waving: root.waving;
+                wave-elapsed: root.enter-elapsed;
+                open(row) => {
+                    root.open-plugin(row);
+                }
+                step(section, slot, dx, dy) => {
+                    root.step(section, slot, dx, dy);
+                }
+                expand(cat) => {
+                    root.expand-cat(cat);
+                }
+            }
+            if (Catalogue.cat == "all" || Catalogue.cat == "system") && Catalogue.count("system", true) > 0: PluginSection {
+                cat: "system";
+                section: 1;
+                grid: root.grid;
+                waving: root.waving;
+                wave-elapsed: root.enter-elapsed;
+                open(row) => {
+                    root.open-plugin(row);
+                }
+                step(section, slot, dx, dy) => {
+                    root.step(section, slot, dx, dy);
+                }
+                expand(cat) => {
+                    root.expand-cat(cat);
+                }
+            }
+            if (Catalogue.cat == "all" || Catalogue.cat == "dev") && Catalogue.count("dev", true) > 0: PluginSection {
+                cat: "dev";
+                section: 2;
+                grid: root.grid;
+                waving: root.waving;
+                wave-elapsed: root.enter-elapsed;
+                open(row) => {
+                    root.open-plugin(row);
+                }
+                step(section, slot, dx, dy) => {
+                    root.step(section, slot, dx, dy);
+                }
+                expand(cat) => {
+                    root.expand-cat(cat);
+                }
+            }
+            if (Catalogue.cat == "all" || Catalogue.cat == "icons") && (Catalogue.count("icons", true) > 0 || Catalogue.query == ""): IconsSection {
+                section: 3;
+                grid: root.grid;
+                waving: root.waving;
+                wave-elapsed: root.enter-elapsed;
+                open(sub) => {
+                    root.open(sub);
+                }
+                step(section, slot, dx, dy) => {
+                    root.step(section, slot, dx, dy);
+                }
+                expand(cat) => {
+                    root.expand-cat(cat);
+                }
+            }
+
+            if Catalogue.count(Catalogue.cat, true) == 0: Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                text: "No match";
+                font-size: Theme.body;
+                color: Theme.secondary-text;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// One plugin's page.
+// ---------------------------------------------------------------------------------------------
+
 // The question before a secret is forgotten.
 component ForgetQuestion inherits Rectangle {
     in property <IntegrationSecret> secret;
-    // Room for both buttons on one line.
-    property <bool> wide: self.width >= 260px * Theme.text-scale;
-
     accessible-role: groupbox;
     accessible-label: "Forget the " + self.secret.label.to-lowercase() + "?";
-    border-radius: 6px;
+    border-radius: Theme.radius;
     border-width: 1px;
-    border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
+    border-color: Theme.stroke-strong;
     background: Theme.high-contrast ? Theme.contrast.window : Theme.subtle-selected;
+    min-height: box.min-height;
 
-    VerticalLayout {
+    box := VerticalLayout {
         padding: 12px;
         spacing: 6px;
         Text {
@@ -163,49 +1113,15 @@ component ForgetQuestion inherits Rectangle {
             text: Integrations.page.name + " stops until you add it again.";
         }
 
-        if root.wide: HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            padding-top: 4px;
-            ActionButton {
-                text: "Cancel";
-                clicked => {
-                    Integrations.confirming-forget = "";
-                }
-                init => {
-                    self.focus();
-                }
-            }
-
-            ActionButton {
-                text: "Forget";
-                primary: true;
-                enabled: !Integrations.page.saving && !Integrations.page.switch-locked;
-                clicked => {
-                    Integrations.confirming-forget = "";
-                    Integrations.forget-secret(root.secret.name);
-                }
-            }
-        }
-        if !root.wide: VerticalLayout {
-            spacing: 8px;
-            padding-top: 4px;
-            ActionButton {
-                text: "Cancel";
-                clicked => {
-                    Integrations.confirming-forget = "";
-                }
-                init => {
-                    self.focus();
-                }
-            }
-
-            ActionButton {
-                text: "Forget";
-                primary: true;
-                enabled: !Integrations.page.saving && !Integrations.page.switch-locked;
-                clicked => {
-                    Integrations.confirming-forget = "";
+        EndButtons {
+            buttons: [
+                { text: "Cancel", enabled: true, shown: true },
+                { text: "Forget", primary: true, enabled: !Integrations.page.saving && !Integrations.page.switch-locked, shown: true },
+            ];
+            focus-on: 0;
+            clicked(i) => {
+                Integrations.confirming-forget = "";
+                if i == 1 {
                     Integrations.forget-secret(root.secret.name);
                 }
             }
@@ -213,266 +1129,236 @@ component ForgetQuestion inherits Rectangle {
     }
 }
 
-// The list: every Integration with its switch, then the icon sources.
-component List inherits VerticalLayout {
-    spacing: 12px;
-    PageTitle {
-        text: "Integrations";
-    }
-
-    if Integrations.notice != "": InfoBar {
-        text: Integrations.notice;
-        severity: Severity.error;
-        details: Integrations.notice-detail;
-    }
-
-    Card {
-        accessible-role: list;
-        accessible-label: "Integrations";
-        accessible-item-count: Integrations.rows.length;
-        VerticalLayout {
-            for row[index] in Integrations.rows: IntegrationItem {
-                first: index == 0;
-                name: row.name;
-                monogram: row.monogram;
-                line: row.line;
-                tone: row.tone;
-                checked: row.checked;
-                enabled: !row.locked;
-                settings: row.settings;
-                toggled(on) => {
-                    Integrations.flip(row.id, on);
-                }
-                open-settings => {
-                    Integrations.open(row.id);
-                }
-            }
-        }
-    }
-
-    VerticalLayout {
-        spacing: 8px;
-        padding-top: 8px;
-        GroupTitle {
-            text: "Icons";
-        }
-
-        Card {
-            accessible-role: list;
-            accessible-label: "Icons";
-            accessible-item-count: 2;
-            VerticalLayout {
-                IconPacksRow {
-                    first: true;
-                    open-settings => {
-                        Integrations.open("icon-packs");
-                    }
-                }
-
-                BrandfetchRow {
-                    open-settings => {
-                        Integrations.open("brandfetch");
-                    }
-                }
-            }
-        }
-    }
+// A line of small print under a setting: what is wrong with it, or a caution.
+component Small inherits Text {
+    accessible-role: AccessibleRole.text;
+    accessible-label: self.text;
+    font-size: Theme.caption;
+    wrap: word-wrap;
 }
 
-// One setting the schema describes.
-component Field inherits SettingBlock {
+// One setting the schema describes. It applies as it changes: a switch at once, a field on Enter
+// or when the focus leaves it.
+component Field inherits VerticalLayout {
     in property <IntegrationField> field;
     in property <bool> enabled;
-    title: self.field.kind == "boolean" ? "" : self.field.label;
-    problem: self.field.error;
-
-    if root.field.kind == "boolean": SwitchRow {
-        first: true;
-        title: root.field.label;
-        checked: root.field.on;
-        enabled: root.enabled;
-        toggled(on) => {
-            Integrations.set-flag(root.field.name, on);
-        }
-    }
-    if root.field.kind == "json": MultiLineField {
-        label: root.field.label;
-        value: root.field.value;
-        placeholder: root.field.placeholder;
-        description: root.field.error != "" ? root.field.error : "Ctrl+Enter saves.";
-        invalid: root.field.error != "";
-        enabled: root.enabled;
-        commit-on-leave: false;
-        lines: 8;
-        edited(text) => {
-            Integrations.set-text(root.field.name, text);
-        }
-        accepted => {
+    in property <length> names;
+    // Something was typed since the last save.
+    property <bool> touched;
+    property <string> label: self.field.label;
+    function commit() {
+        if self.touched {
+            self.touched = false;
             Integrations.save();
         }
     }
-    if root.field.kind != "boolean" && root.field.kind != "json": HorizontalLayout {
-        // A number is short, so its field is too, with its unit beside it.
-        alignment: root.field.kind == "text" ? stretch : start;
-        spacing: 8px;
-        TextField {
+    spacing: 4px;
+
+    PluginRowBlock {
+        first: true;
+        label: root.label;
+        label-width: root.names;
+        stack: root.field.kind == "json";
+        // Custom's schema is one JSON list of sources, and a source may be a command: the rule
+        // about commands sits beside that field.
+        info: Integrations.page.id == "custom" && root.field.name == "sources" ? "A command runs only after you approve it on this PC." : "";
+        info-about: "commands";
+        if root.field.kind == "boolean": HorizontalLayout {
+            alignment: start;
+            ToggleSwitch {
+                label: root.label;
+                checked: root.field.on;
+                enabled: root.enabled;
+                toggled(on) => {
+                    Integrations.set-flag(root.field.name, on);
+                    Integrations.save();
+                }
+            }
+        }
+        if root.field.kind == "json": MultiLineField {
             horizontal-stretch: 1;
-            min-width: 80px;
-            preferred-width: 160px * Theme.text-scale;
-            label: root.field.label;
+            label: root.label;
             value: root.field.value;
             placeholder: root.field.placeholder;
-            description: root.field.error != "" ? root.field.error : root.field.warning;
+            description: root.field.error != "" ? root.field.error : "Ctrl+Enter saves.";
             invalid: root.field.error != "";
             enabled: root.enabled;
             commit-on-leave: false;
+            lines: 8;
             edited(text) => {
+                root.touched = true;
                 Integrations.set-text(root.field.name, text);
+            }
+            accepted => {
+                root.touched = true;
+                root.commit();
+            }
+            changed has-focus => {
+                if !self.has-focus {
+                    root.commit();
+                }
+            }
+        }
+        if root.field.kind != "boolean" && root.field.kind != "json": HorizontalLayout {
+            // A number is short, so its field is too, with its unit beside it.
+            alignment: root.field.kind == "text" ? stretch : start;
+            spacing: 8px;
+            TextField {
+                horizontal-stretch: 1;
+                number: root.field.kind != "text";
+                max-width: root.field.kind == "text" ? 100000px : 64px + 24px * Theme.text-scale;
+                preferred-width: 160px * Theme.text-scale;
+                label: root.label;
+                value: root.field.value;
+                placeholder: root.field.placeholder;
+                description: root.field.error != "" ? root.field.error : root.field.warning;
+                invalid: root.field.error != "";
+                enabled: root.enabled;
+                commit-on-leave: false;
+                edited(text) => {
+                    root.touched = true;
+                    Integrations.set-text(root.field.name, text);
+                }
+                accepted => {
+                    root.touched = true;
+                    root.commit();
+                }
+                changed has-focus => {
+                    if !self.has-focus {
+                        root.commit();
+                    }
+                }
+            }
+
+            if root.field.unit != "": Text {
+                accessible-role: none;
+                horizontal-stretch: 0;
+                text: root.field.unit;
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    if root.field.error != "": Small {
+        text: root.field.error;
+        color: Theme.critical;
+    }
+    if root.field.warning != "": Small {
+        text: root.field.warning;
+        color: Theme.caution;
+    }
+}
+
+// One write-only secret. It is typed, so it waits for its own Save.
+component Secret inherits VerticalLayout {
+    in property <IntegrationSecret> secret;
+    in property <bool> enabled;
+    in property <length> names;
+    spacing: 8px;
+
+    PluginRowBlock {
+        first: true;
+        label: root.secret.label;
+        label-width: root.names;
+        info-about: root.secret.label;
+        info: "Stored in " + Integrations.page.keychain + ", never in a file.";
+        // "Saved" and its two actions on one line while they fit (measured from their words);
+        // short of room, "Saved" takes its own line and the actions go under it, so no font's
+        // width pushes a button out of the window.
+        // "Saved" and its two actions on one line while they fit beside the name (measured from
+        // their words); short of room, "Saved" takes its own line and the actions go under it, so
+        // no font's width pushes a button out of the window. It decides by the room the row
+        // gives it (the card's width less the names' column), never by its own size.
+        if !root.secret.typing: saved := VerticalLayout {
+            property <length> button-w: 24px;
+            property <length> line-w: saved-word.preferred-width + 8px + max(96px, self.button-w + replace-word.preferred-width) + 8px + max(96px, self.button-w + forget-word.preferred-width);
+            property <bool> one-line: self.line-w <= root.width - root.names - 16px;
+            spacing: 8px;
+            Rectangle {
+                visible: false;
+                width: 0;
+                height: 0;
+                saved-word := Text { accessible-role: none; text: "Saved"; font-size: Theme.caption; }
+                replace-word := Text { accessible-role: none; text: "Replace"; font-size: Theme.body; }
+                forget-word := Text { accessible-role: none; text: "Forget"; font-size: Theme.body; }
+            }
+            if !saved.one-line: Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: root.secret.label + ": Saved";
+                text: "Saved";
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: saved.one-line ? LayoutAlignment.stretch : LayoutAlignment.start;
+                if saved.one-line: Text {
+                    horizontal-stretch: 1;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: root.secret.label + ": Saved";
+                    text: "Saved";
+                    font-size: Theme.caption;
+                    color: Theme.secondary-text;
+                    vertical-alignment: center;
+                }
+                ActionButton {
+                    text: "Replace";
+                    label: "Replace the " + root.secret.label.to-lowercase();
+                    enabled: root.enabled;
+                    clicked => {
+                        Integrations.replace-secret(root.secret.name);
+                    }
+                }
+                ActionButton {
+                    text: "Forget";
+                    label: "Forget the " + root.secret.label.to-lowercase();
+                    enabled: root.enabled;
+                    clicked => {
+                        Integrations.confirming-forget = root.secret.name;
+                    }
+                }
+            }
+        }
+        if root.secret.typing: PasswordField {
+            horizontal-stretch: 1;
+            // Beside its name only while it can be this wide.
+            preferred-width: 160px * Theme.text-scale;
+            label: root.secret.label;
+            description: root.secret.error != "" ? root.secret.error : "Enter saves.";
+            invalid: root.secret.error != "";
+            enabled: root.enabled;
+            commit-on-leave: false;
+            edited(text) => {
+                Integrations.type-secret(root.secret.name, text);
             }
             accepted => {
                 Integrations.save();
             }
         }
-
-        if root.field.unit != "": Text {
-            accessible-role: none;
-            horizontal-stretch: 0;
-            text: root.field.unit;
-            font-size: Theme.body;
-            color: Theme.secondary-text;
-            vertical-alignment: center;
-        }
     }
-    if root.field.warning != "": Text {
-        accessible-role: AccessibleRole.text;
-        accessible-label: self.text;
-        text: root.field.warning;
-        font-size: Theme.caption;
-        color: Theme.caution;
-        wrap: word-wrap;
+
+    if root.secret.error != "": Small {
+        text: root.secret.error;
+        color: Theme.critical;
     }
-}
-
-// "Saved", for a secret that is stored.
-component SavedWords inherits Text {
-    in property <IntegrationSecret> secret;
-    accessible-role: AccessibleRole.text;
-    accessible-label: self.secret.label + ": Saved";
-    text: "Saved";
-    font-size: Theme.body;
-    color: Theme.text;
-    vertical-alignment: center;
-}
-
-// Replace and Forget, for a secret that is stored. Side by side, or one above the other when
-// the text is large.
-component SecretButtons inherits VerticalLayout {
-    in property <IntegrationSecret> secret;
-    in property <bool> enabled;
-    in property <bool> column;
-    if !root.column: HorizontalLayout {
-        alignment: start;
-        spacing: 8px;
-        ActionButton {
-            text: "Replace";
-            label: "Replace the " + root.secret.label.to-lowercase();
-            enabled: root.enabled;
-            clicked => {
-                Integrations.replace-secret(root.secret.name);
-            }
-        }
-
-        ActionButton {
-            text: "Forget";
-            label: "Forget the " + root.secret.label.to-lowercase();
-            enabled: root.enabled;
-            clicked => {
-                Integrations.confirming-forget = root.secret.name;
-            }
-        }
-    }
-    if root.column: VerticalLayout {
-        spacing: 8px;
-        ActionButton {
-            text: "Replace";
-            label: "Replace the " + root.secret.label.to-lowercase();
-            enabled: root.enabled;
-            clicked => {
-                Integrations.replace-secret(root.secret.name);
-            }
-        }
-
-        ActionButton {
-            text: "Forget";
-            label: "Forget the " + root.secret.label.to-lowercase();
-            enabled: root.enabled;
-            clicked => {
-                Integrations.confirming-forget = root.secret.name;
-            }
-        }
-    }
-}
-
-// One write-only secret.
-component Secret inherits SettingBlock {
-    in property <IntegrationSecret> secret;
-    in property <bool> enabled;
-    // Room for "Saved" and both buttons on one line.
-    property <bool> wide: self.width >= 400px * Theme.text-scale;
-    title: self.secret.label;
-    description: "Stored in " + Integrations.page.keychain + ", never in a file.";
-    problem: self.secret.error;
-
-    if !root.secret.typing: Rectangle {
-        accessible-role: none;
-        min-height: saved.preferred-height;
-        saved := VerticalLayout {
-            if root.wide: HorizontalLayout {
-                alignment: start;
-                spacing: 8px;
-                SavedWords {
-                    secret: root.secret;
-                }
-
-                SecretButtons {
-                    secret: root.secret;
-                    enabled: root.enabled;
-                }
-            }
-            if !root.wide: VerticalLayout {
-                spacing: 8px;
-                SavedWords {
-                    secret: root.secret;
-                }
-
-                SecretButtons {
-                    column: true;
-                    secret: root.secret;
-                    enabled: root.enabled;
-                }
-            }
-        }
-    }
-    if root.secret.typing: PasswordField {
-        label: root.secret.label;
-        description: root.secret.error != "" ? root.secret.error : "Goes with the next Save.";
-        invalid: root.secret.error != "";
-        enabled: root.enabled;
-        commit-on-leave: false;
-        edited(text) => {
-            Integrations.type-secret(root.secret.name, text);
-        }
-        accepted => {
-            Integrations.save();
-        }
-    }
-    if root.secret.typing && root.secret.set: HorizontalLayout {
-        alignment: start;
-        ActionButton {
-            text: "Keep the saved one";
-            enabled: root.enabled;
-            clicked => {
+    if root.secret.typing: EndButtons {
+        buttons: [
+            { text: "Keep the saved one", enabled: root.enabled, shown: root.secret.set },
+            {
+                text: Integrations.page.saving ? "Saving…" : "Save key",
+                label: "Save the " + root.secret.label.to-lowercase(),
+                primary: true,
+                enabled: Integrations.page.can-save,
+                shown: true,
+            },
+        ];
+        clicked(i) => {
+            if i == 0 {
                 Integrations.keep-secret(root.secret.name);
+            } else {
+                Integrations.save();
             }
         }
     }
@@ -481,81 +1367,406 @@ component Secret inherits SettingBlock {
     }
 }
 
-// Save, with "Unsaved changes" beside it, or above it when the text is large.
-component SaveRow inherits Rectangle {
-    property <bool> wide: self.width >= 320px * Theme.text-scale;
-    property <bool> dirty: Integrations.page.dirty && !Integrations.page.saving;
-    min-height: layout.preferred-height;
-    layout := VerticalLayout {
-        spacing: 8px;
-        if !root.wide && root.dirty: Text {
-            accessible-role: AccessibleRole.text;
-            accessible-label: self.text;
-            text: "Unsaved changes";
-            font-size: Theme.body;
+// The accounts as a table: one line each, the columns under their names. The last column is the
+// account's status and stays 120 px wide.
+component AccountsTable inherits VerticalLayout {
+    in property <length> inner;
+    pure function column(index: int, of: int) -> length {
+        return index == of - 1 ? 120px : index == 0 ? self.inner * 0.11 : index == 1 ? self.inner * 0.09 : self.inner * 0.17;
+    }
+    accessible-role: list;
+    accessible-label: "Accounts";
+    accessible-item-count: Integrations.accounts.length;
+
+    HorizontalLayout {
+        height: Theme.control-height;
+        Text {
+            horizontal-stretch: 1;
+            accessible-role: none;
+            text: "Account";
+            font-size: Theme.caption;
+            font-weight: Theme.semibold;
             color: Theme.secondary-text;
-            wrap: word-wrap;
+            vertical-alignment: center;
         }
-        HorizontalLayout {
-            alignment: end;
-            spacing: 12px;
-            if root.wide && root.dirty: Text {
-                accessible-role: AccessibleRole.text;
-                accessible-label: self.text;
-                text: "Unsaved changes";
-                font-size: Theme.body;
-                color: Theme.secondary-text;
+
+        for cell[index] in Integrations.accounts[0].cells: Text {
+            horizontal-stretch: 0;
+            width: root.column(index, Integrations.accounts[0].cells.length);
+            accessible-role: none;
+            text: cell.label;
+            font-size: Theme.caption;
+            font-weight: Theme.semibold;
+            color: Theme.secondary-text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    for account in Integrations.accounts: Rectangle {
+        accessible-role: list-item;
+        accessible-label: account.title;
+        min-height: max(Theme.control-height + 8px, line.min-height);
+        RowLine { }
+
+        line := HorizontalLayout {
+            padding-top: 4px;
+            padding-bottom: 4px;
+            Text {
+                horizontal-stretch: 1;
+                accessible-role: none;
+                text: account.title;
+                font-size: Theme.caption;
+                color: Theme.text;
                 vertical-alignment: center;
-                wrap: word-wrap;
+                overflow: elide;
             }
-            ActionButton {
-                text: Integrations.page.saving ? "Saving…" : "Save";
-                primary: true;
-                enabled: Integrations.page.can-save;
-                clicked => {
-                    Integrations.save();
+
+            for cell[index] in account.cells: Rectangle {
+                property <bool> last: index == account.cells.length - 1;
+                horizontal-stretch: 0;
+                width: root.column(index, account.cells.length);
+                accessible-role: AccessibleRole.text;
+                accessible-label: cell.label + ": " + cell.value + (cell.hint != "" ? ". " + cell.hint : "");
+                min-height: words.min-height;
+                words := VerticalLayout {
+                    alignment: center;
+                    padding-right: parent.last ? 0 : 12px;
+                    if !parent.last: Text {
+                        accessible-role: none;
+                        text: cell.value;
+                        font-size: Theme.caption;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                    // When a limit resets. The status column's small print stays with the
+                    // screen reader and the large-text layout.
+                    if !parent.last && cell.hint != "": Text {
+                        accessible-role: none;
+                        text: cell.hint;
+                        font-size: Theme.caption;
+                        color: Theme.tertiary-text;
+                        overflow: elide;
+                    }
+                    if parent.last: PluginStatus {
+                        tone: cell.value == "Active" ? "good" : cell.value == "Disabled" ? "idle" : "bad";
+                        word: cell.value;
+                    }
                 }
             }
         }
     }
 }
 
-// One Integration's settings page: its switch and status, its settings and secrets with one
-// Save, its checks and its accounts.
-component Detail inherits VerticalLayout {
-    property <bool> ready: Integrations.page.load == "ready";
-    property <bool> editable: self.ready && !Integrations.page.saving && !Integrations.page.switch-locked;
-    spacing: 12px;
-    BackToIntegrations {
-        back => {
-            Integrations.close();
-        }
-    }
+// The accounts as blocks, for large text and narrow windows: each account's name, then every
+// column's name and value on its own line.
+component AccountsBlocks inherits VerticalLayout {
+    accessible-role: list;
+    accessible-label: "Accounts";
+    accessible-item-count: Integrations.accounts.length;
+    for account[index] in Integrations.accounts: Rectangle {
+        accessible-role: list-item;
+        accessible-label: account.title;
+        min-height: block.min-height;
+        if index > 0: RowLine { }
 
-    PageTitle {
-        text: Integrations.page.name;
-    }
+        block := VerticalLayout {
+            padding-top: index > 0 ? 12px : 4px;
+            padding-bottom: 12px;
+            spacing: 4px;
+            Text {
+                accessible-role: none;
+                text: account.title;
+                font-size: Theme.body;
+                font-weight: Theme.semibold;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
 
-    Hint {
-        text: Integrations.page.line;
-    }
+            for cell in account.cells: Rectangle {
+                accessible-role: AccessibleRole.text;
+                accessible-label: cell.label + ": " + cell.value + (cell.hint != "" ? ". " + cell.hint : "");
+                min-height: pair.min-height;
+                pair := VerticalLayout {
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            horizontal-stretch: 0;
+                            width: 40%;
+                            accessible-role: none;
+                            text: cell.label;
+                            font-size: Theme.caption;
+                            color: Theme.secondary-text;
+                            wrap: word-wrap;
+                        }
 
-    Card {
-        IntegrationItem {
-            first: true;
-            name: Integrations.page.name;
-            monogram: Integrations.page.monogram;
-            line: Integrations.page.header;
-            tone: Integrations.page.tone;
-            checked: Integrations.page.checked;
-            enabled: !Integrations.page.switch-locked;
-            toggled(on) => {
-                Integrations.flip(Integrations.page.id, on);
+                        Text {
+                            horizontal-stretch: 1;
+                            accessible-role: none;
+                            text: cell.value;
+                            font-size: Theme.caption;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if cell.hint != "": Text {
+                        accessible-role: none;
+                        text: cell.hint;
+                        font-size: Theme.caption;
+                        color: Theme.tertiary-text;
+                        wrap: word-wrap;
+                    }
+                }
             }
         }
     }
+}
 
-    if Integrations.page.status-detail != "": Details {
+// One plugin's page: its mark, name and switch, then Connection, Accounts and Tiles. A setting
+// applies as it changes; only a typed secret waits for its Save.
+component Detail inherits VerticalLayout {
+    in property <IntegrationRow> plugin;
+    in property <length> avail;
+    in property <string> back-label: "Plugins";
+    callback back();
+    // The session has this plugin's page open, so the rest of the page can show.
+    property <bool> live: Integrations.page.id == self.plugin.id;
+    property <bool> ready: self.live && Integrations.page.load == "ready";
+    property <bool> editable: self.ready && !Integrations.page.saving && !Integrations.page.switch-locked;
+    property <string> name: Catalogue.name-of(self.plugin);
+    property <string> tone: self.live && Integrations.page.tone != "" ? Integrations.page.tone : self.plugin.tone;
+    property <bool> checked: self.live ? Integrations.page.checked : self.plugin.checked;
+    property <length> art: 72px * Theme.icon-scale;
+    property <length> names: 148px * Theme.text-scale;
+    // The art goes above the name when the two don't fit side by side: a one-word name such as
+    // CLIProxyAPI can't wrap, so a wide font would push the page past a narrow window.
+    property <bool> art-above: self.avail < self.art + 16px + title.preferred-width;
+    property <length> art-beside: self.art-above ? 0px : self.art + 16px;
+    // The head line by measured fit: the art, the name and the switch, 16 px apart, while they
+    // fit; else the switch goes under the name. "Connected" and late health status join them on
+    // the right of the switch only when they fit too, so the switch and the cards below never move.
+    property <length> head: self.art-beside + title.preferred-width + 16px + 40px * Theme.icon-scale;
+    property <bool> switch-beside: self.avail >= self.head;
+    property <bool> wide: self.switch-beside && self.avail >= self.head + 16px + connected-word.preferred-width;
+    property <bool> problem-beside: self.switch-beside && self.avail >= self.art-beside + head-text.preferred-width + 16px + 40px * Theme.icon-scale + 16px + 200px * Theme.text-scale;
+    // The Accounts table needs a wide column; the cards below it reflow on their own.
+    property <bool> table: self.avail >= 620px && self.avail >= 440px * Theme.text-scale;
+    // The Tiles it adds to the picker.
+    property <[string]> tiles: self.live && Integrations.tiles.length > 0 ? Integrations.tiles
+        : self.plugin.id == "media" ? ["Now playing"]
+        : self.plugin.id == "volume" ? ["Volume slider"]
+        : self.plugin.id == "this_pc" ? ["CPU use", "Memory use", "GPU use", "Disk activity", "Download speed", "Upload speed"]
+        : self.plugin.id == "cliproxyapi" ? ["5-hour limit", "7-day limit", "Account status", "Requests"]
+        : [];
+    // The Tile picker's action for a Tile's name, so the list shows the picker's icon; "" draws
+    // the plugin's own.
+    pure function tile-action(name: string) -> string {
+        return name == "Now playing" ? "media:now-playing"
+            : name == "Volume slider" ? "volume:slider"
+            : name == "CPU use" ? "this_pc:cpu"
+            : name == "Memory use" ? "this_pc:memory"
+            : name == "GPU use" ? "this_pc:gpu"
+            : name == "Disk activity" ? "this_pc:disk"
+            : name == "Download speed" ? "this_pc:download"
+            : name == "Upload speed" ? "this_pc:upload"
+            : name == "5-hour limit" ? "cliproxyapi:limit5"
+            : name == "7-day limit" ? "cliproxyapi:limit7"
+            : name == "Account status" ? "cliproxyapi:status"
+            : name == "Requests" ? "cliproxyapi:requests"
+            : "";
+    }
+    // "Connected" says what the switch can't. On and Off would only repeat it.
+    property <bool> connected: self.plugin.id == "cliproxyapi" && self.checked && (self.tone == "ok" || (!self.live && self.tone == ""));
+    spacing: 12px;
+
+    PluginBack {
+        label: root.back-label;
+        clicked => {
+            root.back();
+        }
+    }
+
+    if root.art-above: HorizontalLayout {
+        alignment: start;
+        TileArt {
+            key: Catalogue.nav-of(root.plugin.id);
+            mark: Catalogue.nav-of(root.plugin.id);
+            box: root.art;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 16px;
+        if !root.art-above: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            TileArt {
+                key: Catalogue.nav-of(root.plugin.id);
+                mark: Catalogue.nav-of(root.plugin.id);
+                box: root.art;
+            }
+        }
+
+        head-text := VerticalLayout {
+            alignment: center;
+            horizontal-stretch: root.switch-beside ? 0 : 1;
+            // A name too long for the row wraps rather than losing its end.
+            title := Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                text: root.name;
+                font-size: Theme.subtitle;
+                font-weight: Theme.semibold;
+                color: Theme.text;
+                wrap: word-wrap;
+
+                // The words the page's fitted rows may show, unseen and unheard: "Connected" as its
+                // status draws it, and the Status card's header. A zero-size box outside every
+                // layout, so they never set a size.
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: 0;
+                    height: 0;
+                    visible: false;
+                    connected-word := HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 8px * Theme.icon-scale;
+                        }
+
+                        Text {
+                            accessible-role: none;
+                            text: "Connected";
+                            font-size: Theme.caption;
+                        }
+                    }
+
+                    refresh-word := Text {
+                        accessible-role: none;
+                        text: Integrations.page.refresh-line;
+                        font-size: Theme.caption;
+                    }
+
+                    check-word := Text {
+                        accessible-role: none;
+                        text: "Check now";
+                        font-size: Theme.body;
+                    }
+
+                    checking-word := Text {
+                        accessible-role: none;
+                        text: "Checking…";
+                        font-size: Theme.body;
+                    }
+                }
+            }
+
+            if Catalogue.desc-of(root.plugin) != "": Text {
+                accessible-role: none;
+                text: Catalogue.desc-of(root.plugin);
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+                overflow: elide;
+            }
+
+            // No room beside the name: the switch, and "Connected" with it, start under it.
+            if !root.switch-beside: HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+                padding-top: 4px;
+                LocalBareSwitch {
+                    label: root.name + " on";
+                    description: root.connected ? "Connected" : "";
+                    checked: root.checked;
+                    enabled: !(root.live ? Integrations.page.switch-locked : root.plugin.locked);
+                    toggled(on) => {
+                        Integrations.flip(root.plugin.id, on);
+                    }
+                }
+
+                if root.connected: PluginStatus {
+                    tone: "good";
+                    word: "Connected";
+                }
+            }
+        }
+
+        if root.switch-beside: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            LocalBareSwitch {
+                label: root.name + " on";
+                description: root.connected ? "Connected" : "";
+                checked: root.checked;
+                enabled: !(root.live ? Integrations.page.switch-locked : root.plugin.locked);
+                toggled(on) => {
+                    Integrations.flip(root.plugin.id, on);
+                }
+            }
+        }
+        if root.wide && root.connected: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            PluginStatus {
+                tone: "good";
+                word: "Connected";
+            }
+        }
+        if root.problem-beside && (root.tone == "bad" || root.tone == "wait"): VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px;
+                PluginStatus {
+                    horizontal-stretch: 0;
+                    tone: root.tone;
+                    word: root.tone == "bad" ? "Problem" : "Waiting";
+                }
+
+                Small {
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    text: root.live ? Integrations.page.header : "";
+                    color: root.tone == "bad" ? Theme.critical : Theme.secondary-text;
+                }
+            }
+
+            if root.live && Integrations.page.status-detail != "": Details {
+                text: Integrations.page.status-detail;
+            }
+        }
+        // The switch stays by the name; the rest of the line is left empty.
+        if root.switch-beside && !(root.problem-beside && (root.tone == "bad" || root.tone == "wait")): Rectangle {
+            horizontal-stretch: 1;
+        }
+    }
+
+    if root.switch-beside && !root.wide && root.connected: PluginStatus {
+        tone: "good";
+        word: "Connected";
+    }
+
+    // What is wrong, or what it waits for, in the Companion's words.
+    // Shown below the header only when the header is too narrow to hold it beside the switch.
+    if !root.problem-beside && (root.tone == "bad" || root.tone == "wait"): HorizontalLayout {
+        spacing: 8px;
+        PluginStatus {
+            horizontal-stretch: 0;
+            tone: root.tone;
+            word: root.tone == "bad" ? "Problem" : "Waiting";
+        }
+
+        Small {
+            horizontal-stretch: 1;
+            text: root.live ? Integrations.page.header : "";
+            color: root.tone == "bad" ? Theme.critical : Theme.secondary-text;
+        }
+    }
+
+    if !root.problem-beside && root.live && Integrations.page.status-detail != "": Details {
         text: Integrations.page.status-detail;
     }
 
@@ -565,11 +1776,11 @@ component Detail inherits VerticalLayout {
         details: problem.detail;
     }
 
-    if Integrations.page.approval != "": InfoBar {
+    if root.live && Integrations.page.approval != "": InfoBar {
         text: "Waiting for approval on this PC: " + Integrations.page.approval;
         severity: Severity.info;
     }
-    if Integrations.page.approval != "": HorizontalLayout {
+    if root.live && Integrations.page.approval != "": HorizontalLayout {
         alignment: start;
         ActionButton {
             text: "Show again";
@@ -580,108 +1791,307 @@ component Detail inherits VerticalLayout {
         }
     }
 
-    if Integrations.page.load == "loading": Hint {
+    if root.plugin.settings && (!root.live || Integrations.page.load == "loading"): Hint {
         text: "Loading…";
     }
 
-    if Integrations.page.notice != "" && Integrations.page.notice-at == "page": Outcome { }
+    if root.live && Integrations.page.notice != "" && Integrations.page.notice-at == "page": Outcome { }
 
-    if root.ready && Integrations.page.has-form: VerticalLayout {
-        spacing: 8px;
-        padding-top: 8px;
-        GroupTitle {
-            text: Integrations.page.settings-title;
+    if root.ready && Integrations.page.has-form: PluginCard {
+        CardTitle {
+            text: Integrations.page.settings-title != "" ? Integrations.page.settings-title : "Settings";
         }
 
-        Card {
-            VerticalLayout {
-                for field[index] in Integrations.fields: Field {
-                    first: index == 0;
-                    field: field;
-                    enabled: root.editable;
-                }
-                for secret[index] in Integrations.secrets: Secret {
-                    first: index == 0 && Integrations.fields.length == 0;
-                    secret: secret;
-                    enabled: root.editable;
-                }
-                SettingBlock {
-                    if Integrations.page.notice != "" && Integrations.page.notice-at == "secret": Outcome { }
-
-                    if Integrations.page.notice != "" && Integrations.page.notice-at == "settings": Outcome { }
-
-                    SaveRow { }
-                }
+        // Where to connect, then the key that goes with it, then the rest.
+        for field[i] in Integrations.fields: VerticalLayout {
+            if i == 0: Field {
+                field: field;
+                enabled: root.editable;
+                names: root.names;
             }
+        }
+        for secret in Integrations.secrets: Secret {
+            secret: secret;
+            enabled: root.editable;
+            names: root.names;
+        }
+        for field[i] in Integrations.fields: VerticalLayout {
+            if i > 0: Field {
+                field: field;
+                enabled: root.editable;
+                names: root.names;
+            }
+        }
+        if Integrations.page.notice != "" && (Integrations.page.notice-at == "secret" || Integrations.page.notice-at == "settings"): VerticalLayout {
+            padding-top: 8px;
+            padding-bottom: 4px;
+            Outcome { }
         }
     }
 
-    if root.ready && Integrations.page.has-refresh: VerticalLayout {
-        spacing: 8px;
-        padding-top: 8px;
-        GroupTitle {
-            text: "Status";
+    // Accounts carry Check now in their header. Without accounts, only a plugin that is on and
+    // set up shows it; PC checks on its own, and "Turn on … to check" says what the switch shows.
+    if root.ready && (Integrations.accounts.length > 0 || (Integrations.page.has-refresh && Integrations.page.refresh-usable && Integrations.page.id != "this_pc")): status-card := PluginCard {
+        // The header by measured fit: the title, when it last checked and Check now on one line
+        // while they fit, 12 px apart; else the last two go under the title, Check now on the right.
+        property <bool> head-fits: root.avail - 32px >= card-title.preferred-width
+            + (Integrations.page.refresh-line != "" ? 12px + refresh-word.preferred-width : 0px)
+            + (Integrations.page.has-refresh ? 12px + max(96px, max(check-word.preferred-width, checking-word.preferred-width) + 24px) : 0px);
+
+        HorizontalLayout {
+            spacing: 12px;
+            card-title := CardTitle {
+                horizontal-stretch: 1;
+                text: Integrations.accounts.length > 0 ? "Accounts" : "Status";
+                count: Integrations.accounts.length > 0 ? Integrations.accounts.length : "";
+            }
+
+            if status-card.head-fits && Integrations.page.refresh-line != "": Text {
+                horizontal-stretch: 0;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                text: Integrations.page.refresh-line;
+                font-size: Theme.caption;
+                color: Theme.secondary-text;
+                vertical-alignment: center;
+            }
+            if status-card.head-fits && Integrations.page.has-refresh: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                ActionButton {
+                    min-width: max(96px, max(check-word.preferred-width, checking-word.preferred-width) + 24px);
+                    preferred-width: self.min-width;
+                    text: Integrations.page.checking ? "Checking…" : "Check now";
+                    enabled: Integrations.page.refresh-usable && !Integrations.page.checking;
+                    clicked => {
+                        Integrations.check();
+                    }
+                }
+            }
         }
 
-        Card {
-            SettingBlock {
-                first: true;
-                description: Integrations.page.refresh-line;
-                HorizontalLayout {
-                    alignment: start;
-                    ActionButton {
-                        text: Integrations.page.checking ? "Checking…" : "Check now";
-                        enabled: Integrations.page.refresh-usable && !Integrations.page.checking;
-                        clicked => {
-                            Integrations.check();
+        if !status-card.head-fits && Integrations.page.refresh-line != "": Small {
+            text: Integrations.page.refresh-line;
+            color: Theme.secondary-text;
+        }
+        if !status-card.head-fits && Integrations.page.has-refresh: HorizontalLayout {
+            alignment: end;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            ActionButton {
+                min-width: max(96px, max(check-word.preferred-width, checking-word.preferred-width) + 24px);
+                preferred-width: self.min-width;
+                text: Integrations.page.checking ? "Checking…" : "Check now";
+                enabled: Integrations.page.refresh-usable && !Integrations.page.checking;
+                clicked => {
+                    Integrations.check();
+                }
+            }
+        }
+        if Integrations.page.notice != "" && Integrations.page.notice-at == "status": VerticalLayout {
+            padding-top: 8px;
+            padding-bottom: 4px;
+            Outcome { }
+        }
+        if Integrations.accounts.length > 0 && root.table: AccountsTable {
+            inner: root.avail - 32px;
+        }
+        if Integrations.accounts.length > 0 && !root.table: AccountsBlocks { }
+    }
+
+    // The card hugs its columns, so short names don't leave a wide empty card.
+    if root.tiles.length > 0: HorizontalLayout {
+        PluginCard {
+            min-width: 0px;
+            preferred-width: tiles.fit;
+            max-width: tiles.fit;
+            horizontal-stretch: 1;
+            CardTitle {
+                text: "Tiles";
+            }
+
+            // A plain list in columns, each name after the picker's icon for it: these are names, not
+            // buttons. Each column is as wide as the longest name (a layout's preferred width is its
+            // widest child's), with 24 px between columns.
+            tiles := Rectangle {
+                property <length> inner: root.avail - 32px;
+                property <length> col-w: 16px * Theme.icon-scale + 8px + names.preferred-width + 24px;
+                property <int> columns: max(1, min(4, floor((self.inner + 24px) / self.col-w)));
+                out property <length> fit: min(root.avail, 32px + self.columns * self.col-w - 24px);
+                property <length> line: Theme.body * 1.43 + 12px;
+                accessible-role: list;
+                accessible-label: "Tiles";
+                accessible-item-count: root.tiles.length;
+                height: ceil(root.tiles.length / self.columns) * self.line + 4px;
+                Rectangle {
+                    visible: false;
+                    width: 0;
+                    height: 0;
+                    names := VerticalLayout {
+                        for name in root.tiles: Text {
+                            accessible-role: none;
+                            text: name;
+                            font-size: Theme.body;
                         }
                     }
                 }
+                for name[index] in root.tiles: Rectangle {
+                    x: mod(index, tiles.columns) * tiles.col-w;
+                    y: floor(index / tiles.columns) * tiles.line;
+                    width: min(tiles.col-w - 24px, tiles.inner);
+                    height: tiles.line;
+                    accessible-role: list-item;
+                    accessible-label: name;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            ActionGlyph {
+                                id: root.tile-action(name);
+                                source: root.plugin.id;
+                            }
+                        }
 
-                if Integrations.page.notice != "" && Integrations.page.notice-at == "status": Outcome { }
-            }
-        }
-    }
-
-    if Integrations.accounts.length > 0: VerticalLayout {
-        spacing: 8px;
-        padding-top: 8px;
-        GroupTitle {
-            text: "Accounts";
-        }
-
-        Card {
-            accessible-role: list;
-            accessible-label: "Accounts";
-            accessible-item-count: Integrations.accounts.length;
-            VerticalLayout {
-                for account[index] in Integrations.accounts: StackedRow {
-                    first: index == 0;
-                    title: account.title;
-                    cells: account.cells;
+                        Text {
+                            accessible-role: none;
+                            text: name;
+                            font-size: Theme.body;
+                            color: Theme.secondary-text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
                 }
             }
         }
-
-        Hint {
-            text: "Limits show the share used. Gemini and some other services report request counts only.";
+        Rectangle {
+            horizontal-stretch: 0.001;
+            min-width: 0px;
+            preferred-width: 0px;
         }
     }
 }
 
-export component IntegrationsPage inherits ScrollingPage {
-    title: Integrations.page-id == "" ? "Integrations" : Integrations.page-id == "icon-packs" ? "Icon packs" : Integrations.page-id == "brandfetch" ? "Brandfetch logos" : Integrations.page.name;
+// ---------------------------------------------------------------------------------------------
+// The Plugins tab.
+// ---------------------------------------------------------------------------------------------
 
-    if Integrations.page-id == "": List { }
-    if Integrations.page-id == "icon-packs": IconPacksPage {
-        back => {
-            Integrations.close();
+// What the tab shows follows the window's `sub`: "" the list, "plugin:<id>" a plugin (pc, media,
+// volume, cliproxy, custom, brandfetch) and "pack:<prefix>" an Icon pack. A row asks for its page
+// with `open(sub)` and the back arrow with `back()`: the window answers with `navigate` and
+// `go-back`, and Rust loads what the page needs as `sub` changes.
+export component IntegrationsPage inherits ScrollingPage {
+    in property <string> sub;
+    // Where the back arrow goes: the window's `back-label`.
+    in property <string> back-label: "Plugins";
+    callback open(string);
+    callback back();
+    // Ctrl+F on this tab. `Integrations.search-asked += 1` does the same from anywhere.
+    public function focus-search() {
+        if self.view == "" {
+            Integrations.search-asked += 1;
         }
     }
-    if Integrations.page-id == "brandfetch": BrandfetchPage {
-        back => {
-            Integrations.close();
+    property <string> view: self.sub;
+    // The room a page has between the margins, and the reading column of a plugin's page.
+    property <length> avail: min(self.width - 2 * Theme.page-margin, Theme.wide-column);
+    property <length> column: min(self.avail, Theme.column);
+    title: "Plugins";
+
+    function show(sub: string) {
+        self.open(sub);
+    }
+    function leave() {
+        self.back();
+    }
+
+    // One layout for every page the tab can show, so the ones not shown take no room.
+    VerticalLayout {
+        // The list keeps to its grid's width, on the page's left edge.
+        if root.view == "": HorizontalLayout {
+            store := Store {
+                max-width: self.fit;
+                horizontal-stretch: 1;
+                avail: root.avail;
+                open(sub) => {
+                    root.show(sub);
+                }
+                open-plugin(row) => {
+                    root.show("plugin:" + Catalogue.nav-of(row.id));
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 0;
+            }
+        }
+
+        if root.view == "plugin:brandfetch": HorizontalLayout {
+            BrandfetchPage {
+                max-width: Theme.column;
+                horizontal-stretch: 1;
+                avail: root.column;
+                back-label: root.back-label;
+                back => {
+                    root.leave();
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 0;
+            }
+        }
+
+        for row in Integrations.rows: HorizontalLayout {
+            if root.view == "plugin:" + Catalogue.nav-of(row.id): Detail {
+                max-width: Theme.column;
+                horizontal-stretch: 1;
+                plugin: row;
+                avail: root.column;
+                back-label: root.back-label;
+                back => {
+                    root.leave();
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 0;
+            }
+        }
+
+        for pack[index] in IconPacks.curated: HorizontalLayout {
+            if root.view == "pack:" + pack.prefix: PackPage {
+                max-width: Theme.column;
+                horizontal-stretch: 1;
+                pack: pack;
+                meta: IconPacks.curated-meta[index];
+                avail: root.column;
+                back-label: root.back-label;
+                back => {
+                    root.leave();
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 0;
+            }
+        }
+
+        for pack[index] in IconPacks.imported: HorizontalLayout {
+            if root.view == "pack:" + pack.prefix: PackPage {
+                max-width: Theme.column;
+                horizontal-stretch: 1;
+                pack: pack;
+                meta: IconPacks.imported-meta[index];
+                imported: true;
+                avail: root.column;
+                back-label: root.back-label;
+                back => {
+                    root.leave();
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 0;
+            }
         }
     }
-    if Integrations.page-id != "" && Integrations.page-id != "icon-packs" && Integrations.page-id != "brandfetch": Detail { }
 }

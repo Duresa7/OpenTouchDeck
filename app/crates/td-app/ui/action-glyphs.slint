@@ -1,0 +1,88 @@
+// The Tile picker's icons: one per action, and one per source for its heading and for actions
+// that have none of their own (each Custom field). Lucide strokes on a 24 px grid (ISC, see
+// marks/LICENSE-lucide.txt), drawn as paths so they take the theme's colours.
+import { Theme } from "theme.slint";
+
+global ActionGlyphs {
+    // The action's own icon, or "" when it has none.
+    pure public function action(id: string) -> string {
+        return id == "key" ? "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2z M6 8h.01 M10 8h.01 M14 8h.01 M18 8h.01 M8 12h.01 M12 12h.01 M16 12h.01 M7 16h10"
+            : id == "consumer" ? "M5 4 L15 12 L5 20 L5 4z M19 5L19 19"
+            : id == "mod" ? "M9 18v-6H5l7-7 7 7h-4v6H9z"
+            : id == "launch" ? "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2z M2 8h20 M6 6h.01 M9.5 6h.01"
+            : id == "open" ? "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0z M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20 M2 12h20"
+            : id == "page" ? "M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z M22 17.65l-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65 M22 12.65l-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"
+            : id == "command" ? "M4 17 L10 11 L4 5 M12 19L20 19"
+            : id == "gif" ? "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z M7 9a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21"
+            : id == "none" ? "M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z M7 7.5a0.5 0.5 0 1 0 1 0a0.5 0.5 0 1 0 -1 0z"
+            : id == "media:now-playing" ? "M9 18V5l12-2v13 M3 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z M15 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z"
+            : id == "volume:slider" ? "M11 5 L6 9 L2 9 L2 15 L6 15 L11 19 L11 5z M15.54 8.46a5 5 0 0 1 0 7.07 M19.07 4.93a10 10 0 0 1 0 14.14"
+            : id == "this_pc:cpu" ? "M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2z M10 9h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1z M15 2v2 M15 20v2 M2 15h2 M2 9h2 M20 15h2 M20 9h2 M9 2v2 M9 20v2"
+            : id == "this_pc:memory" ? "M6 19v-3 M10 19v-3 M14 19v-3 M18 19v-3 M8 11V9 M16 11V9 M12 11V9 M2 15h20 M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v1.1a2 2 0 0 0 0 3.837V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-5.1a2 2 0 0 0 0-3.837Z"
+            : id == "this_pc:gpu" || id == "cliproxyapi:limit5" || id == "cliproxyapi:limit7" ? "M12 14l4-4 M3.34 19a10 10 0 1 1 17.32 0"
+            : id == "this_pc:disk" ? "M22 12L2 12 M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z M6 16L6.01 16 M10 16L10.01 16"
+            : id == "this_pc:download" ? "M12 5v14 M19 12l-7 7-7-7"
+            : id == "this_pc:upload" ? "M5 12l7-7 7 7 M12 19V5"
+            : id == "cliproxyapi:status" ? "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2 M8 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z"
+            : id == "cliproxyapi:requests" ? "M22 12h-4l-3 9L9 3l-3 9H2"
+            : "";
+    }
+    pure public function source(source: string) -> string {
+        return source == "basics" ? "M13 2 3 14h9l-1 8 10-12h-9l1-8z"
+            : source == "media" ? "M9 18V5l12-2v13 M3 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z M15 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z"
+            : source == "volume" ? "M11 5 L6 9 L2 9 L2 15 L6 15 L11 19 L11 5z M15.54 8.46a5 5 0 0 1 0 7.07 M19.07 4.93a10 10 0 0 1 0 14.14"
+            : source == "this_pc" ? "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M8 21L16 21 M12 17L12 21"
+            : source == "cliproxyapi" ? "M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3z"
+            : source == "custom" ? "M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1 M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"
+            : "";
+    }
+}
+
+// An action's icon, or its source's when it has none of its own; nothing for an unknown source,
+// with its column kept. `id` "" draws the source's icon.
+export component ActionGlyph inherits Rectangle {
+    in property <string> id;
+    in property <string> source;
+    in property <length> size: 16px * Theme.icon-scale;
+    in property <brush> ink: Theme.secondary-text;
+    property <string> own: ActionGlyphs.action(self.id);
+    property <string> commands: self.own != "" ? self.own : ActionGlyphs.source(self.source);
+    accessible-role: none;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    width: self.size;
+    height: self.size;
+    if root.commands != "": Path {
+        width: root.size;
+        height: root.size;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.commands;
+        stroke: root.ink;
+        stroke-width: root.size * 0.094;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+// The editor's own buttons: Lucide strokes on a 24 px grid (ISC), for ActionButton's `glyph`.
+export global Icons {
+    out property <string> zap: "M13 2 3 14h9l-1 8 10-12h-9l1-8z";
+    out property <string> image: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z M7 9a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21";
+    out property <string> droplet: "M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z";
+    out property <string> copy: "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2";
+    out property <string> trash: "M3 6h18 M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6 M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2";
+    out property <string> plus: "M5 12h14 M12 5v14";
+    out property <string> more: "M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z M18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z M4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z";
+    out property <string> eye: "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0 M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z";
+    out property <string> send: "M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z M21.854 2.147l-10.94 10.939";
+    out property <string> layers: "M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z M22 17.65l-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65 M22 12.65l-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65";
+    out property <string> search: "M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0z M21 21l-4.3-4.3";
+    out property <string> close: "M18 6 6 18 M6 6l12 12";
+    out property <string> grid: "M3 3h7v7h-7z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7h-7z";
+    out property <string> check: "M20 6 9 17l-5-5";
+    out property <string> chevron-right: "M9 18l6-6-6-6";
+    out property <string> rotate: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5";
+}

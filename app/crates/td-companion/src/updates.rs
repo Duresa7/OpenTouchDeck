@@ -1,4 +1,5 @@
-//! Native updater state. Only the native Windows host starts polling.
+//! Native updater state. Only the native Windows host starts polling; elsewhere About's Check
+//! now asks for the newest release and offers its page.
 use parking_lot::Mutex;
 use std::sync::Arc;
 use td_updater::{Clock, HttpClient, UpdateResult, Updater};
@@ -15,6 +16,14 @@ pub enum Status {
         message: String,
     },
     Installing,
+    /// About's Check now is running.
+    Checking,
+    /// A newer release, where this app can't install it itself (Linux, macOS): `page` is
+    /// where to get it.
+    Available {
+        version: String,
+        page: String,
+    },
 }
 
 #[derive(Default)]
@@ -26,6 +35,9 @@ struct State {
 pub struct Updates {
     state: Arc<Mutex<State>>,
     status: tokio::sync::watch::Sender<Status>,
+    // About's Check now: the next poll checks at once, and the poll loop wakes for it.
+    forced: Arc<std::sync::atomic::AtomicBool>,
+    wake: Arc<tokio::sync::Notify>,
 }
 
 impl Default for Updates {
@@ -33,6 +45,8 @@ impl Default for Updates {
         Self {
             state: Arc::default(),
             status: tokio::sync::watch::channel(Status::Idle).0,
+            forced: Arc::default(),
+            wake: Arc::default(),
         }
     }
 }
@@ -46,6 +60,51 @@ impl Updates {
         self.status.subscribe()
     }
 
+    /// About's Check now: shows Checking and wakes the poll loop, which checks at once.
+    pub fn request_check(&self) {
+        if !self.start_check() {
+            return;
+        }
+        self.forced.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.wake.notify_one();
+    }
+
+    /// Shows Checking, unless a check or an install is already running. False then.
+    pub fn start_check(&self) -> bool {
+        if matches!(self.snapshot(), Status::Installing | Status::Checking) {
+            return false;
+        }
+        self.status.send_replace(Status::Checking);
+        true
+    }
+
+    /// Blocking. Check now where this app can't install updates: asks for the newest release
+    /// only, downloads nothing, and offers the release's page. Call [`Self::start_check`]
+    /// first.
+    pub fn check_release<H: HttpClient, C: Clock>(
+        &self,
+        updater: &mut Updater<H, C>,
+        cancelled: &dyn Fn() -> bool,
+    ) {
+        let status = match updater.newer_release(cancelled) {
+            _ if cancelled() => return,
+            Ok(None) => Status::UpToDate,
+            Ok(Some(release)) => Status::Available {
+                version: release.version.to_string(),
+                page: release.page,
+            },
+            Err(error) => Status::Failed {
+                message: error.to_string(),
+            },
+        };
+        self.status.send_replace(status);
+    }
+
+    /// Resolves when Check now is pressed.
+    pub async fn check_requested(&self) {
+        self.wake.notified().await;
+    }
+
     /// Blocking worker operation. Load the preference anew before each poll.
     pub fn poll<H: HttpClient, C: Clock>(
         &self,
@@ -57,6 +116,9 @@ impl Updates {
             return;
         }
         let result = match td_core::settings::AppSettings::load(dirs) {
+            Ok(_) if self.forced.swap(false, std::sync::atomic::Ordering::SeqCst) => {
+                updater.check_now(cancelled)
+            }
             Ok(settings) => updater.poll(&settings, cancelled),
             Err(error) => Some(UpdateResult::Failed(td_updater::Failure::Io(error))),
         };
@@ -171,6 +233,50 @@ mod tests {
             std::time::Duration::ZERO
         }
     }
+    #[test]
+    fn check_now_without_an_installer_offers_the_release_page() {
+        struct Feed(&'static [u8]);
+        impl HttpClient for Feed {
+            fn get(
+                &self,
+                url: &str,
+                _: &str,
+            ) -> Result<Box<dyn std::io::Read>, td_updater::Failure> {
+                assert!(
+                    url.starts_with("https://api.github.com/"),
+                    "only the feed: {url}"
+                );
+                Ok(Box::new(std::io::Cursor::new(self.0)))
+            }
+        }
+        let updates = Updates::default();
+        let mut updater = Updater::new(
+            Feed(br#"[{"tag_name":"v2.1.0","draft":false,"prerelease":false,"assets":[]}]"#),
+            Time,
+            semver::Version::new(2, 0, 0),
+        );
+        assert!(updates.start_check());
+        assert!(!updates.start_check(), "one check at a time");
+        updates.check_release(&mut updater, &|| false);
+        let Status::Available { version, page } = updates.snapshot() else {
+            panic!("expected the newer release, got {:?}", updates.snapshot());
+        };
+        assert_eq!(version, "2.1.0");
+        assert_eq!(
+            page,
+            "https://github.com/Duresa7/OpenTouchDeck/releases/tag/v2.1.0"
+        );
+
+        let mut current = Updater::new(
+            Http(Default::default()),
+            Time,
+            semver::Version::new(2, 0, 0),
+        );
+        assert!(updates.start_check());
+        updates.check_release(&mut current, &|| false);
+        assert!(matches!(updates.snapshot(), Status::UpToDate));
+    }
+
     #[test]
     fn preference_is_reloaded_and_results_are_visible_without_network() {
         let temp = tempfile::tempdir().unwrap();

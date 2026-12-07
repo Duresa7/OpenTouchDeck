@@ -1,11 +1,11 @@
 //! The Add Virtual Device form and its background work.
 use super::{Screens, connected, shown_name, wake};
-use crate::{AppWindow, Choice, DevicePage, Page, VirtualAdd, VirtualForm};
+use crate::{AppWindow, Choice, DevicePage, VirtualAdd, VirtualForm, nav::Place};
 use slint::{ModelRc, SharedString, VecModel};
 use std::{collections::BTreeMap, rc::Rc, time::Duration};
 use td_companion::{
     companion::{Change, Handle, RecvError},
-    devices::{Carrier, DeviceId, DeviceSummary, VirtualDeviceError, name_problem},
+    devices::{Carrier, DeviceId, DeviceSummary, LayoutSource, VirtualDeviceError, name_problem},
     editor::NewLayout,
     jobs::JobState,
 };
@@ -28,7 +28,7 @@ const LAYOUT_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(super) struct State {
-    supported: bool,
+    supported: Option<bool>,
     support_read: Option<Receiver<Monitors>>,
     open: Option<OpenForm>,
     notice: Option<Added>,
@@ -134,15 +134,26 @@ fn choice(value: &str, label: &str, hint: &str) -> Choice {
 }
 
 struct OpenForm {
-    return_page: Page,
+    /// Where the window was when the form opened; moving away closes it.
+    from: Place,
     monitors: Option<Monitors>,
     monitor_read: Option<Receiver<Monitors>>,
+    copy_sources: Vec<CopySource>,
     copies: Vec<CopyLayout>,
-    copy_read: Option<Receiver<Vec<CopyLayout>>>,
+    copy_read: Option<Receiver<Vec<(CopySource, Layout)>>>,
     adding: Option<Receiver<AddResult>>,
 }
 
+/// The part of a Device summary that can change whether a Layout is available to copy.
+#[derive(Clone, PartialEq, Eq)]
+struct CopySource {
+    id: DeviceId,
+    orientation: Orientation,
+    kind: LayoutSource,
+}
+
 struct CopyLayout {
+    source: CopySource,
     choice: Choice,
     layout: Layout,
 }
@@ -172,6 +183,51 @@ enum SendResult {
 }
 
 impl Screens {
+    #[cfg(test)]
+    pub(crate) fn virtual_add_support(&self) -> Option<bool> {
+        self.virtual_add.borrow().supported
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn await_virtual_add_for_test(&self) {
+        let result = self
+            .virtual_add
+            .borrow_mut()
+            .open
+            .as_mut()
+            .unwrap()
+            .adding
+            .take()
+            .unwrap();
+        let result = result.await.unwrap();
+        let (send, recv) = oneshot::channel();
+        assert!(send.send(result).is_ok());
+        self.virtual_add.borrow_mut().open.as_mut().unwrap().adding = Some(recv);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn virtual_add_copy_for_test(&self, id: &DeviceId) -> Option<Layout> {
+        self.virtual_add
+            .borrow()
+            .open
+            .as_ref()?
+            .copies
+            .iter()
+            .find(|copy| &copy.source.id == id)
+            .map(|copy| copy.layout.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn virtual_add_copy_read_pending_for_test(&self) -> bool {
+        self.virtual_add
+            .borrow()
+            .open
+            .as_ref()
+            .unwrap()
+            .copy_read
+            .is_some()
+    }
+
     pub(super) fn wire_virtual_add(self: &Rc<Self>, ui: &AppWindow) {
         let support_read = self.read_virtual_add_monitors();
         self.virtual_add.borrow_mut().support_read = Some(support_read);
@@ -198,7 +254,7 @@ impl Screens {
             if let Some(ui) = s.ui.upgrade()
                 && !ui.get_virtual_form().busy
             {
-                s.close_virtual_add(&ui, None);
+                s.close_virtual_add(&ui);
             }
         });
     }
@@ -226,26 +282,18 @@ impl Screens {
             layout: STARTER.into(),
             ..Default::default()
         });
-        let (send, recv) = oneshot::channel();
         state.open = Some(OpenForm {
-            return_page: ui.get_page(),
+            from: self.here(),
             monitors: None,
             monitor_read: Some(self.read_virtual_add_monitors()),
+            copy_sources: vec![],
             copies: vec![],
-            copy_read: Some(recv),
+            copy_read: None,
             adding: None,
         });
         state.notice = None;
         drop(state);
-        ui.set_settings_device(SharedString::new());
         ui.set_adding_virtual(true);
-        ui.set_page(Page::Settings);
-
-        let handle = self.handle.clone();
-        self.spawn(async move {
-            let _ = send.send(copy_layouts(&handle).await);
-            wake();
-        });
     }
 
     fn edit_virtual_add(&self, edit: impl FnOnce(&mut VirtualForm)) {
@@ -307,53 +355,62 @@ impl Screens {
         });
     }
 
+    /// Closes the form once the window moves somewhere else, unless it is adding.
     pub(super) fn leave_virtual_add(&self, ui: &AppWindow) {
-        let page = ui.get_page();
-        if page != Page::Settings && !ui.get_virtual_form().busy {
-            self.close_virtual_add(ui, Some(page));
+        if !self.virtual_add_moved_away() || ui.get_virtual_form().busy {
+            return;
         }
+        self.close_virtual_add(ui);
     }
 
-    fn close_virtual_add(&self, ui: &AppWindow, to: Option<Page>) {
-        let open = self.virtual_add.borrow_mut().open.take();
-        if let Some(open) = open {
+    fn virtual_add_moved_away(&self) -> bool {
+        let here = self.here();
+        self.virtual_add
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.from != here)
+    }
+
+    pub(super) fn close_virtual_add(&self, ui: &AppWindow) {
+        if self.virtual_add.borrow_mut().open.take().is_some() {
             ui.set_adding_virtual(false);
-            ui.set_settings_device(SharedString::new());
-            let page = to.unwrap_or(open.return_page);
-            if ui.get_page() != page {
-                ui.set_page(page);
-            }
         }
     }
 
-    pub(super) fn refresh_virtual_add(&self, ui: &AppWindow, devices: &[DeviceSummary]) {
+    /// Returns whether Add navigated using a Device that may have changed since this snapshot.
+    pub(super) fn refresh_virtual_add(&self, ui: &AppWindow, devices: &[DeviceSummary]) -> bool {
         let exists = devices
             .iter()
             .any(|device| device.carrier == Some(Carrier::Virtual));
         let mut state = self.virtual_add.borrow_mut();
         if let Some(monitors) = receive(&mut state.support_read) {
-            state.supported = !matches!(monitors, Ok(Monitors::Unsupported));
+            state.supported = Some(!matches!(monitors, Ok(Monitors::Unsupported)));
         }
+        let supported = state.supported.unwrap_or(false);
         let entry = VirtualAdd {
-            shown: state.supported,
-            enabled: state.supported && !exists,
+            shown: supported,
+            enabled: supported && !exists,
             note: if exists {
-                "This PC already has a Virtual Device. You can have one per PC."
+                "This PC already has one. One per PC."
             } else {
-                "Use a touchscreen monitor on this PC as a Device."
+                // Add Virtual Device's ⓘ.
+                "A Device this PC draws on a touchscreen monitor. One per PC."
             }
             .into(),
         };
         if ui.get_virtual_add() != entry {
             ui.set_virtual_add(entry);
         }
-        if state.notice.as_ref().is_some_and(|added| {
-            ui.get_page() != Page::Settings || ui.get_settings_device() != added.id.as_str()
-        }) {
+        if state
+            .notice
+            .as_ref()
+            .is_some_and(|added| ui.get_settings_device() != added.id.as_str())
+        {
             state.notice = None;
         }
         let Some(open) = state.open.as_mut() else {
-            return;
+            return false;
         };
         if let Some(monitors) = receive(&mut open.monitor_read) {
             let monitors = monitors.unwrap_or(Monitors::Failed);
@@ -362,54 +419,132 @@ impl Screens {
             ui.set_virtual_form(form);
             open.monitors = Some(monitors);
         }
-        if let Some(copies) = receive(&mut open.copy_read) {
-            open.copies = copies.unwrap_or_default();
-            show_layout_choices(ui, &open.copies);
-        }
+        self.refresh_copy_choices(ui, open, devices);
         let result = receive(&mut open.adding);
         let external_add = exists && open.adding.is_none() && result.is_none();
         drop(state);
         if external_add {
-            self.close_virtual_add(ui, None);
+            self.close_virtual_add(ui);
         }
         if let Some(result) = result {
-            self.finish_virtual_add(
+            return self.finish_virtual_add(
                 ui,
                 result.unwrap_or_else(|error| AddResult::Failed(error.to_string())),
             );
         }
+        false
     }
 
-    fn finish_virtual_add(&self, ui: &AppWindow, result: AddResult) {
+    fn refresh_copy_choices(&self, ui: &AppWindow, open: &mut OpenForm, devices: &[DeviceSummary]) {
+        let selected = ui.get_virtual_form().layout;
+        let needed: Vec<_> = devices
+            .iter()
+            .filter(|device| device.carrier != Some(Carrier::Virtual))
+            .filter_map(|device| {
+                let layout = device.layout.as_ref()?;
+                Some(CopySource {
+                    id: device.id.clone(),
+                    orientation: layout.orientation,
+                    kind: layout.source,
+                })
+            })
+            .filter(|source| {
+                !open.copies.iter().any(|copy| {
+                    copy.source.id == source.id
+                        && (copy.source == *source || copy.choice.value == selected)
+                })
+            })
+            .collect();
+        if needed != open.copy_sources {
+            // A selected copy keeps the Layout the user saw, even if a read was pending.
+            open.copy_sources.clone_from(&needed);
+            open.copy_read = None;
+            if !needed.is_empty() {
+                let (send, recv) = oneshot::channel();
+                open.copy_read = Some(recv);
+                let handle = self.handle.clone();
+                self.spawn(async move {
+                    let _ = send.send(copy_layouts(&handle, needed).await);
+                    wake();
+                });
+            }
+        }
+        let mut changed = false;
+        if let Some(Ok(copies)) = receive(&mut open.copy_read) {
+            for (source, layout) in copies {
+                if let Some(copy) = open
+                    .copies
+                    .iter_mut()
+                    .find(|copy| copy.source.id == source.id)
+                {
+                    copy.source = source;
+                    copy.layout = layout;
+                } else if let Some(device) = devices.iter().find(|device| device.id == source.id) {
+                    open.copies.push(CopyLayout {
+                        choice: choice(
+                            &format!("copy:{}", source.id),
+                            &format!("Copy of {}", shown_name(device)),
+                            "Its Pages and Tiles, fitted to this screen.",
+                        ),
+                        source,
+                        layout,
+                    });
+                    changed = true;
+                }
+            }
+        }
+        for copy in &mut open.copies {
+            if let Some(device) = devices.iter().find(|device| device.id == copy.source.id) {
+                let label = format!("Copy of {}", shown_name(device));
+                if copy.choice.label != label.as_str() {
+                    copy.choice.label = label.into();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            show_layout_choices(ui, &open.copies);
+        }
+    }
+
+    fn finish_virtual_add(&self, ui: &AppWindow, result: AddResult) -> bool {
         let mut form = ui.get_virtual_form();
         form.busy = false;
-        let page = ui.get_page();
-        if page != Page::Settings {
-            self.close_virtual_add(ui, Some(page));
+        if self.virtual_add_moved_away() {
+            self.close_virtual_add(ui);
             ui.set_virtual_form(form);
-            return;
+            return false;
         }
-        match result {
+        let navigated = match result {
             AddResult::Added(added) => {
-                self.close_virtual_add(ui, Some(Page::Settings));
-                ui.set_settings_device(added.id.as_str().into());
-                ui.invoke_open_device(added.id.as_str().into());
+                // The new Device's page opens on this tab; back returns here.
+                self.close_virtual_add(ui);
+                let sub = format!("device:{}", added.id);
                 self.virtual_add.borrow_mut().notice = Some(added);
+                let tab = self.here().tab;
+                self.navigate(tab, &sub);
+                true
             }
-            AddResult::AlreadyConfigured => self.close_virtual_add(ui, Some(Page::Settings)),
+            AddResult::AlreadyConfigured => {
+                self.close_virtual_add(ui);
+                false
+            }
             AddResult::MonitorGone(monitors) => {
                 monitors.show(ui, &mut form);
                 form.error = MONITOR_GONE.into();
                 if let Some(open) = self.virtual_add.borrow_mut().open.as_mut() {
                     open.monitors = Some(monitors);
                 }
+                false
             }
             AddResult::Failed(detail) => {
                 form.error = ADD_ERROR.into();
                 form.error_detail = detail.into();
+                false
             }
-        }
+        };
         ui.set_virtual_form(form);
+        navigated
     }
 
     pub(super) fn apply_virtual_add_notice(&self, page: &mut DevicePage) {
@@ -444,24 +579,15 @@ fn show_layout_choices(ui: &AppWindow, copies: &[CopyLayout]) {
     ui.set_add_layouts(ModelRc::new(VecModel::from(choices)));
 }
 
-async fn copy_layouts(handle: &Handle) -> Vec<CopyLayout> {
-    let mut devices = handle.devices().summaries();
-    devices.sort_by(|a, b| a.id.cmp(&b.id));
+async fn copy_layouts(handle: &Handle, sources: Vec<CopySource>) -> Vec<(CopySource, Layout)> {
     let layouts = handle.layout_operations();
     let mut copies = Vec::new();
-    for device in devices {
-        if let Some(orientation) = device.orientation
-            && device.carrier != Some(Carrier::Virtual)
-            && let Ok(copy) = layouts.last_seen(device.id.to_string(), orientation).await
+    for source in sources {
+        if let Ok(copy) = layouts
+            .last_seen(source.id.to_string(), source.orientation)
+            .await
         {
-            copies.push(CopyLayout {
-                choice: choice(
-                    &format!("copy:{}", device.id),
-                    &format!("Copy of {}", shown_name(&device)),
-                    "Its Pages and Tiles, fitted to this screen.",
-                ),
-                layout: copy.layout,
-            });
+            copies.push((source, copy.layout));
         }
     }
     copies

@@ -41,10 +41,12 @@ mod scan;
 mod store;
 mod virtual_device;
 mod wifi;
+#[cfg(windows)]
+pub(crate) use virtual_device::ShortcutRequest;
 pub(crate) use virtual_device::orientation as virtual_orientation;
 pub use virtual_device::{
-    VirtualDeviceError, VirtualDevices, VirtualDisplayState, VirtualDisplayUnavailable,
-    VirtualMonitor,
+    ShortcutStatus, VirtualDeviceError, VirtualDevices, VirtualDisplayState,
+    VirtualDisplayUnavailable, VirtualMonitor,
 };
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -608,6 +610,9 @@ struct Registry {
     generation: u64,
     updating: std::collections::BTreeSet<DeviceId>,
     installed: std::collections::BTreeSet<DeviceId>,
+    /// Names kept on this PC for boards whose Firmware can't store one. They win over the name a
+    /// board reports until the Firmware stores a new one.
+    pc_names: BTreeMap<DeviceId, String>,
 }
 /// Wakes the scan thread early: a USB change, a rescan, a Connect or a lost link.
 #[derive(Default)]
@@ -715,6 +720,7 @@ impl Inner {
                 id: e.summary.id.clone(),
                 name: e.summary.name.clone(),
                 setup: e.summary.setup,
+                pc_name: reg.pc_names.get(&e.summary.id).cloned(),
             })
             .collect();
         if let Err(error) = store::save(path, &saved) {
@@ -776,10 +782,13 @@ impl DeviceManager {
         if let Some(path) = &self.inner.config().store {
             let mut reg = self.inner.reg.lock();
             for saved in store::load(path) {
+                if let Some(name) = &saved.pc_name {
+                    reg.pc_names.insert(saved.id.clone(), name.clone());
+                }
                 let summary = DeviceSummary {
                     id: saved.id.clone(),
                     rev: 1,
-                    name: saved.name,
+                    name: saved.pc_name.or(saved.name),
                     setup: saved.setup,
                     link: LinkState::Offline,
                     carrier: None,
@@ -991,6 +1000,7 @@ impl DeviceManager {
             return Err(Forget::Connected);
         }
         reg.devices.remove(id);
+        reg.pc_names.remove(id);
         self.inner.pairing_progress.send_modify(|all| {
             all.remove(id);
         });
@@ -1069,14 +1079,36 @@ impl DeviceManager {
         self.inner.wake.kick();
         Ok(Ok(()))
     }
-    /// Records a name the Device accepted.
+    /// Records a name the Device accepted. It replaces a name kept on this PC.
     pub(crate) fn named(&self, id: &DeviceId, name: String) {
         let mut reg = self.inner.reg.lock();
+        reg.pc_names.remove(id);
         self.inner.update(&mut reg, id, |d| {
             d.name = Some(name);
             d.setup = SetupState::Ready;
         });
         self.inner.save(&reg);
+    }
+    /// Keeps `name` on this PC for a board whose Firmware can't store one, and shows it as the
+    /// Device's name. `false` for an unknown Device, a Virtual Device or a name the rule refuses.
+    pub fn keep_name_on_pc(&self, id: &DeviceId, name: &str) -> bool {
+        if name_problem(name).is_some() {
+            return false;
+        }
+        let mut reg = self.inner.reg.lock();
+        match reg.devices.get(id) {
+            Some(entry) if entry.summary.carrier != Some(Carrier::Virtual) => {}
+            _ => return false,
+        }
+        reg.pc_names.insert(id.clone(), name.into());
+        self.inner
+            .update(&mut reg, id, |d| d.name = Some(name.into()));
+        self.inner.save(&reg);
+        true
+    }
+    /// The name kept on this PC for a board, if its Firmware couldn't store one.
+    pub fn pc_name(&self, id: &DeviceId) -> Option<String> {
+        self.inner.reg.lock().pc_names.get(id).cloned()
     }
     /// Reserves a target against scanning and actor requests until Firmware work ends.
     pub fn firmware_hold(&self, id: &DeviceId, job: &str) -> Result<FirmwareHold, Reach> {

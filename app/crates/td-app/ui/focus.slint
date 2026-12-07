@@ -1,0 +1,12 @@
+// Where the control that just took focus is on screen, so its page can scroll it into view.
+// Import it from "page.slint", which re-exports it; the shared controls import it from here.
+export global Focus {
+    out property <length> top;
+    out property <length> bottom;
+    out property <int> moves;
+    public function show(top: length, height: length) {
+        self.top = top;
+        self.bottom = top + height;
+        self.moves += 1;
+    }
+}

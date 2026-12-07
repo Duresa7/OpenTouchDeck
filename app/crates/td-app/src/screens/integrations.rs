@@ -3,10 +3,10 @@
 //! its view to the `Integrations` global and sends the page's callbacks back as operations.
 use super::{Screens, sync};
 use crate::{
-    AppWindow, DeliveryProblem, IntegrationField, IntegrationPage, IntegrationRow,
-    IntegrationSecret, Integrations, TableCell, UsageAccount,
+    AppWindow, DeliveryProblem, IconPackItem, IconPacks, IntegrationField, IntegrationPage,
+    IntegrationRow, IntegrationSecret, Integrations, TableCell, UsageAccount,
 };
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{rc::Rc, time::SystemTime};
 use td_companion::integrations::session::{
     Busy, DetailView, FieldKind, FieldValue, IntegrationsSession, Load, NoticeKind, Outcome, Tone,
@@ -100,6 +100,23 @@ fn kind(kind: FieldKind) -> &'static str {
     }
 }
 
+/// Whether the Plugins search `query` (lower case, trimmed) finds `pack`, by the same words the
+/// list searches: its short name, its full name and "icons icon pack".
+fn pack_matches(pack: &IconPackItem, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let short = match pack.name.as_str() {
+        "Tabler Icons" => "Tabler",
+        "Material Design Icons" => "Material Design",
+        "Font Awesome 6 Brands" | "Font Awesome Brands" => "Font Awesome Brands",
+        name => name,
+    };
+    format!("{short} {} icons icon pack", pack.name)
+        .to_lowercase()
+        .contains(query)
+}
+
 impl Screens {
     pub(super) fn wire_integrations(self: &Rc<Self>, ui: &AppWindow) {
         let page = ui.global::<Integrations>();
@@ -108,15 +125,46 @@ impl Screens {
         page.set_secrets(ModelRc::from(self.models.secrets.clone()));
         page.set_deliveries(ModelRc::from(self.models.deliveries.clone()));
         page.set_accounts(ModelRc::from(self.models.accounts.clone()));
+        // The list's search: a row hides when its words don't hold what was typed.
+        page.on_search_misses(|words, query| !words.contains(query.trim()));
+        let weak = ui.as_weak();
+        page.on_packs_before(move |curated, upto, query| {
+            let Some(ui) = weak.upgrade() else {
+                return 0;
+            };
+            let packs = ui.global::<IconPacks>();
+            let list = if curated {
+                packs.get_curated()
+            } else {
+                packs.get_imported()
+            };
+            // Slint reruns this binding when the list or any pack in it changes.
+            let tracker = list.model_tracker();
+            tracker.track_row_count_changes();
+            for row in 0..list.row_count() {
+                tracker.track_row_data_changes(row);
+            }
+            let hits = list
+                .iter()
+                .take(usize::try_from(upto).unwrap_or(0))
+                .filter(|pack| pack_matches(pack, query.trim()))
+                .count();
+            i32::try_from(hits).unwrap_or(i32::MAX)
+        });
         on!(self, page, on_flip, |s, id: SharedString, on: bool| {
             let session = s.integrations.clone();
             s.spawn(async move {
                 session.flip(&id, on).await;
             });
         });
-        on!(self, page, on_open, |s, id: SharedString| s
-            .open_integration(&id));
-        on!(self, page, on_close, |s| s.close_integration());
+        // The list's rows open their page through the trail, so back returns to the list.
+        on!(self, page, on_open, |s, id: SharedString| s.navigate(
+            crate::nav::Tab::Plugins,
+            &format!("plugin:{}", crate::nav::plugin_id(&id))
+        ));
+        on!(self, page, on_close, |s| {
+            s.go_back();
+        });
         on!(
             self,
             page,
@@ -188,7 +236,7 @@ impl Screens {
         IntegrationsSession::new(handle.clone())
     }
 
-    fn open_integration(&self, id: &str) {
+    pub(super) fn open_integration(&self, id: &str) {
         self.replacing.borrow_mut().clear();
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<Integrations>()
@@ -215,7 +263,7 @@ impl Screens {
         });
     }
 
-    fn close_integration(&self) {
+    pub(super) fn close_integration(&self) {
         self.integrations.close();
         self.replacing.borrow_mut().clear();
         if let Some(ui) = self.ui.upgrade() {
@@ -288,6 +336,13 @@ impl Screens {
             None => {
                 if shown != ICON_PACKS && shown != BRANDFETCH && !shown.is_empty() {
                     page.set_page_id(SharedString::new());
+                    // The session closed the page itself: leave it on the trail too.
+                    let moved = self.window.trail.borrow_mut().leave(|p| {
+                        p.sub() == crate::nav::Sub::Plugin(crate::nav::plugin_id(&shown))
+                    });
+                    if moved.is_some() {
+                        self.show_place(ui);
+                    }
                 }
                 sync(&self.models.fields, Vec::new());
                 sync(&self.models.secrets, Vec::new());
@@ -302,6 +357,22 @@ impl Screens {
         let notice = detail.notice.as_ref();
         let refresh = detail.refresh.as_ref();
         let usage = detail.usage.as_ref();
+        // Only Claude and Codex accounts that are on report limits. A hub with none of them
+        // works as it should and shows no problem.
+        let no_limits = detail.status.tone == Some(Tone::Ok)
+            && usage.is_some_and(|usage| {
+                let mut limited = usage
+                    .accounts
+                    .iter()
+                    .filter(|account| {
+                        matches!(account.provider.as_str(), "claude" | "codex")
+                            && account.status != "disabled"
+                    })
+                    .peekable();
+                limited.peek().is_some()
+                    && limited
+                        .all(|account| account.five_hour.is_none() && account.seven_day.is_none())
+            });
         page.set_page(IntegrationPage {
             id: detail.id.as_str().into(),
             name: detail.name.as_str().into(),
@@ -313,8 +384,17 @@ impl Screens {
                 Load::Failed => "failed",
             }
             .into(),
-            header: detail.header_line(now).into(),
-            tone: tone(detail.status.tone).into(),
+            header: if no_limits {
+                "Couldn't read usage limits. Check your accounts in CLIProxyAPI.".into()
+            } else {
+                detail.header_line(now).into()
+            },
+            tone: tone(if no_limits {
+                Some(Tone::Bad)
+            } else {
+                detail.status.tone
+            })
+            .into(),
             status_detail: detail.status.detail.clone().unwrap_or_default().into(),
             checked: detail.switch.checked,
             switch_locked: detail.switch.locked,

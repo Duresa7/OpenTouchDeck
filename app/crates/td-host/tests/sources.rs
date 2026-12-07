@@ -280,6 +280,174 @@ fn usage_fetch() -> FakeFetch {
 }
 
 #[test]
+fn one_bad_auth_file_does_not_hide_the_other_accounts() {
+    let fetch = FakeFetch::default();
+    fetch.script(vec![Ok(r#"{"files":[
+        {"provider":"codex","name":"bad.json","id_token":false},
+        {"type":"codex","name":"work.json","auth_index":"fixture-index","status":"active","recent_requests":null}
+    ]}"#.to_owned())]);
+    fetch.usage.lock().unwrap().insert(
+        "fixture-index".into(),
+        api_reply(&fixture("usage-codex.json")),
+    );
+    let mut proxy = proxy_for_fake_hub(&fetch);
+    proxy.poll();
+    let info = proxy_info(&proxy);
+    assert_eq!(info.ok, Some(true));
+    assert_eq!(info.accounts.len(), 1);
+    assert_eq!(info.accounts[0].key, "codex:work.json");
+    assert_eq!(info.accounts[0].recent_10m, 0);
+    assert!(info.accounts[0].five_hour.is_some());
+}
+
+#[test]
+fn codex_reads_camel_case_usage_with_string_numbers() {
+    let fetch = usage_fetch();
+    fetch.usage.lock().unwrap().insert(
+        "codex-alice".into(),
+        api_reply(r#"{"planType":"pro","rateLimit":{
+            "primaryWindow":{"usedPercent":"10","limitWindowSeconds":"604800","resetAt":"1700003600"},
+            "secondaryWindow":{"usedPercent":"42.5","limitWindowSeconds":"18000"}
+        }}"#),
+    );
+    let mut proxy = proxy_for_fake_hub(&fetch);
+    proxy.poll_at(UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    let info = proxy_info(&proxy);
+    let account = &info.accounts[0];
+    assert_eq!(account.usage_error, None);
+    assert_eq!(account.plan.as_deref(), Some("pro"));
+    assert_eq!(account.five_hour.as_ref().unwrap().pct, 42.5);
+    let weekly = account.seven_day.as_ref().unwrap();
+    assert_eq!(weekly.pct, 10.0);
+    assert_eq!(weekly.resets_at, Some(1_700_003_600));
+}
+
+#[test]
+fn claude_reads_account_wide_windows_from_the_limits_list() {
+    let fetch = usage_fetch();
+    fetch.usage.lock().unwrap().insert(
+        "claude-alice".into(),
+        api_reply(
+            r#"{"five_hour":null,"limits":[
+            {"kind":"session","group":"session","percent":21,"is_active":false},
+            {"kind":"weekly_all","percent":5,"resets_at":"2023-11-15T01:13:20Z"},
+            {"kind":"weekly_scoped","percent":99,"scope":{"model":{"id":"fixture-model"}}}
+        ]}"#,
+        ),
+    );
+    let mut proxy = proxy_for_fake_hub(&fetch);
+    proxy.poll_at(UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    let info = proxy_info(&proxy);
+    let account = &info.accounts[1];
+    assert_eq!(account.usage_error, None);
+    assert_eq!(account.five_hour.as_ref().unwrap().pct, 21.0);
+    let weekly = account.seven_day.as_ref().unwrap();
+    assert_eq!(weekly.pct, 5.0);
+    assert_eq!(weekly.reset_in.as_deref(), Some("3h 0m"));
+}
+
+/// The mix a real hub returned: four providers without usage, two Claude accounts whose
+/// replies carry `five_hour`, `seven_day` and `limits`, and three Codex accounts whose replies
+/// carry snake_case `rate_limit`. Some rows write `null` where a field is empty.
+#[test]
+fn a_hub_with_unsupported_claude_and_codex_rows_reads_every_supported_account() {
+    let fetch = FakeFetch::default();
+    fetch.script(vec![Ok(r#"{"files":[
+        {"provider":"gemini-cli","name":"g1.json","auth_index":"g1","status":"active","email":null,"recent_requests":null},
+        {"provider":"qwen","name":"q1.json","auth_index":"q1","status":null,"label":null,"success":null},
+        {"type":"iflow","name":"i1.json","auth_index":"i1","disabled":null,"id_token":null},
+        {"provider":"claude","name":"c1.json","auth_index":"c1","status":"active","email":"one@example.com"},
+        {"provider":"claude","name":"c2.json","auth_index":"c2","status":"active","label":null,"recent_requests":[]},
+        {"provider":"codex","name":"x1.json","auth_index":"x1","status":"active","id_token":{"plan_type":"plus"}},
+        {"provider":"codex","name":"x2.json","auth_index":"x2","status":"active","email":null},
+        {"provider":"codex","name":"x3.json","auth_index":"x3","status":"active","failed":null},
+        {"provider":"antigravity","name":"a1.json","auth_index":"a1","status":"active"}
+    ]}"#.to_owned())]);
+    let claude = r#"{
+        "five_hour":{"utilization":24.0,"resets_at":"2023-11-15T00:23:20.123456+00:00"},
+        "seven_day":{"utilization":61,"resets_at":"2023-11-18T02:13:20Z"},
+        "seven_day_opus":null,
+        "limits":[{"kind":"session","percent":24,"resets_at":null}]
+    }"#;
+    let codex = r#"{"plan_type":"plus","rate_limit":{"allowed":true,"limit_reached":false,
+        "primary_window":{"used_percent":42,"limit_window_seconds":18000,"reset_after_seconds":7800,"reset_at":1700007800},
+        "secondary_window":{"used_percent":10,"limit_window_seconds":604800,"reset_at":1700273600}}}"#;
+    fetch.usage.lock().unwrap().extend(
+        [
+            ("c1", claude),
+            ("c2", claude),
+            ("x1", codex),
+            ("x2", codex),
+            ("x3", codex),
+        ]
+        .map(|(index, body)| (index.to_owned(), api_reply(body))),
+    );
+    let mut proxy = proxy_for_fake_hub(&fetch);
+    proxy.poll_at(UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    let info = proxy_info(&proxy);
+    assert_eq!(info.ok, Some(true));
+    assert_eq!(info.accounts.len(), 9);
+    let posts = fetch.posts.lock().unwrap();
+    assert_eq!(
+        posts.len(),
+        5,
+        "only Claude and Codex accounts are asked for usage"
+    );
+    for account in &info.accounts {
+        assert_eq!(account.usage_error, None, "{}", account.key);
+        let limited = matches!(account.provider.as_str(), "claude" | "codex");
+        assert_eq!(account.five_hour.is_some(), limited, "{}", account.key);
+        assert_eq!(account.seven_day.is_some(), limited, "{}", account.key);
+    }
+    let codex = &info.accounts[5];
+    assert_eq!(codex.five_hour.as_ref().unwrap().pct, 42.0);
+    assert_eq!(codex.seven_day.as_ref().unwrap().pct, 10.0);
+    let claude = &info.accounts[3];
+    assert_eq!(claude.five_hour.as_ref().unwrap().pct, 24.0);
+    assert_eq!(claude.seven_day.as_ref().unwrap().pct, 61.0);
+}
+
+#[test]
+fn a_usage_reply_with_no_windows_is_an_error_on_its_account() {
+    let fetch = FakeFetch::default();
+    fetch.script(vec![Ok(r#"{"files":[
+        {"provider":"codex","name":"empty.json","auth_index":"x1","recent_requests":[{"success":null,"failed":2}]},
+        {"provider":"claude","name":"nulls.json","auth_index":"c1"},
+        {"provider":"codex","name":"good.json","auth_index":"x2"}
+    ]}"#.to_owned())]);
+    fetch.usage.lock().unwrap().extend([
+        ("x1".to_owned(), api_reply(r#"{"plan_type":"plus","rate_limit":null}"#)),
+        (
+            "c1".to_owned(),
+            api_reply(r#"{"five_hour":null,"seven_day":null,"limits":[{"kind":"weekly_scoped","percent":9}]}"#),
+        ),
+        ("x2".to_owned(), api_reply(&fixture("usage-codex.json"))),
+    ]);
+    let mut proxy = proxy_for_fake_hub(&fetch);
+    proxy.poll_at(UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    let info = proxy_info(&proxy);
+    assert_eq!(info.ok, Some(true));
+    assert_eq!(info.accounts.len(), 3);
+    assert_eq!(info.accounts[0].recent_10m, 2);
+    for account in &info.accounts[..2] {
+        assert_eq!(
+            account.usage_error.as_deref(),
+            Some("no usage limits in the reply"),
+            "{}",
+            account.key
+        );
+    }
+    assert_eq!(info.accounts[2].usage_error, None);
+    assert!(info.accounts[2].five_hour.is_some());
+}
+
+fn proxy_for_fake_hub(fetch: &FakeFetch) -> CliProxy {
+    let keys = Arc::new(MemoryKeys::default());
+    keys.set("fixture-key").unwrap();
+    CliProxy::new("https://hub.example", keys, Box::new(fetch.clone()))
+}
+
+#[test]
 fn usage_windows_keys_resets_and_aggregate_maxima_are_reported() {
     let fetch = usage_fetch();
     let (mut proxy, _) = proxy_with(&fetch, Some("fixture-key"));
@@ -475,7 +643,12 @@ fn claude_null_windows_and_unsupported_providers_do_not_invent_usage() {
     assert_eq!(by_field(&readings)["seven_day_pct"].value, "100%");
     let info = proxy_info(&proxy);
     assert_eq!(info.accounts[0].plan.as_deref(), Some("plus"));
-    assert!(info.accounts[..2].iter().all(|a| a.usage_error.is_none()));
+    // A reply with no windows at all is an error on its account, not a blank row.
+    assert_eq!(
+        info.accounts[0].usage_error.as_deref(),
+        Some("no usage limits in the reply")
+    );
+    assert_eq!(info.accounts[1].usage_error, None);
 }
 
 #[test]

@@ -4,7 +4,9 @@
 //! The editor reads each file icon into a cache and queues edits on the Worker.
 use super::{Screens, opening, sync};
 mod approvals;
+mod gif_preview;
 mod icons;
+pub(crate) mod picker;
 mod toolbar;
 use crate::{
     AppWindow, CanvasCell, CanvasTile, DropTarget, EditorDevice, EditorState, FilmPage, Page,
@@ -32,6 +34,8 @@ use td_core::{
     layout::Page as LayoutPage,
     live::{ScreenSize, cell_at, cell_rect},
 };
+#[cfg(test)]
+pub(crate) use toolbar::gif_support;
 
 /// A Layout holds up to this many Pages (`layout.page-count`).
 pub(crate) const MAX_PAGES: usize = 8;
@@ -49,6 +53,11 @@ struct Models {
     devices: Rc<VecModel<EditorDevice>>,
     fields: Rc<VecModel<crate::EditorField>>,
     presets: Rc<VecModel<crate::PresetChoice>>,
+    picker_rows: Rc<VecModel<crate::PickerRow>>,
+    picker_sources: Rc<VecModel<crate::PickerSource>>,
+    page_shows: Rc<VecModel<SharedString>>,
+    page_draw: Rc<VecModel<SharedString>>,
+    page_keys: Rc<VecModel<SharedString>>,
 }
 
 /// The window's side of the editor: which Worker it shows and what it last showed.
@@ -71,12 +80,16 @@ pub(super) struct Editor {
     seen: Cell<u64>,
     models: Models,
     icons: icons::Icons,
+    gifs: gif_preview::GifPreviews,
     add_target: Cell<Option<AddTarget>>,
+    /// A Tile was just added from the picker: open its action's page once it is selected.
+    follow: Cell<bool>,
 }
 
 impl Screens {
     pub(super) fn wire_editor(self: &Rc<Self>, ui: &AppWindow) {
         self.wire_toolbar(ui);
+        self.wire_picker(ui);
         self.wire_icon_picker(ui);
         self.wire_approvals(ui);
         let models = &self.editor.models;
@@ -349,7 +362,8 @@ impl Screens {
         let screen = screen_of(device, &view);
         let name = device.map_or_else(|| view.device_name.clone(), super::shown_name);
         let reading = editor.reading.get().is_some();
-        let mapped = map(&view, screen, &name, reading);
+        let mut mapped = map(&view, screen, &name, reading);
+        mapped.state.connected = device.is_some_and(super::connected);
         *editor.shown.borrow_mut() = Some((view, screen));
         self.show_editor(ui, mapped);
         self.show_approvals(ui);
@@ -380,12 +394,35 @@ impl Screens {
     fn show_editor(&self, ui: &AppWindow, mut mapped: Mapped) {
         let models = &self.editor.models;
         self.editor.icons.drain_loaded();
+        self.editor.gifs.drain_loaded();
+        // Before any frame is asked for, so a canvas nobody sees starts no decode.
+        self.editor.gifs.set_active(previewing(ui));
         self.show_toolbar(ui);
         self.show_icon_picker(ui);
+        let mut gifs = Vec::new();
         self.with_shown(|view, _| {
             for canvas_tile in &mut mapped.tiles {
-                if let Some(image) = tile(view, &canvas_tile.id)
-                    .and_then(|(_, tile)| tile.icon.as_deref())
+                let Some((_, tile)) = tile(view, &canvas_tile.id) else {
+                    continue;
+                };
+                if let Some(asset) = gif_asset(tile) {
+                    gifs.push((canvas_tile.id.clone(), asset.to_owned()));
+                    if let Some(frame) =
+                        self.editor
+                            .gifs
+                            .frame(asset, &self.handle, &self.runtime, super::wake)
+                    {
+                        canvas_tile.icon = frame;
+                        canvas_tile.has_icon = true;
+                        // The preview shows the GIF is ready; work in progress or a failure
+                        // still shows as text.
+                        if view_gif_idle(view, &canvas_tile.id) {
+                            canvas_tile.gif_status = SharedString::new();
+                        }
+                    }
+                } else if let Some(image) = tile
+                    .icon
+                    .as_deref()
                     .and_then(|icon| self.editor.icons.file_image(icon))
                 {
                     canvas_tile.icon = image;
@@ -398,6 +435,32 @@ impl Screens {
         sync(&models.thumbs, mapped.thumbs);
         sync(&models.tiles, mapped.tiles);
         sync(&models.cells, mapped.cells);
+        self.editor.gifs.show(&models.tiles, gifs);
+    }
+
+    /// Pauses the canvas GIFs when their page closes. Back on the Layout page, the refresh asks
+    /// for their frames again, since pausing dropped them.
+    pub(super) fn sync_gif_previews(&self, ui: &AppWindow) {
+        if previewing(ui) {
+            self.refresh();
+        } else {
+            self.editor.gifs.set_active(false);
+        }
+    }
+
+    /// Pauses the canvas GIFs while the window is hidden or minimised.
+    pub(super) fn pause_gif_previews(&self) {
+        self.editor.gifs.set_active(false);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gif_previews_playing(&self) -> bool {
+        self.editor.gifs.playing()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gif_previews_cached(&self) -> usize {
+        self.editor.gifs.cached()
     }
 }
 
@@ -510,7 +573,7 @@ pub(crate) fn map(view: &EditorView, screen: ScreenSize, name: &str, reading: bo
                 state(
                     "empty",
                     format!("{named} has no Layout yet."),
-                    &format!("Start one here, then send it to {name}."),
+                    "",
                     String::new(),
                 )
             }
@@ -649,12 +712,15 @@ pub(crate) fn map(view: &EditorView, screen: ScreenSize, name: &str, reading: bo
         .tile
         .as_ref()
         .and_then(|id| page.tiles.iter().map(|t| &t.tile).find(|t| &t.id == id));
-    let (save_state, caution) = match view.save_state {
-        SaveState::None => ("", false),
-        SaveState::Saved => ("Sent", false),
-        SaveState::Unsent => ("Unsent changes", false),
-        SaveState::Sending => ("Sending…", false),
-        SaveState::Unconfirmed => ("Couldn't confirm", true),
+    // The words, whether they're a caution, and the mark that stands for them when the bar is
+    // short of room: a check only once Sent, so it never reads as done before then. Changes not
+    // yet sent say nothing: Send to Device is always there to send them.
+    let (save_state, caution, mark) = match view.save_state {
+        SaveState::None => ("", false, ""),
+        SaveState::Saved => ("Sent", false, "check"),
+        SaveState::Unsent => ("", false, ""),
+        SaveState::Sending => ("Sending…", false, "ring"),
+        SaveState::Unconfirmed => ("Couldn't confirm", true, ""),
     };
     let progress = view
         .push_progress
@@ -682,6 +748,7 @@ pub(crate) fn map(view: &EditorView, screen: ScreenSize, name: &str, reading: bo
             controls_notice: toolbar::controls_notice(&view.control_layout).into(),
             save_state: save_state.into(),
             save_caution: caution,
+            save_mark: mark.into(),
             sending: view.save_state == SaveState::Sending,
             progress: progress.unwrap_or(-1),
             progress_text: progress.map(|p| format!("{p}%")).unwrap_or_default().into(),
@@ -920,6 +987,28 @@ fn tile<'a>(view: &'a EditorView, id: &str) -> Option<(&'a PageView, &'a td_core
     let (_, _, page) = current(view)?;
     let tile = page.tiles.iter().map(|t| &t.tile).find(|t| t.id == id)?;
     Some((page, tile))
+}
+
+/// Whether the editor canvas is on screen, so its GIFs are worth playing.
+fn previewing(ui: &AppWindow) -> bool {
+    let window = slint::ComponentHandle::window(ui);
+    ui.get_page() == Page::Layout && window.is_visible() && !window.is_minimized()
+}
+
+/// The prepared Asset a GIF Tile plays.
+fn gif_asset(tile: &td_core::layout::Tile) -> Option<&str> {
+    (tile.render == Some(td_core::layout::TileRender::Gif))
+        .then_some(tile.asset.as_deref())
+        .flatten()
+}
+
+/// No GIF is being prepared for the Tile, and none failed.
+fn view_gif_idle(view: &EditorView, id: &str) -> bool {
+    current(view).is_some_and(|(_, _, page)| {
+        page.tiles
+            .iter()
+            .any(|t| t.tile.id == id && t.gif.is_none())
+    })
 }
 
 /// A Move to `row`, `col`, unless the Tile is already there.

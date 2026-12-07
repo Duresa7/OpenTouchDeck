@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub use crate::deck_idle::clock::ClockSettings;
+pub use crate::shortcut::{Shortcut, ShortcutError};
 use crate::{deck_idle::DeckIdleSettings, layout::Orientation};
 
 /// Preferences for the app on this PC, separate from a Device's [`Settings`].
@@ -63,12 +65,24 @@ pub struct VirtualDeviceSettings {
     pub display: VirtualDisplay,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor_name: Option<String>,
+    /// The monitor the Virtual Device last left for a floating window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_monitor: Option<MonitorId>,
+    /// Whether the Virtual Device should stay hidden until shown again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Global shortcut for showing or hiding the Virtual Device.
+    #[serde(default, skip_serializing_if = "Shortcut::is_default")]
+    pub shortcut: Shortcut,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub floating_bounds: BTreeMap<String, FloatingBounds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_floating_setup: Option<String>,
     #[serde(flatten)]
     pub idle: DeckIdleSettings,
+    /// The screensaver clock's face, font and colour. Only the Virtual Device draws it.
+    #[serde(default, skip_serializing_if = "ClockSettings::is_default")]
+    pub clock: ClockSettings,
 }
 
 impl Default for AppSettings {
@@ -174,6 +188,67 @@ impl AppSettings {
         })
     }
 
+    /// Saves the screensaver clock without replacing the Virtual Device's other settings.
+    pub fn set_virtual_device_clock(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        clock: ClockSettings,
+    ) -> std::io::Result<VirtualDeviceSettings> {
+        Self::edit_virtual_device(dirs, id, |device| {
+            if clock.is_default() {
+                device.remove("clock");
+            } else {
+                device.insert("clock".into(), serde_json::to_value(clock)?);
+            }
+            Ok(())
+        })
+    }
+
+    /// Saves a new name without replacing the Virtual Device's other settings. The caller checks
+    /// the name first.
+    pub fn set_virtual_device_name(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        name: &str,
+    ) -> std::io::Result<VirtualDeviceSettings> {
+        Self::edit_virtual_device(dirs, id, |device| {
+            device.insert("name".into(), Value::String(name.into()));
+            Ok(())
+        })
+    }
+
+    /// Saves visibility without replacing the Virtual Device's other settings.
+    pub fn set_virtual_device_hidden(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        hidden: bool,
+    ) -> std::io::Result<VirtualDeviceSettings> {
+        Self::edit_virtual_device(dirs, id, |device| {
+            if hidden {
+                device.insert("hidden".into(), Value::Bool(true));
+            } else {
+                device.remove("hidden");
+            }
+            Ok(())
+        })
+    }
+
+    /// Saves the shortcut without replacing the Virtual Device's other settings.
+    pub fn set_virtual_device_shortcut(
+        dirs: &crate::app_dirs::Dirs,
+        id: &str,
+        shortcut: Shortcut,
+    ) -> std::io::Result<VirtualDeviceSettings> {
+        Self::edit_virtual_device(dirs, id, |device| {
+            if shortcut.is_default() {
+                device.remove("shortcut");
+            } else {
+                device.insert("shortcut".into(), serde_json::to_value(shortcut)?);
+            }
+            Ok(())
+        })
+    }
+
     fn edit_virtual_device_idle(
         dirs: &crate::app_dirs::Dirs,
         id: &str,
@@ -226,12 +301,13 @@ impl AppSettings {
         })
     }
 
-    /// Writes the selected display without replacing the Device's other settings.
+    /// Saves the selected display and any monitor it left in one settings write.
     pub fn set_virtual_display(
         dirs: &crate::app_dirs::Dirs,
         id: &str,
         display: &VirtualDisplay,
         name: Option<&str>,
+        last_monitor: Option<&MonitorId>,
     ) -> std::io::Result<VirtualDeviceSettings> {
         Self::edit_virtual_device(dirs, id, |device| {
             device.insert("display".into(), serde_json::to_value(display)?);
@@ -239,6 +315,9 @@ impl AppSettings {
                 device.insert("monitor_name".into(), Value::String(name.into()));
             } else {
                 device.remove("monitor_name");
+            }
+            if let Some(monitor) = last_monitor {
+                device.insert("last_monitor".into(), serde_json::to_value(monitor)?);
             }
             Ok(())
         })
@@ -509,5 +588,88 @@ mod tests {
             Settings::from_value(&json!({"orientation": "sideways"})).orientation,
             Orientation::Landscape
         );
+    }
+
+    #[test]
+    fn a_virtual_device_saved_before_clock_settings_loads_with_the_default_clock() {
+        let folder = tempfile::tempdir().unwrap();
+        let dirs = dirs(folder.path());
+        std::fs::create_dir_all(dirs.app_settings().parent().unwrap()).unwrap();
+        std::fs::write(
+            dirs.app_settings(),
+            br#"{"virtual_device": {"id": "a1", "name": "Desk", "display": "floating",
+                "idle_timeout_s": 120, "brightness": 50}}"#,
+        )
+        .unwrap();
+        let device = AppSettings::load(&dirs).unwrap().virtual_device.unwrap();
+        assert_eq!(device.clock, ClockSettings::default());
+        assert_eq!(device.idle.idle_timeout_s, 120);
+        let written = serde_json::to_value(&device).unwrap();
+        assert!(written.get("clock").is_none());
+    }
+
+    #[test]
+    fn a_new_name_replaces_only_the_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let dirs = dirs(folder.path());
+        std::fs::create_dir_all(dirs.app_settings().parent().unwrap()).unwrap();
+        std::fs::write(
+            dirs.app_settings(),
+            br#"{"virtual_device": {"id": "a1", "name": "Desk", "display": "floating",
+                "sleep_after_s": 300, "later_field": true}}"#,
+        )
+        .unwrap();
+        let device = AppSettings::set_virtual_device_name(&dirs, "a1", "Kitchen").unwrap();
+        assert_eq!(device.name, "Kitchen");
+        assert_eq!(device.idle.sleep_after_s, 300);
+        let loaded = AppSettings::load(&dirs).unwrap().virtual_device.unwrap();
+        assert_eq!(loaded.name, "Kitchen");
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(dirs.app_settings()).unwrap()).unwrap();
+        assert_eq!(written["virtual_device"]["later_field"], json!(true));
+        assert!(AppSettings::set_virtual_device_name(&dirs, "other", "Desk").is_err());
+    }
+
+    #[test]
+    fn the_clock_writes_its_field_and_keeps_the_others() {
+        use crate::deck_idle::clock::{ClockColour, ClockFaceKind, ClockFont};
+        let folder = tempfile::tempdir().unwrap();
+        let dirs = dirs(folder.path());
+        std::fs::create_dir_all(dirs.app_settings().parent().unwrap()).unwrap();
+        std::fs::write(
+            dirs.app_settings(),
+            br#"{"virtual_device": {"id": "a1", "name": "Desk", "display": "floating",
+                "sleep_after_s": 300, "later_field": true}}"#,
+        )
+        .unwrap();
+        let mut clock = ClockSettings {
+            face: ClockFaceKind::Analogue,
+            colour: ClockColour::GREEN,
+            ..ClockSettings::default()
+        };
+        clock.font = ClockFont::DmSerif;
+        let device = AppSettings::set_virtual_device_clock(&dirs, "a1", clock).unwrap();
+        assert_eq!(device.clock, clock);
+        assert_eq!(device.idle.sleep_after_s, 300);
+        let loaded = AppSettings::load(&dirs).unwrap().virtual_device.unwrap();
+        assert_eq!(loaded.clock, clock);
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(dirs.app_settings()).unwrap()).unwrap();
+        assert_eq!(written["virtual_device"]["later_field"], json!(true));
+        assert_eq!(
+            written["virtual_device"]["clock"]["face"],
+            json!("analogue")
+        );
+
+        // The link's idle write leaves the clock alone.
+        AppSettings::set_virtual_device_idle(&dirs, "a1", DeckIdleSettings::default()).unwrap();
+        let loaded = AppSettings::load(&dirs).unwrap().virtual_device.unwrap();
+        assert_eq!(loaded.clock, clock);
+
+        AppSettings::set_virtual_device_clock(&dirs, "a1", ClockSettings::default()).unwrap();
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(dirs.app_settings()).unwrap()).unwrap();
+        assert!(written["virtual_device"].get("clock").is_none());
+        assert!(AppSettings::set_virtual_device_clock(&dirs, "other", clock).is_err());
     }
 }

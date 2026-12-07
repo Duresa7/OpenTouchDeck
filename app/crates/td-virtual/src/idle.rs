@@ -14,6 +14,7 @@ use td_core::{
     app_dirs::Dirs,
     deck_idle::{
         ClockEpoch, ClockTime, DeckIdle, DeckIdleSettings, DeckState, IdleFace, TouchOutcome,
+        clock::ClockSettings,
     },
     live::ScreenSize,
     settings::{IDLE_TIMEOUT_MAX_S, IDLE_TIMEOUT_MIN_S, VirtualDeviceSettings},
@@ -34,6 +35,8 @@ pub struct Overlay {
     pub idle: IdleView,
     /// Opacity in percent, capped at 90 so zero brightness is distinct from sleep.
     pub dim_percent: u8,
+    /// How the screensaver clock is drawn: face, font, colour, 12/24-hour, date and seconds.
+    pub clock: ClockSettings,
 }
 
 /// The screen content above the Tiles, before dimming.
@@ -61,6 +64,7 @@ pub(crate) struct Idle {
     photo: Option<Arc<Photo>>,
     last_photo_ms: Option<u64>,
     entry: u64,
+    clock: ClockSettings,
 }
 
 impl Default for Idle {
@@ -80,11 +84,29 @@ impl Idle {
             photo: None,
             last_photo_ms: None,
             entry: 0,
+            clock: ClockSettings::default(),
         }
     }
 
     pub(crate) fn configured(settings: &VirtualDeviceSettings, dirs: Dirs) -> Self {
-        Self::new(settings.idle, Some(dirs))
+        Self {
+            clock: settings.clock,
+            ..Self::new(settings.idle, Some(dirs))
+        }
+    }
+
+    pub(crate) fn clock_settings(&self) -> ClockSettings {
+        self.clock
+    }
+
+    /// The clock face's time. Seconds stay at zero while the face hides them, so the overlay
+    /// changes once a minute.
+    fn clock_time(&self) -> Option<ClockTime> {
+        let mut time = self.deck.clock_time(self.now())?;
+        if !self.clock.show_seconds {
+            time.second = 0;
+        }
+        Some(time)
     }
 
     fn now(&self) -> u64 {
@@ -109,17 +131,18 @@ impl Idle {
     pub(crate) fn view(&self) -> Overlay {
         let idle = match self.deck.state() {
             DeckState::Active => IdleView::Active,
-            DeckState::Idle(IdleFace::Clock) => IdleView::Clock(self.deck.clock_time(self.now())),
+            DeckState::Idle(IdleFace::Clock) => IdleView::Clock(self.clock_time()),
             DeckState::Idle(IdleFace::Photo) => match &self.photo {
                 Some(photo) => IdleView::Photo(photo.clone()),
                 // Never panic the link thread: without pixels, show the clock face.
-                None => IdleView::Clock(self.deck.clock_time(self.now())),
+                None => IdleView::Clock(self.clock_time()),
             },
             DeckState::Asleep => IdleView::Asleep,
         };
         Overlay {
             idle,
             dim_percent: (100 - self.deck.settings().brightness.min(100)).min(90),
+            clock: self.clock,
         }
     }
 
@@ -230,6 +253,17 @@ impl State {
         settings.sleep_after_s = deck.idle.deck.settings().sleep_after_s;
         deck.update_idle_settings(settings);
         Ok(())
+    }
+
+    /// Applies the Companion's saved clock face and tells view subscribers to redraw it.
+    pub(crate) fn set_clock_settings(&mut self, clock: ClockSettings) {
+        if self.idle.clock == clock {
+            return;
+        }
+        self.idle.clock = clock;
+        self.publish_overlay();
+        // The face isn't part of the View, so wake subscribers even when the View is equal.
+        self.view.send_modify(|_| {});
     }
 
     pub(crate) fn set_sleep_after(&mut self, seconds: u32) {

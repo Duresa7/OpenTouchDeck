@@ -97,7 +97,7 @@ async fn a_pending_field_keeps_its_change_while_another_field_is_answered() {
     session.load().await;
     let old = session.view().saved.unwrap().name.unwrap();
     let checkpoints = td.handle.checkpoints.clone();
-    checkpoints.hold(Checkpoint::BeforeOrientationPut);
+    let hold = checkpoints.hold(Checkpoint::BeforeOrientationPut);
     session.choose_orientation(td_core::Orientation::Portrait);
     let orienting = tokio::spawn({
         let session = session.clone();
@@ -129,7 +129,7 @@ async fn a_pending_field_keeps_its_change_while_another_field_is_answered() {
             }
         }
     });
-    checkpoints.release(Checkpoint::BeforeOrientationPut, false);
+    drop(hold);
     assert!(renaming.await.unwrap());
     orienting.await.unwrap();
     stop.send(()).unwrap();
@@ -220,21 +220,73 @@ async fn a_restart_that_never_comes_back_fails() {
 }
 
 #[tokio::test]
-async fn v1_firmware_cannot_take_a_name() {
+async fn v1_firmware_cannot_take_a_name_so_this_pc_keeps_it() {
     let mut td = InProcessCompanion::start().await;
     td.ports.plug("mock0001", BoardKind::DeviceV1);
     let id = DeviceId::parse("mock0001").unwrap();
-    td.until(|td| {
+    let connected = |td: &InProcessCompanion| {
         td.device(&id)
             .is_some_and(|d| matches!(d.link, LinkState::Connected { .. }))
-    })
-    .await;
+    };
+    td.until(connected).await;
     let session = td.handle.device_operations().settings_session(&id);
     session.load().await;
     let view = session.view();
     assert!(view.needs.name);
     assert!(view.needs.photo_frame);
-    assert!(!session.rename("Desk").await);
+    let before = td.deck("mock0001").received().len();
+
+    // The rule still holds, and a refused name keeps nothing.
+    assert!(!session.rename("  ").await);
+    assert_eq!(
+        session.view().name_problem.as_deref(),
+        Some("Give the Device a name.")
+    );
+    assert_eq!(td.handle.devices().pc_name(&id), None);
+
+    assert!(session.rename("Desk").await);
+    let view = session.view();
+    assert_eq!(view.name_problem, None);
+    assert_eq!(view.name_saved, 1);
+    assert_eq!(view.notice.unwrap().event, "saved");
+    assert_eq!(td.handle.devices().pc_name(&id).as_deref(), Some("Desk"));
+    assert_eq!(td.device(&id).unwrap().name.as_deref(), Some("Desk"));
+    assert_eq!(td.deck("mock0001").received().len(), before, "nothing sent");
+    // The same name again saves nothing new.
+    assert!(session.rename("Desk").await);
+    assert_eq!(session.view().name_saved, 1);
+
+    // A new link keeps the name this PC holds.
+    td.ports.unplug("mock0001");
+    td.until(|td| {
+        td.device(&id)
+            .is_some_and(|d| !matches!(d.link, LinkState::Connected { .. }))
+    })
+    .await;
+    td.ports.plug("mock0001", BoardKind::DeviceV1);
+    td.until(connected).await;
+    assert_eq!(td.device(&id).unwrap().name.as_deref(), Some("Desk"));
+    td.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_name_the_firmware_stores_replaces_the_one_this_pc_kept() {
+    let mut td = InProcessCompanion::start().await;
+    let id = td.plug_device("mock0001").await;
+    assert!(td.handle.devices().keep_name_on_pc(&id, "Kept here"));
+    assert_eq!(td.device(&id).unwrap().name.as_deref(), Some("Kept here"));
+    assert!(!td.handle.devices().keep_name_on_pc(&id, "tab	here"));
+    let session = td.handle.device_operations().settings_session(&id);
+    session.load().await;
+    assert!(!session.view().needs.name);
+
+    assert!(session.rename("On the board").await);
+    assert_eq!(session.view().name_saved, 1);
+    assert_eq!(td.handle.devices().pc_name(&id), None);
+    assert_eq!(
+        td.device(&id).unwrap().name.as_deref(),
+        Some("On the board")
+    );
     td.shutdown().await;
 }
 
@@ -312,7 +364,7 @@ async fn pairings_wait_for_usb_and_reload_when_it_returns() {
     assert!(!session.forget_all().await);
     assert_eq!(
         session.view().status("Desk", false, false).as_deref(),
-        Some("Plug in Desk to see its paired apps.")
+        Some("Plug in Desk to see its paired computers.")
     );
     td.handle.devices().connect(&id).unwrap();
     td.until(|td| {

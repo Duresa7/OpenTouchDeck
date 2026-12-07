@@ -53,14 +53,14 @@ impl PairingsView {
             .map(|p| format!("{} of {}", p.pairings.len(), p.max))
     }
 
-    /// The status line under "Paired apps", if any.
+    /// The status line under "Paired over Wi-Fi", if any.
     pub fn status(&self, name: &str, live: bool, usb: bool) -> Option<String> {
         if !live {
-            return Some(format!("Plug in {name} to see its paired apps."));
+            return Some(format!("Plug in {name} to see its paired computers."));
         }
         if !usb {
             return Some(format!(
-                "Plug in {name} with a USB cable to see its paired apps."
+                "Plug in {name} with a USB cable to see its paired computers."
             ));
         }
         let pairings = self.pairings.as_ref()?;
@@ -158,7 +158,7 @@ impl PairingsSession {
                 return;
             }
             DevicePairingsError::Device(DeviceError::UsbOnly) => {
-                format!("Plug in {name} with a USB cable to change its paired apps.")
+                format!("Plug in {name} with a USB cable to change its paired computers.")
             }
             DevicePairingsError::Storage => format!("{name} couldn't erase that. Try again."),
             error if unknown_outcome(error) => format!(

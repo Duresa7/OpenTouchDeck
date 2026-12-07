@@ -32,6 +32,82 @@ pub(crate) fn close_action(close_to_tray: bool, notice_shown: bool) -> Close {
     }
 }
 
+#[cfg(windows)]
+type RevealHook = Box<dyn Fn(&AppWindow)>;
+
+/// What `Presence` says to tell the window's listeners.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Report {
+    Unavailable,
+    Available,
+}
+
+/// Off Windows: whether the window is out of sight, from what the platform says and from what the
+/// app did, so each minimise or cover reports `unavailable` once and each restore `available` once.
+/// Windows reports its restore as a move instead (in `shown`), so there nothing acts on it.
+#[derive(Debug, Default)]
+struct Presence {
+    /// Hidden to the tray.
+    hidden: bool,
+    minimized: bool,
+    /// Covered completely, or on another desktop.
+    occluded: bool,
+    /// The last thing the listeners heard was `unavailable`.
+    told_away: bool,
+}
+impl Presence {
+    fn away(&self) -> bool {
+        self.hidden || self.minimized || self.occluded
+    }
+
+    /// The platform's view after one of its window events. `None` is something it can't tell,
+    /// such as whether a Wayland window is minimised, or a part the event didn't cover.
+    fn seen(&mut self, minimized: Option<bool>, occluded: Option<bool>) {
+        // A window reported visible isn't minimised. An X11 window manager can say it's
+        // visible before it clears its hidden state, and a stale "minimised" then would
+        // report the window gone just after a reveal.
+        let minimized = minimized.filter(|&minimized| !(minimized && occluded == Some(false)));
+        if let Some(minimized) = minimized {
+            self.minimized = minimized;
+        }
+        if let Some(occluded) = occluded {
+            self.occluded = occluded;
+        }
+    }
+
+    /// Whether `report` has news.
+    fn due(&self) -> bool {
+        self.away() != self.told_away
+    }
+
+    /// What to tell the listeners now, or `None` when they already know. The events of one
+    /// restore, such as a resize and an end of occlusion, report once between them.
+    fn report(&mut self) -> Option<Report> {
+        let away = self.away();
+        (away != self.told_away).then(|| {
+            self.told_away = away;
+            if away {
+                Report::Unavailable
+            } else {
+                Report::Available
+            }
+        })
+    }
+
+    /// The window went to the tray. Returns whether that's news, so `unavailable` fires only
+    /// when a minimise or a cover hasn't fired it already.
+    fn hidden(&mut self) -> bool {
+        self.hidden = true;
+        !std::mem::replace(&mut self.told_away, true)
+    }
+
+    /// `show` or `focus` has just reported the window available and on screen, so the
+    /// platform's own events for that restore have nothing left to report.
+    fn shown(&mut self) {
+        *self = Self::default();
+    }
+}
+
 pub(crate) struct State {
     prefs: RefCell<Prefs>,
     close_to_tray: bool,
@@ -40,8 +116,112 @@ pub(crate) struct State {
     /// Saves a moment after the window stops moving, so a killed process loses little.
     save_soon: Timer,
     quit_requested: Cell<bool>,
+    unavailable: RefCell<Option<Box<dyn Fn()>>>,
+    available: RefCell<Option<Box<dyn Fn()>>>,
+    focus_lost: RefCell<Option<Box<dyn Fn()>>>,
+    /// Off Windows, what the platform last said about the window being out of sight.
+    presence: RefCell<Presence>,
+    /// Reports a `presence` change once the event behind it is done, so the listeners see
+    /// Slint's minimised state already updated, and the events of one restore report once.
+    settle: Timer,
+    #[cfg(windows)]
+    reveal: RefCell<Option<RevealHook>>,
+    /// The tab, sub-page and trail back (`crate::nav`).
+    pub(crate) trail: RefCell<crate::nav::Trail>,
+    /// Runs after the window comes back from minimised or settles after a move.
+    #[cfg(windows)]
+    placed: RefCell<Option<RevealHook>>,
+    /// Waits for a drag to settle before `placed` runs.
+    #[cfg(windows)]
+    placed_soon: Timer,
 }
 impl State {
+    pub(crate) fn on_unavailable(&self, callback: impl Fn() + 'static) {
+        self.unavailable.replace(Some(Box::new(callback)));
+    }
+
+    fn unavailable(&self) {
+        if let Some(callback) = self.unavailable.borrow().as_ref() {
+            callback();
+        }
+    }
+
+    /// Called when the window is shown again, or comes back from minimised.
+    pub(crate) fn on_available(&self, callback: impl Fn() + 'static) {
+        self.available.replace(Some(Box::new(callback)));
+    }
+
+    fn available(&self) {
+        if let Some(callback) = self.available.borrow().as_ref() {
+            callback();
+        }
+    }
+
+    /// The window went to the tray. Off Windows a minimise or cover may have reported it
+    /// unavailable already; Windows reports it every time, as before.
+    fn hidden(&self) {
+        let news = self.presence.borrow_mut().hidden();
+        if cfg!(windows) || news {
+            self.unavailable();
+        }
+    }
+
+    /// Off Windows: one of the platform's window events said whether the window is minimised
+    /// or covered. A change is reported once that event is done.
+    fn seen(self: &Rc<Self>, minimized: Option<bool>, occluded: Option<bool>) {
+        let mut presence = self.presence.borrow_mut();
+        presence.seen(minimized, occluded);
+        if !presence.due() {
+            return;
+        }
+        drop(presence);
+        let state = Rc::downgrade(self);
+        self.settle
+            .start(TimerMode::SingleShot, Duration::ZERO, move || {
+                if let Some(state) = state.upgrade() {
+                    state.settled();
+                }
+            });
+    }
+
+    fn settled(&self) {
+        let report = self.presence.borrow_mut().report();
+        match report {
+            Some(Report::Unavailable) => self.unavailable(),
+            Some(Report::Available) => self.available(),
+            None => {}
+        }
+    }
+
+    /// Called when another window takes the keyboard focus from the main window.
+    pub(crate) fn on_focus_lost(&self, callback: impl Fn() + 'static) {
+        self.focus_lost.replace(Some(Box::new(callback)));
+    }
+
+    pub(crate) fn focus_lost(&self) {
+        if let Some(callback) = self.focus_lost.borrow().as_ref() {
+            callback();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn on_reveal(&self, reveal: impl Fn(&AppWindow) + 'static) {
+        self.reveal.replace(Some(Box::new(reveal)));
+    }
+
+    /// Called with the window after it's restored from minimised or moved somewhere else.
+    #[cfg(windows)]
+    pub(crate) fn on_placed(&self, placed: impl Fn(&AppWindow) + 'static) {
+        self.placed.replace(Some(Box::new(placed)));
+    }
+
+    #[cfg(windows)]
+    fn placed(&self, ui: &AppWindow) {
+        if let Some(callback) = self.placed.borrow().as_ref() {
+            callback(ui);
+        }
+    }
+
     /// Records where the window is. While it's maximised the last normal place stays, so
     /// restoring it later returns there; a minimised or hidden window records nothing.
     pub(crate) fn remember(&self, window: &slint::Window) {
@@ -190,6 +370,18 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         writer: Default::default(),
         save_soon: Timer::default(),
         quit_requested: Cell::new(false),
+        unavailable: Default::default(),
+        available: Default::default(),
+        focus_lost: Default::default(),
+        presence: Default::default(),
+        settle: Timer::default(),
+        #[cfg(windows)]
+        reveal: Default::default(),
+        trail: Default::default(),
+        #[cfg(windows)]
+        placed: Default::default(),
+        #[cfg(windows)]
+        placed_soon: Timer::default(),
     });
     STATE.with(|current| *current.borrow_mut() = Rc::downgrade(&state));
 
@@ -213,6 +405,7 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
             }
             Close::Hide => {
                 on_close.save();
+                on_close.hidden();
                 CloseRequestResponse::HideWindow
             }
         }
@@ -225,6 +418,7 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         if let Some(ui) = weak.upgrade() {
             ui.set_close_notice_open(false);
             let _ = ui.hide();
+            keep.hidden();
         }
     });
 
@@ -268,12 +462,81 @@ pub(crate) fn shown(ui: &AppWindow, state: &Rc<State>) {
     keep_on_screen(window);
 
     let weak = Rc::downgrade(state);
+    #[cfg(windows)]
+    let minimized = Cell::new(false);
+    let back = ui.as_weak();
+    #[cfg(windows)]
+    let app = ui.as_weak();
     window.on_winit_window_event(move |window, event| {
+        // The mouse's back button goes back wherever it lands, even over a control that
+        // would otherwise take the press.
+        if let winit::event::WindowEvent::MouseInput {
+            state: pressed,
+            button: winit::event::MouseButton::Back,
+            ..
+        } = event
+        {
+            if *pressed == winit::event::ElementState::Released
+                && let Some(ui) = back.upgrade()
+            {
+                ui.invoke_mouse_back();
+            }
+            return EventResult::PreventDefault;
+        }
+        if let (Some(state), winit::event::WindowEvent::Focused(false)) = (weak.upgrade(), event) {
+            state.focus_lost();
+        }
+        // Off Windows a restore from the taskbar or the window manager arrives as these, which
+        // Slint also reads its minimised state from; Windows sends a move, handled below.
+        if !cfg!(windows)
+            && let Some(state) = weak.upgrade()
+        {
+            let occluded = match event {
+                winit::event::WindowEvent::Occluded(occluded) => Some(*occluded),
+                _ => None,
+            };
+            if occluded.is_some() || matches!(event, winit::event::WindowEvent::Resized(_)) {
+                let minimized = window
+                    .with_winit_window(|window| window.is_minimized())
+                    .flatten();
+                state.seen(minimized, occluded);
+            }
+        }
         if let (
             Some(state),
             winit::event::WindowEvent::Moved(_) | winit::event::WindowEvent::Resized(_),
         ) = (weak.upgrade(), event)
         {
+            #[cfg(windows)]
+            {
+                let now = window
+                    .with_winit_window(|window| window.is_minimized().unwrap_or(false))
+                    .unwrap_or(false);
+                let was = minimized.replace(now);
+                if now && !was {
+                    state.placed_soon.stop();
+                    state.unavailable();
+                } else if was && !now {
+                    // Back from minimised: re-check right away, before the deck shows on top.
+                    state.placed_soon.stop();
+                    state.available();
+                    if let Some(ui) = app.upgrade() {
+                        state.placed(&ui);
+                    }
+                } else if !now {
+                    // A move or a resize: re-check once the window settles.
+                    let (state_weak, app) = (Rc::downgrade(&state), app.clone());
+                    state.placed_soon.start(
+                        TimerMode::SingleShot,
+                        Duration::from_millis(200),
+                        move || {
+                            if let (Some(state), Some(ui)) = (state_weak.upgrade(), app.upgrade()) {
+                                state.placed(&ui);
+                            }
+                        },
+                    );
+                }
+            }
             state.remember(window);
             let saver = Rc::downgrade(&state);
             state.save_soon.start(
@@ -373,16 +636,50 @@ impl Opener {
     /// Shows the window, restores it if minimised, and brings it to the front. It does nothing
     /// once the program is ending.
     pub fn open(&self) {
-        let _ = self.0.upgrade_in_event_loop(|ui| reveal(&ui));
+        let _ = self.0.upgrade_in_event_loop(|ui| {
+            #[cfg(windows)]
+            if let Some(state) = STATE.with(|state| state.borrow().upgrade())
+                && let Some(reveal) = state.reveal.borrow().as_ref()
+            {
+                reveal(&ui);
+                return;
+            }
+            reveal(&ui);
+        });
     }
 }
 
 pub(crate) fn reveal(ui: &AppWindow) {
     let was_hidden = !ui.window().is_visible();
+    if show(ui) {
+        restore_reveal(ui, was_hidden);
+        focus(ui);
+    }
+}
+
+/// Shows the window and reports it available. Off Windows, a minimised window becomes available
+/// only in the `focus` that follows, so call `focus` after this, as `reveal` does.
+pub(crate) fn show(ui: &AppWindow) -> bool {
     if let Err(error) = ui.show() {
         eprintln!("Open TouchDeck: could not show the window: {error}");
-        return;
+        return false;
     }
+    // Windows reports available here as before, and its restore also arrives as a move in
+    // `shown`. Elsewhere `focus` reports a minimised window available once it's restored.
+    if cfg!(windows) || !ui.window().is_minimized() {
+        now_available();
+    }
+    true
+}
+
+fn now_available() {
+    if let Some(state) = STATE.with(|state| state.borrow().upgrade()) {
+        state.presence.borrow_mut().shown();
+        state.available();
+    }
+}
+
+pub(crate) fn restore_reveal(ui: &AppWindow, was_hidden: bool) {
     let window = ui.window();
     // Some window managers place a window afresh each time it's shown (KWin with X11 does);
     // a window coming back from the tray returns to where it was.
@@ -397,8 +694,17 @@ pub(crate) fn reveal(ui: &AppWindow) {
         // Its monitor may have gone while the window was hidden.
         keep_on_screen(window);
     }
+}
+
+pub(crate) fn focus(ui: &AppWindow) {
+    let window = ui.window();
     if window.is_minimized() {
         window.set_minimized(false);
+        // Windows reports the restore as a move, which makes the window available in `shown`.
+        // Elsewhere it's reported here, since Wayland sends nothing for it; `Presence` drops
+        // what X11 and macOS send for the same restore.
+        #[cfg(not(windows))]
+        now_available();
     }
     window.with_winit_window(|window| window.focus_window());
 }
@@ -451,6 +757,247 @@ mod tests {
         writer.write_queued();
         let saved = Prefs::load(dir.path()).value;
         assert_eq!(saved, newer.value);
+    }
+
+    /// A window on the testing backend whose state records, at each `available`, whether the
+    /// window was still minimised.
+    fn watched(dir: &std::path::Path) -> (AppWindow, Rc<State>, Rc<RefCell<Vec<bool>>>) {
+        crate::ui_tests::init();
+        let ui = AppWindow::new().unwrap();
+        let state = attach(&ui, Prefs::load(dir), true);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (record, weak) = (seen.clone(), ui.as_weak());
+        state.on_available(move || {
+            let minimized = weak.upgrade().unwrap().window().is_minimized();
+            record.borrow_mut().push(minimized);
+        });
+        (ui, state, seen)
+    }
+
+    #[test]
+    fn a_minimised_window_becomes_available_once_revealing_restores_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, _state, seen) = watched(dir.path());
+        ui.show().unwrap();
+        ui.window().set_minimized(true);
+
+        reveal(&ui);
+
+        assert!(!ui.window().is_minimized());
+        // Windows reports the restore as a move event, which `shown` turns into `available`;
+        // the testing backend sends none, so only the call from showing it is seen here.
+        #[cfg(windows)]
+        assert_eq!(
+            *seen.borrow(),
+            [true],
+            "focus leaves the restore to the move event"
+        );
+        #[cfg(not(windows))]
+        assert_eq!(*seen.borrow(), [false], "available once, after the restore");
+    }
+
+    #[test]
+    fn a_window_back_from_the_tray_is_available_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, _state, seen) = watched(dir.path());
+        assert!(!ui.window().is_visible());
+
+        reveal(&ui);
+
+        assert_eq!(*seen.borrow(), [false]);
+    }
+
+    #[test]
+    fn a_minimise_and_a_restore_from_the_window_manager_each_report_once() {
+        let mut presence = Presence::default();
+        assert_eq!(presence.report(), None, "a window starts on screen");
+
+        // X11 and macOS: the minimise arrives as a resize and as an occlusion.
+        presence.seen(Some(true), None);
+        assert_eq!(presence.report(), Some(Report::Unavailable));
+        presence.seen(Some(true), Some(true));
+        assert_eq!(presence.report(), None, "the same minimise again");
+
+        // The restore arrives as a resize and as the end of the occlusion.
+        presence.seen(Some(false), None);
+        assert_eq!(presence.report(), None, "still covered");
+        presence.seen(Some(false), Some(false));
+        assert_eq!(presence.report(), Some(Report::Available));
+        presence.seen(Some(false), Some(false));
+        assert_eq!(presence.report(), None, "the same restore again");
+    }
+
+    #[test]
+    fn a_window_uncovered_by_another_is_available_again() {
+        let mut presence = Presence::default();
+        presence.seen(Some(false), Some(true));
+        assert_eq!(presence.report(), Some(Report::Unavailable));
+        presence.seen(Some(false), Some(false));
+        assert_eq!(presence.report(), Some(Report::Available));
+    }
+
+    #[test]
+    fn what_a_platform_cannot_tell_changes_nothing() {
+        // Wayland can't tell a window it's minimised.
+        let mut presence = Presence::default();
+        presence.seen(None, None);
+        assert_eq!(presence.report(), None);
+        presence.seen(Some(true), None);
+        presence.seen(None, None);
+        assert_eq!(presence.report(), Some(Report::Unavailable));
+    }
+
+    #[test]
+    fn a_restore_shown_from_the_tray_is_not_reported_again_by_the_platform() {
+        let mut presence = Presence::default();
+        presence.seen(Some(true), Some(true));
+        assert_eq!(presence.report(), Some(Report::Unavailable));
+
+        // `focus` restores it and reports it available itself.
+        presence.shown();
+        // Then the window manager's events for that restore arrive.
+        presence.seen(Some(false), None);
+        presence.seen(Some(false), Some(false));
+        assert!(!presence.due());
+        assert_eq!(presence.report(), None);
+    }
+
+    #[test]
+    fn hiding_to_the_tray_is_news_only_while_the_window_was_on_screen() {
+        let mut on_screen = Presence::default();
+        assert!(on_screen.hidden());
+        // macOS then reports the hidden window occluded.
+        on_screen.seen(None, Some(true));
+        assert_eq!(on_screen.report(), None);
+
+        let mut minimised = Presence::default();
+        minimised.seen(Some(true), None);
+        assert_eq!(minimised.report(), Some(Report::Unavailable));
+        assert!(!minimised.hidden(), "the minimise reported it already");
+        assert_eq!(minimised.report(), None);
+    }
+
+    /// Each report the listeners heard, and whether the window was still minimised then.
+    type Heard = Rc<RefCell<Vec<(Report, bool)>>>;
+
+    /// A window on the testing backend whose state records each report it makes.
+    fn reported(dir: &std::path::Path) -> (AppWindow, Rc<State>, Heard) {
+        crate::ui_tests::init();
+        let ui = AppWindow::new().unwrap();
+        let state = attach(&ui, Prefs::load(dir), true);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        for report in [Report::Unavailable, Report::Available] {
+            let (record, weak) = (log.clone(), ui.as_weak());
+            let callback = move || {
+                let minimized = weak.upgrade().unwrap().window().is_minimized();
+                record.borrow_mut().push((report, minimized));
+            };
+            match report {
+                Report::Unavailable => state.on_unavailable(callback),
+                Report::Available => state.on_available(callback),
+            }
+        }
+        (ui, state, log)
+    }
+
+    /// The platform minimises the window: its event reaches the hook first, then Slint updates
+    /// its own minimised state, then the loop runs timers.
+    fn platform_minimises(ui: &AppWindow, state: &Rc<State>) {
+        state.seen(Some(true), None);
+        ui.window().set_minimized(true);
+        slint::platform::update_timers_and_animations();
+    }
+
+    #[test]
+    fn a_window_restored_from_the_taskbar_is_available_once_slint_sees_it_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, state, log) = reported(dir.path());
+        ui.show().unwrap();
+        platform_minimises(&ui, &state);
+
+        // The restore arrives as a resize and the end of an occlusion, then Slint catches up.
+        state.seen(Some(false), None);
+        state.seen(Some(false), Some(false));
+        ui.window().set_minimized(false);
+        slint::platform::update_timers_and_animations();
+
+        // The editor's refresh reads Slint's minimised state, so it must be current by then.
+        assert_eq!(
+            *log.borrow(),
+            [(Report::Unavailable, true), (Report::Available, false)]
+        );
+    }
+
+    #[test]
+    fn a_minimised_window_revealed_from_the_tray_is_available_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, state, log) = reported(dir.path());
+        ui.show().unwrap();
+        platform_minimises(&ui, &state);
+
+        reveal(&ui);
+        // Then the window manager's events for that restore.
+        state.seen(Some(false), None);
+        state.seen(Some(false), Some(false));
+        slint::platform::update_timers_and_animations();
+
+        // Windows reports it from `show`, still minimised, and later from the move event.
+        let shown = cfg!(windows);
+        assert_eq!(
+            *log.borrow(),
+            [(Report::Unavailable, true), (Report::Available, shown)]
+        );
+    }
+
+    #[test]
+    fn hiding_a_minimised_window_to_the_tray_reports_unavailable_once_off_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, state, log) = reported(dir.path());
+        ui.show().unwrap();
+        platform_minimises(&ui, &state);
+
+        ui.invoke_keep_running();
+        // macOS reports the hidden window occluded.
+        state.seen(None, Some(true));
+        slint::platform::update_timers_and_animations();
+        reveal(&ui);
+        state.seen(Some(false), Some(false));
+        slint::platform::update_timers_and_animations();
+
+        let mut expected = vec![(Report::Unavailable, true)];
+        // Windows reports each hide to the tray, as before.
+        if cfg!(windows) {
+            expected.push((Report::Unavailable, true));
+        }
+        expected.push((Report::Available, cfg!(windows)));
+        assert_eq!(*log.borrow(), expected);
+    }
+
+    #[test]
+    fn hiding_a_window_on_screen_to_the_tray_reports_unavailable_then_available_on_reveal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, state, log) = reported(dir.path());
+        ui.show().unwrap();
+        ui.invoke_keep_running();
+        slint::platform::update_timers_and_animations();
+        reveal(&ui);
+        state.seen(Some(false), Some(false));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(
+            *log.borrow(),
+            [(Report::Unavailable, false), (Report::Available, false)]
+        );
+    }
+
+    #[test]
+    fn a_stale_minimised_state_beside_a_visible_window_is_ignored() {
+        let mut presence = Presence::default();
+        // An X11 window manager says the revealed window is visible before it clears "hidden".
+        presence.seen(Some(true), Some(false));
+        assert_eq!(presence.report(), None);
+        // Without the visibility, a minimise still counts.
+        presence.seen(Some(true), None);
+        assert_eq!(presence.report(), Some(Report::Unavailable));
     }
 
     #[test]

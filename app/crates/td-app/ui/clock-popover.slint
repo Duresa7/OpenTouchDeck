@@ -1,0 +1,152 @@
+// Where the Screen tab's clock popovers (Colour, Font) open. AppWindow keeps the window's size
+// here, since a component can't see it.
+//
+// With room, a popover opens beside the settings card: 28 px to the right of the card, level
+// with its row and kept inside the window, with a notch pointing at the row. Room means the
+// window's width minus the card's right edge, the 28 px gap and a 12 px margin is at least the
+// popover's width. Otherwise it opens at its button, right-aligned to it: below it when it fits
+// there, above it when it fits there, and else on the side with more room. A list that scrolls
+// (Font) shrinks to that side's room so the button stays in view; one that can't (Colour), or a
+// list with no room for a few rows either side, opens to the button's left instead.
+export global ClockPopover {
+    in-out property <length> window-width;
+    in-out property <length> window-height;
+    // The tab bar's height: a popover stays below it, so it never covers the tabs.
+    in-out property <length> top-inset;
+    property <length> top-edge: max(12px, root.top-inset + 4px);
+
+    // Whether a popover `width` wide opens beside a card whose right edge is at `card-right`.
+    public pure function beside(card-right: length, width: length) -> bool {
+        root.window-width > 0 && root.window-width - (card-right + 28px) - 12px >= width
+    }
+
+    // A left edge for a popover `width` wide, kept 12 px inside the window.
+    public pure function clamp-x(x: length, width: length) -> length {
+        root.window-width > 0 ? max(12px, min(x, root.window-width - 12px - width)) : x
+    }
+
+    // A top edge for a popover `height` tall, kept below the tab bar and 12 px inside the window.
+    public pure function clamp-y(y: length, height: length) -> length {
+        root.window-height > 0 ? max(root.top-edge, min(y, root.window-height - 12px - height)) : y
+    }
+
+    // The most a popover can be tall: the window under the tab bar, less 12 px at the foot.
+    public pure function fit-height(height: length) -> length {
+        root.window-height > 0 ? min(height, root.window-height - 12px - root.top-edge) : height
+    }
+
+    // The room under a button whose bottom edge is at `bottom`: 4 px gap, 12 px margin.
+    public pure function room-below(bottom: length) -> length {
+        root.window-height > 0 ? root.window-height - 12px - (bottom + 4px) : 100000px
+    }
+
+    // The room over a button whose top edge is at `top`, down from the tab bar.
+    public pure function room-above(top: length) -> length {
+        top - 4px - root.top-edge
+    }
+}
+
+// Places a popover against its button (`anchor-*`, in window coordinates) and the card row
+// (`card-right`, `row-y`, `row-height`). `px` and `py` are relative to the button, as a
+// PopupWindow's are, and `drawn-height` is the height to draw: `popup-height`, or less for a list that
+// scrolls (`least-height` below `popup-height`). `from-x` and `from-y` say which way the open slide
+// comes from.
+export component PopoverPlace {
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <length> anchor-width;
+    in property <length> anchor-height;
+    in property <length> card-right;
+    in property <length> row-y;
+    in property <length> row-height;
+    in property <length> popup-width;
+    in property <length> popup-height;
+    // The least a list that scrolls can shrink to; the popover's height when it can't.
+    in property <length> least-height: self.popup-height;
+
+    out property <bool> beside: ClockPopover.beside(root.card-right, root.popup-width);
+    property <length> room-below: ClockPopover.room-below(root.anchor-y + root.anchor-height);
+    property <length> room-above: ClockPopover.room-above(root.anchor-y);
+    // Below when it fits, else above when that fits, else the side with more room.
+    property <bool> go-below: self.room-below >= root.popup-height
+        || (self.room-above < root.popup-height && self.room-below >= self.room-above);
+    property <length> room: self.go-below ? self.room-below : self.room-above;
+    // Neither side holds the least it needs, and it fits to the button's left.
+    out property <bool> left: !root.beside && self.room < min(root.least-height, root.popup-height)
+        && root.anchor-x - 4px - root.popup-width >= 12px;
+    out property <bool> below: !root.beside && !root.left && self.go-below;
+    out property <bool> above: !root.beside && !root.left && !self.go-below;
+    out property <length> drawn-height: root.beside || root.left
+        ? ClockPopover.fit-height(root.popup-height)
+        : ClockPopover.fit-height(min(root.popup-height, max(self.room, root.least-height)));
+    property <length> abs-x: root.beside
+        ? root.card-right + 28px
+        : root.left
+        ? root.anchor-x - 4px - root.popup-width
+        : ClockPopover.clamp-x(root.anchor-x + root.anchor-width - root.popup-width, root.popup-width);
+    property <length> abs-y: root.beside
+        ? ClockPopover.clamp-y(root.row-y + (root.row-height - self.drawn-height) / 2, self.drawn-height)
+        : root.left
+        ? ClockPopover.clamp-y(root.anchor-y + (root.anchor-height - self.drawn-height) / 2, self.drawn-height)
+        : root.below
+        ? ClockPopover.clamp-y(root.anchor-y + root.anchor-height + 4px, self.drawn-height)
+        : ClockPopover.clamp-y(root.anchor-y - 4px - self.drawn-height, self.drawn-height);
+    out property <length> px: self.abs-x - root.anchor-x;
+    out property <length> py: self.abs-y - root.anchor-y;
+    // -1 or 1: the slide starts 4 px towards the button.
+    out property <float> from-x: root.beside ? -1 : root.left ? 1 : 0;
+    out property <float> from-y: root.beside || root.left ? 0 : root.below ? -1 : 1;
+    // Where the popover scales from: the trigger row when beside the card, or the button edge.
+    out property <length> origin-x: root.beside
+        ? 0px
+        : root.left
+        ? root.popup-width
+        : clamp(root.anchor-x + root.anchor-width / 2 - self.abs-x, 0px, root.popup-width);
+    out property <length> origin-y: root.beside
+        ? clamp(root.row-y + root.row-height / 2 - self.abs-y, 0px, self.drawn-height)
+        : root.left
+        ? clamp(root.anchor-y + root.anchor-height / 2 - self.abs-y, 0px, self.drawn-height)
+        : root.below ? 0px : self.drawn-height;
+    // Beside the card: the notch's width, and its centre's height on the popover, level with the
+    // row's middle even when the window's bottom pushes the popover up.
+    out property <length> notch: root.beside ? 7px : 0px;
+    out property <length> notch-y: clamp(root.row-y + root.row-height / 2 - self.abs-y, 16px, self.drawn-height - 16px);
+}
+
+// The notch on a popover's left edge that points at its row: the popover's fill, with its edge
+// on the two outer sides. A child of the popover, it sits in the `size` px to its left and covers
+// the popover's own edge where they meet.
+export component PopoverNotch inherits Rectangle {
+    in property <length> size: 7px;
+    // The notch's middle, from the popover's top.
+    in property <length> centre;
+    in property <brush> fill;
+    in property <brush> edge;
+    x: -self.size;
+    y: self.centre - self.size;
+    width: self.size + 1px;
+    height: self.size * 2;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 8;
+        viewbox-height: 14;
+        commands: "M8 0 L0.5 7 L8 14 Z";
+        fill: root.fill;
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 8;
+        viewbox-height: 14;
+        commands: "M7.5 0 L0.5 7 L7.5 14";
+        fill: transparent;
+        stroke: root.edge;
+        stroke-width: 1px;
+        stroke-line-join: round;
+    }
+}

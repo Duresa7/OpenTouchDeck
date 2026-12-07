@@ -5,6 +5,7 @@
 - Keep changes focused on the ESP32 TouchDeck project.
 - Preserve user customizability and avoid introducing vendor lock-in.
 - Follow the existing project structure and document setup changes when needed.
+- Before building or changing UI, read [docs/design.md](docs/design.md), starting with "Rules from review", and [docs/copy.md](docs/copy.md).
 
 ## Commit messages
 

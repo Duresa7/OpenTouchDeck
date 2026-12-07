@@ -194,16 +194,24 @@ fn contrast_colors() -> ContrastColors {
     }
 }
 
-/// The text size setting and contrast theme as they are now.
+/// The text size setting, contrast theme and animations setting as they are now.
 pub(super) fn read() -> Look {
-    let text_scale = UISettings::new()
-        .and_then(|settings| settings.TextScaleFactor())
+    let settings = UISettings::new().ok();
+    let text_scale = settings
+        .as_ref()
+        .and_then(|settings| settings.TextScaleFactor().ok())
         .unwrap_or(1.0) as f32;
+    // Settings > Accessibility > Visual effects > Animation effects.
+    let animations = settings
+        .as_ref()
+        .and_then(|settings| settings.AnimationsEnabled().ok())
+        .unwrap_or(true);
     let high_contrast = high_contrast();
     Look {
         text_scale,
         high_contrast,
         contrast: high_contrast.then(contrast_colors),
+        reduce_motion: !animations,
     }
 }
 
@@ -212,11 +220,16 @@ pub(super) struct Watch {
     settings: UISettings,
     text_scale: i64,
     colors: i64,
+    /// None where Windows has no animations event (before Windows 11).
+    animations: Option<i64>,
 }
 impl Drop for Watch {
     fn drop(&mut self) {
         let _ = self.settings.RemoveTextScaleFactorChanged(self.text_scale);
         let _ = self.settings.RemoveColorValuesChanged(self.colors);
+        if let Some(animations) = self.animations {
+            let _ = self.settings.RemoveAnimationsEnabledChanged(animations);
+        }
     }
 }
 
@@ -230,8 +243,8 @@ pub(super) fn watch(ui: slint::Weak<AppWindow>) -> Result<Watch, String> {
         let look = read();
         #[cfg(feature = "mock")]
         eprintln!(
-            "Open TouchDeck (mock): settings changed: text scale {}, contrast theme {}",
-            look.text_scale, look.high_contrast
+            "Open TouchDeck (mock): settings changed: text scale {}, contrast theme {}, reduce motion {}",
+            look.text_scale, look.high_contrast, look.reduce_motion
         );
         let _ = ui.upgrade_in_event_loop(move |ui| super::apply(&ui, &look));
     };
@@ -247,14 +260,23 @@ pub(super) fn watch(ui: slint::Weak<AppWindow>) -> Result<Watch, String> {
                 Ok(())
             }))?;
         step = "ColorValuesChanged";
+        let on_colors = changed.clone();
         let colors = settings.ColorValuesChanged(&TypedEventHandler::new(move |_, _| {
-            changed();
+            on_colors();
             Ok(())
         }))?;
+        // Optional: without it the setting is still read at start and with every other change.
+        let animations = settings
+            .AnimationsEnabledChanged(&TypedEventHandler::new(move |_, _| {
+                changed();
+                Ok(())
+            }))
+            .ok();
         Ok(Watch {
             settings,
             text_scale,
             colors,
+            animations,
         })
     })();
     watch.map_err(|error| format!("{step}: {error}"))

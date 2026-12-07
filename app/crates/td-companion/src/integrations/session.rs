@@ -1610,11 +1610,12 @@ fn floor(id: &str) -> Duration {
 }
 
 /// The line under Check now.
+/// Only the plugins with a Check now have one; PC and the rest check on their own.
 pub fn floor_text(id: &str) -> &'static str {
-    if id == "custom" {
-        CUSTOM_FLOOR_TEXT
-    } else {
-        FLOOR_TEXT
+    match id {
+        "custom" => CUSTOM_FLOOR_TEXT,
+        "cliproxyapi" => FLOOR_TEXT,
+        _ => "",
     }
 }
 

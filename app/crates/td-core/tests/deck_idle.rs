@@ -394,12 +394,25 @@ fn clock_uses_monotonic_elapsed_time_and_wraps_local_midnight() {
         idle.clock_time(1_999),
         Some(ClockTime {
             hour: 23,
-            minute: 59
+            minute: 59,
+            second: 59,
+            weekday: 3,
+            day: 31,
+            month: 12,
+            year: 1969,
         })
     );
     assert_eq!(
         idle.clock_time(2_000),
-        Some(ClockTime { hour: 0, minute: 0 })
+        Some(ClockTime {
+            hour: 0,
+            minute: 0,
+            second: 0,
+            weekday: 4,
+            day: 1,
+            month: 1,
+            year: 1970,
+        })
     );
 }
 
@@ -418,7 +431,12 @@ fn a_positive_utc_offset_advances_the_local_clock() {
         idle.clock_time(2_000),
         Some(ClockTime {
             hour: 1,
-            minute: 30
+            minute: 30,
+            second: 0,
+            weekday: 5,
+            day: 2,
+            month: 1,
+            year: 1970,
         })
     );
 }

@@ -4,7 +4,7 @@
 //! `route.not_found`.
 use super::devices::{DeviceError, DevicePath};
 use crate::{
-    api::{CommonError, Ctx, Endpoint, Feature, NoQuery, Registration, Req, Topic},
+    api::{CommonError, Ctx, Endpoint, Feature, Listener, NoQuery, Registration, Req, Topic},
     devices::{BoardKind, DeviceId, MockPorts},
 };
 use axum::http::{Method, StatusCode};
@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use td_core::{InputPhase, Orientation};
 use td_link::MockDeck;
+use tokio::time::Instant;
 use ts_rs::TS;
 
 fn mock_ports(ctx: &Ctx) -> Result<MockPorts, DeviceError> {
@@ -61,13 +62,10 @@ impl Endpoint for Console {
         } else if !ctx.real_device_console {
             return Err(CommonError::NotFound.into());
         }
-        let wait = req.body.wait_ms.map_or(CONSOLE_WAIT, Duration::from_millis);
-        if wait > CONSOLE_WAIT_MAX {
-            return Err(CommonError::invalid("wait_ms", "Expected 0 to 15000.").into());
-        }
+        let wait = console_wait(req.body.wait_ms)?;
         let device = req.path.device;
         let listener = ctx.web_events.listen(Topic::Console, device.as_str());
-        let deadline = tokio::time::Instant::now() + wait;
+        let deadline = Instant::now() + wait;
         let line = req.body.line;
         let word = line
             .split(' ')
@@ -77,29 +75,81 @@ impl Endpoint for Console {
         ctx.devices
             .call(&device, move |s| s.send_line(&line))
             .await??;
-        let mut lines = Vec::new();
-        while let Some(data) = listener.next(deadline).await {
-            let Some(text) = data["line"].as_str() else {
-                continue;
-            };
-            if lines.len() < CONSOLE_LINES_MAX {
-                lines.push(text.to_owned());
-            }
-            if let Some(reply) = reply_to(&word, text) {
-                return Ok(ConsoleReply {
-                    reply: Some(reply),
-                    lines,
-                });
-            }
-        }
-        Ok(ConsoleReply { reply: None, lines })
+        Ok(read_console_reply(&listener, &word, deadline).await)
     }
+}
+fn console_wait(wait_ms: Option<u64>) -> Result<Duration, CommonError> {
+    let wait = wait_ms.map_or(CONSOLE_WAIT, Duration::from_millis);
+    if wait > CONSOLE_WAIT_MAX {
+        return Err(CommonError::invalid("wait_ms", "Expected 0 to 15000."));
+    }
+    Ok(wait)
+}
+async fn read_console_reply(listener: &Listener, word: &str, deadline: Instant) -> ConsoleReply {
+    let mut lines = Vec::new();
+    while let Some(data) = listener.next(deadline).await {
+        let Some(text) = data["line"].as_str() else {
+            continue;
+        };
+        if lines.len() < CONSOLE_LINES_MAX {
+            lines.push(text.to_owned());
+        }
+        if let Some(reply) = reply_to(word, text) {
+            return ConsoleReply {
+                reply: Some(reply),
+                lines,
+            };
+        }
+    }
+    ConsoleReply { reply: None, lines }
 }
 fn reply_to(word: &str, text: &str) -> Option<Value> {
     let at = text.find("@td ")?;
     let reply: Value = serde_json::from_str(&text[at + 4..]).ok()?;
     let cmd = reply["cmd"].as_str()?;
     (cmd == word || (cmd.len() >= FIRMWARE_CMD_ECHO_MAX && word.starts_with(cmd))).then_some(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::WebEvents;
+    use std::pin::pin;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_console_command_uses_the_requested_deadline() {
+        let events = WebEvents::default();
+        let listener = events.listen(Topic::Console, "mock0001");
+        let deadline = Instant::now() + console_wait(Some(300)).unwrap();
+        let mut reply = pin!(read_console_reply(&listener, "version", deadline));
+
+        tokio::time::advance(Duration::from_millis(299)).await;
+        assert!(
+            futures_util::poll!(&mut reply).is_pending(),
+            "returned early"
+        );
+        tokio::time::advance(Duration::from_millis(2)).await;
+        assert!(
+            tokio::time::timeout(Duration::ZERO, reply)
+                .await
+                .expect("waited past the requested deadline")
+                .reply
+                .is_none()
+        );
+
+        let deadline = Instant::now() + console_wait(Some(0)).unwrap();
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(
+            tokio::time::timeout(
+                Duration::ZERO,
+                read_console_reply(&listener, "version", deadline)
+            )
+            .await
+            .expect("zero wait must not wait for a reply")
+            .reply
+            .is_none()
+        );
+    }
 }
 
 #[derive(Serialize, Deserialize, TS)]

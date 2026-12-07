@@ -12,6 +12,12 @@ pub use tiles::{ModifierLook, Symbol, TileIcon};
 pub use assets::gif_decode_limits;
 pub use idle::{IdleView, Overlay, Photo};
 pub use live::LiveStreamView;
+pub use td_core::deck_idle::clock::{ClockLocale, ClockSettings, ClockText};
+
+/// The clock conventions of this PC's locale: the 12 or 24-hour default and the date order.
+pub fn system_clock_locale() -> ClockLocale {
+    sys_locale::get_locale().map_or_else(ClockLocale::default, |tag| ClockLocale::from_tag(&tag))
+}
 use parking_lot::Mutex;
 use std::{
     fs, io,
@@ -128,9 +134,13 @@ pub struct PageView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
+    /// The Device name, for the window title.
+    pub name: String,
     pub screen: ScreenSize,
     pub online: bool,
     pub page: PageView,
+    /// Advances once per opening swipe. Compare with the preceding View for this Deck.
+    pub controls: u32,
     pub tiles: Vec<TileView>,
     /// Modifier Tile states in HID bit order: Ctrl, Shift, Alt, Win.
     pub modifiers: [ModState; 4],
@@ -237,7 +247,7 @@ impl Deck {
         )?));
         let mut state = State {
             id,
-            name,
+            name: name.clone(),
             screen,
             orientation,
             storage,
@@ -245,6 +255,7 @@ impl Deck {
             builtin,
             live,
             view: watch::Sender::new(Arc::new(View {
+                name,
                 screen,
                 online: false,
                 page: PageView {
@@ -255,6 +266,7 @@ impl Deck {
                     full_screen: false,
                     bounce: 0,
                 },
+                controls: 0,
                 tiles: Vec::new(),
                 modifiers: [ModState::Off; 4],
                 overlay: idle.view(),
@@ -264,6 +276,9 @@ impl Deck {
             bar: None,
             input: live::InputMailbox::default(),
             pager: pages::Pager::new(pages::Config::for_screen(screen), 1),
+            edge_swipe: true,
+            edge_swipe_offset: 0,
+            controls: 0,
             layout_generation: 0,
             clock,
             slide_until: None,
@@ -300,9 +315,43 @@ impl Deck {
         self.0.state.lock().view.subscribe()
     }
 
+    /// Applies the Companion's saved screensaver clock. The Firmware protocol never carries it.
+    /// Subscribers to the View are woken so the renderer reads [`Deck::clock_settings`] again.
+    pub fn set_clock_settings(&self, clock: ClockSettings) {
+        self.0.state.lock().set_clock_settings(clock);
+    }
+
+    /// Takes a new Device name. The next hello reports it and the View carries it.
+    pub fn set_name(&self, name: &str) {
+        let mut state = self.0.state.lock();
+        state.name = name.into();
+        state.publish_view();
+    }
+
+    /// The Device name it reports.
+    pub fn name(&self) -> String {
+        self.0.state.lock().name.clone()
+    }
+
+    /// The screensaver clock's face, font and colour, to draw with [`IdleView::Clock`].
+    pub fn clock_settings(&self) -> ClockSettings {
+        self.0.state.lock().idle.clock_settings()
+    }
+
     /// Applies the Companion's saved sleep timeout without going through the Firmware protocol.
     pub fn set_sleep_after(&self, seconds: u32) {
         self.0.state.lock().set_sleep_after(seconds);
+    }
+
+    /// Enables or disables the top-edge swipe for subsequent presses. Enabled by default.
+    pub fn set_edge_swipe(&self, enabled: bool) {
+        self.0.state.lock().edge_swipe = enabled;
+    }
+
+    /// Moves the band's start down by this many design pixels on the 600 px short-side scale.
+    /// The default is zero, and the first 12 design pixels of the band take priority over bars.
+    pub fn set_edge_swipe_offset(&self, design_px: u16) {
+        self.0.state.lock().edge_swipe_offset = design_px;
     }
 
     /// Returns shared encoded bytes for a `sha256:` Asset or a legacy `file:` icon.
@@ -324,18 +373,30 @@ impl Deck {
             state.publish_view();
             return;
         }
-        state.pager.press(x, y);
+        let start = if state.edge_swipe {
+            pages::edge_swipe_start(
+                state.screen,
+                state.layout().full_screen,
+                state.edge_swipe_offset,
+                y,
+            )
+        } else {
+            pages::EdgeSwipeStart::Outside
+        };
         state.target = if caught { None } else { state.hit(x, y) };
-        if let Some(tile) = state.target
+        if start != pages::EdgeSwipeStart::Reserved
+            && let Some(tile) = state.target
             && let Some(live::Hit::Bar(bar)) = state.live_hit(tile, (x, y))
         {
             state.bar = Some(bar);
             state.target = None;
         }
+        let edge_swipe = start != pages::EdgeSwipeStart::Outside && state.bar.is_none();
+        state.pager.press(x, y, edge_swipe);
         state.publish_view();
     }
 
-    /// Updates the captured bar drag or passes the movement to the Page's pager.
+    /// Updates the captured bar drag, the Page swipe or the swipe to open controls.
     pub fn pointer_move(&self, x: i32, y: i32) {
         let mut state = self.0.state.lock();
         if state.bar.is_some() {
@@ -350,7 +411,7 @@ impl Deck {
             }
             return;
         }
-        state.pointer_move(x, y);
+        state.pointer_move(x, y, true);
     }
 
     pub fn pointer_cancel(&self) {
@@ -377,7 +438,7 @@ impl Deck {
             return;
         }
         // The lift point counts as the last move, so a drag whose moves were missed is no tap.
-        state.pointer_move(x, y);
+        state.pointer_move(x, y, false);
         let tap = state.pager.release();
         let Some(target) = state.target.take() else {
             return;
@@ -466,6 +527,9 @@ struct State {
     bar: Option<live::BarDrag>,
     input: live::InputMailbox,
     pager: pages::Pager,
+    edge_swipe: bool,
+    edge_swipe_offset: u16,
+    controls: u32,
     layout_generation: u32,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
     slide_until: Option<Instant>,
@@ -576,9 +640,14 @@ impl State {
         }
     }
 
-    fn pointer_move(&mut self, x: i32, y: i32) {
+    fn pointer_move(&mut self, x: i32, y: i32, allow_controls: bool) {
         let moved = self.pager.move_to(x, y);
-        if moved.changed.is_some() {
+        if allow_controls && moved.controls {
+            self.pager.release();
+            self.target = None;
+            self.controls = self.controls.wrapping_add(1);
+            self.publish_view();
+        } else if moved.changed.is_some() {
             self.page_changed();
         } else if moved.blocked != 0 {
             self.target = None;
@@ -666,6 +735,7 @@ impl State {
         drop(assets);
         let (Page::Grid { title, .. } | Page::Dashboard { title, .. }) = &layout.pages[index];
         let view = View {
+            name: self.name.clone(),
             screen: self.screen,
             online: self.online(),
             page: PageView {
@@ -676,6 +746,7 @@ impl State {
                 full_screen: layout.full_screen,
                 bounce: self.bounce,
             },
+            controls: self.controls,
             tiles,
             modifiers: self.modifiers(),
             overlay: self.idle.view(),

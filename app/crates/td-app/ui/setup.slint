@@ -1,10 +1,9 @@
-// Setup: New boards that need Firmware, and the first-run setup of a Device (name and
-// orientation, and newer Firmware when this Companion carries it).
+// Setup: New board 3-step modal dialog (Install, Name, Done), plus legacy SetupPage compatibility.
 import { Theme } from "theme.slint";
-import { ActionButton, ButtonPair, Body, Card, Choice, Choices, Details, GroupTitle, Hint, InfoBar, PageTitle, ProgressBar, SectionTitle, Severity, TextField } from "controls.slint";
+import { ActionButton, ButtonPair, Body, Card, Glyph, GroupTitle, Hint, InfoBar, PageTitle, ProgressBar, SectionTitle, Segmented, Severity, StatusDot, TextField } from "controls.slint";
 import { ScrollingPage } from "page.slint";
 
-// One New board, as its card shows it.
+// One New board, as its card or dialog step shows it.
 export struct BoardCard {
     id: string,
     port: string,
@@ -26,7 +25,7 @@ export struct Wizard {
     id: string,
     device-name: string,
     device-status: string,
-    // firmware, name, orientation or done.
+    // install, firmware, name, orientation or done.
     step: string,
     step-n: int,
     step-total: int,
@@ -53,6 +52,598 @@ export struct Wizard {
     done-text: string,
 }
 
+component StepBadge inherits HorizontalLayout {
+    in property <int> number;
+    in property <string> label;
+    in property <int> active-step;
+
+    property <bool> is-done: self.number < self.active-step;
+    property <bool> is-on: self.number == self.active-step;
+    property <length> badge-size: 20px * Theme.icon-scale;
+
+    spacing: Theme.space-2;
+    alignment: start;
+
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: root.badge-size;
+            height: root.badge-size;
+            border-radius: self.width / 2;
+            border-width: 1px;
+            border-color: root.is-on || root.is-done ? Theme.accent : Theme.stroke-strong;
+            background: root.is-on || root.is-done ? Theme.accent : transparent;
+
+            if root.is-done: Glyph {
+                name: "check";
+                size: 11px * Theme.icon-scale;
+                ink: Theme.accent-text;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+
+            if !root.is-done: Text {
+                accessible-role: none;
+                text: root.number;
+                font-size: 11px * Theme.icon-scale;
+                font-weight: root.is-on ? Theme.semibold : 400;
+                color: root.is-on ? Theme.accent-text : Theme.secondary-text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    Text {
+        accessible-role: none;
+        text: root.label;
+        font-size: Theme.caption;
+        font-weight: root.is-on ? Theme.semibold : 400;
+        color: root.is-on ? Theme.text : Theme.secondary-text;
+        vertical-alignment: center;
+    }
+}
+
+// V2 New board setup modal dialog (Layout A):
+// 3 steps: 1 Install, 2 Name (Name + Orientation), 3 Done.
+// Fixed minimum body height keeps buttons steady across all 3 steps (P12).
+// Secondary buttons (Cancel, Close) are bordered consistently (P13).
+export component SetupDialog inherits Rectangle {
+    in property <BoardCard> board;
+    in property <Wizard> wizard;
+    // Explicit step 1..3, or 0 to derive from `wizard.step` / `board.step`.
+    in property <int> step: 0;
+    callback install(string);
+    callback name-edited(string);
+    callback choose-orientation(string);
+    callback save();
+    callback edit-layout(string);
+    callback close();
+    callback cancel();
+
+    property <int> active-step: root.step > 0
+        ? root.step
+        : (root.wizard.step == "done" ? 3
+            : (root.wizard.step == "name" || root.wizard.step == "orientation") ? 2 : 1);
+    property <bool> is-installing: root.board.step == "installing"
+        || root.board.step == "waiting"
+        || root.wizard.firmware-step == "running"
+        || root.wizard.firmware-step == "waiting"
+        || root.wizard.updating;
+    property <bool> install-failed: root.board.step == "failed"
+        || root.board.step == "declined"
+        || root.wizard.firmware-step == "failed";
+    property <int> install-pct: root.board.step == "installing" ? root.board.pct
+        : root.wizard.firmware-step == "running" ? root.wizard.firmware-pct : -1;
+    property <string> install-status: root.board.status != "" ? root.board.status : root.wizard.firmware-status;
+    property <string> install-log: root.board.log != "" ? root.board.log : root.wizard.firmware-log;
+    property <bool> can-dismiss: !root.is-installing && root.wizard.busy == "";
+    property <length> dlg-w: min(root.width - 48px, 240px + 200px * Theme.text-scale);
+    property <bool> stack-fields: Theme.stack-rows || self.dlg-w < 380px;
+    property <bool> stack-buttons: self.dlg-w < 240px * Theme.text-scale;
+    property <string> ready-text: root.wizard.done-title != ""
+        ? root.wizard.done-title
+        : (root.wizard.device-name != "" ? root.wizard.device-name + " is ready" : "Device is ready");
+    // Focus-trap wrap pulses fired by the top/bottom sentinel FocusScopes.
+    property <int> trap-first-pulse: 0;
+    property <int> trap-last-pulse: 0;
+
+    background: Theme.smoke;
+    // It opens as one object: the smoke and the card fade in together, the card from 97 %.
+    property <bool> shown;
+    init => {
+        self.shown = true;
+    }
+    opacity: self.shown ? 1 : 0;
+    animate opacity {
+        duration: Theme.fade(180ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
+    // Blocks clicks behind the modal; clicking backdrop dismisses when safe.
+    TouchArea {
+        clicked => {
+            Theme.pointer();
+            if root.can-dismiss {
+                if root.active-step == 3 {
+                    root.close();
+                } else {
+                    root.cancel();
+                }
+            }
+        }
+    }
+
+    keys := FocusScope {
+        // A click on the backdrop reaches the TouchArea under it, so one click dismisses.
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape && !event.repeat && root.can-dismiss {
+                if root.active-step == 3 {
+                    root.close();
+                } else {
+                    root.cancel();
+                }
+                return accept;
+            }
+            return reject;
+        }
+
+        dialog := Rectangle {
+            transform-scale: root.shown ? 1 : 0.97;
+            animate transform-scale {
+                duration: Theme.move(180ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+            accessible-role: groupbox;
+            accessible-label: "Set up New board";
+            width: root.dlg-w;
+            height: min(root.height - 48px, dlg-content.preferred-height);
+            x: (root.width - self.width) / 2;
+            y: max(24px, (root.height - self.height) / 2);
+            background: Theme.dialog;
+            border-radius: Theme.radius-card;
+            border-width: Theme.high-contrast ? 2px : 1px;
+            border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+            drop-shadow-blur: Theme.high-contrast ? 0 : 32px;
+            drop-shadow-offset-y: Theme.high-contrast ? 0 : 8px;
+            drop-shadow-color: #0000005e;
+
+            TouchArea { }
+
+            // Top focus-trap sentinel: Shift+Tab past the first control wraps to the last.
+            FocusScope {
+                width: 0px;
+                height: 0px;
+                focus-on-click: false;
+                accessible-role: none;
+                changed has-focus => {
+                    if self.has-focus {
+                        root.trap-last-pulse += 1;
+                    }
+                }
+            }
+
+            dlg-content := VerticalLayout {
+                padding: Theme.space-5;
+                spacing: Theme.space-3;
+
+                SectionTitle {
+                    text: "Set up New board";
+                }
+
+                // 3-step indicator: 1 Install, 2 Name, 3 Done.
+                HorizontalLayout {
+                    spacing: Theme.space-4;
+                    alignment: start;
+
+                    StepBadge {
+                        number: 1;
+                        label: "Install";
+                        active-step: root.active-step;
+                    }
+
+                    StepBadge {
+                        number: 2;
+                        label: "Name";
+                        active-step: root.active-step;
+                    }
+
+                    StepBadge {
+                        number: 3;
+                        label: "Done";
+                        active-step: root.active-step;
+                    }
+                }
+
+                // Fixed minimum height body keeps button positions steady across steps 1, 2, and 3 (P12).
+                Rectangle {
+                    min-height: 112px * Theme.text-scale;
+
+                    // Step 1: Install Firmware (progress bar hidden until install starts).
+                    if root.active-step == 1: VerticalLayout {
+                        alignment: start;
+                        padding-top: Theme.space-2;
+                        spacing: Theme.space-3;
+
+                        Body {
+                            text: "Keep the board plugged in.";
+                            color: Theme.secondary-text;
+                        }
+
+                        if root.is-installing: VerticalLayout {
+                            spacing: Theme.space-2;
+                            if root.install-status != "": Text {
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: self.text;
+                                text: root.install-status;
+                                font-size: Theme.caption;
+                                color: Theme.secondary-text;
+                                wrap: word-wrap;
+                            }
+
+                            ProgressBar {
+                                label: "Installing Firmware";
+                                value: root.install-pct;
+                                value-text: root.install-status;
+                            }
+                        }
+
+                        if root.install-failed: InfoBar {
+                            text: root.install-status != "" ? root.install-status : "Couldn't install Firmware.";
+                            severity: Severity.error;
+                            details: root.install-log;
+                        }
+                    }
+
+                    // Step 2: Name + Orientation share the step.
+                    if root.active-step == 2: VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.space-3;
+
+                        // Name row
+                        if !root.stack-fields: HorizontalLayout {
+                            spacing: Theme.space-4;
+                            min-height: Theme.control-height;
+                            Text {
+                                accessible-role: none;
+                                width: 112px * Theme.text-scale;
+                                text: "Name";
+                                font-size: Theme.body;
+                                color: Theme.secondary-text;
+                                vertical-alignment: center;
+                            }
+
+                            name-wide := TextField {
+                                property <int> fp: root.trap-first-pulse;
+                                changed fp => {
+                                    self.focus();
+                                }
+                                horizontal-stretch: 1;
+                                label: "Device name";
+                                value: root.wizard.name;
+                                placeholder: "Studio";
+                                description: root.wizard.name-invalid ? root.wizard.name-hint : "";
+                                enabled: !root.wizard.name-disabled && root.wizard.busy == "";
+                                invalid: root.wizard.name-invalid;
+                                commit-on-leave: false;
+                                edited(text) => {
+                                    root.name-edited(text);
+                                }
+                                accepted(text) => {
+                                    root.name-edited(text);
+                                    root.save();
+                                }
+                                init => {
+                                    self.focus();
+                                }
+                            }
+                        }
+                        if root.stack-fields: VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                accessible-role: none;
+                                text: "Name";
+                                font-size: Theme.body;
+                                color: Theme.secondary-text;
+                            }
+
+                            name-narrow := TextField {
+                                property <int> fp: root.trap-first-pulse;
+                                changed fp => {
+                                    self.focus();
+                                }
+                                label: "Device name";
+                                value: root.wizard.name;
+                                placeholder: "Studio";
+                                description: root.wizard.name-invalid ? root.wizard.name-hint : "";
+                                enabled: !root.wizard.name-disabled && root.wizard.busy == "";
+                                invalid: root.wizard.name-invalid;
+                                commit-on-leave: false;
+                                edited(text) => {
+                                    root.name-edited(text);
+                                }
+                                accepted(text) => {
+                                    root.name-edited(text);
+                                    root.save();
+                                }
+                                init => {
+                                    self.focus();
+                                }
+                            }
+                        }
+
+                        if root.wizard.name-invalid && root.wizard.name-hint != "": Text {
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: self.text;
+                            text: root.wizard.name-hint;
+                            font-size: Theme.caption;
+                            color: Theme.critical;
+                            wrap: word-wrap;
+                        }
+
+                        // Orientation row
+                        if !root.stack-fields: HorizontalLayout {
+                            spacing: Theme.space-4;
+                            min-height: Theme.control-height;
+                            Text {
+                                accessible-role: none;
+                                width: 112px * Theme.text-scale;
+                                text: "Orientation";
+                                font-size: Theme.body;
+                                color: Theme.secondary-text;
+                                vertical-alignment: center;
+                            }
+
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                alignment: start;
+                                Segmented {
+                                    label: "Orientation";
+                                    options: ["Landscape", "Portrait"];
+                                    current: root.wizard.orientation == "portrait" ? 1 : 0;
+                                    enabled: root.wizard.busy == "";
+                                    selected(index) => {
+                                        root.choose-orientation(index == 1 ? "portrait" : "landscape");
+                                    }
+                                }
+                            }
+                        }
+                        if root.stack-fields: VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                accessible-role: none;
+                                text: "Orientation";
+                                font-size: Theme.body;
+                                color: Theme.secondary-text;
+                            }
+
+                            HorizontalLayout {
+                                alignment: start;
+                                Segmented {
+                                    label: "Orientation";
+                                    options: ["Landscape", "Portrait"];
+                                    current: root.wizard.orientation == "portrait" ? 1 : 0;
+                                    enabled: root.wizard.busy == "";
+                                    selected(index) => {
+                                        root.choose-orientation(index == 1 ? "portrait" : "landscape");
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.wizard.offline != "": Text {
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: self.text;
+                            text: root.wizard.offline;
+                            font-size: Theme.caption;
+                            color: Theme.caution;
+                            wrap: word-wrap;
+                        }
+
+                        if root.wizard.error != "": InfoBar {
+                            text: root.wizard.error;
+                            severity: Severity.error;
+                            details: root.wizard.error-detail;
+                        }
+                    }
+
+                    // Step 3: Done.
+                    if root.active-step == 3: VerticalLayout {
+                        alignment: start;
+                        padding-top: Theme.space-2;
+                        spacing: Theme.space-2;
+
+                        HorizontalLayout {
+                            alignment: start;
+                            StatusDot {
+                                tone: "good";
+                                word: root.ready-text;
+                            }
+                        }
+                    }
+                }
+
+                // Footer buttons (secondary buttons bordered consistently per P13).
+                if !root.stack-buttons: HorizontalLayout {
+                    padding-top: Theme.space-1;
+                    spacing: Theme.space-2;
+                    alignment: end;
+
+                    if root.active-step == 1: ActionButton {
+                        property <int> fp: root.trap-first-pulse;
+                        changed fp => {
+                            self.focus();
+                        }
+                        text: "Cancel";
+                        enabled: !root.is-installing;
+                        clicked => {
+                            root.cancel();
+                        }
+                    }
+                    if root.active-step == 1: ActionButton {
+                        property <int> lp: root.trap-last-pulse;
+                        changed lp => {
+                            self.focus();
+                        }
+                        text: root.is-installing ? "Installing…" : root.install-failed ? "Retry" : "Install Firmware";
+                        primary: true;
+                        enabled: !root.is-installing;
+                        clicked => {
+                            root.install(root.board.id);
+                        }
+                        init => {
+                            self.focus();
+                        }
+                    }
+
+                    if root.active-step == 2: ActionButton {
+                        text: "Cancel";
+                        enabled: root.wizard.busy == "";
+                        clicked => {
+                            root.cancel();
+                        }
+                    }
+                    if root.active-step == 2: ActionButton {
+                        property <int> lp: root.trap-last-pulse;
+                        changed lp => {
+                            self.focus();
+                        }
+                        text: root.wizard.busy != "" ? root.wizard.busy : "Save";
+                        primary: true;
+                        enabled: root.wizard.busy == "" && !root.wizard.name-invalid && (root.wizard.live || root.wizard.id == "");
+                        clicked => {
+                            root.save();
+                        }
+                    }
+
+                    if root.active-step == 3: ActionButton {
+                        property <int> fp: root.trap-first-pulse;
+                        changed fp => {
+                            self.focus();
+                        }
+                        text: "Close";
+                        clicked => {
+                            root.close();
+                        }
+                    }
+                    if root.active-step == 3: ActionButton {
+                        property <int> lp: root.trap-last-pulse;
+                        changed lp => {
+                            self.focus();
+                        }
+                        text: "Edit Layout";
+                        primary: true;
+                        clicked => {
+                            root.edit-layout(root.wizard.id);
+                        }
+                        init => {
+                            self.focus();
+                        }
+                    }
+                }
+
+                if root.stack-buttons: VerticalLayout {
+                    padding-top: Theme.space-1;
+                    spacing: Theme.space-2;
+
+                    if root.active-step == 1: ActionButton {
+                        property <int> fp: root.trap-first-pulse;
+                        changed fp => {
+                            self.focus();
+                        }
+                        text: root.is-installing ? "Installing…" : root.install-failed ? "Retry" : "Install Firmware";
+                        primary: true;
+                        horizontal-stretch: 1;
+                        enabled: !root.is-installing;
+                        clicked => {
+                            root.install(root.board.id);
+                        }
+                        init => {
+                            self.focus();
+                        }
+                    }
+                    if root.active-step == 1: ActionButton {
+                        property <int> lp: root.trap-last-pulse;
+                        changed lp => {
+                            self.focus();
+                        }
+                        text: "Cancel";
+                        horizontal-stretch: 1;
+                        enabled: !root.is-installing;
+                        clicked => {
+                            root.cancel();
+                        }
+                    }
+
+                    if root.active-step == 2: ActionButton {
+                        text: root.wizard.busy != "" ? root.wizard.busy : "Save";
+                        primary: true;
+                        horizontal-stretch: 1;
+                        enabled: root.wizard.busy == "" && !root.wizard.name-invalid && (root.wizard.live || root.wizard.id == "");
+                        clicked => {
+                            root.save();
+                        }
+                    }
+                    if root.active-step == 2: ActionButton {
+                        property <int> lp: root.trap-last-pulse;
+                        changed lp => {
+                            self.focus();
+                        }
+                        text: "Cancel";
+                        horizontal-stretch: 1;
+                        enabled: root.wizard.busy == "";
+                        clicked => {
+                            root.cancel();
+                        }
+                    }
+
+                    if root.active-step == 3: ActionButton {
+                        property <int> fp: root.trap-first-pulse;
+                        changed fp => {
+                            self.focus();
+                        }
+                        text: "Edit Layout";
+                        primary: true;
+                        horizontal-stretch: 1;
+                        clicked => {
+                            root.edit-layout(root.wizard.id);
+                        }
+                        init => {
+                            self.focus();
+                        }
+                    }
+                    if root.active-step == 3: ActionButton {
+                        property <int> lp: root.trap-last-pulse;
+                        changed lp => {
+                            self.focus();
+                        }
+                        text: "Close";
+                        horizontal-stretch: 1;
+                        clicked => {
+                            root.close();
+                        }
+                    }
+                }
+            }
+
+            // Bottom focus-trap sentinel: Tab past the last control wraps to the first.
+            FocusScope {
+                width: 0px;
+                height: 0px;
+                focus-on-click: false;
+                accessible-role: none;
+                changed has-focus => {
+                    if self.has-focus {
+                        root.trap-first-pulse += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Legacy inline page kept for backwards compatibility.
 component BoardItem inherits Card {
     in property <BoardCard> board;
     callback install();
@@ -63,15 +654,12 @@ component BoardItem inherits Card {
     accessible-label: title.text;
 
     VerticalLayout {
-        padding: 16px;
-        spacing: 8px;
+        padding: Theme.space-4;
+        spacing: Theme.space-2;
         title := SectionTitle {
             text: root.board.step == "done" ? "Firmware installed" : "New board found";
         }
 
-        if root.board.step == "detected": Body {
-            text: "The board on " + root.board.port + " doesn't run Open TouchDeck Firmware yet.";
-        }
         if root.board.step == "waiting": Body {
             accessible-role: AccessibleRole.text;
             accessible-label: self.text;
@@ -79,7 +667,7 @@ component BoardItem inherits Card {
             color: Theme.caution;
         }
         if root.board.step == "installing": VerticalLayout {
-            spacing: 8px;
+            spacing: Theme.space-2;
             Body {
                 text: root.board.status;
             }
@@ -91,13 +679,8 @@ component BoardItem inherits Card {
             }
 
             Hint {
-                text: "Keep the board plugged in. This takes about a minute.";
+                text: "Keep the board plugged in.";
             }
-        }
-        if root.board.step == "done": Body {
-            accessible-role: AccessibleRole.text;
-            accessible-label: self.text;
-            text: "Next, name your Device.";
         }
         if root.board.step == "failed" || root.board.step == "declined": InfoBar {
             text: root.board.status;
@@ -128,325 +711,6 @@ component BoardItem inherits Card {
     }
 }
 
-// The title of the setup card, with the Device it sets up.
-component WizardTitle inherits VerticalLayout {
-    in property <string> status;
-    spacing: 2px;
-    SectionTitle {
-        text: "Set up your Device";
-    }
-
-    Hint {
-        text: root.status;
-    }
-}
-
-component CloseSetup inherits ActionButton {
-    text: "Close";
-    label: "Close setup";
-    description: "Setup won't open again by itself. You can open it here.";
-}
-
-// Back on the left and the step's actions on the right, or, when the card is narrow, the
-// actions stacked full width with the primary one first and Back last.
-component WizardFooter inherits VerticalLayout {
-    in property <bool> narrow;
-    in property <bool> back-shown;
-    in property <bool> back-enabled;
-    in property <bool> skip-shown;
-    in property <bool> skip-enabled;
-    in property <string> primary;
-    in property <bool> primary-enabled;
-    // The last step's Done takes focus, so Enter finishes.
-    in property <bool> primary-focused;
-    callback back();
-    callback skip();
-    callback primary-clicked();
-    padding-top: 4px;
-
-    if !root.narrow: HorizontalLayout {
-        spacing: 8px;
-        if root.back-shown: ActionButton {
-            text: "Back";
-            enabled: root.back-enabled;
-            clicked => {
-                root.back();
-            }
-        }
-        Rectangle { }
-
-        if root.skip-shown: ActionButton {
-            text: "Skip";
-            enabled: root.skip-enabled;
-            clicked => {
-                root.skip();
-            }
-        }
-        ActionButton {
-            text: root.primary;
-            primary: true;
-            enabled: root.primary-enabled;
-            clicked => {
-                root.primary-clicked();
-            }
-            init => {
-                if root.primary-focused {
-                    self.focus();
-                }
-            }
-        }
-    }
-    if root.narrow: VerticalLayout {
-        spacing: 8px;
-        ActionButton {
-            text: root.primary;
-            primary: true;
-            horizontal-stretch: 1;
-            enabled: root.primary-enabled;
-            clicked => {
-                root.primary-clicked();
-            }
-            init => {
-                if root.primary-focused {
-                    self.focus();
-                }
-            }
-        }
-        if root.skip-shown: ActionButton {
-            text: "Skip";
-            horizontal-stretch: 1;
-            enabled: root.skip-enabled;
-            clicked => {
-                root.skip();
-            }
-        }
-        if root.back-shown: ActionButton {
-            text: "Back";
-            horizontal-stretch: 1;
-            enabled: root.back-enabled;
-            clicked => {
-                root.back();
-            }
-        }
-    }
-}
-
-component WizardCard inherits Card {
-    in property <Wizard> wizard;
-    // Too narrow for a row of buttons beside each other.
-    property <bool> narrow: self.width < 400px * Theme.text-scale;
-    callback name-edited(string);
-    callback next();
-    callback back();
-    callback close();
-    callback choose-orientation(string);
-    callback update();
-    callback skip();
-
-    accessible-role: groupbox;
-    accessible-label: "Set up " + root.wizard.device-name;
-
-    VerticalLayout {
-        padding: 20px;
-        spacing: 12px;
-        // Close beside the title, or under it when the card is narrow.
-        if !root.narrow: HorizontalLayout {
-            spacing: 12px;
-            WizardTitle {
-                horizontal-stretch: 1;
-                status: root.wizard.device-name + " · " + root.wizard.device-status;
-            }
-
-            VerticalLayout {
-                alignment: start;
-                horizontal-stretch: 0;
-                CloseSetup {
-                    clicked => {
-                        root.close();
-                    }
-                }
-            }
-        }
-        if root.narrow: VerticalLayout {
-            spacing: 8px;
-            WizardTitle {
-                status: root.wizard.device-name + " · " + root.wizard.device-status;
-            }
-
-            HorizontalLayout {
-                alignment: start;
-                CloseSetup {
-                    clicked => {
-                        root.close();
-                    }
-                }
-            }
-        }
-
-        Text {
-            accessible-role: AccessibleRole.text;
-            accessible-label: self.text;
-            text: "Step " + root.wizard.step-n + " of " + root.wizard.step-total;
-            font-size: Theme.caption;
-            color: Theme.secondary-text;
-        }
-
-        if root.wizard.step == "name": VerticalLayout {
-            spacing: 8px;
-            GroupTitle {
-                text: "Name this Device";
-            }
-
-            name := TextField {
-                label: "Name";
-                value: root.wizard.name;
-                placeholder: "Desk";
-                description: root.wizard.name-hint;
-                enabled: !root.wizard.name-disabled;
-                invalid: root.wizard.name-invalid;
-                commit-on-leave: false;
-                edited(text) => {
-                    root.name-edited(text);
-                }
-                accepted(text) => {
-                    root.name-edited(text);
-                    root.next();
-                }
-                init => {
-                    self.focus();
-                }
-            }
-
-            Text {
-                accessible-role: none;
-                text: root.wizard.name-hint;
-                font-size: Theme.caption;
-                color: root.wizard.name-invalid ? Theme.critical : Theme.secondary-text;
-                wrap: word-wrap;
-            }
-        }
-
-        if root.wizard.step == "orientation": VerticalLayout {
-            spacing: 8px;
-            orientation-title := GroupTitle {
-                text: "How does it stand?";
-            }
-
-            Choices {
-                label: orientation-title.text;
-                tiles: true;
-                autofocus: true;
-                enabled: root.wizard.busy == "";
-                value: root.wizard.orientation;
-                choices: [
-                    { value: "landscape", label: "Landscape", hint: "" },
-                    { value: "portrait", label: "Portrait", hint: "" },
-                ];
-                chose(value) => {
-                    root.choose-orientation(value);
-                }
-            }
-
-            Hint {
-                text: "Each orientation keeps its own Layout. You can change it later in Settings.";
-            }
-        }
-
-        if root.wizard.step == "firmware": VerticalLayout {
-            spacing: 8px;
-            firmware-title := GroupTitle {
-                text: "Update Firmware";
-            }
-
-            if root.wizard.firmware-step == "idle": Body {
-                text: root.wizard.firmware-intro;
-            }
-            if root.wizard.firmware-step == "running" || root.wizard.firmware-step == "waiting": VerticalLayout {
-                spacing: 8px;
-                Body {
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: self.text;
-                    text: root.wizard.firmware-status;
-                }
-
-                ProgressBar {
-                    label: firmware-title.text;
-                    value: root.wizard.firmware-step == "running" ? root.wizard.firmware-pct : -1;
-                    value-text: root.wizard.firmware-status;
-                }
-
-                Hint {
-                    text: root.wizard.keep-plugged;
-                }
-            }
-            if root.wizard.firmware-step == "done" || root.wizard.firmware-step == "cancelled": Body {
-                accessible-role: AccessibleRole.text;
-                accessible-label: self.text;
-                text: root.wizard.firmware-status;
-            }
-            if root.wizard.firmware-step == "failed": InfoBar {
-                text: root.wizard.firmware-status;
-                severity: Severity.error;
-                details: root.wizard.firmware-log;
-            }
-        }
-
-        if root.wizard.step == "done": VerticalLayout {
-            spacing: 8px;
-            GroupTitle {
-                text: root.wizard.done-title;
-            }
-
-            Body {
-                text: root.wizard.done-text;
-            }
-        }
-
-        if root.wizard.offline != "": Text {
-            accessible-role: AccessibleRole.text;
-            accessible-label: self.text;
-            text: root.wizard.offline;
-            font-size: Theme.body;
-            color: Theme.caution;
-            wrap: word-wrap;
-        }
-        if root.wizard.error != "": InfoBar {
-            text: root.wizard.error;
-            severity: Severity.error;
-            details: root.wizard.error-detail;
-        }
-
-        WizardFooter {
-            narrow: root.narrow;
-            back-shown: !root.wizard.first && root.wizard.step != "done";
-            back-enabled: root.wizard.busy == "" && !root.wizard.updating;
-            // The Firmware step can be skipped until its update is done.
-            skip-shown: root.wizard.step == "firmware" && root.wizard.firmware-step != "done";
-            skip-enabled: !root.wizard.updating;
-            primary: root.wizard.step == "done" ? "Done"
-                : self.skip-shown ? (root.wizard.updating ? "Updating…" : root.wizard.firmware-step == "failed" ? "Retry" : "Update")
-                : root.wizard.busy != "" ? root.wizard.busy : "Next";
-            primary-enabled: root.wizard.step == "done" || (root.wizard.live && root.wizard.busy == "" && !root.wizard.updating);
-            primary-focused: root.wizard.step == "done";
-            back => {
-                root.back();
-            }
-            skip => {
-                root.skip();
-            }
-            primary-clicked => {
-                if root.wizard.step == "done" {
-                    root.close();
-                } else if self.skip-shown {
-                    root.update();
-                } else {
-                    root.next();
-                }
-            }
-        }
-    }
-}
-
 export component SetupPage inherits ScrollingPage {
     in property <[BoardCard]> boards;
     in property <[string]> ignored;
@@ -468,31 +732,84 @@ export component SetupPage inherits ScrollingPage {
     title: "Setup";
 
     PageTitle {
-        text: "Setup";
+        text: "Set up New board";
     }
 
-    if root.wizard-open: WizardCard {
-        wizard: root.wizard;
-        name-edited(text) => {
-            root.name-edited(text);
-        }
-        next => {
-            root.next();
-        }
-        back => {
-            root.back();
-        }
-        close => {
-            root.close();
-        }
-        choose-orientation(value) => {
-            root.choose-orientation(value);
-        }
-        update => {
-            root.update();
-        }
-        skip => {
-            root.skip();
+    if root.wizard-open: Card {
+        VerticalLayout {
+            padding: 20px;
+            spacing: Theme.space-3;
+            SectionTitle {
+                text: "Set up New board";
+            }
+
+            if root.wizard.step == "name" || root.wizard.step == "orientation": VerticalLayout {
+                spacing: Theme.space-3;
+                TextField {
+                    label: "Name";
+                    value: root.wizard.name;
+                    placeholder: "Studio";
+                    invalid: root.wizard.name-invalid;
+                    enabled: !root.wizard.name-disabled;
+                    commit-on-leave: false;
+                    edited(text) => {
+                        root.name-edited(text);
+                    }
+                    accepted(text) => {
+                        root.name-edited(text);
+                        root.next();
+                    }
+                }
+
+                Segmented {
+                    label: "Orientation";
+                    options: ["Landscape", "Portrait"];
+                    current: root.wizard.orientation == "portrait" ? 1 : 0;
+                    enabled: root.wizard.busy == "";
+                    selected(index) => {
+                        root.choose-orientation(index == 1 ? "portrait" : "landscape");
+                    }
+                }
+            }
+
+            if root.wizard.step == "firmware": VerticalLayout {
+                spacing: Theme.space-2;
+                Body {
+                    text: "Keep the board plugged in.";
+                    color: Theme.secondary-text;
+                }
+                if root.wizard.firmware-step == "running" || root.wizard.firmware-step == "waiting": ProgressBar {
+                    label: "Installing Firmware";
+                    value: root.wizard.firmware-step == "running" ? root.wizard.firmware-pct : -1;
+                    value-text: root.wizard.firmware-status;
+                }
+                if root.wizard.firmware-step == "failed": InfoBar {
+                    text: root.wizard.firmware-status;
+                    severity: Severity.error;
+                    details: root.wizard.firmware-log;
+                }
+            }
+
+            if root.wizard.step == "done": Body {
+                text: root.wizard.done-title;
+            }
+
+            ButtonPair {
+                first: root.wizard.step == "done" ? "Close" : root.wizard.step == "firmware" ? "Install Firmware" : "Save";
+                second: "Cancel";
+                first-clicked => {
+                    if root.wizard.step == "done" {
+                        root.close();
+                    } else if root.wizard.step == "firmware" {
+                        root.update();
+                    } else {
+                        root.next();
+                    }
+                }
+                second-clicked => {
+                    root.close();
+                }
+            }
         }
     }
 
@@ -510,16 +827,12 @@ export component SetupPage inherits ScrollingPage {
     }
 
     if root.later.length > 0: VerticalLayout {
-        spacing: 8px;
-        GroupTitle {
-            text: "Not set up yet";
-        }
-
+        spacing: Theme.space-2;
         for device in root.later: Card {
             HorizontalLayout {
-                padding: 12px;
-                padding-left: 16px;
-                spacing: 12px;
+                padding: Theme.space-3;
+                padding-left: Theme.space-4;
+                spacing: Theme.space-3;
                 Body {
                     text: device.name;
                     vertical-alignment: center;
@@ -539,7 +852,7 @@ export component SetupPage inherits ScrollingPage {
     }
 
     if root.ignored.length > 0: VerticalLayout {
-        spacing: 8px;
+        spacing: Theme.space-2;
         GroupTitle {
             text: "Ignored New boards";
         }
@@ -549,25 +862,9 @@ export component SetupPage inherits ScrollingPage {
             ActionButton {
                 text: "New board";
                 label: "New board on " + id;
-                description: "Ignored. Choose it to install Firmware.";
                 clicked => {
                     root.restore(id);
                 }
-            }
-        }
-    }
-
-    if !root.wizard-open && root.boards.length == 0 && root.later.length == 0: Card {
-        VerticalLayout {
-            padding: 24px;
-            spacing: 8px;
-            SectionTitle {
-                text: "Nothing to set up";
-            }
-
-            Body {
-                text: "Plug in a new board or a Device with a USB data cable. Setup starts here by itself.";
-                color: Theme.secondary-text;
             }
         }
     }

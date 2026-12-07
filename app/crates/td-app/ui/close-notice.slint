@@ -7,6 +7,16 @@ export component CloseNotice inherits Rectangle {
     callback quit();
 
     background: Theme.smoke;
+    // It opens as one object: the smoke and the card fade in together, the card from 97 %.
+    property <bool> shown;
+    init => {
+        self.shown = true;
+    }
+    opacity: self.shown ? 1 : 0;
+    animate opacity {
+        duration: Theme.fade(180ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
 
     // Clicks behind the notice don't reach the page.
     TouchArea { }
@@ -17,10 +27,29 @@ export component CloseNotice inherits Rectangle {
                 root.keep-running();
                 return accept;
             }
+            // Tab stays inside the notice: it moves between the two buttons and nowhere else.
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                if keep.has-focus {
+                    leave.focus();
+                } else {
+                    keep.focus();
+                }
+                return accept;
+            }
             return reject;
         }
 
         dialog := Rectangle {
+            transform-scale: root.shown ? 1 : 0.97;
+            animate transform-scale {
+                duration: Theme.move(180ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+            // Side by side when they fit, stacked at large text sizes.
+            property <bool> wide: self.width >= 300px * Theme.text-scale;
+            property <length> gap: 8px;
+            property <length> button-height: max(keep.min-height, leave.min-height);
+
             accessible-role: groupbox;
             accessible-label: title.text;
             width: min(root.width - 32px, max(440px, 320px * Theme.text-scale));
@@ -28,8 +57,8 @@ export component CloseNotice inherits Rectangle {
             x: (root.width - self.width) / 2;
             y: max(16px, (root.height - self.height) / 2);
             background: Theme.dialog;
-            border-radius: 8px;
-            border-width: 1px;
+            border-radius: Theme.radius-card;
+            border-width: Theme.high-contrast ? 2px : 1px;
             border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
             drop-shadow-blur: Theme.high-contrast ? 0 : 32px;
             drop-shadow-offset-y: 8px;
@@ -46,13 +75,15 @@ export component CloseNotice inherits Rectangle {
                     text: "Closing the window leaves Open TouchDeck running in the system tray, so your Devices keep working. To stop it, choose Quit from the tray icon's menu.";
                 }
 
-                // Side by side when they fit, stacked at large text sizes.
-                if dialog.width >= 300px * Theme.text-scale: HorizontalLayout {
-                    padding-top: 12px;
-                    spacing: 8px;
-                    ActionButton {
+                // Both buttons exist once, so Tab can move between them by name.
+                buttons := Rectangle {
+                    min-height: 12px + (dialog.wide ? dialog.button-height : 2 * dialog.button-height + dialog.gap);
+                    leave := ActionButton {
                         text: "Quit";
-                        horizontal-stretch: 1;
+                        x: 0;
+                        y: dialog.wide ? 12px : 12px + dialog.button-height + dialog.gap;
+                        width: dialog.wide ? (buttons.width - dialog.gap) / 2 : buttons.width;
+                        height: dialog.button-height;
                         clicked => {
                             root.quit();
                         }
@@ -61,33 +92,15 @@ export component CloseNotice inherits Rectangle {
                     keep := ActionButton {
                         text: "Keep running";
                         primary: true;
-                        horizontal-stretch: 1;
+                        x: dialog.wide ? (buttons.width + dialog.gap) / 2 : 0;
+                        y: 12px;
+                        width: dialog.wide ? (buttons.width - dialog.gap) / 2 : buttons.width;
+                        height: dialog.button-height;
                         clicked => {
                             root.keep-running();
                         }
                         init => {
                             self.focus();
-                        }
-                    }
-                }
-                if dialog.width < 300px * Theme.text-scale: VerticalLayout {
-                    padding-top: 12px;
-                    spacing: 8px;
-                    ActionButton {
-                        text: "Keep running";
-                        primary: true;
-                        clicked => {
-                            root.keep-running();
-                        }
-                        init => {
-                            self.focus();
-                        }
-                    }
-
-                    ActionButton {
-                        text: "Quit";
-                        clicked => {
-                            root.quit();
                         }
                     }
                 }

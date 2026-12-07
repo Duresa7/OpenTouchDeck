@@ -736,3 +736,27 @@ fn startup_sweep_removes_staging_left_by_a_read_blocked_through_shutdown() {
     remaining.sort();
     assert_eq!(remaining, unrelated);
 }
+
+#[test]
+fn a_check_without_install_reads_only_the_feed_and_names_the_release_page() {
+    let mut updater = fixture();
+    let newer = updater.newer_release(&|| false).unwrap();
+    assert_eq!(
+        newer,
+        Some(NewerRelease {
+            version: Version::parse(VERSION).unwrap(),
+            page: format!("https://github.com/Duresa7/OpenTouchDeck/releases/tag/v{VERSION}"),
+        })
+    );
+    assert_eq!(updater.http.requests.get(), 1, "only the feed, no download");
+    // It counts as the day's check.
+    assert!(updater.poll(&AppSettings::default(), &|| false).is_none());
+
+    let mut current = fixture();
+    current.current = Version::parse(VERSION).unwrap();
+    assert_eq!(current.newer_release(&|| false).unwrap(), None);
+    assert!(matches!(
+        fixture().newer_release(&|| true),
+        Err(Failure::Cancelled)
+    ));
+}

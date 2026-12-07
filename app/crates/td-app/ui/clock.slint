@@ -1,0 +1,620 @@
+// The Virtual Device's screensaver clock: its settings and the four faces.
+// All twelve fonts are SIL OFL 1.1; their licences sit next to them in idle-fonts/.
+import "idle-fonts/Archivo-SemiBold.ttf";
+import "idle-fonts/Inter-SemiBold.ttf";
+import "idle-fonts/Outfit-Medium.ttf";
+import "idle-fonts/Oswald-Medium.ttf";
+import "idle-fonts/BebasNeue-Regular.ttf";
+import "idle-fonts/BigShouldersDisplay-Bold.ttf";
+import "idle-fonts/DMSerifDisplay-Regular.ttf";
+import "idle-fonts/Fraunces72pt-SemiBold.ttf";
+import "idle-fonts/SpaceMono-Regular.ttf";
+import "idle-fonts/JetBrainsMono-Medium.ttf";
+import "idle-fonts/Orbitron-SemiBold.ttf";
+import "idle-fonts/DSEG7Classic-Bold.ttf";
+
+// Keys are stable and stored in settings: face "big" | "date" | "analogue" | "corner";
+// font is a key from ClockFonts.fonts. Rust fills `colour` and `rgb`; the UI sends `colour`.
+export struct ClockSettings {
+    face: string,
+    hour24: bool,
+    show-date: bool,
+    show-seconds: bool,
+    // "#RRGGBB". A preset key from older settings ("blue") also draws.
+    colour: string,
+    font: string,
+    // The colour as Rust read it. Transparent when unset: the faces then read `colour`.
+    rgb: color,
+    // Up to three custom colours picked lately, newest first.
+    recent: [color],
+    // From the Screen tab: show the colour on the Virtual Device without saving it (a drag).
+    preview: bool,
+    // From the Screen tab: the colour picker closed, so keep its colour among the recent ones.
+    keep-recent: bool,
+}
+
+// One moment, already formatted by Rust for the locale and the 12 or 24-hour choice.
+export struct ClockMoment {
+    // "13:05" or "1:05" (no seconds, no meridiem); "--:--" before the first clock sync.
+    time: string,
+    seconds: string,
+    // "AM", "PM" or "".
+    meridiem: string,
+    weekday: string,
+    weekday-short: string,
+    // Day of the month, "6".
+    day: string,
+    // "6 December" or "December 6".
+    date: string,
+    // "6 December 2026" or "December 6, 2026".
+    date-year: string,
+    hour: int,
+    minute: int,
+    second: int,
+}
+
+// One font: the stored key, its name in the Font list, and how to draw it.
+export struct ClockFont {
+    key: string,
+    label: string,
+    family: string,
+    weight: int,
+}
+
+export struct ClockFaceInfo {
+    key: string,
+    label: string,
+}
+
+export struct ClockColour {
+    key: string,
+    label: string,
+    color: color,
+}
+
+// The faces in display order, the fonts every face offers, and the colour presets.
+export global ClockFonts {
+    out property <[ClockFaceInfo]> faces: [
+        { key: "big", label: "Big digits" },
+        { key: "date", label: "Digits and date" },
+        { key: "analogue", label: "Analogue" },
+        { key: "corner", label: "Corner" },
+    ];
+    // td_core ClockFont, in the same order. The first is the default.
+    out property <[ClockFont]> fonts: [
+        { key: "archivo", label: "Archivo", family: "Archivo", weight: 600 },
+        { key: "inter", label: "Inter", family: "Inter", weight: 600 },
+        { key: "outfit", label: "Outfit", family: "Outfit", weight: 500 },
+        { key: "oswald", label: "Oswald", family: "Oswald", weight: 500 },
+        { key: "bebas", label: "Bebas Neue", family: "Bebas Neue", weight: 400 },
+        { key: "big-shoulders", label: "Big Shoulders", family: "Big Shoulders Display", weight: 700 },
+        { key: "dm-serif", label: "DM Serif Display", family: "DM Serif Display", weight: 400 },
+        { key: "fraunces", label: "Fraunces", family: "Fraunces 72pt", weight: 600 },
+        { key: "space-mono", label: "Space Mono", family: "Space Mono", weight: 400 },
+        { key: "jetbrains-mono", label: "JetBrains Mono", family: "JetBrains Mono", weight: 500 },
+        { key: "orbitron", label: "Orbitron", family: "Orbitron", weight: 600 },
+        { key: "dseg7", label: "DSEG7 Classic", family: "DSEG7 Classic", weight: 700 },
+    ];
+    out property <[ClockColour]> colours: [
+        { key: "blue", label: "Blue", color: #58a8ff },
+        { key: "green", label: "Green", color: #40d890 },
+        { key: "amber", label: "Amber", color: #ffb020 },
+        { key: "pink", label: "Pink", color: #ff7a90 },
+        { key: "white", label: "White", color: #f2f4f7 },
+    ];
+
+    // The font to draw: `font` when it is one of ours, else Archivo.
+    public pure function valid-font(font: string) -> string {
+        root.index-of(font) >= 0 ? font : "archivo"
+    }
+
+    // The font's place in `fonts`, or -1.
+    public pure function index-of(font: string) -> int {
+        font == "archivo" ? 0 : font == "inter" ? 1 : font == "outfit" ? 2 : font == "oswald" ? 3
+            : font == "bebas" ? 4 : font == "big-shoulders" ? 5 : font == "dm-serif" ? 6
+            : font == "fraunces" ? 7 : font == "space-mono" ? 8 : font == "jetbrains-mono" ? 9
+            : font == "orbitron" ? 10 : font == "dseg7" ? 11 : -1
+    }
+
+    public pure function family(font: string) -> string {
+        root.fonts[max(0, root.index-of(font))].family
+    }
+
+    public pure function weight(font: string) -> int {
+        root.fonts[max(0, root.index-of(font))].weight
+    }
+
+    public pure function label(font: string) -> string {
+        root.fonts[max(0, root.index-of(font))].label
+    }
+
+    // DSEG7 draws only digits and the colon, so a face's words fall back to Archivo.
+    public pure function digits-only(font: string) -> bool {
+        font == "dseg7"
+    }
+
+    public pure function text-font(font: string) -> string {
+        root.digits-only(font) ? "archivo" : root.valid-font(font)
+    }
+
+    // Fixed-width digits, drawn a little tighter.
+    public pure function mono(font: string) -> bool {
+        font == "space-mono" || font == "jetbrains-mono"
+    }
+
+    // The digits' size against Archivo's, so narrow faces fill and wide ones still fit.
+    public pure function scale(font: string) -> float {
+        font == "bebas" || font == "big-shoulders" ? 1.16
+            : font == "oswald" ? 1.08
+            : font == "fraunces" || font == "outfit" ? 0.98
+            : font == "inter" ? 0.96
+            : font == "space-mono" || font == "jetbrains-mono" ? 0.84
+            : font == "orbitron" ? 0.78
+            : font == "dseg7" ? 0.8
+            : 1
+    }
+
+    // Letter spacing in em: tighter for the monospaced fonts.
+    public pure function spacing(font: string) -> float {
+        root.mono(font) ? -0.04 : font == "bebas" ? 0.01 : font == "dseg7" || font == "orbitron" ? 0 : -0.01
+    }
+
+    // A preset key's colour; Blue for anything else.
+    public pure function colour-of(key: string) -> color {
+        key == "green" ? #40d890 : key == "amber" ? #ffb020 : key == "pink" ? #ff7a90 : key == "white" ? #f2f4f7 : #58a8ff
+    }
+
+    // The colour the faces draw: Rust's `rgb` when set, else the preset key.
+    public pure function accent(settings: ClockSettings) -> color {
+        settings.rgb.alpha > 0 ? settings.rgb : root.colour-of(settings.colour)
+    }
+
+    pure function digit(n: int) -> string {
+        n == 10 ? "A" : n == 11 ? "B" : n == 12 ? "C" : n == 13 ? "D" : n == 14 ? "E" : n == 15 ? "F" : "\{n}"
+    }
+
+    pure function byte(n: int) -> string {
+        root.digit(floor(n / 16)) + root.digit(mod(n, 16))
+    }
+
+    // "#RRGGBB".
+    public pure function hex(c: color) -> string {
+        "#" + root.byte(c.red) + root.byte(c.green) + root.byte(c.blue)
+    }
+
+    // The label of the preset with this colour, or "".
+    public pure function preset-name(c: color) -> string {
+        root.hex(c) == "#58A8FF" ? "Blue" : root.hex(c) == "#40D890" ? "Green" : root.hex(c) == "#FFB020" ? "Amber"
+            : root.hex(c) == "#FF7A90" ? "Pink" : root.hex(c) == "#F2F4F7" ? "White" : ""
+    }
+
+    // Black or white, whichever reads on `c` (0.299 R + 0.587 G + 0.114 B > 150 is light).
+    public pure function ink-on(c: color) -> color {
+        0.299 * c.red + 0.587 * c.green + 0.114 * c.blue > 150 ? #000000 : #ffffff
+    }
+}
+
+// The time with its seconds and meridiem. AM sits small at the top of a side column and the
+// seconds at its foot, so "34" and "AM" never read as one token (council C1).
+component TimeRow inherits HorizontalLayout {
+    in property <string> time;
+    in property <string> seconds;
+    in property <string> meridiem;
+    in property <bool> show-seconds;
+    in property <bool> ghost;
+    in property <string> family;
+    in property <int> weight;
+    in property <length> size;
+    in property <float> spacing-em: 0;
+    in property <color> digits;
+    in property <color> side;
+    in property <float> side-opacity: 0.8;
+    // Seconds as a fraction of the time's size.
+    in property <float> seconds-scale: 0.3;
+    property <bool> unset: root.time == "--:--";
+    property <length> line: root.size * 1.0;
+    alignment: center;
+    spacing: root.size * 0.12;
+
+    Rectangle {
+        // Reserve the width of "88:88" / "8:88" in this face so proportional clock fonts never
+        // jitter horizontally when digits tick.
+        width: max(digits-max.preferred-width, digits.preferred-width);
+        height: root.line;
+        Rectangle {
+            visible: false;
+            width: 0;
+            height: 0;
+            digits-max := Text {
+                text: root.time.character-count > 4 ? "88:88" : "8:88";
+                font-family: root.family;
+                font-weight: root.weight;
+                font-size: root.size;
+                letter-spacing: root.size * root.spacing-em;
+            }
+        }
+        if root.ghost && !root.unset: Text {
+            x: 0;
+            width: parent.width;
+            height: parent.height;
+            text: root.time.character-count > 4 ? "88:88" : "8:88";
+            font-family: root.family;
+            font-weight: root.weight;
+            font-size: root.size;
+            color: root.digits;
+            opacity: 0.1;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        digits := Text {
+            x: (parent.width - self.preferred-width) / 2;
+            height: parent.height;
+            text: root.time;
+            font-family: root.family;
+            font-weight: root.weight;
+            font-size: root.size;
+            letter-spacing: root.size * root.spacing-em;
+            color: root.digits;
+            opacity: root.unset ? 0.4 : 1;
+            vertical-alignment: center;
+        }
+    }
+
+    if !root.unset && (root.meridiem != "" || root.show-seconds): VerticalLayout {
+        height: root.line;
+        // Roughly the digits' cap top and baseline inside the line box.
+        padding-top: root.line * 0.2;
+        padding-bottom: root.line * 0.17;
+        alignment: space-between;
+        Text {
+            text: root.meridiem;
+            visible: root.meridiem != "";
+            font-family: "Archivo";
+            font-weight: 600;
+            font-size: root.size * 0.18;
+            letter-spacing: root.size * 0.004;
+            color: root.side;
+            opacity: root.side-opacity;
+        }
+        Rectangle {
+            height: secs.preferred-height;
+            width: root.show-seconds ? max(secs-max.preferred-width, secs.preferred-width) : 0px;
+            Rectangle {
+                visible: false;
+                width: 0;
+                height: 0;
+                secs-max := Text {
+                    text: "88";
+                    font-family: root.family;
+                    font-weight: root.weight;
+                    font-size: root.size * root.seconds-scale;
+                }
+            }
+            if root.ghost && root.show-seconds: Text {
+                width: parent.width;
+                height: parent.height;
+                text: "88";
+                font-family: root.family;
+                font-weight: root.weight;
+                font-size: root.size * root.seconds-scale;
+                color: root.side;
+                opacity: 0.1;
+            }
+            secs := Text {
+                text: root.show-seconds ? root.seconds : "";
+                font-family: root.family;
+                font-weight: root.weight;
+                font-size: root.size * root.seconds-scale;
+                color: root.side;
+                opacity: root.side-opacity;
+            }
+        }
+    }
+}
+
+// Draws one face on a 1024 x 600 design screen scaled to fit its size, from a thumbnail to full
+// screen. Rust validates the settings; an unknown font draws Archivo.
+export component ClockFace inherits Rectangle {
+    in property <ClockSettings> settings: {
+        face: "big",
+        hour24: true,
+        show-date: true,
+        show-seconds: false,
+        colour: "blue",
+        font: "archivo",
+    };
+    // A sample moment, so a thumbnail draws a plausible face without Rust.
+    in property <ClockMoment> moment: {
+        time: "10:09",
+        seconds: "30",
+        meridiem: "",
+        weekday: "Sunday",
+        weekday-short: "Sun",
+        day: "6",
+        date: "6 December",
+        date-year: "6 December 2026",
+        hour: 10,
+        minute: 9,
+        second: 30,
+    };
+    in property <string> time: root.moment.time;
+    // Moves the face a few pixels each minute against burn-in. Off for still thumbnails.
+    in property <bool> drift: true;
+    in property <bool> reduce-motion;
+
+    property <length> u: min(root.width / 1024, root.height / 600);
+    property <string> face: root.settings.face;
+    property <string> font: ClockFonts.valid-font(root.settings.font);
+    property <string> family: ClockFonts.family(root.font);
+    property <int> weight: ClockFonts.weight(root.font);
+    // Words (weekday, date) draw in the font, or Archivo when it has digits only.
+    property <string> text-family: ClockFonts.family(ClockFonts.text-font(root.font));
+    property <int> text-weight: ClockFonts.weight(ClockFonts.text-font(root.font));
+    property <float> scale: ClockFonts.scale(root.font);
+    property <bool> mono: ClockFonts.mono(root.font);
+    property <color> accent: ClockFonts.accent(root.settings);
+    property <bool> secs: root.settings.show-seconds && root.time != "--:--";
+    property <bool> date-shown: root.settings.show-date && root.moment.date != "";
+    property <string> meridiem: root.face == "analogue" ? "" : root.moment.meridiem;
+    // Wider rows take smaller digits so "12:58 59 PM" still fits.
+    property <float> fit: (root.secs ? 0.84 : 1) * (root.meridiem != "" ? 0.88 : 1);
+    property <int> minute: root.moment.minute;
+
+    background: black;
+    clip: true;
+
+    // The 1024 x 600 design screen, centred.
+    screen := Rectangle {
+        width: 1024 * root.u;
+        height: 600 * root.u;
+        x: (root.width - self.width) / 2 + (root.drift ? (mod(root.minute * 7, 13) - 6) * root.u : 0);
+        y: (root.height - self.height) / 2 + (root.drift ? (mod(root.minute * 5, 9) - 4) * root.u : 0);
+        animate x, y {
+            duration: root.reduce-motion ? 0ms : 2s;
+            easing: cubic-bezier(0.77, 0, 0.175, 1);
+        }
+
+        // 1 Big digits: centred digits, a quiet date under them.
+        if root.face == "big": VerticalLayout {
+            alignment: center;
+            spacing: 28 * root.u;
+            TimeRow {
+                time: root.time;
+                seconds: root.moment.seconds;
+                meridiem: root.meridiem;
+                show-seconds: root.secs;
+                ghost: root.font == "dseg7";
+                family: root.family;
+                weight: root.weight;
+                size: 292 * root.scale * root.u * root.fit;
+                spacing-em: ClockFonts.spacing(root.font);
+                digits: root.accent;
+                side: root.accent;
+            }
+            if root.date-shown: Text {
+                text: root.moment.weekday + ", " + root.moment.date;
+                font-family: "Archivo";
+                font-weight: 600;
+                font-size: 32 * root.u;
+                color: white;
+                opacity: 0.8;
+                horizontal-alignment: center;
+            }
+        }
+
+        // 2 Digits and date: weekday, white digits, a progress rule, the full date.
+        if root.face == "date": dateface := VerticalLayout {
+            property <bool> mono: root.mono;
+            alignment: center;
+            padding-left: 72 * root.u;
+            padding-right: 72 * root.u;
+            if root.date-shown: Text {
+                text: root.moment.weekday;
+                font-family: root.text-family;
+                font-weight: root.text-weight;
+                font-size: (dateface.mono ? 32 : 40) * root.u;
+                color: root.accent;
+            }
+            HorizontalLayout {
+                alignment: start;
+                padding-top: 8 * root.u;
+                padding-bottom: 24 * root.u;
+                padding-left: -8 * root.u;
+                TimeRow {
+                    alignment: start;
+                    time: root.time;
+                    seconds: root.moment.seconds;
+                    meridiem: root.meridiem;
+                    show-seconds: root.secs;
+                    family: root.family;
+                    weight: root.weight;
+                    size: 212 * min(1.06, root.scale) * root.u * root.fit;
+                    spacing-em: dateface.mono ? -0.04 : 0;
+                    digits: white;
+                    side: root.accent;
+                    side-opacity: 1;
+                }
+            }
+            Rectangle {
+                height: 4 * root.u;
+                border-radius: 2 * root.u;
+                background: #1d2228;
+                clip: true;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * (root.secs ? root.moment.second / 59 : root.minute / 59);
+                    border-radius: 2 * root.u;
+                    background: root.accent;
+                }
+            }
+            if root.date-shown: Text {
+                text: root.moment.date-year;
+                font-family: root.text-family;
+                font-weight: root.text-weight;
+                font-size: (dateface.mono ? 30 : 36) * root.u;
+                color: white;
+                opacity: 0.8;
+                // The 20 px gap above the date line.
+                height: self.preferred-height + 20 * root.u;
+                vertical-alignment: bottom;
+            }
+        }
+
+        // 3 Analogue: a 540 px dial; the date sits in a window at 3 o'clock (council C2).
+        if root.face == "analogue": dial := Rectangle {
+            property <length> d: 540 * root.u;
+            property <length> c: self.d / 2;
+            // Dial units: the dial is 540 units across with its centre at 270.
+            property <length> k: self.d / 540;
+            property <angle> hour-angle: (mod(root.moment.hour, 12) + root.minute / 60) * 30deg;
+            property <angle> minute-angle: (root.minute + root.moment.second / 60) * 6deg;
+            property <angle> second-angle: root.moment.second * 6deg;
+            width: self.d;
+            height: self.d;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+
+            for i in 60: Path {
+                property <bool> major: mod(i, 5) == 0;
+                property <float> inner: self.major ? 236 : 246;
+                property <angle> a: i * 6deg;
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: -270;
+                viewbox-y: -270;
+                viewbox-width: 540;
+                viewbox-height: 540;
+                stroke: self.major ? white : #4a515a;
+                stroke-width: (self.major ? 5 : 2) * parent.k;
+                stroke-line-cap: round;
+                MoveTo {
+                    x: sin(parent.a) * parent.inner;
+                    y: -cos(parent.a) * parent.inner;
+                }
+                LineTo {
+                    x: sin(parent.a) * 256;
+                    y: -cos(parent.a) * 256;
+                }
+            }
+
+            for n[i] in ["12", "3", "6", "9"]: Text {
+                property <angle> a: i * 90deg;
+                width: 80 * parent.k;
+                height: 50 * parent.k;
+                x: parent.c + sin(self.a) * 190 * parent.k - self.width / 2;
+                y: parent.c - cos(self.a) * 190 * parent.k - self.height / 2;
+                text: n;
+                font-family: root.family;
+                font-weight: root.weight;
+                font-size: 36 * parent.k;
+                color: white;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if root.date-shown: Rectangle {
+                width: 92 * parent.k;
+                height: 36 * parent.k;
+                x: parent.c + 112 * parent.k - self.width / 2;
+                y: parent.c - self.height / 2;
+                border-radius: 6 * parent.k;
+                border-width: 2 * parent.k;
+                border-color: #2a2e33;
+                Text {
+                    text: root.moment.weekday-short + " " + root.moment.day;
+                    font-family: "Archivo";
+                    font-weight: 600;
+                    font-size: 20 * dial.k;
+                    color: root.accent;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Hour, minute and second hands, drawn from just behind the pivot.
+            for hand[i] in [
+                { length: 128, tail: 22, width: 13 },
+                { length: 212, tail: 28, width: 8 },
+                { length: 230, tail: 46, width: 4 },
+            ]: Path {
+                property <angle> a: i == 0 ? parent.hour-angle : i == 1 ? parent.minute-angle : parent.second-angle;
+                visible: i < 2 || root.secs;
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: -270;
+                viewbox-y: -270;
+                viewbox-width: 540;
+                viewbox-height: 540;
+                stroke: i == 0 ? white : i == 1 ? (root.secs ? white : root.accent) : root.accent;
+                stroke-width: hand.width * parent.k;
+                stroke-line-cap: round;
+                MoveTo {
+                    x: -sin(parent.a) * hand.tail;
+                    y: cos(parent.a) * hand.tail;
+                }
+                LineTo {
+                    x: sin(parent.a) * hand.length;
+                    y: -cos(parent.a) * hand.length;
+                }
+            }
+
+            Rectangle {
+                width: 20 * parent.k;
+                height: self.width;
+                x: parent.c - self.width / 2;
+                y: parent.c - self.height / 2;
+                border-radius: self.width / 2;
+                background: black;
+                border-width: 5 * parent.k;
+                border-color: root.accent;
+            }
+        }
+
+        // 4 Corner: heavy digits bottom left, a solid date behind an accent rule, on a 64 px margin.
+        if root.face == "corner": cornerface := HorizontalLayout {
+            property <bool> mono: root.mono;
+            padding: 64 * root.u;
+            alignment: start;
+            spacing: 32 * root.u;
+            VerticalLayout {
+                alignment: end;
+                TimeRow {
+                    alignment: start;
+                    time: root.time;
+                    seconds: root.moment.seconds;
+                    meridiem: root.meridiem;
+                    show-seconds: root.secs;
+                    family: root.family;
+                    weight: root.weight;
+                    size: 148 * (root.scale > 1 ? 1.19 : root.scale) * root.u * root.fit;
+                    spacing-em: cornerface.mono ? -0.04 : 0;
+                    seconds-scale: 0.4;
+                    digits: root.accent;
+                    side: root.accent;
+                }
+            }
+            if root.date-shown: VerticalLayout {
+                alignment: end;
+                padding-bottom: 12 * root.u;
+                HorizontalLayout {
+                    spacing: 32 * root.u;
+                    Rectangle {
+                        width: 4 * root.u;
+                        background: root.accent;
+                    }
+                    VerticalLayout {
+                        for line in [root.moment.weekday, root.moment.date]: Text {
+                            text: line;
+                            font-family: "Archivo";
+                            font-weight: 600;
+                            font-size: 30 * root.u;
+                            height: 40 * root.u;
+                            vertical-alignment: center;
+                            color: white;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

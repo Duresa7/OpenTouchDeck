@@ -9,6 +9,15 @@ use td_companion::features::firmware::{Confirmation, Prompter};
 const V1: &[u8] = include_bytes!("../../../td-companion/tests/fixtures/firmware-v1.tdfw");
 const RADIO: &[u8] = include_bytes!("../../../td-link/tests/fixtures/touchdeck-test-radio.tdfw");
 const DEVICE: &str = "Mock Device mock0001";
+/// The Update button beside Version, and the Choose file button of Install from a file.
+const UPDATE: &str = "Update Firmware";
+const FROM_FILE: &str = "Choose a Firmware file";
+
+/// The Device's page, open on its Firmware tab.
+fn firmware_tab(rig: &Rig) {
+    rig.open_device_settings(DEVICE);
+    rig.device_tab("Firmware");
+}
 
 fn updates(rig: &Rig) -> usize {
     rig.deck("mock0001")
@@ -33,7 +42,7 @@ fn on_old_firmware(rig: &Rig) {
         .board("mock0001", BoardKind::Device)
         .set_version("0.9.0");
     rig.plug("mock0001", BoardKind::Device);
-    rig.open_device_settings(DEVICE);
+    firmware_tab(rig);
 }
 
 #[test]
@@ -46,10 +55,10 @@ fn the_bundled_update_is_one_click() {
     on_old_firmware(&rig);
     assert_eq!(status(&rig), "1.0.0 available");
 
-    rig.press("Update");
+    rig.press(UPDATE);
     rig.until("the update to finish", |r| status(r) == "Updated to 1.0.0");
     assert_eq!(updates(&rig), 1);
-    assert!(!rig.has("Update"), "nothing more to offer");
+    assert!(!rig.has(UPDATE), "nothing more to offer");
 }
 
 #[test]
@@ -74,7 +83,7 @@ fn a_newer_file_opens_the_native_consent_dialog_and_cancel_leaves_the_device_unt
     });
     on_old_firmware(&rig);
 
-    rig.press("Update from a file…");
+    rig.press(FROM_FILE);
     rig.until("the native consent dialog", |r| {
         r.has("Waiting for confirmation on this PC") && !prompt.0.lock().unwrap().is_empty()
     });
@@ -99,17 +108,17 @@ fn an_update_from_a_file_waits_for_confirmation_on_this_pc() {
     let rig = Rig::start(960.0);
     rig.handle().firmware().script(vec![]);
     rig.plug("mock0001", BoardKind::Device);
-    rig.open_device_settings(DEVICE);
-    assert!(!rig.has("Update"), "the mock runs no version to compare");
+    firmware_tab(&rig);
+    assert!(!rig.has(UPDATE), "the mock runs no version to compare");
 
     // Cancelled while the dialog waits: nothing changes.
-    rig.press_when_enabled("Update from a file…");
+    rig.press(FROM_FILE);
     rig.until("the consent to wait", |r| {
         r.has("Waiting for confirmation on this PC")
     });
     assert_eq!(rig.app.ui.get_device_page().firmware_step, "waiting");
     assert!(
-        !rig.one("Update from a file…", AccessibleRole::Button)
+        !rig.one(FROM_FILE, AccessibleRole::Button)
             .accessible_enabled()
             .unwrap_or(true),
         "one update at a time"
@@ -122,7 +131,7 @@ fn an_update_from_a_file_waits_for_confirmation_on_this_pc() {
     assert_eq!(updates(&rig), 0);
 
     // Confirmed on this PC.
-    rig.press_when_enabled("Update from a file…");
+    rig.press(FROM_FILE);
     rig.until("the consent to wait", |r| {
         r.has("Waiting for confirmation on this PC")
     });
@@ -138,9 +147,9 @@ fn a_declined_update_from_a_file_changes_nothing() {
     let rig = Rig::start(960.0);
     rig.handle().firmware().script(vec![ConsentAnswer::Decline]);
     rig.plug("mock0001", BoardKind::Device);
-    rig.open_device_settings(DEVICE);
+    firmware_tab(&rig);
 
-    rig.press("Update from a file…");
+    rig.press(FROM_FILE);
     let declined = format!("Declined on this PC. {DEVICE} still runs mock.");
     rig.until("the decline", |r| result(r) == declined);
     assert_eq!(rig.app.ui.get_device_page().firmware_step, "failed");
@@ -152,7 +161,7 @@ fn a_declined_update_from_a_file_changes_nothing() {
 fn the_build_switch_asks_in_the_window_then_on_this_pc() {
     let rig = Rig::start(960.0);
     rig.plug("mock0001", BoardKind::Device);
-    rig.open_device_settings(DEVICE);
+    firmware_tab(&rig);
     let page = rig.app.ui.get_device_page();
     assert!(page.build_shown);
     assert_eq!(page.build_title, "Normal build");
@@ -194,19 +203,19 @@ fn without_bundled_firmware_the_page_offers_only_a_file() {
     let page = rig.app.ui.get_device_page();
     assert!(!page.firmware_offer);
     assert!(!page.build_shown, "no other build to switch to");
-    assert!(!rig.has("Update"));
+    assert!(!rig.has(UPDATE));
     assert!(!rig.has("Install the radio build"));
     assert_eq!(
         status(&rig),
-        "This copy of Open TouchDeck doesn't include Firmware. Update from a file instead."
+        "This copy of Open TouchDeck doesn't include Firmware. Install from a file instead."
     );
     assert!(
-        rig.one("Update from a file…", AccessibleRole::Button)
+        rig.one(FROM_FILE, AccessibleRole::Button)
             .accessible_enabled()
             .unwrap_or(false)
     );
 
-    rig.press("Update from a file…");
+    rig.press(FROM_FILE);
     rig.until("the update to finish", |r| {
         status(r) == "Updated to test-only"
     });

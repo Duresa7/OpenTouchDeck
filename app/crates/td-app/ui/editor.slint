@@ -1,13 +1,14 @@
 // The Layout editor: a header, the Page filmstrip and the Device canvas. Rust maps the editor
 // Worker's view into these properties and every control answers with a callback; the Session,
 // not Slint, holds the selection. Only a drag in progress and keyboard focus live here.
-import { EditorTools, EditorToolbar, EditorPopover, EditorFocus } from "editor-toolbar.slint";
+import { EditorTools, EditorToolbar, EditorPopover, EditorFocus, TilePicker } from "editor-toolbar.slint";
 import { ApprovalNotice } from "editor-approvals.slint";
 import { DeckTheme } from "deck-theme.slint";
 export { EditorFocus }
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, Body, Details, InfoBar, ProgressBar, SectionTitle, Severity } from "controls.slint";
+import { ActionButton, BackButton, Body, Details, InfoBar, ProgressBar, SectionTitle, Severity } from "controls.slint";
+import { Icons } from "action-glyphs.slint";
 
 // One Page in the filmstrip.
 export struct FilmPage {
@@ -89,10 +90,15 @@ export struct EditorState {
     detail: string,
     device-id: string,
     device-name: string,
+    // The Device is connected now, so a Send reaches it.
+    connected: bool,
     // The Device's screen, width over height, in the orientation being edited.
     aspect: float,
     save-state: string,
     save-caution: bool,
+    // The save state's mark: "check" (Sent), "ring" (Sending), or "" for nothing to say or
+    // a caution, which says itself in words.
+    save-mark: string,
     sending: bool,
     // 0 to 100, or -1 while the size is unknown.
     progress: int,
@@ -184,6 +190,7 @@ component QuietButton inherits Rectangle {
 
     touch := TouchArea {
         clicked => {
+            Theme.pointer();
             root.clicked();
         }
     }
@@ -253,6 +260,9 @@ component Filmstrip inherits Rectangle {
         ScrollView {
             VerticalLayout {
                 padding: 12px;
+                // The Pages start on the editor's edge, with its bar and toolbar.
+                padding-left: 16px;
+                padding-right: 8px;
                 padding-top: 4px;
                 spacing: 8px;
                 alignment: start;
@@ -273,6 +283,8 @@ component Filmstrip inherits Rectangle {
 
                     entry-touch := TouchArea {
                         clicked => {
+                            // Pointer use: the keyboard's outline stays off after this click.
+                            Theme.pointer();
                             root.menu-for = -1;
                             root.on-add = false;
                             root.select-page(page.id);
@@ -283,42 +295,6 @@ component Filmstrip inherits Rectangle {
                     entry := VerticalLayout {
                         padding: 6px;
                         spacing: 4px;
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Text {
-                                accessible-role: none;
-                                text: page.number;
-                                font-size: Theme.caption;
-                                color: Theme.secondary-text;
-                                vertical-alignment: center;
-                            }
-
-                            if page.usage: Rectangle {
-                                border-radius: 3px;
-                                background: Theme.subtle-selected;
-                                border-width: Theme.high-contrast ? 1px : 0;
-                                border-color: Theme.contrast.window-text;
-                                min-width: tag.preferred-width + 8px;
-                                tag := Text {
-                                    accessible-role: none;
-                                    text: "Usage";
-                                    font-size: Theme.caption;
-                                    color: Theme.text;
-                                }
-                            }
-                            Rectangle {
-                                horizontal-stretch: 1;
-                            }
-
-                            QuietButton {
-                                text: "⋯";
-                                label: "More for " + page.title;
-                                clicked => {
-                                    root.menu-for = root.menu-for == index ? -1 : index;
-                                }
-                            }
-                        }
-
                         Rectangle {
                             height: root.thumb-h;
                             border-radius: 4px;
@@ -340,12 +316,39 @@ component Filmstrip inherits Rectangle {
                             }
                         }
 
-                        Text {
-                            accessible-role: none;
-                            text: page.title;
-                            font-size: Theme.caption;
-                            color: Theme.text;
-                            overflow: elide;
+                        // The Page's name under its picture, as on the Device; its tag and menu beside it.
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                accessible-role: none;
+                                text: page.title;
+                                font-size: Theme.caption;
+                                color: Theme.text;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+
+                            if page.usage: Rectangle {
+                                border-radius: 3px;
+                                background: Theme.subtle-selected;
+                                border-width: Theme.high-contrast ? 1px : 0;
+                                border-color: Theme.contrast.window-text;
+                                min-width: tag.preferred-width + 8px;
+                                tag := Text {
+                                    accessible-role: none;
+                                    text: "Usage";
+                                    font-size: Theme.caption;
+                                    color: Theme.text;
+                                }
+                            }
+                            QuietButton {
+                                text: "⋯";
+                                label: "More for " + page.title;
+                                clicked => {
+                                    root.menu-for = root.menu-for == index ? -1 : index;
+                                }
+                            }
                         }
 
                         if root.menu-for == index: ActionButton {
@@ -393,33 +396,35 @@ component Filmstrip inherits Rectangle {
                     add-touch := TouchArea {
                         enabled: root.editor.can-add-page;
                         clicked => {
+                            Theme.pointer();
                             root.add-page();
                         }
                     }
 
-                    if keys.has-focus && root.on-add: Rectangle {
+                    if keys.has-focus && root.on-add && Theme.via-keyboard: Rectangle {
                         x: -3px;
                         y: -3px;
                         width: parent.width + 6px;
                         height: parent.height + 6px;
                         border-width: 2px;
                         border-radius: 9px;
-                        border-color: Theme.focus;
+                        border-color: Theme.focus-ring;
                     }
                 }
             }
         }
     }
 
-    // The focus outline goes round the current Page.
-    if keys.has-focus && !root.on-add: Rectangle {
+    // The keyboard's outline round the Pages list: only after a key press, so a click on a
+    // Page doesn't flash it.
+    if keys.has-focus && !root.on-add && Theme.via-keyboard: Rectangle {
         x: 2px;
         y: 2px;
         width: root.width - 4px;
         height: root.height - 4px;
         border-width: 2px;
         border-radius: 6px;
-        border-color: Theme.focus;
+        border-color: Theme.focus-ring;
     }
 }
 
@@ -445,8 +450,13 @@ component DeviceCanvas inherits Rectangle {
 
     // The screen's size on the canvas.
     property <float> aspect: max(0.1, root.editor.aspect);
-    property <length> sw: max(0px, min(root.width - 52px, (root.height - 52px) * self.aspect));
+    // At most 970 px, so the bezel stops at 990 px: a wide window doesn't blow a 5-inch screen up
+    // to a slab (the wide-window rule), and the toolbar under it stays dense.
+    out property <length> max-screen: 970px;
+    property <length> sw: max(0px, min(root.width - 52px, (root.height - 52px) * self.aspect, self.max-screen));
     property <length> sh: self.sw / self.aspect;
+    // The bezel's width, so the toolbar under it can share its edges.
+    out property <length> bezel-width: self.sw + 20px;
     // The Device's pixels to the canvas's, so text keeps the Device's proportions.
     property <float> scale: min(self.sw, self.sh) / 600px;
 
@@ -456,14 +466,49 @@ component DeviceCanvas inherits Rectangle {
     property <length> drag-dx;
     property <length> drag-dy;
     property <DropTarget> ghost;
-    // A released Tile glides into its cell; keyboard moves don't.
+    // A released Tile glides into its cell; keyboard moves don't. The glide ends with the drop's
+    // own move, so a later resize of the window doesn't drag the Tiles behind the canvas.
     property <bool> settling;
+    Timer {
+        interval: 200ms;
+        running: root.settling;
+        triggered => {
+            root.settling = false;
+        }
+    }
+    // A sideways scroll so far in this gesture, and whether it already turned the Page.
+    property <length> swipe;
+    property <bool> swiped;
+    // A new Page fades in on the screen (180 ms, ease-out) so the change reads as a turn, not a
+    // flash; none after a key press. The screen's size and place never change.
+    property <int> page-index: root.editor.page-index;
+    property <duration> turn-began;
+    property <bool> turning;
+    property <duration> turn-span: Theme.fade(180ms);
+    property <float> turn-t: self.turning ? clamp((animation-tick() - self.turn-began) / max(1ms, self.turn-span), 0, 1) : 1;
+    changed page-index => {
+        if self.turn-span > 0ms {
+            self.turn-began = animation-tick();
+            self.turning = true;
+            // Restart: setting running false then true in one handler changes nothing.
+            if turn-end.running { turn-end.restart(); } else { turn-end.running = true; }
+        }
+    }
+    turn-end := Timer {
+        interval: root.turn-span + 20ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.turning = false;
+        }
+    }
     // The keyboard's cell while nothing is selected.
     property <int> focus-row;
     property <int> focus-col;
     property <CanvasCell> focus-cell: root.cells[root.focus-row * root.editor.cols + root.focus-col];
 
     function press() {
+        Theme.pointer();
         root.settling = false;
         keys.focus();
     }
@@ -552,11 +597,40 @@ component DeviceCanvas inherits Rectangle {
             return reject;
         }
 
-        // An empty spot on the canvas clears the selection.
+        // An empty spot on the canvas clears the selection. A sideways scroll (a tilt wheel or
+        // two fingers on a touchpad) turns the Page: fingers to the left show the next one. One
+        // gesture turns one Page; it ends when the scrolling stops for a moment. An up or down
+        // scroll passes through.
         TouchArea {
             clicked => {
                 root.press();
                 root.clear-selection();
+            }
+            scroll-event(event) => {
+                if abs(event.delta-x) <= abs(event.delta-y) {
+                    return reject;
+                }
+                // A sideways scroll is pointer use.
+                Theme.pointer();
+                // Restart: setting running false then true in one handler changes nothing.
+                if swipe-end.running { swipe-end.restart(); } else { swipe-end.running = true; }
+                if !root.swiped {
+                    root.swipe += event.delta-x;
+                    if abs(root.swipe) >= 60px {
+                        root.swiped = true;
+                        root.preview-page(root.swipe < 0 ? 1 : -1);
+                    }
+                }
+                return accept;
+            }
+        }
+        swipe-end := Timer {
+            interval: 250ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                root.swipe = 0;
+                root.swiped = false;
             }
         }
 
@@ -577,6 +651,7 @@ component DeviceCanvas inherits Rectangle {
                 height: root.sh;
                 background: Device.screen;
                 clip: true;
+                opacity: root.turning ? 0.4 + 0.6 * Theme.ease-out(root.turn-t) : 1;
 
                 if root.editor.title-h > 0: Text {
                     accessible-role: none;
@@ -633,7 +708,7 @@ component DeviceCanvas inherits Rectangle {
                         Text {
                             accessible-role: none;
                             text: "+";
-                            color: cell-touch.has-hover ? Device.text : Device.quiet;
+                            color: cell-touch.has-hover || Theme.high-contrast ? Device.text : Device.quiet;
                             font-size: max(10px, 28px * root.scale);
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -646,6 +721,14 @@ component DeviceCanvas inherits Rectangle {
                             }
                         }
                     }
+                    // Add Tile outlines the free cell the new Tile will land in, in the
+                    // canvas mark (chosen by the canvas's luminance).
+                    if EditorTools.picker == "add" && cell.row == EditorTools.picker-row && cell.col == EditorTools.picker-col: Rectangle {
+                        border-radius: 6px * root.scale;
+                        border-width: 2px;
+                        border-color: Theme.canvas-mark;
+                        background: Theme.high-contrast ? transparent : Theme.accent.transparentize(88%);
+                    }
                 }
 
                 // Where the dragged Tile would land. Absent where it wouldn't fit.
@@ -656,8 +739,10 @@ component DeviceCanvas inherits Rectangle {
                     height: root.ghost.h * root.sh;
                     border-radius: 6px * root.scale;
                     border-width: 2px;
-                    border-color: Theme.accent;
-                    background: Theme.accent.transparentize(85%);
+                    // The same mark as a selected Tile and the Add Tile cell: chosen to show on
+                    // the canvas, and hollow in a contrast theme.
+                    border-color: Theme.canvas-mark;
+                    background: Theme.high-contrast ? transparent : Theme.accent.transparentize(85%);
                 }
 
                 for tile in root.tiles: tile-box := Rectangle {
@@ -675,14 +760,26 @@ component DeviceCanvas inherits Rectangle {
                     width: max(12px, tile.w * root.sw + (self.dragged && root.resizing ? root.drag-dx : 0));
                     height: max(12px, tile.h * root.sh + (self.dragged && root.resizing ? root.drag-dy : 0));
                     animate x, y, width, height {
-                        duration: root.settling && !Theme.reduce-motion ? 150ms : 0ms;
-                        easing: ease-out;
+                        duration: root.settling ? Theme.move(150ms) : 0ms;
+                        easing: cubic-bezier(0.23, 1, 0.32, 1);
                     }
                     opacity: self.dragged ? 0.85 : 1;
                     border-radius: 8px * root.scale;
                     background: tile.selected && !root.preview ? Device.tile-selected : Device.tile;
                     border-width: tile.selected && !root.preview ? 2px : Theme.high-contrast ? 1px : 0;
-                    border-color: tile.selected ? (Theme.high-contrast ? Theme.contrast.highlight : Theme.accent) : Theme.contrast.window-text;
+                    border-color: tile.selected ? Theme.canvas-mark : Theme.canvas-line;
+
+                    // In a contrast theme the selection is two-tone: the light mark, then a black
+                    // line inside it, so it reads on the Tile's fill and on the canvas alike.
+                    if Theme.high-contrast && tile.selected && !root.preview: Rectangle {
+                        x: 2px;
+                        y: 2px;
+                        width: parent.width - 4px;
+                        height: parent.height - 4px;
+                        border-radius: max(0px, 8px * root.scale - 2px);
+                        border-width: 1px;
+                        border-color: Device.bezel;
+                    }
 
                     property <length> caption-height: tile.label == "" ? 0px : min(self.height * 0.4, caption.preferred-height);
                     property <length> icon-gap: tile.label == "" ? 0px : min(self.height * 0.1, DeckTheme.media-gap * 1px * root.scale);
@@ -758,7 +855,7 @@ component DeviceCanvas inherits Rectangle {
                         width: 14px;
                         height: 14px;
                         border-radius: 7px;
-                        background: Theme.high-contrast ? Theme.contrast.highlight : Theme.accent;
+                        background: Theme.canvas-mark;
                         border-width: 2px;
                         border-color: Device.screen;
                         TouchArea {
@@ -781,26 +878,27 @@ component DeviceCanvas inherits Rectangle {
                         }
                     }
 
-                    if tile.selected && keys.has-focus && !root.preview: Rectangle {
+                    if tile.selected && keys.has-focus && !root.preview && Theme.via-keyboard: Rectangle {
                         x: -4px;
                         y: -4px;
                         width: parent.width + 8px;
                         height: parent.height + 8px;
                         border-width: 2px;
                         border-radius: 8px * root.scale + 4px;
-                        border-color: Theme.focus;
+                        border-color: Theme.canvas-focus;
                     }
                 }
 
-                // The keyboard's cell, while nothing is selected.
-                if keys.has-focus && !root.editor.tile-selected && root.editor.rows > 0: Rectangle {
+                // The keyboard's cell, while nothing is selected: only after a key press, so a
+                // click on the canvas doesn't draw it.
+                if keys.has-focus && !root.editor.tile-selected && root.editor.rows > 0 && Theme.via-keyboard: Rectangle {
                     x: root.focus-cell.x * root.sw - 3px;
                     y: root.focus-cell.y * root.sh - 3px;
                     width: root.focus-cell.w * root.sw + 6px;
                     height: root.focus-cell.h * root.sh + 6px;
                     border-width: 2px;
                     border-radius: 8px * root.scale + 3px;
-                    border-color: Theme.focus;
+                    border-color: Theme.canvas-focus;
                 }
             }
         }
@@ -811,13 +909,17 @@ component DeviceCanvas inherits Rectangle {
 component ConflictDialog inherits Rectangle {
     in property <string> title;
     in property <string> body;
+    in property <float> progress: 1;
+    in property <bool> closing;
     callback keep-mine();
     callback replace();
 
     background: Theme.smoke;
-    TouchArea { }
+    opacity: self.progress;
+    if !self.closing: TouchArea { }
 
     FocusScope {
+        enabled: !root.closing;
         key-pressed(event) => {
             if event.text == Key.Escape {
                 root.keep-mine();
@@ -827,12 +929,14 @@ component ConflictDialog inherits Rectangle {
         }
 
         dialog := Rectangle {
+            transform-origin: { x: self.width / 2, y: self.height / 2 };
+            transform-scale: Theme.reduce-motion ? 1 : 0.96 + 0.04 * root.progress;
             accessible-role: groupbox;
-            accessible-label: root.title;
+            accessible-label: root.closing ? "" : root.title;
             width: min(root.width - 32px, max(440px, 320px * Theme.text-scale));
             height: content.preferred-height;
             x: (root.width - self.width) / 2;
-            y: max(16px, (root.height - self.height) / 2);
+            y: max(16px, (root.height - self.height) / 2) + (Theme.reduce-motion ? 0px : (1 - root.progress) * 8px);
             background: Theme.dialog;
             border-radius: 8px;
             border-width: 1px;
@@ -857,6 +961,8 @@ component ConflictDialog inherits Rectangle {
                     spacing: 8px;
                     ActionButton {
                         text: "Replace";
+                        label: root.closing ? "" : "Replace";
+                        enabled: !root.closing;
                         horizontal-stretch: 1;
                         clicked => {
                             root.replace();
@@ -865,13 +971,17 @@ component ConflictDialog inherits Rectangle {
 
                     ActionButton {
                         text: "Keep mine";
+                        label: root.closing ? "" : "Keep mine";
+                        enabled: !root.closing;
                         primary: true;
                         horizontal-stretch: 1;
                         clicked => {
                             root.keep-mine();
                         }
                         init => {
-                            self.focus();
+                            if !root.closing {
+                                self.focus();
+                            }
                         }
                     }
                 }
@@ -880,17 +990,23 @@ component ConflictDialog inherits Rectangle {
                     spacing: 8px;
                     ActionButton {
                         text: "Keep mine";
+                        label: root.closing ? "" : "Keep mine";
+                        enabled: !root.closing;
                         primary: true;
                         clicked => {
                             root.keep-mine();
                         }
                         init => {
-                            self.focus();
+                            if !root.closing {
+                                self.focus();
+                            }
                         }
                     }
 
                     ActionButton {
                         text: "Replace";
+                        label: root.closing ? "" : "Replace";
+                        enabled: !root.closing;
                         clicked => {
                             root.replace();
                         }
@@ -904,30 +1020,223 @@ component ConflictDialog inherits Rectangle {
 // A menu of buttons that opens below its button and closes on Escape or a choice.
 component MenuPanel inherits Rectangle {
     in property <string> label;
+    in property <length> origin-x: self.width / 2;
+    in property <float> progress: 1;
+    in property <bool> closing;
     callback close();
     accessible-role: groupbox;
-    accessible-label: self.label;
-    background: Theme.dialog;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
-    drop-shadow-blur: Theme.high-contrast ? 0 : 16px;
-    drop-shadow-offset-y: 4px;
-    drop-shadow-color: #00000030;
+    accessible-label: self.closing ? "" : self.label;
     height: items.preferred-height;
-    opacity: 1;
-    FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.close();
-                return accept;
+
+    Rectangle {
+        y: Theme.reduce-motion ? 0px : (1 - root.progress) * -6px;
+        width: parent.width;
+        height: parent.height;
+        opacity: root.progress;
+        transform-origin: { x: root.origin-x, y: 0px };
+        transform-scale: Theme.reduce-motion ? 1 : 0.96 + 0.04 * root.progress;
+        background: Theme.dialog;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.card-stroke;
+        drop-shadow-blur: Theme.high-contrast ? 0 : 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000030;
+        FocusScope {
+            enabled: !root.closing;
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.close();
+                    return accept;
+                }
+                return reject;
             }
-            return reject;
+            items := VerticalLayout {
+                padding: 4px;
+                spacing: 4px;
+                @children
+            }
         }
-        items := VerticalLayout {
-            padding: 4px;
-            spacing: 4px;
-            @children
+    }
+}
+
+// Send, with a ring while the Layout goes to the Device, then "Sent" for a moment. Its width
+// stays put, so the bar never shifts. A send under 400 ms goes straight to "Sent".
+component SendButton inherits Rectangle {
+    in property <bool> sending;
+    // 0 to 100, or -1 while the size is unknown.
+    in property <int> progress;
+    in property <string> save-state;
+    in property <string> device-name;
+    in property <string> description;
+    out property <bool> has-focus: button.has-focus;
+    callback clicked();
+
+    // What the button shows: "idle", "sending" or "sent".
+    property <string> shown: "idle";
+    property <string> next: "idle";
+    // Send was pressed and its "Sent" is still to come.
+    property <bool> asked;
+    // Asymmetric swap: old words exit fast (60 / 80 ms), new state arrives smoothly (120 / 140 ms).
+    property <duration> fade-out: 60ms;
+    property <duration> fade-in: 120ms;
+    property <bool> fading-out;
+    property <float> ink: self.fading-out ? 0 : 1;
+    animate ink {
+        duration: Theme.fade(root.fading-out ? root.fade-out : root.fade-in);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    property <float> icon-scale: self.fading-out && !Theme.reduce-motion && !Theme.via-keyboard ? 0.9 : 1;
+    animate icon-scale {
+        duration: Theme.move(root.fading-out ? root.fade-out : root.fade-in);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    // The ring steps with each chunk; when size is unknown (`progress < 0`) `ring-spin` turns an
+    // arc instead of showing an empty circle. With less motion it jumps.
+    property <float> done: root.sending ? (root.progress >= 0 ? max(0.06, root.progress / 100) : 0) : root.shown == "sending" ? 1 : 0;
+    animate done {
+        duration: Theme.move(150ms);
+        easing: linear;
+    }
+
+    horizontal-stretch: 0;
+    // Its longest word ("Sending", beside the ring) and padding, so it never changes width and
+    // never takes more than it needs at large text.
+    property <length> steady-w: max(116px, 24px + 16px * Theme.icon-scale + 8px + sending-word.preferred-width);
+    min-width: self.steady-w;
+    preferred-width: self.steady-w;
+    min-height: button.min-height;
+    preferred-height: button.preferred-height;
+    forward-focus: button;
+
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        sending-word := Text {
+            accessible-role: none;
+            text: "Sending";
+            font-size: Theme.body;
+        }
+    }
+
+    function go(phase: string) {
+        if phase == root.shown && !swap.running {
+            return;
+        }
+        root.next = phase;
+        root.fade-out = phase == "idle" && root.shown == "sent" ? 80ms : 60ms;
+        root.fade-in = phase == "idle" && root.shown == "sent" ? 140ms : 120ms;
+        if Theme.fade(root.fade-out) == 0ms {
+            swap.running = false;
+            root.fading-out = false;
+            root.shown = phase;
+        } else {
+            root.fading-out = true;
+            // Restart: setting running false then true in one handler changes nothing.
+            if swap.running { swap.restart(); } else { swap.running = true; }
+        }
+    }
+
+    changed sending => {
+        if root.sending {
+            hold.running = false;
+            linger.running = false;
+            if root.shown == "sent" {
+                root.go("idle");
+            }
+            // Restart: setting running false then true in one handler changes nothing.
+            if slow.running { slow.restart(); } else { slow.running = true; }
+        } else {
+            slow.running = false;
+            if root.save-state != "Sent" {
+                root.asked = false;
+                root.go("idle");
+            }
+        }
+    }
+    // A send asked for here ends in "Sent". A quick one may finish before the button ever sees
+    // it sending. Opening a Layout that is already sent shows nothing.
+    changed save-state => {
+        if root.save-state == "Sent" && !root.sending && root.asked {
+            root.asked = false;
+            if root.shown == "sending" {
+                // Restart: setting running false then true in one handler changes nothing.
+                if hold.running { hold.restart(); } else { hold.running = true; }
+            } else {
+                root.go("sent");
+            }
+        }
+    }
+    changed shown => {
+        if root.shown == "sent" {
+            // Restart: setting running false then true in one handler changes nothing.
+            if linger.running { linger.restart(); } else { linger.running = true; }
+        }
+    }
+
+    // A send that takes longer than 400 ms shows its progress.
+    slow := Timer {
+        interval: 400ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.sending {
+                root.go("sending");
+            }
+        }
+    }
+    // The full ring holds a moment before "Sent".
+    hold := Timer {
+        interval: 150ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if !root.sending {
+                root.go("sent");
+            }
+        }
+    }
+    // "Sent" stays 1.5 s, then the button says Send again.
+    linger := Timer {
+        interval: 1500ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if !root.sending {
+                root.go("idle");
+            }
+        }
+    }
+    swap := Timer {
+        interval: root.fade-out;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.shown = root.next;
+            root.fading-out = false;
+        }
+    }
+
+    button := ActionButton {
+        width: root.width;
+        height: root.height;
+        text: root.shown == "sending" ? "Sending" : root.shown == "sent" ? "Sent" : "Send";
+        label: "Send to Device";
+        description: root.shown == "sending"
+            ? "Sending to " + root.device-name + (root.progress >= 0 ? ", " + root.progress + "%" : "")
+            : root.shown == "sent" ? "Sent to " + root.device-name : root.description;
+        glyph: root.shown == "sent" ? Icons.check : Icons.send;
+        ring: root.shown == "sending" ? root.done : -1;
+        ring-spin: root.shown == "sending" && root.sending && root.progress < 0;
+        ink-opacity: root.ink;
+        ink-scale: root.icon-scale;
+        primary: true;
+        clicked => {
+            if !root.sending {
+                root.asked = true;
+                root.clicked();
+            }
         }
     }
 }
@@ -939,6 +1248,9 @@ export component EditorScreen inherits Rectangle {
     in property <[CanvasTile]> tiles;
     in property <[CanvasCell]> cells;
     in property <[EditorDevice]> devices;
+    // "" for no way back; else where Back leads ("Devices" or a Device's name).
+    in property <string> back-label;
+    callback back();
     // The window's width: the filmstrip folds by itself below 720 px.
     in property <length> window-width;
     // The person's choice in a wide window, kept in `window.json`.
@@ -965,19 +1277,33 @@ export component EditorScreen inherits Rectangle {
     callback replace();
 
     property <bool> narrow: root.window-width < 720px;
-    // In a narrow window the fold button shows the filmstrip until the window widens again.
+    // In a narrow window or at large text the Pages fold away, as in the prototype; Pages shows
+    // them until the window widens or the text shrinks again.
+    property <bool> auto-fold: root.narrow || Theme.text-scale >= 1.5;
     property <bool> peek;
-    changed narrow => {
+    changed auto-fold => {
         root.peek = false;
     }
-    out property <bool> folded: root.narrow ? !root.peek : root.folded-choice;
+    out property <bool> folded: root.auto-fold ? !root.peek : root.folded-choice;
     property <bool> device-menu;
     property <bool> layout-menu;
-    property <bool> wide-header: root.width >= 600px * Theme.text-scale;
     property <bool> ready: root.editor.state == "ready";
+    // At large text or in a narrow window the picker covers the canvas instead of docking.
+    property <bool> cover-picker: Theme.text-scale >= 1.5 || root.width < 860px;
+    // The toolbar sits under the bezel, in the canvas column, at every text size; only a
+    // narrow window with the Pages rail open keeps it at the page's foot.
+    property <bool> toolbar-under: !root.narrow || root.folded;
+    // An open Layout keeps its bar, Pages, canvas and toolbar within 1,600 px at every text size,
+    // centred, so nothing pins to the far edges of a wide monitor.
+    property <length> work-width: root.ready ? min(root.width, 1600px) : root.width;
+    property <length> edge: (root.width - root.work-width) / 2;
+    // Where the Device picker that opened the menu sits, so the menu opens under it.
+    property <length> device-menu-x;
+    // Leaving the editor or its Layout closes the picker.
+    changed ready => { if !root.ready { EditorTools.close-picker(); } }
 
     function toggle-fold() {
-        if root.narrow {
+        if root.auto-fold {
             root.peek = !root.peek;
         } else {
             root.set-folded(!root.folded-choice);
@@ -985,38 +1311,48 @@ export component EditorScreen inherits Rectangle {
     }
 
     VerticalLayout {
+        x: root.edge;
+        width: root.work-width;
         header := VerticalLayout {
             padding: 12px;
-            padding-left: 16px;
-            padding-right: 16px;
+            // The open editor is a workspace: its bar, Pages and toolbar share a 16 px edge, as in
+            // the prototype. With no Layout it is a page, on the page edge with its heading.
+            padding-left: root.ready ? 16px : Theme.page-margin;
+            padding-right: root.ready ? 16px : Theme.page-margin;
             spacing: 8px;
 
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: stretch;
-                if root.ready: ActionButton {
-                    text: root.folded ? "Show Pages" : "Hide Pages";
-                    changed has-focus => {
-                        EditorFocus.report("fold", self.has-focus);
-                    }
+            // The way back, on the same left edge as the Layout menu (or the Device) under it.
+            if root.back-label != "": HorizontalLayout {
+                alignment: start;
+                BackButton {
+                    label: root.back-label;
                     clicked => {
-                        root.toggle-fold();
+                        root.back();
                     }
                 }
+            }
 
+            // With no Layout open: the Device alone, on the page edge.
+            if !root.ready: HorizontalLayout {
+                alignment: start;
                 if root.devices.length > 1: ActionButton {
-                    text: root.editor.device-name + " ▾";
+                    text: root.editor.device-name;
                     label: "Device";
-                    description: root.editor.device-name;
+                    menu: true;
+                    description: root.editor.device-id == "" ? "" : root.editor.connected ? "Connected" : "Not connected";
                     changed has-focus => {
                         EditorFocus.report("device", self.has-focus);
                     }
                     clicked => {
                         root.layout-menu = false;
+                        root.device-menu-x = self.absolute-position.x - root.absolute-position.x;
                         root.device-menu = !root.device-menu;
                     }
                 }
                 if root.devices.length <= 1: Text {
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-description: root.editor.device-id == "" ? "" : root.editor.connected ? "Connected" : "Not connected";
                     text: root.editor.device-name;
                     font-size: Theme.body-large;
                     font-weight: Theme.semibold;
@@ -1025,115 +1361,293 @@ export component EditorScreen inherits Rectangle {
                     overflow: elide;
                     min-width: 0;
                 }
+            }
 
-                if root.wide-header && root.ready: ActionButton {
-                    text: "Layout ▾";
-                    label: "Layout";
-                    changed has-focus => {
-                        EditorFocus.report("layout", self.has-focus);
-                    }
-                    clicked => {
-                        root.device-menu = false;
-                        root.layout-menu = !root.layout-menu;
-                    }
-                }
+            // The open editor: the Layout menu and what is saved on the left, the Device in the
+            // middle of the bar, the views and Send on the right. When the sides don't fit beside
+            // the Device, the views and Send move to a second line.
+            if root.ready: bar := Rectangle {
+                property <length> gap: 12px;
+                // Measured once from hidden words, so save-state changes and Preview/End preview
+                // never move the Device picker, drop words or flip one-line.
+                property <length> icon-w: max(32px, 20px + 16px * Theme.icon-scale);
+                property <length> mark-w: 4px + 14px * Theme.icon-scale;
+                property <length> send-w: max(send-btn.min-width, send-btn.preferred-width);
+                property <length> full-save-w: self.mark-w + 6px + max(sending-word.preferred-width, caution-word.preferred-width);
+                property <length> full-preview-w: max(96px, 24px + 16px * Theme.icon-scale + 8px + end-preview-word.preferred-width);
+                property <length> full-pages-w: 24px + 16px * Theme.icon-scale + 8px + pages-word.preferred-width;
+                property <length> full-left: layout-btn.preferred-width + 8px + self.full-save-w;
+                property <length> full-right: self.full-pages-w + 8px + self.full-preview-w + 8px + self.send-w;
+                property <length> half-right: self.icon-w + 8px + self.full-preview-w + 8px + self.send-w;
+                // A caution always says itself in words, so it never counts as its mark.
+                property <length> small-left: layout-btn.preferred-width + 8px + (root.editor.save-caution ? self.full-save-w : self.mark-w);
+                property <length> small-right: self.icon-w * 2 + 16px + self.send-w;
+                // The Device's name may shrink to this before anything else gives way.
+                property <length> pick-min: min(pick.preferred-width, 160px * Theme.text-scale);
+                // Words give way one at a time, by room, not by text size: 0 = all words on one
+                // line; 1 = Pages as its icon; 2 = Preview too; 3 = the save state as its mark
+                // (it still names itself aloud); 4 = two lines, where each side keeps its words if
+                // its own line has room.
+                pure function fits(l: length, r: length) -> bool { return max(l, r) * 2 + bar.gap * 2 + bar.pick-min <= bar.width; }
+                property <int> tier: self.fits(self.full-left, self.full-right) ? 0
+                    : self.fits(self.full-left, self.half-right) ? 1
+                    : self.fits(self.full-left, self.small-right) ? 2
+                    : self.fits(self.small-left, self.small-right) ? 3 : 4;
+                property <bool> pages-compact: (self.tier >= 1 && self.tier <= 3) || (self.tier == 4 && self.full-right > self.width);
+                property <bool> compact: (self.tier >= 2 && self.tier <= 3) || (self.tier == 4 && self.half-right > self.width);
+                property <bool> save-compact: self.tier == 3 || (self.tier == 4 && self.full-left + self.gap + min(pick.preferred-width, self.width * 0.4) > self.width);
+                property <length> save-max-w: self.save-compact && !root.editor.save-caution ? self.mark-w : self.full-save-w;
+                property <length> left-steady: layout-btn.preferred-width + 8px + self.save-max-w;
+                property <length> preview-w: self.compact ? self.icon-w : self.full-preview-w;
+                // The right group as drawn: Preview holds its widest word, so it doesn't move.
+                property <length> right-steady: right.preferred-width;
+                // The Device's name takes at most 40 % of the bar, on one line, and gives room
+                // back (down to pick-min) before the sides wrap.
+                property <length> pick-room: self.width - 2 * max(self.left-steady, self.right-steady) - 2 * self.gap;
+                property <length> pick-fit: min(pick.preferred-width, max(self.pick-min, min(self.width * 0.4, self.pick-room)));
+                property <length> fit-side: (self.width - self.pick-fit) / 2 - self.gap;
+                property <bool> one-line: self.tier < 4 && self.left-steady <= self.fit-side && self.right-steady <= self.fit-side;
+                // On two lines (a narrow window) the name takes what the Layout menu and save
+                // state leave on the first line, and at least its 40 % share (the Layout menu
+                // beside it still keeps its word whole).
+                property <length> pick-w: self.one-line ? self.pick-fit : min(pick.preferred-width, max(self.width * 0.4, self.width - self.left-steady - self.gap));
+                property <length> side: (self.width - self.pick-w) / 2 - self.gap;
+                // On two lines, a caution that won't fit beside the Device gets its own line under
+                // the actions, where it wraps instead of being cut short.
+                property <bool> caution-below: root.editor.save-caution && !self.one-line && self.left-steady + self.gap + self.pick-w > self.width;
+                property <length> left-drawn: self.caution-below ? layout-btn.preferred-width : self.left-steady;
+                property <bool> centred: self.left-drawn <= self.side;
+                property <length> left-room: min(self.left-drawn, max(layout-btn.preferred-width, self.width - self.pick-w - self.gap));
+                property <length> line-h: max(32px, left.preferred-height, pick.preferred-height, right.preferred-height);
+                height: (self.one-line ? self.line-h : self.line-h * 2 + 8px) + (self.caution-below ? 8px + caution-tall.preferred-height : 0px);
 
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-                if root.wide-header && root.ready: save-line := Text {
+                if self.caution-below: Text {
+                    x: 0;
+                    y: parent.line-h * 2 + 16px;
+                    width: parent.width;
+                    height: self.preferred-height;
                     accessible-role: text;
                     accessible-label: root.editor.save-state;
                     accessible-live-region: polite;
                     text: root.editor.save-state;
-                    color: root.editor.save-caution ? Theme.caution : Theme.secondary-text;
+                    color: Theme.caution;
                     font-size: Theme.body;
-                    vertical-alignment: center;
-                }
-                if root.wide-header && root.ready && !root.editor.sending: ActionButton {
-                    text: "Send to Device";
-                    primary: true;
-                    changed has-focus => {
-                        EditorFocus.report("send", self.has-focus);
-                    }
-                    clicked => {
-                        root.send();
-                    }
-                }
-                if root.wide-header && root.ready && root.editor.sending: VerticalLayout {
-                    alignment: center;
-                    width: 160px;
-                    ProgressBar {
-                        label: "Sending to " + root.editor.device-name;
-                        value: root.editor.progress;
-                        value-text: root.editor.progress-text;
-                    }
-                }
-            }
-
-            // A narrow header puts Layout + Send on row 2 and the save state on row 3 so at most two buttons share a line.
-            if !root.wide-header && root.ready: HorizontalLayout {
-                spacing: 8px;
-                alignment: stretch;
-                ActionButton {
-                    text: "Layout ▾";
-                    label: "Layout";
-                    changed has-focus => {
-                        EditorFocus.report("layout", self.has-focus);
-                    }
-                    clicked => {
-                        root.device-menu = false;
-                        root.layout-menu = !root.layout-menu;
-                    }
+                    wrap: word-wrap;
                 }
 
                 Rectangle {
-                    horizontal-stretch: 1;
+                    visible: false;
+                    width: 0;
+                    height: 0;
+                    sending-word := Text {
+                        accessible-role: none;
+                        text: "Sending…";
+                        font-size: Theme.body;
+                    }
+                    caution-word := Text {
+                        accessible-role: none;
+                        text: "Couldn't confirm";
+                        font-size: Theme.body;
+                    }
+                    // The caution on its own line, wrapped to the bar's width.
+                    caution-tall := Text {
+                        accessible-role: none;
+                        width: bar.width;
+                        text: root.editor.save-state;
+                        font-size: Theme.body;
+                        wrap: word-wrap;
+                    }
+                    end-preview-word := Text {
+                        accessible-role: none;
+                        text: "End preview";
+                        font-size: Theme.body;
+                    }
+                    pages-word := Text {
+                        accessible-role: none;
+                        text: "Pages";
+                        font-size: Theme.body;
+                    }
                 }
 
-                if !root.editor.sending: ActionButton {
-                    text: "Send to Device";
-                    primary: true;
-                    changed has-focus => {
-                        EditorFocus.report("send", self.has-focus);
+                left := HorizontalLayout {
+                    x: 0;
+                    y: (parent.line-h - self.height) / 2;
+                    width: min(self.preferred-width, parent.centred ? parent.side : parent.left-room);
+                    height: self.preferred-height;
+                    spacing: 8px;
+
+                    layout-btn := ActionButton {
+                        text: "Layout";
+                        label: "Layout";
+                        menu: true;
+                        changed has-focus => {
+                            EditorFocus.report("layout", self.has-focus);
+                        }
+                        clicked => {
+                            root.device-menu = false;
+                            root.layout-menu-x = self.absolute-position.x - root.absolute-position.x;
+                            root.layout-menu-y = self.absolute-position.y - root.absolute-position.y + self.height;
+                            root.layout-menu = !root.layout-menu;
+                        }
                     }
-                    clicked => {
-                        root.send();
+
+                    if root.editor.save-state != "": HorizontalLayout {
+                        spacing: 6px;
+                        padding-left: 4px;
+                        // Short of room the mark alone says it, so each state has its own: a
+                        // check only once Sent, a ring while sending.
+                        if root.editor.save-mark != "": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                accessible-role: text;
+                                accessible-label: bar.save-compact ? root.editor.save-state : "";
+                                width: 14px * Theme.icon-scale;
+                                height: self.width;
+                                if root.editor.save-mark == "check": Path {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: Icons.check;
+                                    fill: transparent;
+                                    stroke: Theme.secondary-text;
+                                    stroke-width: max(1.25px, self.width * 0.1);
+                                    stroke-line-cap: round;
+                                    stroke-line-join: round;
+                                }
+                                if root.editor.save-mark == "ring": Rectangle {
+                                    width: parent.width * 0.55;
+                                    height: self.width;
+                                    border-radius: self.width / 2;
+                                    background: transparent;
+                                    border-width: max(1.25px, parent.width * 0.1);
+                                    border-color: Theme.secondary-text;
+                                }
+                            }
+                        }
+                        // A caution always says itself in words.
+                        if (!bar.save-compact || root.editor.save-caution) && !bar.caution-below: Text {
+                            accessible-role: text;
+                            accessible-label: root.editor.save-state;
+                            accessible-live-region: polite;
+                            text: root.editor.save-state;
+                            color: root.editor.save-caution ? Theme.caution : Theme.secondary-text;
+                            font-size: Theme.body;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            min-width: 0;
+                        }
                     }
                 }
-                if root.editor.sending: VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 1;
-                    ProgressBar {
-                        label: "Sending to " + root.editor.device-name;
-                        value: root.editor.progress;
-                        value-text: root.editor.progress-text;
+
+                pick := HorizontalLayout {
+                    width: parent.centred ? parent.pick-w : max(0px, min(parent.pick-w, parent.width - parent.left-room - parent.gap));
+                    height: self.preferred-height;
+                    x: parent.centred ? (parent.width - self.width) / 2 : parent.left-room + parent.gap;
+                    y: (parent.line-h - self.height) / 2;
+
+                    if root.devices.length > 1: ActionButton {
+                        text: root.editor.device-name;
+                        label: "Device";
+                        menu: true;
+                        one-line: true;
+                        // No dot: a screen reader hears the whole name, even when it's cut short
+                        // on screen, and whether a Send reaches it.
+                        description: root.editor.device-id == "" ? root.editor.device-name : root.editor.device-name + (root.editor.connected ? ", Connected" : ", Not connected");
+                        changed has-focus => {
+                            EditorFocus.report("device", self.has-focus);
+                        }
+                        clicked => {
+                            root.layout-menu = false;
+                            root.device-menu-x = self.absolute-position.x - root.absolute-position.x;
+                            root.device-menu = !root.device-menu;
+                        }
+                    }
+                    if root.devices.length <= 1: Text {
+                        accessible-role: text;
+                        accessible-label: self.text;
+                        accessible-description: root.editor.device-id == "" ? "" : root.editor.connected ? "Connected" : "Not connected";
+                        text: root.editor.device-name;
+                        font-size: Theme.body-large;
+                        font-weight: Theme.semibold;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        min-width: 0;
                     }
                 }
-            }
-            if !root.wide-header && root.ready: Text {
-                accessible-role: text;
-                accessible-label: root.editor.save-state;
-                accessible-live-region: polite;
-                text: root.editor.save-state;
-                color: root.editor.save-caution ? Theme.caution : Theme.secondary-text;
-                font-size: Theme.body;
-                wrap: word-wrap;
+
+                right := HorizontalLayout {
+                    x: parent.width - self.width;
+                    y: (parent.one-line ? 0px : parent.line-h + 8px) + (parent.line-h - self.height) / 2;
+                    width: self.preferred-width;
+                    height: self.preferred-height;
+                    spacing: 8px;
+
+                    ActionButton {
+                        // Exactly the width the bar budgets for it.
+                        min-width: bar.pages-compact ? bar.icon-w : bar.full-pages-w;
+                        preferred-width: self.min-width;
+                        text: bar.pages-compact ? "" : "Pages";
+                        label: root.folded ? "Show Pages" : "Hide Pages";
+                        glyph: Icons.layers;
+                        changed has-focus => {
+                            EditorFocus.report("fold", self.has-focus);
+                        }
+                        clicked => {
+                            root.toggle-fold();
+                        }
+                    }
+
+                    ActionButton {
+                        min-width: bar.preview-w;
+                        preferred-width: bar.preview-w;
+                        text: bar.compact ? "" : EditorTools.preview ? "End preview" : "Preview";
+                        label: EditorTools.preview ? "End preview" : "Preview";
+                        glyph: Icons.eye;
+                        clicked => {
+                            EditorTools.preview = !EditorTools.preview;
+                        }
+                    }
+
+                    send-btn := SendButton {
+                        sending: root.editor.sending;
+                        progress: root.editor.progress;
+                        save-state: root.editor.save-state;
+                        device-name: root.editor.device-name;
+                        description: bar.save-compact ? root.editor.save-state : "";
+                        changed has-focus => {
+                            EditorFocus.report("send", self.has-focus);
+                        }
+                        clicked => {
+                            root.send();
+                        }
+                    }
+                }
             }
         }
 
-        if root.ready: HorizontalLayout {
+        if root.ready: VerticalLayout {
+          vertical-stretch: 1;
+          HorizontalLayout {
             vertical-stretch: 1;
             // The filmstrip leaves the Tab order and the accessibility tree when folded.
             strip := Rectangle {
+                // The slot snaps, as the dock does, so the canvas lays out once; the Pages fade in.
                 width: root.folded ? 0 : 160px * min(1.4, Theme.text-scale);
-                animate width {
-                    duration: Theme.reduce-motion ? 0ms : 200ms;
-                    easing: ease-out;
-                }
                 clip: true;
                 if !root.folded: Filmstrip {
                     width: 160px * min(1.4, Theme.text-scale);
+                    property <bool> shown;
+                    init => {
+                        self.shown = true;
+                    }
+                    opacity: self.shown ? 1 : 0;
+                    animate opacity {
+                        duration: Theme.fade(150ms);
+                        easing: cubic-bezier(0.23, 1, 0.32, 1);
+                    }
                     editor: root.editor;
                     pages: root.pages;
                     thumbs: root.thumbs;
@@ -1153,7 +1667,7 @@ export component EditorScreen inherits Rectangle {
                 horizontal-stretch: 1;
                 padding-right: 16px;
                 padding-left: root.folded ? 16px : 4px;
-                padding-bottom: 12px;
+                padding-bottom: 8px;
                 spacing: 8px;
                 // Notices stack above the Device, never over it.
                 if (!root.narrow || root.folded): ApprovalNotice {
@@ -1167,8 +1681,11 @@ export component EditorScreen inherits Rectangle {
                     details: root.editor.notice-detail;
                     severity: Severity.error;
                 }
-                DeviceCanvas {
+                canvas := DeviceCanvas {
                     vertical-stretch: 1;
+                    // No taller than the Device needs, so the bezel sits under the bar and the
+                    // toolbar right under the bezel instead of at the window's foot.
+                    max-height: root.toolbar-under ? max(120px, min(self.width - 52px, self.max-screen) / max(0.1, root.editor.aspect) + 52px) : 100000px;
                     editor: root.editor;
                     tiles: root.tiles;
                     cells: root.cells;
@@ -1208,16 +1725,175 @@ export component EditorScreen inherits Rectangle {
                         return root.drop-target(id, px, py, x, y, resize);
                     }
                 }
-                if !root.narrow || root.folded: EditorToolbar {
-                    window-width: root.window-width;
+                // Right under the bezel and edge to edge with it at every text size (never below
+                // the toolbar's least width). The slot's height comes from the toolbar's last
+                // height (it reports it), not a binding, so the bezel can follow the canvas without
+                // a layout loop. Its controls go compact by that width, measured from its words.
+                if root.toolbar-under: Rectangle {
+                    // The slot takes the column's width; without these the toolbar's own width
+                    // becomes the column's maximum and shrinks the canvas to it.
+                    min-width: 0px;
+                    max-width: 100000px;
+                    horizontal-stretch: 1;
+                    height: EditorTools.toolbar-height;
+                    under := EditorToolbar {
+                        // As wide as the bezel; wider (up to 1,240 px) only when its controls
+                        // wouldn't fit there, so it never drops one for want of room it has.
+                        width: min(parent.width, max(self.least-width, canvas.bezel-width, min(self.full-width, 1240px)));
+                        room: self.width;
+                        x: (parent.width - self.width) / 2;
+                        y: 0;
+                        window-width: root.window-width;
+                    }
+                }
+                // Takes only the height the canvas can't use (past its aspect cap); an equal
+                // stretch would split the room in half and shrink the Device.
+                if root.toolbar-under: Rectangle {
+                    vertical-stretch: 0.001;
                 }
             }
+
+            // The docked Tile action panel. The slot takes its width in one step so the canvas
+            // never refits per frame; the fixed-width panel slides and fades in (220 ms) and out
+            // (165 ms) inside the slot, freeing the slot once the exit finishes.
+            dock := Rectangle {
+                property <bool> open: EditorTools.picker != "" && !root.cover-picker;
+                property <bool> closing;
+                property <bool> alive: self.open || self.closing;
+                property <length> full: 380px * min(1.3, Theme.text-scale);
+                property <float> from-val: 0;
+                property <float> to-val: 0;
+                property <duration> began;
+                property <duration> span: Theme.panel-in;
+                property <bool> anim-running;
+                property <bool> entering: true;
+                property <float> raw-t: self.anim-running
+                    ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+                    : 1;
+                property <float> eased-t: self.entering ? Theme.ease-drawer(self.raw-t) : Theme.ease-out(self.raw-t);
+                property <float> progress: self.from-val + (self.to-val - self.from-val) * self.eased-t;
+
+                init => {
+                    if self.open {
+                        self.from-val = 1;
+                        self.to-val = 1;
+                    }
+                }
+                changed open => {
+                    let now = self.progress;
+                    if self.open {
+                        self.closing = false;
+                        dock-exit.running = false;
+                        self.entering = true;
+                        let d = Theme.fade(Theme.panel-in);
+                        if d <= 0ms {
+                            self.anim-running = false;
+                            dock-settle.running = false;
+                            self.from-val = 1;
+                            self.to-val = 1;
+                        } else {
+                            self.from-val = now;
+                            self.to-val = 1;
+                            self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
+                            self.began = animation-tick();
+                            self.anim-running = true;
+                            // Restart: setting running false then true in one handler changes nothing.
+                            if dock-settle.running { dock-settle.restart(); } else { dock-settle.running = true; }
+                        }
+                    } else if EditorTools.picker != "" || !root.ready {
+                        // Cover-picker took over on resize, or editor left ready: drop cleanly.
+                        self.closing = false;
+                        self.anim-running = false;
+                        dock-exit.running = false;
+                        dock-settle.running = false;
+                        self.from-val = 0;
+                        self.to-val = 0;
+                    } else {
+                        self.entering = false;
+                        dock-settle.running = false;
+                        let d = Theme.fade(Theme.panel-out);
+                        if d <= 0ms || now <= 0.01 {
+                            self.closing = false;
+                            self.anim-running = false;
+                            dock-exit.running = false;
+                            self.from-val = 0;
+                            self.to-val = 0;
+                        } else {
+                            self.closing = true;
+                            self.from-val = now;
+                            self.to-val = 0;
+                            self.span = max(min(d, 60ms), d * max(0.35, now));
+                            self.began = animation-tick();
+                            self.anim-running = true;
+                            // Restart: setting running false then true in one handler changes nothing.
+                            if dock-exit.running { dock-exit.restart(); } else { dock-exit.running = true; }
+                        }
+                    }
+                }
+                dock-settle := Timer {
+                    interval: dock.span + 20ms;
+                    running: false;
+                    triggered => {
+                        self.running = false;
+                        dock.anim-running = false;
+                        dock.from-val = dock.to-val;
+                    }
+                }
+                dock-exit := Timer {
+                    interval: dock.span + 20ms;
+                    running: false;
+                    triggered => {
+                        self.running = false;
+                        dock.closing = false;
+                        dock.anim-running = false;
+                        dock.from-val = 0;
+                        dock.to-val = 0;
+                    }
+                }
+
+                width: self.alive ? self.full + 16px : 0;
+                clip: true;
+                if dock.alive: TilePicker {
+                    closing: dock.closing;
+                    // 28 px slide stays inside dock's 16 px margin + TilePicker's 12 px padding,
+                    // so every control stays inside the window even on frame 0.
+                    x: Theme.reduce-motion ? 0px : (1 - dock.progress) * 28px;
+                    opacity: dock.progress;
+                    y: 0;
+                    width: dock.full;
+                    // As tall as its sources or results, up to the room; it grows but never
+                    // shrinks while open, so a search doesn't make it jump. A Tile's page takes
+                    // the full height.
+                    property <length> want: self.preferred-height;
+                    property <length> tallest;
+                    changed want => { if !dock.closing { self.tallest = max(self.tallest, self.want); } }
+                    height: self.shown-detail ? parent.height - 8px : min(parent.height - 8px, max(self.tallest, self.want));
+                }
+            }
+          }
+          // The toolbar runs under the canvas and the panel, so the Tile and its controls
+          // stay in one place while the panel opens.
+          // At large text the toolbar needs the room: it stays at the foot, up to 1,240 px wide.
+          if (!root.narrow || root.folded) && !root.toolbar-under: HorizontalLayout {
+              padding-left: 16px;
+              padding-right: 16px;
+              padding-bottom: 12px;
+              alignment: center;
+              EditorToolbar {
+                  horizontal-stretch: 1;
+                  max-width: 1240px;
+                  room: min(1240px, root.width - 32px);
+                  window-width: root.window-width;
+              }
+          }
         }
 
         // No Layout to show yet: say why and what to do.
         if !root.ready: VerticalLayout {
             vertical-stretch: 1;
-            padding: 24px;
+            padding: Theme.page-margin;
+            // A detail page: its heading and words wrap within the column, not the window.
+            padding-right: max(Theme.page-margin, self.width - Theme.page-margin - Theme.column);
             spacing: 12px;
             alignment: start;
             SectionTitle {
@@ -1256,63 +1932,609 @@ export component EditorScreen inherits Rectangle {
     }
 
     if root.ready && EditorTools.popup != "": TouchArea {
-        clicked => { EditorTools.close(); }
+        clicked => { Theme.pointer(); EditorTools.close(); }
     }
-    if root.ready && EditorTools.popup != "": EditorPopover {
-        window-width: root.window-width;
-        x: root.folded ? 16px : 160px * min(1.4, Theme.text-scale) + 4px;
-        width: min(root.width - self.x - 16px, 440px * Theme.text-scale);
-        height: min(430px, min(root.height * 0.6, max(80px, root.height - header.height - EditorTools.toolbar-height - 32px)));
-        y: max(8px, root.height - self.height - EditorTools.toolbar-height - 32px);
-    }
+    popover-host := Rectangle {
+        property <bool> open: root.ready && EditorTools.popup != "";
+        property <bool> closing;
+        property <bool> alive: self.open || self.closing;
+        property <float> from-val: 0;
+        property <float> to-val: 0;
+        property <duration> began;
+        property <duration> span: Theme.popover-in;
+        property <bool> anim-running;
+        property <float> raw-t: self.anim-running
+            ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+            : 1;
+        property <float> progress: self.from-val + (self.to-val - self.from-val) * Theme.ease-out(self.raw-t);
 
-    if root.device-menu: MenuPanel {
-        label: "Devices";
-        x: 16px;
-        y: header.height - 4px;
-        width: min(root.width - 32px, 280px * Theme.text-scale);
-        close => {
-            root.device-menu = false;
-        }
-        for device in root.devices: ActionButton {
-            text: device.name;
-            primary: device.id == root.editor.device-id;
-            clicked => {
-                root.device-menu = false;
-                root.choose-device(device.id);
+        init => {
+            if self.open {
+                self.from-val = 1;
+                self.to-val = 1;
             }
         }
+        changed open => {
+            let now = self.progress;
+            if self.open {
+                self.closing = false;
+                pop-exit.running = false;
+                let d = Theme.fade(Theme.popover-in);
+                if d <= 0ms {
+                    self.anim-running = false;
+                    pop-settle.running = false;
+                    self.from-val = 1;
+                    self.to-val = 1;
+                } else {
+                    self.from-val = now;
+                    self.to-val = 1;
+                    self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if pop-settle.running { pop-settle.restart(); } else { pop-settle.running = true; }
+                }
+            } else if !root.ready {
+                self.closing = false;
+                self.anim-running = false;
+                pop-exit.running = false;
+                pop-settle.running = false;
+                self.from-val = 0;
+                self.to-val = 0;
+            } else {
+                pop-settle.running = false;
+                let d = Theme.fade(Theme.popover-out);
+                if d <= 0ms || now <= 0.01 {
+                    self.closing = false;
+                    self.anim-running = false;
+                    pop-exit.running = false;
+                    self.from-val = 0;
+                    self.to-val = 0;
+                } else {
+                    self.closing = true;
+                    self.from-val = now;
+                    self.to-val = 0;
+                    self.span = max(min(d, 60ms), d * max(0.35, now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if pop-exit.running { pop-exit.restart(); } else { pop-exit.running = true; }
+                }
+            }
+        }
+        pop-settle := Timer {
+            interval: popover-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                popover-host.anim-running = false;
+                popover-host.from-val = popover-host.to-val;
+            }
+        }
+        pop-exit := Timer {
+            interval: popover-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                popover-host.closing = false;
+                popover-host.anim-running = false;
+                popover-host.from-val = 0;
+                popover-host.to-val = 0;
+            }
+        }
+
+        if popover-host.alive: EditorPopover {
+            closing: popover-host.closing;
+            progress: popover-host.progress;
+            from-top: self.drop;
+            // Sized by the toolbar's room, so its menu holds what the toolbar left out.
+            window-width: EditorTools.toolbar-room;
+            // Above the toolbar, from its left edge (or past the Pages rail when the toolbar runs
+            // under it at the foot). Below it instead when the room above is short of a full
+            // popover and there is more below, as under the bezel in a tall window.
+            property <length> tool-x: EditorTools.toolbar-x - root.absolute-position.x;
+            property <length> tool-top: EditorTools.toolbar-y - root.absolute-position.y;
+            property <length> want: min(430px, root.height * 0.6);
+            property <length> above: self.tool-top - header.height - 16px;
+            property <length> below: root.height - self.tool-top - EditorTools.toolbar-height - 16px;
+            property <bool> drop: self.above < self.want && self.below > self.above;
+            x: max(self.tool-x, root.edge + (root.folded ? 16px : 160px * min(1.4, Theme.text-scale) + 4px));
+            width: min(root.edge + root.work-width - self.x - 16px, 440px * Theme.text-scale);
+            height: min(self.want, max(80px, self.drop ? self.below : self.above));
+            y: self.drop ? self.tool-top + EditorTools.toolbar-height + 8px : max(8px, self.tool-top - self.height - 8px);
+        }
     }
 
-    if root.layout-menu: MenuPanel {
-        label: "Layout";
-        x: max(16px, root.width - self.width - 16px);
-        y: header.height - 4px;
-        width: min(root.width - 32px, 240px * Theme.text-scale);
-        close => {
+    // Cover-sheet TilePicker (narrow window or large text): rises and fades in (220 ms) and out
+    // (165 ms), interruptible mid-flight, never animating layout height.
+    cover-sheet := Rectangle {
+        property <bool> open: root.ready && root.cover-picker && EditorTools.picker != "";
+        property <bool> closing;
+        property <bool> alive: self.open || self.closing;
+        property <float> from-val: 0;
+        property <float> to-val: 0;
+        property <duration> began;
+        property <duration> span: Theme.sheet-in;
+        property <bool> anim-running;
+        property <bool> entering: true;
+        property <float> raw-t: self.anim-running
+            ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+            : 1;
+        property <float> eased-t: self.entering ? Theme.ease-drawer(self.raw-t) : Theme.ease-out(self.raw-t);
+        property <float> progress: self.from-val + (self.to-val - self.from-val) * self.eased-t;
+        // Brief visual bridge when list <-> detail or source changes the sheet's height, without
+        // animating layout height. Never fires while typing a search.
+        property <duration> nudge-began;
+        property <bool> nudge-running;
+        property <duration> nudge-span: Theme.fade(Theme.swap-in);
+        property <float> nudge-t: self.nudge-running
+            ? clamp((animation-tick() - self.nudge-began) / max(1ms, self.nudge-span), 0, 1)
+            : 1;
+        property <float> nudge-eased: Theme.ease-out(self.nudge-t);
+        property <bool> track-detail: EditorTools.picker-detail;
+        property <string> track-source: EditorTools.picker-source;
+        function bridge-resize() {
+            if !self.open || self.anim-running || self.nudge-span <= 0ms {
+                return;
+            }
+            self.nudge-began = animation-tick();
+            self.nudge-running = true;
+            // Restart: setting running false then true in one handler changes nothing.
+            if cover-nudge.running { cover-nudge.restart(); } else { cover-nudge.running = true; }
+        }
+        changed track-detail => { self.bridge-resize(); }
+        changed track-source => { if EditorTools.picker-query == "" { self.bridge-resize(); } }
+
+        init => {
+            if self.open {
+                self.from-val = 1;
+                self.to-val = 1;
+            }
+        }
+        changed open => {
+            let now = self.progress;
+            if self.open {
+                self.closing = false;
+                cover-exit.running = false;
+                self.entering = true;
+                let d = Theme.fade(Theme.sheet-in);
+                if d <= 0ms {
+                    self.anim-running = false;
+                    cover-settle.running = false;
+                    self.from-val = 1;
+                    self.to-val = 1;
+                } else {
+                    self.from-val = now;
+                    self.to-val = 1;
+                    self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if cover-settle.running { cover-settle.restart(); } else { cover-settle.running = true; }
+                }
+            } else if (root.ready && EditorTools.picker != "") || !root.ready {
+                // Dock took over on resize, or editor left ready: drop cleanly.
+                self.closing = false;
+                self.anim-running = false;
+                self.nudge-running = false;
+                cover-exit.running = false;
+                cover-settle.running = false;
+                cover-nudge.running = false;
+                self.from-val = 0;
+                self.to-val = 0;
+            } else {
+                self.entering = false;
+                self.nudge-running = false;
+                cover-settle.running = false;
+                cover-nudge.running = false;
+                let d = Theme.fade(Theme.sheet-out);
+                if d <= 0ms || now <= 0.01 {
+                    self.closing = false;
+                    self.anim-running = false;
+                    cover-exit.running = false;
+                    self.from-val = 0;
+                    self.to-val = 0;
+                } else {
+                    self.closing = true;
+                    self.from-val = now;
+                    self.to-val = 0;
+                    self.span = max(min(d, 60ms), d * max(0.35, now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if cover-exit.running { cover-exit.restart(); } else { cover-exit.running = true; }
+                }
+            }
+        }
+        cover-settle := Timer {
+            interval: cover-sheet.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                cover-sheet.anim-running = false;
+                cover-sheet.from-val = cover-sheet.to-val;
+            }
+        }
+        cover-exit := Timer {
+            interval: cover-sheet.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                cover-sheet.closing = false;
+                cover-sheet.anim-running = false;
+                cover-sheet.from-val = 0;
+                cover-sheet.to-val = 0;
+            }
+        }
+        cover-nudge := Timer {
+            interval: cover-sheet.nudge-span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                cover-sheet.nudge-running = false;
+            }
+        }
+
+        if cover-sheet.alive: TilePicker {
+            cover: true;
+            closing: cover-sheet.closing;
+            // The docked panel's proportions at this text size (990 px at 2.25x, the bezel's cap),
+            // centred in the editor, so a wide window doesn't stretch its search and rows.
+            width: min(root.work-width - 32px, 440px * Theme.text-scale);
+            x: root.edge + (root.work-width - self.width) / 2;
+            y: header.height
+                + (Theme.reduce-motion ? 0px : (1 - cover-sheet.progress) * 18px)
+                + (cover-sheet.nudge-running && !Theme.reduce-motion ? (1 - cover-sheet.nudge-eased) * 4px : 0px);
+            opacity: cover-sheet.progress * (cover-sheet.nudge-running ? (0.94 + 0.06 * cover-sheet.nudge-eased) : 1);
+            // As tall as its results, up to the room: a short category or no match doesn't leave an
+            // empty sheet. The top and Search stay put; only the foot moves. A page fills the room.
+            property <length> room: root.height - header.height - 12px;
+            property <length> live-height: self.shown-detail ? self.room : min(self.room, self.preferred-height);
+            property <length> last-height;
+            init => { self.last-height = self.live-height; }
+            changed live-height => { if !cover-sheet.closing { self.last-height = self.live-height; } }
+            height: cover-sheet.closing ? self.last-height : self.live-height;
+        }
+    }
+
+    if root.device-menu || root.layout-menu: TouchArea {
+        clicked => {
+            Theme.pointer();
+            root.device-menu = false;
             root.layout-menu = false;
         }
-        ActionButton {
-            text: "Read from Device";
-            description: "Replaces nothing until you choose, if your Layout differs.";
-            clicked => {
-                root.layout-menu = false;
-                root.read-layout();
+    }
+
+    device-menu-host := Rectangle {
+        property <bool> open: root.device-menu;
+        property <bool> closing;
+        property <bool> alive: self.open || self.closing;
+        property <float> from-val: 0;
+        property <float> to-val: 0;
+        property <duration> began;
+        property <duration> span: Theme.menu-in;
+        property <bool> anim-running;
+        property <float> raw-t: self.anim-running
+            ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+            : 1;
+        property <float> progress: self.from-val + (self.to-val - self.from-val) * Theme.ease-out(self.raw-t);
+
+        init => {
+            if self.open {
+                self.from-val = 1;
+                self.to-val = 1;
             }
-            init => {
-                self.focus();
+        }
+        changed open => {
+            let now = self.progress;
+            if self.open {
+                self.closing = false;
+                dmenu-exit.running = false;
+                let d = Theme.fade(Theme.menu-in);
+                if d <= 0ms {
+                    self.anim-running = false;
+                    dmenu-settle.running = false;
+                    self.from-val = 1;
+                    self.to-val = 1;
+                } else {
+                    self.from-val = now;
+                    self.to-val = 1;
+                    self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if dmenu-settle.running { dmenu-settle.restart(); } else { dmenu-settle.running = true; }
+                }
+            } else {
+                dmenu-settle.running = false;
+                let d = Theme.fade(Theme.menu-out);
+                if d <= 0ms || now <= 0.01 {
+                    self.closing = false;
+                    self.anim-running = false;
+                    dmenu-exit.running = false;
+                    self.from-val = 0;
+                    self.to-val = 0;
+                } else {
+                    self.closing = true;
+                    self.from-val = now;
+                    self.to-val = 0;
+                    self.span = max(min(d, 60ms), d * max(0.35, now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if dmenu-exit.running { dmenu-exit.restart(); } else { dmenu-exit.running = true; }
+                }
+            }
+        }
+        dmenu-settle := Timer {
+            interval: device-menu-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                device-menu-host.anim-running = false;
+                device-menu-host.from-val = device-menu-host.to-val;
+            }
+        }
+        dmenu-exit := Timer {
+            interval: device-menu-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                device-menu-host.closing = false;
+                device-menu-host.anim-running = false;
+                device-menu-host.from-val = 0;
+                device-menu-host.to-val = 0;
+            }
+        }
+
+        if device-menu-host.alive: MenuPanel {
+            label: "Devices";
+            progress: device-menu-host.progress;
+            closing: device-menu-host.closing;
+            origin-x: self.width / 2;
+            // Under the picker that opens it.
+            x: max(16px, min(root.device-menu-x, root.width - self.width - 16px));
+            y: header.height - 4px;
+            width: min(root.width - 32px, 280px * Theme.text-scale);
+            close => {
+                root.device-menu = false;
+            }
+            for device in root.devices: ActionButton {
+                text: device.name;
+                label: device-menu-host.closing ? "" : device.name;
+                enabled: !device-menu-host.closing;
+                primary: device.id == root.editor.device-id;
+                clicked => {
+                    root.device-menu = false;
+                    root.choose-device(device.id);
+                }
             }
         }
     }
 
-    if root.editor.conflict: ConflictDialog {
-        title: root.editor.conflict-title;
-        body: root.editor.conflict-body;
-        keep-mine => {
-            root.keep-mine();
+    // Where the Layout button that opened the menu sits, so the menu opens under it.
+    property <length> layout-menu-x;
+    property <length> layout-menu-y;
+    layout-menu-host := Rectangle {
+        property <bool> open: root.layout-menu;
+        property <bool> closing;
+        property <bool> alive: self.open || self.closing;
+        property <float> from-val: 0;
+        property <float> to-val: 0;
+        property <duration> began;
+        property <duration> span: Theme.menu-in;
+        property <bool> anim-running;
+        property <float> raw-t: self.anim-running
+            ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+            : 1;
+        property <float> progress: self.from-val + (self.to-val - self.from-val) * Theme.ease-out(self.raw-t);
+
+        init => {
+            if self.open {
+                self.from-val = 1;
+                self.to-val = 1;
+            }
         }
-        replace => {
-            root.replace();
+        changed open => {
+            let now = self.progress;
+            if self.open {
+                self.closing = false;
+                lmenu-exit.running = false;
+                let d = Theme.fade(Theme.menu-in);
+                if d <= 0ms {
+                    self.anim-running = false;
+                    lmenu-settle.running = false;
+                    self.from-val = 1;
+                    self.to-val = 1;
+                } else {
+                    self.from-val = now;
+                    self.to-val = 1;
+                    self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if lmenu-settle.running { lmenu-settle.restart(); } else { lmenu-settle.running = true; }
+                }
+            } else {
+                lmenu-settle.running = false;
+                let d = Theme.fade(Theme.menu-out);
+                if d <= 0ms || now <= 0.01 {
+                    self.closing = false;
+                    self.anim-running = false;
+                    lmenu-exit.running = false;
+                    self.from-val = 0;
+                    self.to-val = 0;
+                } else {
+                    self.closing = true;
+                    self.from-val = now;
+                    self.to-val = 0;
+                    self.span = max(min(d, 60ms), d * max(0.35, now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if lmenu-exit.running { lmenu-exit.restart(); } else { lmenu-exit.running = true; }
+                }
+            }
+        }
+        lmenu-settle := Timer {
+            interval: layout-menu-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                layout-menu-host.anim-running = false;
+                layout-menu-host.from-val = layout-menu-host.to-val;
+            }
+        }
+        lmenu-exit := Timer {
+            interval: layout-menu-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                layout-menu-host.closing = false;
+                layout-menu-host.anim-running = false;
+                layout-menu-host.from-val = 0;
+                layout-menu-host.to-val = 0;
+            }
+        }
+
+        if layout-menu-host.alive: MenuPanel {
+            label: "Layout";
+            progress: layout-menu-host.progress;
+            closing: layout-menu-host.closing;
+            origin-x: 40px;
+            x: max(16px, min(root.layout-menu-x, root.width - self.width - 16px));
+            y: root.layout-menu-y + 4px;
+            width: min(root.width - 32px, 240px * Theme.text-scale);
+            close => {
+                root.layout-menu = false;
+            }
+            ActionButton {
+                text: "Read from Device";
+                label: layout-menu-host.closing ? "" : "Read from Device";
+                enabled: !layout-menu-host.closing;
+                description: "Replaces nothing until you choose, if your Layout differs.";
+                clicked => {
+                    root.layout-menu = false;
+                    root.read-layout();
+                }
+                init => {
+                    if !layout-menu-host.closing {
+                        self.focus();
+                    }
+                }
+            }
+        }
+    }
+
+    conflict-host := Rectangle {
+        property <bool> open: root.editor.conflict;
+        property <bool> closing;
+        property <bool> alive: self.open || self.closing;
+        // Snapshots, so the dialog keeps its words while it closes.
+        property <string> last-title;
+        property <string> last-body;
+
+        property <string> live-title: root.editor.conflict-title;
+        property <string> live-body: root.editor.conflict-body;
+        changed live-title => { if self.live-title != "" { self.last-title = self.live-title; } }
+        changed live-body => { if self.live-body != "" { self.last-body = self.live-body; } }
+        property <float> from-val: 0;
+        property <float> to-val: 0;
+        property <duration> began;
+        property <duration> span: Theme.dialog-in;
+        property <bool> anim-running;
+        property <float> raw-t: self.anim-running
+            ? clamp((animation-tick() - self.began) / max(1ms, self.span), 0, 1)
+            : 1;
+        property <float> progress: self.from-val + (self.to-val - self.from-val) * Theme.ease-out(self.raw-t);
+
+        init => {
+            self.last-title = root.editor.conflict-title;
+            self.last-body = root.editor.conflict-body;
+            if self.open {
+                self.from-val = 1;
+                self.to-val = 1;
+            }
+        }
+        changed open => {
+            let now = self.progress;
+            if self.open {
+                self.closing = false;
+                conflict-exit.running = false;
+                if root.editor.conflict-title != "" {
+                    self.last-title = root.editor.conflict-title;
+                }
+                if root.editor.conflict-body != "" {
+                    self.last-body = root.editor.conflict-body;
+                }
+                let d = Theme.fade(Theme.dialog-in);
+                if d <= 0ms {
+                    self.anim-running = false;
+                    conflict-settle.running = false;
+                    self.from-val = 1;
+                    self.to-val = 1;
+                } else {
+                    self.from-val = now;
+                    self.to-val = 1;
+                    self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if conflict-settle.running { conflict-settle.restart(); } else { conflict-settle.running = true; }
+                }
+            } else {
+                conflict-settle.running = false;
+                let d = Theme.fade(Theme.dialog-out);
+                if d <= 0ms || now <= 0.01 {
+                    self.closing = false;
+                    self.anim-running = false;
+                    conflict-exit.running = false;
+                    self.from-val = 0;
+                    self.to-val = 0;
+                } else {
+                    self.closing = true;
+                    self.from-val = now;
+                    self.to-val = 0;
+                    self.span = max(min(d, 60ms), d * max(0.35, now));
+                    self.began = animation-tick();
+                    self.anim-running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if conflict-exit.running { conflict-exit.restart(); } else { conflict-exit.running = true; }
+                }
+            }
+        }
+        conflict-settle := Timer {
+            interval: conflict-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                conflict-host.anim-running = false;
+                conflict-host.from-val = conflict-host.to-val;
+            }
+        }
+        conflict-exit := Timer {
+            interval: conflict-host.span + 20ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                conflict-host.closing = false;
+                conflict-host.anim-running = false;
+                conflict-host.from-val = 0;
+                conflict-host.to-val = 0;
+            }
+        }
+
+        if conflict-host.alive: ConflictDialog {
+            progress: conflict-host.progress;
+            closing: conflict-host.closing;
+            title: conflict-host.closing ? conflict-host.last-title : root.editor.conflict-title;
+            body: conflict-host.closing ? conflict-host.last-body : root.editor.conflict-body;
+            keep-mine => {
+                root.keep-mine();
+            }
+            replace => {
+                root.replace();
+            }
         }
     }
 }

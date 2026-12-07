@@ -1,8 +1,15 @@
 //! The platform's look beyond what Slint follows itself. Slint's Fluent style already tracks
 //! light and dark and the accent colour (the DWM colour on Windows, the portal on Linux). This
-//! adds the text size setting, contrast themes, Segoe UI Variable and, on Windows 11, Mica.
+//! adds the text size setting, contrast themes, the animations setting, Segoe UI Variable and,
+//! on Windows 11, Mica.
 use crate::{AppWindow, ContrastColors, Theme};
 use slint::ComponentHandle;
+use std::cell::Cell;
+
+thread_local! {
+    /// The last look's [`Look::reduce_motion`], for the other windows on the UI thread.
+    static REDUCE_MOTION: Cell<bool> = const { Cell::new(false) };
+}
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
 mod portal;
@@ -18,6 +25,9 @@ pub(crate) struct Look {
     pub high_contrast: bool,
     /// The system's contrast colours, where it has them (Windows).
     pub contrast: Option<ContrastColors>,
+    /// The system's animations are off (Windows' "Animation effects", GNOME's
+    /// `enable-animations`): motion is cut short or left out.
+    pub reduce_motion: bool,
 }
 impl Default for Look {
     fn default() -> Self {
@@ -25,6 +35,7 @@ impl Default for Look {
             text_scale: 1.0,
             high_contrast: false,
             contrast: None,
+            reduce_motion: false,
         }
     }
 }
@@ -51,14 +62,59 @@ fn scale_override() -> Option<f32> {
     None
 }
 
+/// A mock build's light or dark scheme for screenshots, from `TOUCHDECK_SCHEME`.
+pub(crate) fn scheme_override() -> Option<crate::prefs::Appearance> {
+    #[cfg(all(feature = "mock", not(test)))]
+    {
+        match std::env::var("TOUCHDECK_SCHEME").ok()?.as_str() {
+            "light" => Some(crate::prefs::Appearance::Light),
+            "dark" => Some(crate::prefs::Appearance::Dark),
+            _ => None,
+        }
+    }
+    #[cfg(any(not(feature = "mock"), test))]
+    None
+}
+
+/// A mock build's contrast theme for screenshots, from `TOUCHDECK_HIGH_CONTRAST=1`. The dark
+/// fallback colours in theme.slint stand in for the system's.
+fn contrast_override() -> bool {
+    #[cfg(all(feature = "mock", not(test)))]
+    {
+        std::env::var("TOUCHDECK_HIGH_CONTRAST").is_ok_and(|value| value == "1")
+    }
+    #[cfg(any(not(feature = "mock"), test))]
+    false
+}
+
+/// A mock build's animations setting for screenshots, from `TOUCHDECK_REDUCE_MOTION=1`.
+fn motion_override() -> bool {
+    #[cfg(all(feature = "mock", not(test)))]
+    {
+        std::env::var("TOUCHDECK_REDUCE_MOTION").is_ok_and(|value| value == "1")
+    }
+    #[cfg(any(not(feature = "mock"), test))]
+    false
+}
+
+/// Whether the system asks for less motion, as last applied to the main window. The Virtual
+/// Device's window reads it when it draws, which only Windows builds do.
+#[cfg(any(windows, test))]
+pub(crate) fn reduce_motion() -> bool {
+    REDUCE_MOTION.get()
+}
+
 pub(crate) fn apply(ui: &AppWindow, look: &Look) {
     let theme = ui.global::<Theme>();
     theme.set_text_scale(text_scale(scale_override().unwrap_or(look.text_scale)));
-    theme.set_high_contrast(look.high_contrast);
+    theme.set_high_contrast(look.high_contrast || contrast_override());
     theme.set_has_system_contrast(look.contrast.is_some());
     if let Some(colors) = &look.contrast {
         theme.set_system_contrast(colors.clone());
     }
+    let reduce = look.reduce_motion || motion_override();
+    REDUCE_MOTION.set(reduce);
+    theme.set_reduce_motion(reduce);
 }
 
 /// Segoe UI Variable on Windows: its Text cut for body text, its Display cut for headings.
@@ -139,7 +195,10 @@ pub(crate) fn shown(ui: &AppWindow) {
     {
         win::app_icon(ui.window());
         let theme = ui.global::<Theme>();
-        theme.set_backdrop(win::backdrop(ui.window(), theme.get_dark()));
+        // A mock build that saves snapshots draws a solid background: a snapshot can't see Mica.
+        let snapshots =
+            cfg!(feature = "mock") && std::env::var_os("TOUCHDECK_SNAPSHOT_DIR").is_some();
+        theme.set_backdrop(!snapshots && win::backdrop(ui.window(), theme.get_dark()));
     }
     #[cfg(not(windows))]
     let _ = ui;

@@ -85,10 +85,15 @@ fn home_with_no_devices_asks_for_one() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
     home::show(&app.ui, &[]);
-    assert_eq!(app.ui.get_page(), Page::Home);
+    assert_eq!(app.ui.get_page(), Page::Devices);
     one(&app.ui, "Plug in your Device");
     assert!(text_containing(&app.ui, "with a USB data cable"));
-    assert!(labelled(&app.ui, "Devices").is_empty(), "no empty list");
+    assert!(
+        labelled(&app.ui, "Devices")
+            .iter()
+            .all(|e| e.accessible_role() != Some(AccessibleRole::List)),
+        "no empty list"
+    );
 }
 
 #[test]
@@ -100,8 +105,25 @@ fn home_lists_a_connected_device() {
     let list = with_role(&app.ui, "Devices", AccessibleRole::List);
     assert_eq!(list.accessible_item_count(), Some(1));
     let card = with_role(&app.ui, "Desk Deck", AccessibleRole::ListItem);
-    assert_eq!(card.accessible_description().unwrap(), "Connected over USB");
+    assert_eq!(card.accessible_description().unwrap(), "Connected · USB");
     assert!(labelled(&app.ui, "Plug in your Device").is_empty());
+}
+
+#[test]
+fn a_hidden_virtual_device_says_hidden_not_showing() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), false);
+    let mut desk = device("a1", Some("Desk deck"), connected());
+    desk.carrier = Some(td_companion::devices::Carrier::Virtual);
+    home::show(&app.ui, &[desk]);
+    let card = || with_role(&app.ui, "Desk deck", AccessibleRole::ListItem);
+    assert_eq!(
+        card().accessible_description().unwrap(),
+        "Showing · Virtual"
+    );
+    app.ui.set_virtual_device_hidden(true);
+    settle(&app.ui);
+    assert_eq!(card().accessible_description().unwrap(), "Hidden · Virtual");
 }
 
 #[test]
@@ -131,21 +153,77 @@ fn home_follows_a_device_as_it_disconnects() {
 }
 
 #[test]
-fn the_navigation_pane_opens_about_and_home() {
+fn the_top_tabs_switch_pages_and_clear_the_trail() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
-    let about = with_role(&app.ui, "About", AccessibleRole::Tab);
-    let home_tab = with_role(&app.ui, "Home", AccessibleRole::Tab);
-    assert_eq!(home_tab.accessible_item_selected(), Some(true));
-    assert_eq!(about.accessible_item_selected(), Some(false));
+    let devices = with_role(&app.ui, "Devices", AccessibleRole::Tab);
+    let settings = with_role(&app.ui, "Settings", AccessibleRole::Tab);
+    assert_eq!(devices.accessible_item_selected(), Some(true));
+    assert_eq!(settings.accessible_item_selected(), Some(false));
 
-    about.invoke_accessible_default_action();
-    assert_eq!(app.ui.get_page(), Page::About);
-    assert_eq!(about.accessible_item_selected(), Some(true));
-    with_role(&app.ui, "About", AccessibleRole::TabPanel);
+    settings.invoke_accessible_default_action();
+    assert_eq!(app.ui.get_page(), Page::Settings);
+    assert_eq!(settings.accessible_item_selected(), Some(true));
+    assert_eq!(app.ui.get_back_label(), "");
 
-    home_tab.invoke_accessible_default_action();
-    assert_eq!(app.ui.get_page(), Page::Home);
+    // About and Licences are sub-pages of Settings; back goes the way it came.
+    app.ui.invoke_navigate(Page::Settings, "about".into());
+    assert_eq!(app.ui.get_sub(), "about");
+    assert_eq!(app.ui.get_back_label(), "Settings");
+    app.ui.invoke_navigate(Page::Settings, "licences".into());
+    assert_eq!(app.ui.get_back_label(), "About");
+    app.ui.invoke_go_back();
+    assert_eq!(app.ui.get_sub(), "about");
+    assert_eq!(app.ui.get_back_label(), "Settings");
+
+    // A tab click clears the trail.
+    devices.invoke_accessible_default_action();
+    assert_eq!(app.ui.get_page(), Page::Devices);
+    assert_eq!(app.ui.get_sub(), "");
+    assert_eq!(app.ui.get_back_label(), "");
+    app.ui.invoke_go_back();
+    assert_eq!(app.ui.get_page(), Page::Devices, "nothing behind a tab");
+}
+
+#[test]
+fn old_page_names_still_open_their_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), false);
+    for (name, page, sub, back) in [
+        ("home", Page::Devices, "", ""),
+        ("setup", Page::Devices, "", ""),
+        ("integrations", Page::Plugins, "", ""),
+        ("about", Page::Settings, "about", "Settings"),
+        ("licences", Page::Settings, "licences", "About"),
+        ("integration:this_pc", Page::Plugins, "plugin:pc", "Plugins"),
+        (
+            "plugin:cliproxy",
+            Page::Plugins,
+            "plugin:cliproxy",
+            "Plugins",
+        ),
+        ("device:a1", Page::Devices, "device:a1", "Devices"),
+    ] {
+        app.open_page(name);
+        assert_eq!(app.ui.get_page(), page, "{name}");
+        assert_eq!(app.ui.get_sub(), sub, "{name}");
+        assert_eq!(app.ui.get_back_label(), back, "{name}");
+    }
+}
+
+#[test]
+fn theme_os_names_the_running_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), false);
+    let os = app.ui.global::<Theme>().get_os();
+    let expected = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    assert_eq!(os, expected);
 }
 
 #[test]
@@ -153,7 +231,7 @@ fn about_offers_install_for_staged_updates_and_explains_verification_failure() {
     use td_companion::updates::Status;
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
-    app.ui.set_page(Page::About);
+    app.open_page("about");
     app.ui.show().unwrap();
     let requested = Rc::new(std::cell::Cell::new(false));
     let clicked = requested.clone();
@@ -165,10 +243,7 @@ fn about_offers_install_for_staged_updates_and_explains_verification_failure() {
         },
     );
     settle(&app.ui);
-    assert!(text_containing(
-        &app.ui,
-        "Version 2.1.0 is downloaded and verified"
-    ));
+    assert!(text_containing(&app.ui, "2.1.0 ready"));
     with_role(&app.ui, "Install and restart", AccessibleRole::Button)
         .invoke_accessible_default_action();
     assert!(requested.get());
@@ -192,6 +267,69 @@ fn about_offers_install_for_staged_updates_and_explains_verification_failure() {
 }
 
 #[test]
+fn a_failed_update_check_says_so_plainly_and_keeps_the_reason_under_details() {
+    use td_companion::updates::Status;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), false);
+    app.open_page("about");
+    app.ui.show().unwrap();
+    about::show_update(
+        &app.ui,
+        &Status::Failed {
+            message: "update request failed: http status: 403".into(),
+        },
+    );
+    settle(&app.ui);
+    assert!(text_containing(
+        &app.ui,
+        "Couldn't check for updates. Try again later."
+    ));
+    assert!(!text_containing(&app.ui, "Couldn't update."));
+    assert_eq!(
+        app.ui.get_update_detail(),
+        "update request failed: http status: 403"
+    );
+    with_role(&app.ui, "Details", AccessibleRole::Button);
+
+    about::show_update(&app.ui, &Status::UpToDate);
+    settle(&app.ui);
+    assert_eq!(app.ui.get_update_detail(), "");
+    assert!(labelled(&app.ui, "Details").is_empty());
+}
+
+#[test]
+fn about_offers_the_release_page_where_it_cannot_install() {
+    use td_companion::updates::Status;
+    const PAGE: &str = "https://github.com/Duresa7/OpenTouchDeck/releases/tag/v2.1.0";
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path(), false);
+    app.open_page("about");
+    app.ui.show().unwrap();
+    let opened = Rc::new(RefCell::new(Vec::<String>::new()));
+    let record = opened.clone();
+    app.ui
+        .on_open_url(move |url| record.borrow_mut().push(url.into()));
+    about::show_update(
+        &app.ui,
+        &Status::Available {
+            version: "2.1.0".into(),
+            page: PAGE.into(),
+        },
+    );
+    settle(&app.ui);
+    assert!(text_containing(&app.ui, "2.1.0 is out"));
+    assert!(labelled(&app.ui, "Check now").is_empty());
+    with_role(&app.ui, "Open release page", AccessibleRole::Button)
+        .invoke_accessible_default_action();
+    assert_eq!(*opened.borrow(), [PAGE]);
+
+    about::show_update(&app.ui, &Status::UpToDate);
+    settle(&app.ui);
+    assert!(labelled(&app.ui, "Open release page").is_empty());
+    with_role(&app.ui, "Check now", AccessibleRole::Button);
+}
+
+#[test]
 fn one_click_opens_a_page_or_a_link() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
@@ -202,65 +340,82 @@ fn one_click_opens_a_page_or_a_link() {
     app.ui.show().unwrap();
     settle(&app.ui);
 
-    with_role(&app.ui, "About", AccessibleRole::Tab).mock_single_click(PointerEventButton::Left);
-    assert_eq!(app.ui.get_page(), Page::About);
+    app.open_page("about");
     settle(&app.ui);
-    with_role(&app.ui, "Get the source code", AccessibleRole::Button)
+    with_role(&app.ui, "Open TouchDeck on GitHub", AccessibleRole::Button)
         .mock_single_click(PointerEventButton::Left);
     assert_eq!(
         *opened.borrow(),
         ["https://github.com/Duresa7/OpenTouchDeck"]
     );
-    with_role(&app.ui, "Home", AccessibleRole::Tab).mock_single_click(PointerEventButton::Left);
-    assert_eq!(app.ui.get_page(), Page::Home);
+    with_role(&app.ui, "Devices", AccessibleRole::Tab).mock_single_click(PointerEventButton::Left);
+    assert_eq!(app.ui.get_page(), Page::Devices);
 }
 
 #[test]
-fn about_shows_the_version_licence_slint_credit_and_components() {
+fn about_shows_the_version_and_licences_lists_crates_fonts_and_trademarks() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
     let opened = Rc::new(RefCell::new(Vec::<String>::new()));
     let record = opened.clone();
     app.ui
         .on_open_url(move |url| record.borrow_mut().push(url.into()));
-    app.ui.set_page(Page::About);
+    app.open_page("about");
     // Like rendering, the search skips what is scrolled out of view, so show the whole page.
     app.ui.window().set_size(LogicalSize::new(800.0, 6000.0));
     app.ui.show().unwrap();
     settle(&app.ui);
+    one(&app.ui, env!("CARGO_PKG_VERSION"));
+    assert!(labelled(&app.ui, "Made with Slint").is_empty());
 
-    one(&app.ui, &format!("Version {}", env!("CARGO_PKG_VERSION")));
-    one(&app.ui, "Copyright Duresa Kadi");
+    app.open_page("licences");
+    settle(&app.ui);
     assert!(text_containing(
         &app.ui,
         "GNU General Public License, version 3 (GPL-3.0)"
     ));
     assert!(text_containing(&app.ui, "no warranty"));
-    assert!(text_containing(&app.ui, "Apache License 2.0"));
-    assert!(text_containing(&app.ui, "built with Slint"));
-
-    for link in [
-        "Read the GNU General Public License",
-        "Get the source code",
-        "slint.dev",
+    assert!(text_containing(&app.ui, "Trademarks"));
+    // Each plugin logo is listed with its source, and the marks belong to their owners.
+    assert!(text_containing(
+        &app.ui,
+        "These marks belong to their owners."
+    ));
+    for logo in [
+        "Windows logo",
+        "Apple logo",
+        "Linux (Tux)",
+        "Brandfetch logo",
+        "CLIProxyAPI icon",
     ] {
-        with_role(&app.ui, link, AccessibleRole::Button).invoke_accessible_default_action();
+        assert!(text_containing(&app.ui, logo), "{logo} on Licences");
     }
+    with_role(
+        &app.ui,
+        "GNU General Public License",
+        AccessibleRole::Button,
+    )
+    .invoke_accessible_default_action();
     assert_eq!(
         *opened.borrow(),
-        [
-            "https://www.gnu.org/licenses/gpl-3.0.html",
-            "https://github.com/Duresa7/OpenTouchDeck",
-            "https://slint.dev",
-        ]
+        ["https://www.gnu.org/licenses/gpl-3.0.html"]
     );
 
-    let list = with_role(&app.ui, "Components", AccessibleRole::List);
+    let list = with_role(&app.ui, "Third-party software", AccessibleRole::List);
     assert_eq!(list.accessible_item_count(), Some(about::COMPONENTS.len()));
     let slint = with_role(&app.ui, "slint", AccessibleRole::ListItem);
     assert_eq!(slint.accessible_description().unwrap(), "GPL-3.0-only");
     let tokio = with_role(&app.ui, "tokio", AccessibleRole::ListItem);
     assert_eq!(tokio.accessible_description().unwrap(), "MIT");
+    // The bundled clock fonts have their own list, each with its foundry and licence.
+    let fonts = with_role(&app.ui, "Fonts", AccessibleRole::List);
+    assert_eq!(fonts.accessible_item_count(), Some(12));
+    let font = with_role(&app.ui, "Bebas Neue", AccessibleRole::ListItem);
+    assert!(font.accessible_description().unwrap().ends_with("OFL-1.1"));
+    assert!(
+        labelled(&app.ui, "Bebas Neue (font)").is_empty(),
+        "listed once"
+    );
 }
 
 #[test]
@@ -405,7 +560,7 @@ fn at_the_largest_text_size_every_control_fits_the_narrowest_window() {
     home::show(&app.ui, &[device("a1", Some("Desk Deck"), connected())]);
     assert_controls_fit(&app.ui, 500.0, "Home");
 
-    app.ui.set_page(Page::About);
+    app.open_page("about");
     assert_controls_fit(&app.ui, 500.0, "About");
     about::show_update(
         &app.ui,
@@ -441,6 +596,7 @@ fn a_contrast_theme_replaces_every_colour_with_the_system_ones() {
             text_scale: 1.0,
             high_contrast: true,
             contrast: Some(system.clone()),
+            reduce_motion: false,
         },
     );
     let theme = app.ui.global::<Theme>();
@@ -464,6 +620,7 @@ fn a_contrast_theme_replaces_every_colour_with_the_system_ones() {
             text_scale: 1.0,
             high_contrast: true,
             contrast: None,
+            reduce_motion: false,
         },
     );
     let text = theme.get_text().color();
@@ -483,7 +640,8 @@ fn editor(dir: &Path, width: f32, folded: bool) -> App {
         device_id: "mock0001".into(),
         device_name: "Desk".into(),
         aspect: 1024.0 / 600.0,
-        save_state: "Unsent changes".into(),
+        save_state: "Sending…".into(),
+        save_mark: "ring".into(),
         page_id: "main".into(),
         page_title: "Main".into(),
         page_count: 2,
@@ -622,7 +780,7 @@ fn the_editor_names_its_parts_for_screen_readers() {
         "a cell under a Tile offers nothing"
     );
     with_role(&app.ui, "Send to Device", AccessibleRole::Button);
-    with_role(&app.ui, "Unsent changes", AccessibleRole::Text);
+    with_role(&app.ui, "Sending…", AccessibleRole::Text);
     with_role(&app.ui, "Page: Main", AccessibleRole::Groupbox);
     with_role(&app.ui, "Page name", AccessibleRole::TextInput);
     let tools = app.ui.global::<crate::EditorTools>();
@@ -642,14 +800,14 @@ fn tab_goes_header_filmstrip_canvas_and_a_folded_filmstrip_leaves_the_order() {
     let app = editor(dir.path(), 960.0, false);
     assert_eq!(
         tab_stops(&app),
-        ["fold", "layout", "send", "filmstrip", "canvas", "toolbar"]
+        ["layout", "fold", "send", "filmstrip", "canvas", "toolbar"]
     );
 
     let dir = tempfile::tempdir().unwrap();
     let app = editor(dir.path(), 960.0, true);
     assert_eq!(
         tab_stops(&app),
-        ["fold", "layout", "send", "canvas", "toolbar"]
+        ["layout", "fold", "send", "canvas", "toolbar"]
     );
     assert!(labelled(&app.ui, "Pages").is_empty(), "nor in the tree");
     with_role(&app.ui, "Show Pages", AccessibleRole::Button);

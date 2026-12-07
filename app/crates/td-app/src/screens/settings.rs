@@ -1,7 +1,13 @@
 use super::{Screens, connected, needs_firmware_text, shown_name, sync, wake};
 use crate::{AppWindow, DeviceEntry, DevicePage, PairedApp, PcSettings, home, prefs::Appearance};
 use slint::SharedString;
-use std::{rc::Rc, sync::Arc};
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 use td_companion::{
     devices::{
         Carrier, DeviceId, DeviceSummary, Forgetting, LinkState, NoticeKind, PairingsSession,
@@ -11,6 +17,7 @@ use td_companion::{
     features::firmware::{JobView, NOT_BUNDLED_TEXT, Source, Target, build_choice},
 };
 use td_core::{Orientation, settings::AppSettings};
+use tokio::sync::oneshot::{self, error::TryRecvError};
 
 /// Asks the person for a folder. Blocking; it runs off the UI thread.
 pub(crate) type FolderPicker = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
@@ -29,6 +36,21 @@ pub(super) enum UpdateChecks {
     Unreadable(String),
 }
 
+/// Under the name of a board whose Firmware can't store one.
+pub(super) const PC_NAME_HINT: &str = "Kept on this PC.";
+
+pub(super) struct SettingsLoad {
+    link: u64,
+    done: oneshot::Receiver<()>,
+    /// Whether Pairings are read after the load. Opening the page again during the load asks
+    /// for them, until the load has decided.
+    pairings: Arc<AtomicU8>,
+}
+
+const PAIRINGS_SKIP: u8 = 0;
+const PAIRINGS_READ: u8 = 1;
+const PAIRINGS_DECIDED: u8 = 2;
+
 const START_READ_PROBLEM: &str =
     "Couldn't read Start at sign-in. Restart Open TouchDeck, then retry.";
 
@@ -39,10 +61,17 @@ impl Screens {
         on!(self, ui, on_set_updates, |s, on: bool| s.set_updates(on));
         on!(self, ui, on_set_appearance, |s, name: SharedString| s
             .set_appearance(&name));
-        on!(self, ui, on_open_device, |s, id: SharedString| s
-            .open_device(&id));
+        // A Device row opens its page on the current tab, so back returns there.
+        on!(self, ui, on_open_device, |s, id: SharedString| {
+            let tab = s.here().tab;
+            s.navigate(tab, &format!("device:{id}"));
+        });
         on!(self, ui, on_rename_device, |s, text: SharedString| {
             if let Some(device) = s.selected() {
+                if device.carrier == Some(Carrier::Virtual) {
+                    s.rename_virtual(&device, &text);
+                    return;
+                }
                 let session = s.settings(&device.id);
                 let text = text.to_string();
                 s.spawn(async move {
@@ -235,19 +264,66 @@ impl Screens {
         self.refresh();
     }
 
-    fn open_device(&self, id: &str) {
+    pub(super) fn open_device(&self, id: &str) {
         if let Some(device) = self.device(id) {
-            let settings = self.settings(&device.id);
-            let pairings =
-                (device.carrier != Some(Carrier::Virtual)).then(|| self.pairings(&device.id));
-            self.spawn(async move {
-                settings.load().await;
-                if let Some(pairings) = pairings {
-                    pairings.load().await;
-                }
-            });
+            self.load_settings(&device, true);
         }
         self.refresh();
+    }
+
+    fn load_settings(&self, device: &DeviceSummary, reopened: bool) {
+        let LinkState::Connected { since_ms: link, .. } = device.link else {
+            return;
+        };
+        let read_pairings = reopened && device.carrier != Some(Carrier::Virtual);
+        let mut loads = self.settings_loads.borrow_mut();
+        if let Some(load) = loads.get_mut(&device.id) {
+            if matches!(load.done.try_recv(), Err(TryRecvError::Empty)) {
+                if !read_pairings {
+                    return;
+                }
+                // Ask the running load to read Pairings next, unless it already decided.
+                match load.pairings.compare_exchange(
+                    PAIRINGS_SKIP,
+                    PAIRINGS_READ,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) | Err(PAIRINGS_READ) => return,
+                    Err(_) => {}
+                }
+            } else if !reopened && load.link == link {
+                return;
+            }
+        }
+        let session = self.settings(&device.id);
+        let pairings_session =
+            (device.carrier != Some(Carrier::Virtual)).then(|| self.pairings(&device.id));
+        let pairings = Arc::new(AtomicU8::new(if read_pairings {
+            PAIRINGS_READ
+        } else {
+            PAIRINGS_SKIP
+        }));
+        // Reserve the load before the next UI refresh, even if the runtime hasn't polled it yet.
+        let (finished, done) = oneshot::channel();
+        loads.insert(
+            device.id.clone(),
+            SettingsLoad {
+                link,
+                done,
+                pairings: pairings.clone(),
+            },
+        );
+        self.spawn(async move {
+            session.load().await;
+            let _ = finished.send(());
+            wake();
+            if let Some(session) = pairings_session
+                && pairings.swap(PAIRINGS_DECIDED, Ordering::AcqRel) == PAIRINGS_READ
+            {
+                session.load().await;
+            }
+        });
     }
 
     fn photo(&self, change: PhotoFramePatch) {
@@ -289,6 +365,7 @@ impl Screens {
                     id: d.id.as_str().into(),
                     name: shown_name(d).into(),
                     status: home::status(&d.link, d.carrier).0.into(),
+                    virtual_device: d.carrier == Some(Carrier::Virtual),
                 })
                 .collect(),
         );
@@ -297,14 +374,9 @@ impl Screens {
         // A Device that came back gets its settings and Pairings read again.
         for device in devices {
             let live = connected(device);
-            let was = self.live.borrow_mut().insert(device.id.clone(), live);
             let opened = ui.get_settings_device() == device.id.as_str();
             if opened && live {
-                // Read when the page opened before its first read, or when the Device returns.
-                let session = self.settings(&device.id);
-                if was == Some(false) || session.view().load == td_companion::devices::Load::Idle {
-                    self.spawn(async move { session.load().await });
-                }
+                self.load_settings(device, false);
                 if offers_pairings(device) {
                     let pairings = self.pairings(&device.id);
                     if pairings.view().load == td_companion::devices::Load::Idle {
@@ -333,9 +405,8 @@ impl Screens {
             return;
         }
         let Some(device) = device else {
-            // The Device is gone: back to the list.
-            ui.set_settings_device(SharedString::new());
-            ui.set_confirming_forget_all(false);
+            // The Device is gone: back along the trail.
+            self.leave_device(ui, &selected);
             return;
         };
         let mut page = virtual_page.unwrap_or_else(|| self.device_page(ui, device));
@@ -376,15 +447,17 @@ impl Screens {
         let editable = live && view.editable();
         let shown = view.shown.clone();
 
-        let name_value = shown
-            .as_ref()
-            .and_then(|s| s.name.clone())
+        // A board whose Firmware can't store a name keeps it on this PC instead.
+        let pc_name = self.handle.devices().pc_name(&device.id);
+        let name_value = pc_name
+            .clone()
+            .or_else(|| shown.as_ref().and_then(|s| s.name.clone()))
             .or_else(|| device.name.clone())
             .unwrap_or_default();
         let name_hint = view
             .name_problem
             .clone()
-            .or_else(|| view.needs.name.then(|| needs_firmware_text(&name)))
+            .or_else(|| (view.needs.name || pc_name.is_some()).then(|| PC_NAME_HINT.into()))
             .unwrap_or_default();
         let confirm = view.confirm.map(orientation_name).unwrap_or_default();
         let label = |o: Orientation| match o {
@@ -481,18 +554,20 @@ impl Screens {
             id: device.id.as_str().into(),
             name: name.as_str().into(),
             status: home::status(&device.link, device.carrier).0.into(),
-            offline: if !live && !matches!(device.link, LinkState::Updating { .. }) && !restarting
-            {
-                format!("Plug in {name} to change its settings.")
-            } else {
-                String::new()
-            }
-            .into(),
+            offline:
+                if !live && !matches!(device.link, LinkState::Updating { .. }) && !restarting {
+                    format!("Plug in {name} to change its settings.")
+                } else {
+                    String::new()
+                }
+                .into(),
             editable,
             name_value: name_value.into(),
             name_hint: name_hint.into(),
             name_invalid: view.name_problem.is_some(),
-            name_disabled: !live || view.needs.name,
+            name_disabled: !live,
+            name_saved: view.name_saved as i32,
+            saves: view.saves as i32,
             orientation: shown
                 .as_ref()
                 .map(|s| s.orientation.clone())
@@ -512,10 +587,8 @@ impl Screens {
             .into(),
             photo_on: frame.as_ref().is_some_and(|f| f.enabled),
             photo_enabled: editable && frame.is_some(),
-            photo_hint: format!(
-                "Pictures from this PC when {name} sits idle, or a clock when Open TouchDeck isn't running."
-            )
-            .into(),
+            // The Screensaver's ⓘ: what the control can't show.
+            photo_hint: "When the app isn't running, the Device shows a clock.".into(),
             after_index,
             folder: frame
                 .as_ref()
@@ -533,7 +606,10 @@ impl Screens {
             }
             .into(),
             pairings_count: if usb {
-                pairings.as_ref().and_then(|p| p.count()).unwrap_or_default()
+                pairings
+                    .as_ref()
+                    .and_then(|p| p.count())
+                    .unwrap_or_default()
             } else {
                 String::new()
             }
@@ -550,8 +626,7 @@ impl Screens {
                 })
                 .into(),
             pairings_listed: usb && !apps.is_empty(),
-            pairings_editable: !restarting
-                && pairings.as_ref().is_some_and(|p| p.editable(usb)),
+            pairings_editable: !restarting && pairings.as_ref().is_some_and(|p| p.editable(usb)),
             pairings_error: pairings
                 .as_ref()
                 .and_then(|p| p.error.clone())
@@ -604,17 +679,14 @@ impl Screens {
                 _ => "info",
             }
             .into(),
-            notice_detail: notice
-                .and_then(|n| n.detail)
-                .unwrap_or_default()
-                .into(),
+            notice_detail: notice.and_then(|n| n.detail).unwrap_or_default().into(),
             ..Default::default()
         }
     }
 }
 
 pub(crate) fn scheme(appearance: Appearance) -> slint::language::ColorScheme {
-    match appearance {
+    match crate::look::scheme_override().unwrap_or(appearance) {
         Appearance::System => slint::language::ColorScheme::Unknown,
         Appearance::Light => slint::language::ColorScheme::Light,
         Appearance::Dark => slint::language::ColorScheme::Dark,

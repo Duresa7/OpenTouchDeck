@@ -12,7 +12,7 @@ use td_companion::{
 use td_core::{
     Orientation,
     editing::{Edit, EditError, Problem},
-    layout::{Action, Tile},
+    layout::{Action, ActionSink, Modifier, Tile},
     live::{ScreenSize, cell_rect},
 };
 
@@ -183,16 +183,19 @@ fn a_view_maps_to_the_filmstrip_canvas_and_header() {
 #[test]
 fn save_states_conflicts_and_failures_read_as_words() {
     let mut shown = view(vec![grid("main", "Main", Vec::new())]);
-    for (save, text, caution) in [
-        (SaveState::None, "", false),
-        (SaveState::Saved, "Sent", false),
-        (SaveState::Unsent, "Unsent changes", false),
-        (SaveState::Unconfirmed, "Couldn't confirm", true),
+    // Each state has its own mark for when the bar is short of room: a check only once Sent.
+    for (save, text, caution, mark) in [
+        (SaveState::None, "", false, ""),
+        (SaveState::Saved, "Sent", false, "check"),
+        (SaveState::Unsent, "", false, ""),
+        (SaveState::Sending, "Sending…", false, "ring"),
+        (SaveState::Unconfirmed, "Couldn't confirm", true, ""),
     ] {
         shown.save_state = save;
         let state = map(&shown, SCREEN, "Desk", false).state;
         assert_eq!(state.save_state, text);
         assert_eq!(state.save_caution, caution);
+        assert_eq!(state.save_mark, mark, "{text}");
         assert_eq!(state.progress, -1);
     }
 
@@ -310,7 +313,7 @@ fn a_drag_lands_on_free_cells_inside_the_grid() {
 
 /// Opens the editor on the first mock Device and waits until it settles.
 fn open_editor(rig: &Rig) {
-    rig.app.ui.set_page(Page::Layout);
+    rig.go(Page::Layout, "");
     rig.app.ui.invoke_editor_shown();
     rig.until("the editor to read the Device", |r| {
         let state = r.app.ui.get_editor().state;
@@ -435,10 +438,13 @@ fn tiles_select_move_resize_and_go_with_the_keyboard() {
     rig.one("Add Tile, row 1, column 1", AccessibleRole::Button)
         .invoke_accessible_default_action();
     rig.until("the picker", |r| r.has("Add Tile picker"));
-    rig.press("Key");
+    rig.press("Press a key");
     rig.until("the new Tile, selected", |r| {
         r.app.ui.get_editor().tile_selected
     });
+    // Its page opened in the picker; Done closes it and leaves the Tile selected.
+    rig.until("the key's page", |r| r.has("Done"));
+    rig.press("Done");
     let name = "Tile, row 1, column 1, 1 by 1";
     // A click selects it and puts the keyboard on the canvas.
     rig.one(name, AccessibleRole::Button)
@@ -498,11 +504,28 @@ fn send_shows_the_save_state_and_a_refused_label_blocks_it() {
     let rig = Rig::start(960.0);
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
-    rig.until("Unsent changes", |r| {
-        r.app.ui.get_editor().save_state == "Unsent changes"
-    });
+    // Changes not yet sent say nothing.
+    assert_eq!(rig.app.ui.get_editor().save_state, "");
+    assert!(!rig.has("Unsent changes"));
     rig.press("Send to Device");
     rig.until("Sent", |r| r.app.ui.get_editor().save_state == "Sent");
+    // The button says Sent for a moment, then Send again.
+    let send_says = |r: &Rig, words: &str| {
+        r.one("Send to Device", AccessibleRole::Button)
+            .accessible_description()
+            .as_deref()
+            == Some(words)
+    };
+    // The label swaps after a short fade; mock time drives the button's timers.
+    rig.until("the button to say Sent", |r| {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+        send_says(r, "Sent to Mock Device mock0001")
+    });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1700));
+    rig.until("the button to say Send again", |r| {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+        !send_says(r, "Sent to Mock Device mock0001")
+    });
     assert!(
         rig.deck("mock0001")
             .layout(Orientation::Landscape)
@@ -512,7 +535,7 @@ fn send_shows_the_save_state_and_a_refused_label_blocks_it() {
     rig.one("Add Tile, row 2, column 2", AccessibleRole::Button)
         .invoke_accessible_default_action();
     rig.until("the picker", |r| r.has("Add Tile picker"));
-    rig.press("Key");
+    rig.press("Press a key");
     rig.until("the Tile", |r| tiles(r).len() == 1);
     let id = tiles(&rig)[0].id.to_string();
     // The Label field arrives with the toolbar; the Worker takes the same command.
@@ -533,7 +556,7 @@ fn send_shows_the_save_state_and_a_refused_label_blocks_it() {
         "Fix the Tiles marked with a caution sign, then send again."
     );
     assert!(state.tile_selected, "Send selects the first problem Tile");
-    assert_eq!(state.save_state, "Unsent changes");
+    assert_eq!(state.save_state, "");
     let tile = rig.one(
         "Seventeen letters, row 2, column 2, 1 by 1",
         AccessibleRole::Button,
@@ -579,7 +602,7 @@ fn keep_mine_after_a_refused_send_sends_again_and_replace_takes_the_device_layou
     rig.one("Add Tile, row 1, column 1", AccessibleRole::Button)
         .invoke_accessible_default_action();
     rig.until("the picker", |r| r.has("Add Tile picker"));
-    rig.press("Key");
+    rig.press("Press a key");
     rig.until("the Tile", |r| tiles(r).len() == 1);
     rig.press("Send to Device");
     let title = "Mock Device mock0001 has \u{201c}Elsewhere\u{201d}";
@@ -622,7 +645,7 @@ fn quitting_saves_an_edit_queued_behind_a_device_read() {
 
     // A slow read holds the Worker's queue; a new Tile waits behind it.
     let checkpoints = rig.handle().checkpoints().clone();
-    checkpoints.hold(Checkpoint::BeforeEditorLoad);
+    let hold = checkpoints.hold(Checkpoint::BeforeEditorLoad);
     rig.app.ui.invoke_editor_read();
     rig.until("the held read", |_| {
         checkpoints.waiting(Checkpoint::BeforeEditorLoad)
@@ -630,10 +653,10 @@ fn quitting_saves_an_edit_queued_behind_a_device_read() {
     rig.one("Add Tile, row 1, column 1", AccessibleRole::Button)
         .invoke_accessible_default_action();
     rig.until("the picker", |r| r.has("Add Tile picker"));
-    rig.press("Key");
+    rig.press("Press a key");
     let view = worker(&rig).subscribe();
     // The event loop has ended; the read comes back while the window closes its editors.
-    checkpoints.release(Checkpoint::BeforeEditorLoad, false);
+    drop(hold);
     crate::close_editors(&rig.screens, rig.runtime.handle(), Duration::from_secs(10));
     // Before the Companion stops: the Session has dropped and its last save is on disk.
     assert!(view.has_changed().is_err(), "the editor has closed");
@@ -654,7 +677,7 @@ fn quitting_waits_for_an_editor_no_longer_than_its_limit() {
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
     let checkpoints = rig.handle().checkpoints().clone();
-    checkpoints.hold(Checkpoint::BeforeEditorLoad);
+    let hold = checkpoints.hold(Checkpoint::BeforeEditorLoad);
     rig.app.ui.invoke_editor_read();
     rig.until("the held read", |_| {
         checkpoints.waiting(Checkpoint::BeforeEditorLoad)
@@ -671,7 +694,7 @@ fn quitting_waits_for_an_editor_no_longer_than_its_limit() {
         waited >= Duration::from_millis(300) && waited < Duration::from_secs(3),
         "waited {waited:?}"
     );
-    checkpoints.release(Checkpoint::BeforeEditorLoad, false);
+    drop(hold);
 }
 
 #[test]
@@ -708,6 +731,105 @@ fn at_the_largest_text_size_the_editor_fits_the_narrowest_window() {
 }
 
 #[test]
+fn at_large_text_the_layout_bar_keeps_one_line_and_drops_words_only_for_room() {
+    let rig = Rig::start(2560.0);
+    rig.app
+        .ui
+        .window()
+        .set_size(LogicalSize::new(2560.0, 1440.0));
+    look::apply(
+        &rig.app.ui,
+        &look::Look {
+            text_scale: 2.25,
+            ..Default::default()
+        },
+    );
+    rig.plug("mock0001", BoardKind::Device);
+    rig.plug("mock0002", BoardKind::Device);
+    start_blank(&rig);
+    // Changes not yet sent say nothing; once sent, the bar says Sent.
+    rig.press("Send to Device");
+    rig.until("Sent", |r| r.app.ui.get_editor().save_state == "Sent");
+    let line = |rig: &Rig| {
+        let layout = rig.one("Layout", AccessibleRole::Button);
+        let send = rig.one("Send to Device", AccessibleRole::Button);
+        let mid = |e: &ElementHandle| e.absolute_position().y + e.size().height / 2.0;
+        (mid(&layout) - mid(&send)).abs() < 1.0
+    };
+    // The save state in words, as opposed to its mark alone (which carries them aloud).
+    let save_words = |rig: &Rig| {
+        let state = rig.app.ui.get_editor().save_state.to_string();
+        rig.labelled(&state)
+            .into_iter()
+            .any(|e| e.accessible_role() == Some(AccessibleRole::Text) && e.size().width > 40.0)
+    };
+    // The picker says the whole name and the connection, even when the name is cut short.
+    settle(&rig.app);
+    let picker = rig.one("Device", AccessibleRole::Button);
+    let said = picker
+        .accessible_description()
+        .unwrap_or_default()
+        .to_string();
+    let name = rig.app.ui.get_editor().device_name.to_string();
+    assert!(
+        said.starts_with(&name) && said.ends_with("Connected"),
+        "the picker says {said:?}"
+    );
+    // A 2560 px window has room for the save state's words beside a centred picker, though
+    // not for Pages and Preview's as well.
+    assert!(line(&rig), "one line at 2560");
+    assert!(save_words(&rig), "the save state in words at 2560");
+    // At 1280 the words give way, and the bar still holds one line.
+    rig.app
+        .ui
+        .window()
+        .set_size(LogicalSize::new(1280.0, 800.0));
+    settle(&rig.app);
+    assert!(line(&rig), "one line at 1280");
+    assert!(!save_words(&rig), "the save state's mark at 1280");
+}
+
+#[test]
+fn a_caution_that_wont_fit_beside_the_device_gets_its_own_line() {
+    let rig = Rig::start(520.0);
+    rig.app.ui.window().set_size(LogicalSize::new(520.0, 800.0));
+    look::apply(
+        &rig.app.ui,
+        &look::Look {
+            text_scale: 2.25,
+            ..Default::default()
+        },
+    );
+    rig.plug("mock0001", BoardKind::Device);
+    rig.plug("mock0002", BoardKind::Device);
+    start_blank(&rig);
+    let mut editor = rig.app.ui.get_editor();
+    editor.save_state = "Couldn't confirm".into();
+    editor.save_caution = true;
+    editor.save_mark = "".into();
+    rig.app.ui.set_editor(editor);
+    settle(&rig.app);
+    let caution: Vec<_> = rig
+        .labelled("Couldn't confirm")
+        .into_iter()
+        .filter(|e| e.accessible_role() == Some(AccessibleRole::Text))
+        .collect();
+    assert_eq!(caution.len(), 1, "the caution, once");
+    let send = rig.one("Send to Device", AccessibleRole::Button);
+    let (at, size) = (caution[0].absolute_position(), caution[0].size());
+    // Below the actions, in the window, and as wide as the bar, so it wraps instead of eliding.
+    assert!(
+        at.y >= send.absolute_position().y + send.size().height,
+        "the caution sits under Send"
+    );
+    assert!(
+        at.x >= 0.0 && at.x + size.width <= 520.0,
+        "inside the window"
+    );
+    assert!(size.width > 400.0, "the caution has the bar's width");
+}
+
+#[test]
 fn the_corner_handle_follows_the_pointer_one_to_one() {
     use slint::{LogicalPosition, platform::PointerEventButton};
     let rig = Rig::start(960.0);
@@ -716,10 +838,13 @@ fn the_corner_handle_follows_the_pointer_one_to_one() {
     rig.one("Add Tile, row 1, column 1", AccessibleRole::Button)
         .invoke_accessible_default_action();
     rig.until("the picker", |r| r.has("Add Tile picker"));
-    rig.press("Key");
+    rig.press("Press a key");
     rig.until("the new Tile, selected", |r| {
         r.app.ui.get_editor().tile_selected
     });
+    // Its page opened in the picker; Done closes it and leaves the Tile selected.
+    rig.until("the key's page", |r| r.has("Done"));
+    rig.press("Done");
     let tile = rig.one("Tile, row 1, column 1, 1 by 1", AccessibleRole::Button);
     let (at, size) = (tile.absolute_position(), tile.size());
     // The handle's centre sits 2 px inside the Tile's bottom-right corner.
@@ -813,7 +938,7 @@ fn page_toolbar_edits_the_page_grid_layout_and_orientation() {
         .mock_single_click(slint::platform::PointerEventButton::Left);
     escape(&rig);
     assert!(!rig.app.ui.global::<EditorTools>().get_preview());
-    rig.press("More");
+    // At 800 px the toolbar has room for Orientation itself, so More doesn't repeat it.
     rig.press("Orientation");
     rig.until("the portrait orientation", |r| {
         worker(r).view().orientation == Orientation::Portrait
@@ -825,34 +950,97 @@ fn page_toolbar_edits_the_page_grid_layout_and_orientation() {
 }
 
 #[test]
-fn tile_toolbar_edits_label_action_sink_geometry_duplicate_and_remove() {
+fn a_toolbar_edit_composes_with_a_newer_worker_action() {
     let rig = Rig::start(800.0);
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
-    add_at(&rig, 0, 0, "Key");
+    add_at(&rig, 0, 0, "Press a key");
+    let worker = worker(&rig);
+    let tools = rig.app.ui.global::<EditorTools>();
+    let tile = tools.get_state().tile;
+    let mut view = worker.subscribe();
+    tools.invoke_edit("usage".into(), "4".into());
+    // Wait for the worker without refreshing Slint, so the next edit sees the old view.
+    rig.runtime.block_on(async {
+        tokio::time::timeout(
+            TEST_TIMEOUT,
+            view.wait_for(|view| {
+                matches!(
+                    view.layout.as_ref().unwrap().pages[0].tiles[0].tile.action,
+                    Action::Key { usage: 4, .. }
+                )
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    });
+    tools.invoke_edit("mods".into(), "ctrl, shift".into());
+    rig.until("the modifiers", |_| {
+        worker.view().layout.is_some_and(|layout| {
+            matches!(
+                &layout.pages[0].tiles[0].tile.action, Action::Key { mods, .. } if mods.len() == 2
+            )
+        })
+    });
+    let view = worker.view();
+    let tile_view = &view.layout.as_ref().unwrap().pages[0].tiles[0].tile;
+    assert_eq!(tile_view.id, tile.as_str());
+    assert!(
+        matches!(tile_view.action, Action::Key { usage: 4, .. }),
+        "{:?}",
+        tile_view.action
+    );
+}
+
+#[test]
+fn tile_toolbar_edits_label_action_sink_geometry_duplicate_and_remove() {
+    use slint::Model;
+
+    let rig = Rig::start(800.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+    add_at(&rig, 0, 0, "Press a key");
     rig.one("Tile: Tile", AccessibleRole::Groupbox);
     rig.type_and_enter("Label", "Mute");
     rig.until("the Label", |r| tools(r).label == "Mute");
-    rig.press("Action");
+    // Adding a Press a key Tile opened its page in the picker.
     rig.type_and_enter("Key usage", "4");
-    rig.until("the key usage", |r| {
-        matches!(
-            worker(r).view().layout.unwrap().pages[0].tiles[0]
-                .tile
-                .action,
-            Action::Key { usage: 4, .. }
-        )
+    rig.until("the rendered key usage", |r| {
+        r.app
+            .ui
+            .global::<EditorTools>()
+            .get_fields()
+            .iter()
+            .any(|field| field.key == "usage" && field.value == "4")
     });
     rig.type_and_enter("Modifiers", "ctrl, shift");
-    rig.until("the modifiers", |r| matches!(worker(r).view().layout.unwrap().pages[0].tiles[0].tile.action, Action::Key { ref mods, .. } if mods.len() == 2));
-    rig.one(
-        "Send to Bluetooth computer or phone",
-        AccessibleRole::Switch,
-    )
-    .invoke_accessible_default_action();
+    rig.until("the rendered modifiers", |r| {
+        r.app
+            .ui
+            .global::<EditorTools>()
+            .get_fields()
+            .iter()
+            .any(|field| field.key == "mods" && field.value == "ctrl, shift")
+    });
+    rig.one("Type over Bluetooth", AccessibleRole::Switch)
+        .invoke_accessible_default_action();
     rig.until("the Bluetooth sink", |r| tools(r).bluetooth);
+    assert_eq!(
+        worker(&rig).view().layout.unwrap().pages[0].tiles[0]
+            .tile
+            .action,
+        Action::Key {
+            usage: 4,
+            mods: vec![Modifier::Ctrl, Modifier::Shift],
+            sink: Some(ActionSink::Bluetooth),
+        }
+    );
     rig.press("Close");
     rig.press("More");
+    // Closing the picker moves the toolbar under the bezel; the popover follows the toolbar's
+    // reported place on the next pass, as it would before a person's next click.
+    settle(&rig.app);
     rig.type_and_enter("Column", "2");
     rig.until("column two", |r| tools(r).col == 2);
     rig.type_and_enter("Row", "2");
@@ -886,14 +1074,17 @@ fn picker_uses_the_clicked_cell_then_add_target_and_creates_a_page_when_full() {
     let rig = Rig::start(800.0);
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
-    add_at(&rig, 1, 2, "Media key");
+    add_at(&rig, 1, 2, "Press a media key");
     assert_eq!((tiles(&rig)[0].row, tiles(&rig)[0].col), (1, 2));
+    // The first Done closes the picker, the second leaves Tile mode.
+    rig.press("Done");
     rig.press("Done");
     rig.until("Page mode", |r| !tools(r).selected);
     rig.press("Add Tile");
-    rig.press("Go to Page");
+    rig.press("Go to a Page");
     rig.until("auto placement", |r| tiles(r).len() == 2);
     assert_eq!((tools(&rig).row, tools(&rig).col), (1, 1));
+    rig.press("Done");
     rig.press("Done");
     rig.until("Page mode", |r| !tools(r).selected);
     // A full 1 by 1 Page asks for a new Page.
@@ -909,14 +1100,15 @@ fn picker_uses_the_clicked_cell_then_add_target_and_creates_a_page_when_full() {
         .global::<EditorTools>()
         .invoke_edit("cols".into(), "1".into());
     rig.until("one column", |r| r.app.ui.get_editor().cols == 1);
-    add_at(&rig, 0, 0, "No action");
+    // Label or icon only has nothing to set, so the picker closes once it is added.
+    add_at(&rig, 0, 0, "Label or icon only");
     rig.press("Done");
     rig.until("Page mode", |r| !tools(r).selected);
     rig.press("Add Tile");
     assert_eq!(tools(&rig).destination, "Add on a new Page");
-    rig.press("Modifier");
+    rig.press("Sticky modifier");
     rig.until("a second Page", |r| r.app.ui.get_editor().page_count == 2);
-    assert_eq!(tools(&rig).action, "Modifier");
+    assert_eq!(tools(&rig).action, "Sticky modifier");
 }
 
 #[test]
@@ -925,16 +1117,15 @@ fn escape_closes_a_popover_before_clearing_the_tile_and_toolbar_fits_at_800() {
     rig.plug("mock0001", BoardKind::Device);
     start_blank(&rig);
     assert_fits(&rig, 800.0, "Page toolbar");
-    let canvas = rig.one("Device canvas", AccessibleRole::Groupbox);
+    // The toolbar runs under the canvas and the picker, inside the window.
     let bar = rig.one("Page: Page 1", AccessibleRole::Groupbox);
-    assert!(bar.absolute_position().x >= canvas.absolute_position().x);
-    assert!(bar.size().width <= canvas.size().width + 0.5);
-    add_at(&rig, 0, 0, "Key");
+    assert!(bar.absolute_position().x >= 0.0 && bar.size().width <= 800.0);
+    add_at(&rig, 0, 0, "Press a key");
+    // The new Tile's page opened in the picker; Done closes it.
+    rig.press("Done");
     assert_fits(&rig, 800.0, "Tile toolbar");
-    let canvas = rig.one("Device canvas", AccessibleRole::Groupbox);
     let bar = rig.one("Tile: Tile", AccessibleRole::Groupbox);
-    assert!(bar.absolute_position().x >= canvas.absolute_position().x);
-    assert!(bar.size().width <= canvas.size().width + 0.5);
+    assert!(bar.absolute_position().x >= 0.0 && bar.size().width <= 800.0);
     rig.press("More");
     assert_fits(&rig, 800.0, "Position and size popover");
     let row = rig.one("Row", AccessibleRole::TextInput);
@@ -947,15 +1138,19 @@ fn escape_closes_a_popover_before_clearing_the_tile_and_toolbar_fits_at_800() {
     );
     escape(&rig);
     rig.until("the second Escape clears selection", |r| !tools(r).selected);
+    // The toolbar keeps a control while its own width has room for it, whatever the window's.
+    rig.one("Orientation", AccessibleRole::Button);
     rig.app
         .ui
         .window()
-        .set_size(LogicalSize::new(799.0, 2000.0));
+        .set_size(LogicalSize::new(480.0, 2000.0));
     settle(&rig.app);
-    assert!(!rig.has("Orientation") && !rig.has("Preview"));
+    assert!(!rig.has("Orientation"));
+    // Preview stays in the top bar; Orientation moves into More, and only it.
+    rig.one("Preview", AccessibleRole::Button);
     rig.press("More");
     rig.one("Orientation", AccessibleRole::Button);
-    rig.one("Preview", AccessibleRole::Button);
+    rig.one("Rows and columns", AccessibleRole::Button);
 }
 
 #[test]
@@ -965,7 +1160,7 @@ fn picker_actions_expose_all_supported_action_fields_and_keep_rejections() {
     start_blank(&rig);
     for (kind, fields) in [
         (
-            "Launch program",
+            "Open an app",
             vec![
                 ("Program path", "example-program"),
                 ("Arguments", "[\"--help\"]"),
@@ -973,11 +1168,11 @@ fn picker_actions_expose_all_supported_action_fields_and_keep_rejections() {
             ],
         ),
         (
-            "Open URL or file",
+            "Open a website or file",
             vec![("URL or file", "https://example.invalid")],
         ),
         (
-            "Run command",
+            "Run a command",
             vec![
                 ("Program", "example-command"),
                 ("Arguments", "[\"--version\"]"),
@@ -985,16 +1180,13 @@ fn picker_actions_expose_all_supported_action_fields_and_keep_rejections() {
                 ("Use shell", "false"),
             ],
         ),
-        ("Modifier", vec![("Modifier", "alt")]),
-        ("Go to Page", vec![("Target Page ID", "page1")]),
-        ("Media key", vec![("Media usage", "205")]),
-        ("No action", vec![]),
+        ("Go to a Page", vec![("Target Page ID", "page1")]),
+        ("Press a media key", vec![("Media usage", "205")]),
+        ("Label or icon only", vec![]),
     ] {
         add_at(&rig, 0, 0, kind);
         assert_fits(&rig, 800.0, kind);
-        if rig.app.ui.global::<EditorTools>().get_popup() != "action" {
-            rig.press("Action");
-        }
+        // Adding a Tile with settings opens its page in the picker.
         for (label, value) in fields {
             rig.type_and_enter(label, value);
             rig.until("the action edit", |r| {
@@ -1012,26 +1204,28 @@ fn picker_actions_expose_all_supported_action_fields_and_keep_rejections() {
             });
         }
         // Long action forms scroll; Escape closes without finding a scrolled footer.
-        escape(&rig);
+        if !rig.app.ui.global::<EditorTools>().get_picker().is_empty() {
+            escape(&rig);
+        }
         rig.press("More");
         rig.press("Remove Tile");
         rig.until("the Tile removed", |r| tiles(r).is_empty());
     }
-    add_at(&rig, 0, 0, "Key");
+    add_at(&rig, 0, 0, "Press a key");
     rig.type_and_enter("Label", "Seventeen letters");
     rig.until("the rejected Label remains visible", |r| {
         tools(r).label == "Seventeen letters" && !tools(r).problem.is_empty()
     });
-    rig.press("Action");
+    // The new Tile's page is still open in the picker.
     rig.press("Discard rejected edits");
     rig.until("the rejection discarded", |r| {
         tools(r).problem.is_empty() && tools(r).label == "Tile"
     });
     let id = tools(&rig).tile;
-    rig.press("Change action");
-    rig.press("No action");
+    rig.press("Actions");
+    rig.press("Label or icon only");
     rig.until("the action kind changed", |r| {
-        tools(r).action == "No action"
+        tools(r).action == "Label or icon only"
     });
     assert_eq!(tools(&rig).tile, id);
 }
@@ -1051,7 +1245,17 @@ fn a_preset_uses_the_same_picker_destination() {
         .collect();
     assert!(!presets.is_empty(), "mock Integrations offer presets");
     rig.app.ui.invoke_editor_add_tile(1, 2);
-    rig.press(&presets[0].label);
+    rig.until("the picker", |r| r.has("Add Tile picker"));
+    // The first plugin action in the picker places that plugin's Preset tile.
+    let row = rig
+        .app
+        .ui
+        .global::<EditorTools>()
+        .get_picker_rows()
+        .iter()
+        .find(|r| !r.header && r.source != "basics")
+        .expect("a plugin action");
+    rig.press(&row.name);
     rig.until("the preset Tile", |r| tiles(r).len() == 1);
     assert_eq!((tiles(&rig)[0].row, tiles(&rig)[0].col), (1, 2));
     assert_eq!(
@@ -1198,4 +1402,323 @@ fn preview_shortcut_and_arrows_follow_the_filmstrip_from_the_toolbar() {
     });
     key("p".into());
     assert!(!rig.app.ui.global::<EditorTools>().get_preview());
+}
+
+#[test]
+fn the_editor_disables_gif_actions_with_a_reason_when_the_device_lacks_gif_support() {
+    const REASON: &str = "This Device's Firmware doesn't support GIFs yet.";
+    let rig = Rig::start(960.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+
+    rig.press("Add Tile");
+    rig.until("the picker", |r| r.has("Add Tile picker"));
+    assert_eq!(
+        tools(&rig).gif_support,
+        crate::GifSupport {
+            enabled: false,
+            reason: REASON.into(),
+        }
+    );
+    let add_gif = rig.one("Show a GIF", AccessibleRole::Button);
+    assert_eq!(add_gif.accessible_enabled(), Some(false));
+    assert_eq!(add_gif.accessible_description().as_deref(), Some(REASON));
+
+    rig.press("Press a key");
+    rig.until("the selected key Tile", |r| {
+        r.app.ui.get_editor().tile_selected
+    });
+    // With the picker docked, the toolbar under the bezel is short of room: Style is in More.
+    if !rig.has("Style") {
+        rig.press("More");
+    }
+    rig.press("Style");
+    rig.until("Tile style", |r| r.has("Tile style"));
+    let choose_gif = rig.one("Choose GIF", AccessibleRole::Button);
+    assert_eq!(choose_gif.accessible_enabled(), Some(false));
+    assert_eq!(choose_gif.accessible_description().as_deref(), Some(REASON));
+    rig.one(REASON, AccessibleRole::Text);
+}
+
+#[test]
+fn an_offline_device_asks_to_be_connected_before_gifs() {
+    use td_companion::devices::{ControlLayout as C, ControlLayoutUnavailable as U};
+    let mut shown = view(vec![]);
+    shown.control_layout = C::Unavailable { reason: U::Offline };
+    assert_eq!(
+        crate::screens::gif_support(&shown).reason,
+        "Connect this Device to add GIFs."
+    );
+    shown.control_layout = C::Unavailable {
+        reason: U::Unsupported,
+    };
+    assert_eq!(
+        crate::screens::gif_support(&shown).reason,
+        "This Device's Firmware doesn't support GIFs yet."
+    );
+    shown.offers_gif = true;
+    assert!(crate::screens::gif_support(&shown).enabled);
+}
+
+#[test]
+fn the_editor_enables_gif_actions_on_a_gif_capable_device() {
+    const REASON: &str = "This Device's Firmware doesn't support GIFs yet.";
+    let rig = Rig::start(960.0);
+    rig.ports
+        .board("mock0001", BoardKind::Device)
+        .set_gif_capabilities(true);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+
+    rig.press("Add Tile");
+    rig.until("the picker", |r| r.has("Add Tile picker"));
+    assert_eq!(
+        tools(&rig).gif_support,
+        crate::GifSupport {
+            enabled: true,
+            reason: SharedString::new(),
+        }
+    );
+    let add_gif = rig.one("Show a GIF", AccessibleRole::Button);
+    assert_eq!(add_gif.accessible_enabled(), Some(true));
+    assert_eq!(
+        add_gif.accessible_description().as_deref().unwrap_or(""),
+        ""
+    );
+    assert!(!rig.has(REASON));
+
+    rig.press("Press a key");
+    rig.until("the selected key Tile", |r| {
+        r.app.ui.get_editor().tile_selected
+    });
+    // With the picker docked, the toolbar under the bezel is short of room: Style is in More.
+    if !rig.has("Style") {
+        rig.press("More");
+    }
+    rig.press("Style");
+    rig.until("Tile style", |r| r.has("Tile style"));
+    let choose_gif = rig.one("Choose GIF", AccessibleRole::Button);
+    assert_eq!(choose_gif.accessible_enabled(), Some(true));
+    assert_eq!(
+        choose_gif.accessible_description().as_deref().unwrap_or(""),
+        ""
+    );
+    assert!(!rig.has(REASON));
+}
+
+/// A two-frame red then blue GIF, 200 ms a frame.
+fn two_frame_gif() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut bytes, 16, 16, &[255, 0, 0, 0, 0, 255]).unwrap();
+        encoder.set_repeat(gif::Repeat::Infinite).unwrap();
+        for index in [0u8, 1] {
+            encoder
+                .write_frame(&gif::Frame {
+                    width: 16,
+                    height: 16,
+                    delay: 20,
+                    buffer: std::borrow::Cow::Owned(vec![index; 256]),
+                    ..gif::Frame::default()
+                })
+                .unwrap();
+        }
+    }
+    bytes
+}
+
+#[test]
+fn a_gif_tile_plays_its_prepared_gif_on_the_canvas() {
+    let rig = Rig::start(960.0);
+    rig.ports
+        .board("mock0001", BoardKind::Device)
+        .set_gif_capabilities(true);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+
+    worker(&rig).dispatch(Command::AddGif {
+        file: "dot.gif".into(),
+        bytes: two_frame_gif(),
+        target: td_companion::editor::AddTarget::Cell { row: 0, col: 0 },
+    });
+    rig.until("the GIF preview on the canvas", |r| {
+        tiles(r)
+            .first()
+            .is_some_and(|tile| tile.has_icon && tile.icon.size().width > 0)
+    });
+    let first = tiles(&rig)[0].clone();
+    // The preview replaces "GIF ready"; the Tile's name still says what it is.
+    assert_eq!(first.gif_status, "");
+    // The preview's own timer moves the frame: no refresh runs while waiting.
+    assert!(rig.screens.gif_previews_playing());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while tiles(&rig)[0].icon == first.icon {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the next GIF frame"
+        );
+        // The frame follows the wall clock and the timer the testing backend's clock.
+        std::thread::sleep(Duration::from_millis(20));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+    }
+
+    // Nobody sees the canvas from Settings, so its GIF stops waking the app and its frames go.
+    // The page change alone pauses it: no refresh runs before the check.
+    rig.go(Page::Settings, "");
+    settle(&rig.app);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+    assert!(!rig.screens.gif_previews_playing());
+    assert_eq!(rig.screens.gif_previews_cached(), 0);
+    // While paused the Tile shows no frame at all, however much time passes.
+    rig.screens.refresh();
+    assert!(!tiles(&rig)[0].has_icon);
+    std::thread::sleep(Duration::from_millis(250));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
+    rig.screens.refresh();
+    assert!(!rig.screens.gif_previews_playing());
+    assert_eq!(rig.screens.gif_previews_cached(), 0);
+    assert!(!tiles(&rig)[0].has_icon);
+
+    // The page change alone asks for the frames again: no test refresh runs until the decode
+    // has started.
+    rig.go(Page::Layout, "");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while rig.screens.gif_previews_cached() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the page change to resume the GIF preview"
+        );
+        settle(&rig.app);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    rig.until("the GIF preview to play again", |r| {
+        r.screens.gif_previews_playing()
+    });
+}
+
+// The Tile action picker, kept beside the editor tests.
+#[path = "editor_picker.rs"]
+mod picker;
+
+#[test]
+fn the_editor_header_says_whether_the_device_is_connected() {
+    let rig = Rig::start(960.0);
+    rig.plug("mock0001", BoardKind::Device);
+    open_editor(&rig);
+    // No dot or word on screen: the Device's name says it to a screen reader.
+    let says = |r: &Rig, word: &str| {
+        r.labelled("Mock Device mock0001").iter().any(|e| {
+            e.accessible_role() == Some(AccessibleRole::Text)
+                && e.accessible_description().as_deref() == Some(word)
+        })
+    };
+    rig.until("the name to say it is connected", |r| {
+        r.app.ui.get_editor().connected && says(r, "Connected")
+    });
+    assert!(!rig.has("Connected"), "no status word on screen");
+
+    rig.ports.unplug("mock0001");
+    rig.until("the name to say the Device is gone", |r| {
+        !r.app.ui.get_editor().connected && says(r, "Not connected")
+    });
+}
+
+/// A sideways scroll over the canvas turns the Page, one Page a gesture; up and down don't.
+#[test]
+fn a_sideways_scroll_on_the_canvas_turns_one_page_a_gesture() {
+    let rig = Rig::start(1280.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+    for pages in [2, 3] {
+        rig.press("Add Page");
+        rig.until("another Page", |r| {
+            r.app.ui.get_editor().page_count == pages
+        });
+    }
+    let index = |r: &Rig| r.app.ui.get_editor().page_index;
+    let canvas = rig.one("Device canvas", AccessibleRole::Groupbox);
+    let (at, size) = (canvas.absolute_position(), canvas.size());
+    // Over the canvas's edge, outside the Tiles and cells.
+    let position = slint::LogicalPosition::new(at.x + 4.0, at.y + size.height / 2.0);
+    let scroll = |dx: f32, dy: f32| {
+        rig.app
+            .ui
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position,
+                delta_x: dx,
+                delta_y: dy,
+            });
+    };
+    let end_gesture = || {
+        // The gesture ends once the scrolling stops for a moment.
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        settle(&rig.app);
+    };
+    let start = index(&rig);
+    assert!(start > 0, "the last added Page is open");
+    // Fingers to the right show the previous Page: many small steps make one turn.
+    for _ in 0..20 {
+        scroll(12.0, 1.0);
+    }
+    rig.until("the previous Page", |r| index(r) == start - 1);
+    end_gesture();
+    assert_eq!(index(&rig), start - 1, "one gesture turns one Page");
+    // Up and down scrolling passes through.
+    for _ in 0..20 {
+        scroll(0.0, -12.0);
+    }
+    end_gesture();
+    assert_eq!(index(&rig), start - 1);
+    // Fingers to the left show the next Page.
+    for _ in 0..20 {
+        scroll(-12.0, 0.0);
+    }
+    rig.until("the next Page", |r| index(r) == start);
+    end_gesture();
+    // A long gesture, with a touchpad's inertia running on past the quiet time, still turns
+    // only one Page: each scroll restarts the wait for the gesture's end.
+    for _ in 0..12 {
+        scroll(12.0, 0.0);
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    }
+    settle(&rig.app);
+    rig.until("the previous Page", |r| index(r) == start - 1);
+    // Past the quiet time, and long enough for a second turn to reach the editor if one came.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    settle(&rig.app);
+    assert_eq!(index(&rig), start - 1, "a 1.2 s gesture turns one Page");
+}
+
+/// After typing, a click on a Page is pointer use again, so the Pages list's keyboard outline
+/// (the "white bar") stays off.
+#[test]
+fn a_click_on_a_page_after_typing_draws_no_keyboard_outline() {
+    let rig = Rig::start(1280.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+    rig.type_and_enter("Page name", "Media");
+    rig.until("the Page name", |r| {
+        r.app.ui.get_editor().page_title == "Media"
+    });
+    let theme = rig.app.ui.global::<Theme>();
+    assert!(theme.get_via_keyboard(), "typing counts as the keyboard");
+    let page = rig
+        .app
+        .ui
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::ListItem)
+        .find_all()
+        .into_iter()
+        .find(|e| e.accessible_label().unwrap_or_default().contains("Media"))
+        .expect("the Page in the Pages list");
+    page.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(&rig.app);
+    assert!(
+        !rig.app.ui.global::<Theme>().get_via_keyboard(),
+        "a click on a Page is pointer use, so no keyboard outline shows"
+    );
 }
