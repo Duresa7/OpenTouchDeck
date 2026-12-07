@@ -4,6 +4,7 @@ mod custom;
 pub mod media;
 pub use custom::CommandApproval;
 pub mod secrets;
+pub mod spotify;
 pub mod this_pc;
 pub mod volume;
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,23 @@ pub struct IntegrationSummary {
     pub streams: Vec<DataStream>,
     pub actions: Vec<String>,
     pub presets: Vec<PresetTile>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginCategory {
+    Audio,
+    System,
+    Developer,
+}
+
+impl IntegrationSummary {
+    pub fn category(&self) -> PluginCategory {
+        match self.id.as_str() {
+            "media" | "volume" | spotify::ID => PluginCategory::Audio,
+            "this_pc" => PluginCategory::System,
+            _ => PluginCategory::Developer,
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize, TS)]
 pub struct SecretState {
