@@ -143,8 +143,10 @@ component MeterRing inherits Rectangle {
     // 1x1 layout: label + caption/cue on the left, ring on the right.
     if !root.wide && !root.tall: ring-small := Rectangle {
         private property <length> side-pad: (root.compact ? 10 : 16) * root.unit;
-        private property <length> ring-d: min(root.height - 2 * self.side-pad, 86 * root.unit);
+        // On narrow grids (5 columns) the ring gives up width so the label and caption still fit.
+        private property <length> ring-d: min(root.height - 2 * self.side-pad, 86 * root.unit, root.width * 0.38);
         private property <length> left-w: max(0px, root.width - 2 * self.side-pad - self.ring-d - 8 * root.unit);
+        private property <bool> narrow: root.width < 220 * root.unit;
         private property <length> stroke-w: max(2px, 8.5 * root.unit);
 
         StyleText {
@@ -154,7 +156,7 @@ component MeterRing inherits Rectangle {
             height: 26 * root.unit;
             text: root.label;
             color: DeckTheme.ink-2;
-            font-size: (root.compact ? 16 : 20) * root.unit;
+            font-size: (ring-small.narrow ? 14 : root.compact ? 16 : 20) * root.unit;
             opacity: root.content-opacity;
         }
 
@@ -243,7 +245,7 @@ component MeterRing inherits Rectangle {
                 color: root.headline-color;
                 font-family: DeckTheme.value-font;
                 font-weight: StyleTheme.weight-semibold;
-                font-size: (root.compact ? 18 : 22) * root.unit;
+                font-size: min((root.compact ? 18 : 22) * root.unit, ring-small.ring-d * 0.21);
                 horizontal-alignment: center;
             }
         }
@@ -316,7 +318,7 @@ component MeterRing inherits Rectangle {
                 color: root.headline-color;
                 font-family: DeckTheme.value-font;
                 font-weight: StyleTheme.weight-semibold;
-                font-size: 26 * root.unit;
+                font-size: min(26 * root.unit, ring-wide.ring-d * 0.21);
                 horizontal-alignment: center;
             }
         }
@@ -379,7 +381,7 @@ component MeterRing inherits Rectangle {
                 opacity: root.content-opacity;
             }
 
-            if root.has-cue: StatusCue {
+            if root.has-cue && root.wide: StatusCue {
                 horizontal-stretch: 0;
                 text: root.cue-text;
                 light-color: root.cue-light;
@@ -451,12 +453,27 @@ component MeterRing inherits Rectangle {
                 color: root.headline-color;
                 font-family: DeckTheme.value-font;
                 font-weight: StyleTheme.weight-semibold;
-                font-size: 42 * root.unit;
+                font-size: min(42 * root.unit, ring-tall.ring-d * 0.21);
                 horizontal-alignment: center;
             }
         }
 
-        if root.caption != "": StyleText {
+        // 1x2: the cue replaces the caption, as on 1x1.
+        if root.has-cue && !root.wide: StatusCue {
+            x: root.pad;
+            y: root.height - root.pad - 28 * root.unit;
+            width: max(0px, root.width - 2 * root.pad);
+            height: 28 * root.unit;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 20 * root.unit;
+            unit: root.unit;
+            align-center: true;
+            max-text-width: max(0px, root.width - 2 * root.pad - 16 * root.unit);
+        }
+
+        if root.caption != "" && (root.wide || !root.has-cue): StyleText {
             x: root.pad;
             y: root.height - root.pad - 28 * root.unit;
             width: max(0px, root.width - 2 * root.pad);
@@ -512,7 +529,7 @@ component MeterBar inherits Rectangle {
             opacity: root.content-opacity;
         }
 
-        if (root.wide || root.tall) && root.has-cue: StatusCue {
+        if root.wide && root.has-cue: StatusCue {
             horizontal-stretch: 0;
             text: root.cue-text;
             light-color: root.cue-light;
@@ -523,7 +540,7 @@ component MeterBar inherits Rectangle {
             max-text-width: root.inner-w * 0.45;
         }
 
-        if (root.wide || root.tall) && !root.has-cue && root.caption != "": StyleText {
+        if root.wide && !root.has-cue && root.caption != "": StyleText {
             min-width: 0px;
             max-width: root.inner-w * 0.48;
             horizontal-stretch: 0;
@@ -539,9 +556,11 @@ component MeterBar inherits Rectangle {
     // on wide/tall with a cue, caption stays visible on the right.
     HorizontalLayout {
         x: root.pad-x;
-        y: root.tall ? (root.height - self.height - root.bar-h) / 2 : root.pad-y + (root.compact ? 26 : 34) * root.unit;
+        y: root.tall && !root.wide
+            ? root.pad-y + 30 * root.unit + max(0px, (root.height - 2 * root.pad-y - root.bar-h - 66 * root.unit - self.height) / 2)
+            : root.tall ? (root.height - self.height - root.bar-h) / 2 : root.pad-y + (root.compact ? 26 : 34) * root.unit;
         width: root.inner-w;
-        height: (root.compact ? 30 : root.tall ? 68 : root.wide ? 44 : 38) * root.unit;
+        height: (root.compact ? 30 : root.tall ? (root.wide ? 68 : 60) : root.wide ? 44 : 38) * root.unit;
         spacing: 8 * root.unit;
 
         StyleText {
@@ -551,7 +570,7 @@ component MeterBar inherits Rectangle {
             color: root.headline-color;
             font-family: DeckTheme.value-font;
             font-weight: StyleTheme.weight-semibold;
-            font-size: (root.compact ? 26 : root.tall ? 60 : root.wide ? 40 : 34) * root.unit;
+            font-size: (root.compact ? 26 : root.tall ? (root.wide ? 60 : 52) : root.wide ? 40 : 34) * root.unit;
             opacity: root.content-opacity;
         }
 
@@ -577,7 +596,7 @@ component MeterBar inherits Rectangle {
             opacity: root.content-opacity;
         }
 
-        if (root.wide || root.tall) && root.has-cue && root.caption != "": StyleText {
+        if root.wide && root.has-cue && root.caption != "": StyleText {
             min-width: 0px;
             max-width: root.inner-w * 0.48;
             horizontal-stretch: 0;
@@ -585,6 +604,35 @@ component MeterBar inherits Rectangle {
             color: DeckTheme.ink-2;
             font-size: (root.tall ? 24 : 20) * root.unit;
             horizontal-alignment: right;
+            opacity: root.content-opacity;
+        }
+    }
+
+    // 1x2: the cue, or else the caption, on its own line above the bar.
+    if !root.wide && root.tall && (root.has-cue || root.caption != ""): Rectangle {
+        x: root.pad-x;
+        y: root.height - root.pad-y - root.bar-h - 36 * root.unit;
+        width: root.inner-w;
+        height: 26 * root.unit;
+        accessible-role: none;
+
+        if root.has-cue: StatusCue {
+            width: parent.width;
+            height: parent.height;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 20 * root.unit;
+            unit: root.unit;
+            max-text-width: max(0px, root.inner-w - 16 * root.unit);
+        }
+
+        if !root.has-cue: StyleText {
+            width: parent.width;
+            height: parent.height;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: 20 * root.unit;
             opacity: root.content-opacity;
         }
     }
@@ -665,7 +713,7 @@ component MeterHero inherits Rectangle {
                 opacity: root.content-opacity;
             }
 
-            if root.tall && root.has-cue: StatusCue {
+            if root.tall && root.wide && root.has-cue: StatusCue {
                 horizontal-stretch: 0;
                 text: root.cue-text;
                 light-color: root.cue-light;
@@ -688,24 +736,24 @@ component MeterHero inherits Rectangle {
             color: root.headline-color;
             font-family: DeckTheme.value-font;
             font-weight: StyleTheme.weight-semibold;
-            font-size: (root.compact ? 34 : root.tall ? 84 : 44) * root.unit;
+            font-size: (root.compact ? 34 : root.tall ? (root.wide ? 84 : 64) : 44) * root.unit;
             opacity: root.content-opacity;
         }
 
-        if !root.tall && root.has-cue: StatusCue {
+        if (!root.tall || !root.wide) && root.has-cue: StatusCue {
             x: root.pad-x;
-            y: root.height - root.strip - (root.compact ? 26 : 32) * root.unit;
+            y: root.height - root.strip - (root.tall ? 44 : root.compact ? 26 : 32) * root.unit;
             width: max(0px, root.width - 2 * root.pad-x);
-            height: 24 * root.unit;
+            height: (root.tall ? 28 : 24) * root.unit;
             text: root.cue-text;
             light-color: root.cue-light;
             text-color: root.cue-ink;
-            font-size: (root.compact ? 14 : 18) * root.unit;
+            font-size: (root.compact ? 14 : root.tall ? 22 : 18) * root.unit;
             unit: root.unit;
             max-text-width: max(0px, root.width - 2 * root.pad-x - 18 * root.unit);
         }
 
-        if (!root.has-cue || root.tall) && root.caption != "": StyleText {
+        if (!root.has-cue || (root.tall && root.wide)) && root.caption != "": StyleText {
             x: root.pad-x;
             y: root.height - root.strip - (root.tall ? 44 : root.compact ? 26 : 32) * root.unit;
             width: max(0px, root.width - 2 * root.pad-x);
@@ -850,7 +898,10 @@ component MeterBlocks inherits Rectangle {
         : min(root.block-count, ceil(root.level / (100.0 / root.block-count)));
     private property <length> block-gap: (root.compact ? 3 : root.wide ? 5 : 4) * root.unit;
     private property <length> block-w: max(2px, (root.inner-w - (root.block-count - 1) * root.block-gap) / root.block-count);
-    private property <length> block-h: (root.compact ? 24 : root.tall ? 54 : root.wide ? 34 : 30) * root.unit;
+    private property <length> block-h: (root.compact ? 24 : root.tall ? 40 : root.wide ? 34 : 30) * root.unit;
+    // Tall: the blocks sit above the bottom line and the figure is centred between row 1 and them.
+    private property <length> blocks-y: root.height - root.pad-y - 38 * root.unit - root.block-h;
+    private property <length> figure-y: (root.pad-y + 34 * root.unit + root.blocks-y - 54 * root.unit) / 2;
     private property <float> content-opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
 
     // Row 1: label on left, headline (and status cue on wide/tall) on right.
@@ -893,7 +944,7 @@ component MeterBlocks inherits Rectangle {
             opacity: root.content-opacity;
         }
 
-        if root.tall && root.has-cue: StatusCue {
+        if root.tall && root.wide && root.has-cue: StatusCue {
             horizontal-stretch: 0;
             text: root.cue-text;
             light-color: root.cue-light;
@@ -907,23 +958,21 @@ component MeterBlocks inherits Rectangle {
 
     if root.tall: StyleText {
         x: root.pad-x;
-        y: root.pad-y + 44 * root.unit;
+        y: root.figure-y;
         width: root.inner-w;
-        height: 64 * root.unit;
+        height: 54 * root.unit;
         text: root.headline;
         color: root.headline-color;
         font-family: DeckTheme.value-font;
         font-weight: StyleTheme.weight-semibold;
-        font-size: 56 * root.unit;
+        font-size: 48 * root.unit;
         opacity: root.content-opacity;
     }
 
     // Row 2: fuel-cell capsules with 80% amber and 90% red reserve zones.
     Rectangle {
         x: root.pad-x;
-        y: root.tall
-            ? root.height - root.pad-y - 42 * root.unit - root.block-h
-            : root.pad-y + (root.compact ? 32 : 42) * root.unit;
+        y: root.tall ? root.blocks-y : root.pad-y + (root.compact ? 32 : 42) * root.unit;
         width: root.inner-w;
         height: root.block-h;
         opacity: root.content-opacity;
@@ -951,20 +1000,20 @@ component MeterBlocks inherits Rectangle {
     }
 
     // Row 3: status cue replaces caption on 1x1; caption sits at bottom on wide/tall.
-    if !root.wide && !root.tall && root.has-cue: StatusCue {
+    if !root.wide && root.has-cue: StatusCue {
         x: root.pad-x;
-        y: root.height - root.pad-y - 22 * root.unit;
+        y: root.height - root.pad-y - (root.tall ? 28 : 22) * root.unit;
         width: root.inner-w;
-        height: 22 * root.unit;
+        height: (root.tall ? 28 : 22) * root.unit;
         text: root.cue-text;
         light-color: root.cue-light;
         text-color: root.cue-ink;
-        font-size: (root.compact ? 14 : 16) * root.unit;
+        font-size: (root.compact ? 14 : root.tall ? 22 : 16) * root.unit;
         unit: root.unit;
         max-text-width: max(0px, root.inner-w - 16 * root.unit);
     }
 
-    if (root.wide || root.tall || !root.has-cue) && root.caption != "": StyleText {
+    if (root.wide || !root.has-cue) && root.caption != "": StyleText {
         x: root.pad-x;
         y: root.height - root.pad-y - (root.tall ? 28 : 22) * root.unit;
         width: root.inner-w;
@@ -1416,7 +1465,7 @@ component MeterLevel inherits Rectangle {
                 opacity: root.content-opacity;
             }
 
-            if root.tall && root.has-cue: StatusCue {
+            if root.tall && root.wide && root.has-cue: StatusCue {
                 horizontal-stretch: 0;
                 text: root.cue-text;
                 light-color: root.cue-light;
@@ -1439,24 +1488,24 @@ component MeterLevel inherits Rectangle {
             color: root.headline-color;
             font-family: DeckTheme.value-font;
             font-weight: StyleTheme.weight-semibold;
-            font-size: (root.compact ? 32 : root.tall ? 76 : 40) * root.unit;
+            font-size: (root.compact ? 32 : root.tall ? (root.wide ? 76 : 60) : 40) * root.unit;
             opacity: root.content-opacity;
         }
 
-        if !root.tall && root.has-cue: StatusCue {
+        if (!root.tall || !root.wide) && root.has-cue: StatusCue {
             x: root.pad-x;
-            y: root.height - root.pad-y - 22 * root.unit;
+            y: root.height - root.pad-y - (root.tall ? 28 : 22) * root.unit;
             width: max(0px, root.width - 2 * root.pad-x);
-            height: 22 * root.unit;
+            height: (root.tall ? 28 : 22) * root.unit;
             text: root.cue-text;
             light-color: root.cue-light;
             text-color: root.cue-ink;
-            font-size: (root.compact ? 14 : 17) * root.unit;
+            font-size: (root.compact ? 14 : root.tall ? 22 : 17) * root.unit;
             unit: root.unit;
             max-text-width: max(0px, root.width - 2 * root.pad-x - 16 * root.unit);
         }
 
-        if (!root.has-cue || root.tall) && root.caption != "": StyleText {
+        if (!root.has-cue || (root.tall && root.wide)) && root.caption != "": StyleText {
             x: root.pad-x;
             y: root.height - root.pad-y - (root.tall ? 28 : 22) * root.unit;
             width: max(0px, root.width - 2 * root.pad-x);
@@ -1568,7 +1617,7 @@ component MeterSplit inherits Rectangle {
             opacity: root.content-opacity;
         }
 
-        if (root.wide || root.tall) && root.has-cue: StatusCue {
+        if root.wide && root.has-cue: StatusCue {
             horizontal-stretch: 0;
             text: root.cue-text;
             light-color: root.cue-light;
@@ -1579,7 +1628,7 @@ component MeterSplit inherits Rectangle {
             max-text-width: root.inner-w * 0.45;
         }
 
-        if (root.wide || root.tall) && !root.has-cue && root.caption != "": StyleText {
+        if root.wide && !root.has-cue && root.caption != "": StyleText {
             min-width: 0px;
             max-width: root.inner-w * 0.48;
             horizontal-stretch: 0;
@@ -1594,11 +1643,11 @@ component MeterSplit inherits Rectangle {
     // Row 2: headline on left; status cue (or caption) on right.
     HorizontalLayout {
         x: root.pad-x;
-        y: root.tall
-            ? (root.height - self.height - root.cursor-h) / 2
-            : root.pad-y + (root.compact ? 26 : 34) * root.unit;
+        y: root.tall && !root.wide
+            ? root.pad-y + 30 * root.unit + max(0px, (root.height - 2 * root.pad-y - root.cursor-h - 66 * root.unit - self.height) / 2)
+            : root.tall ? (root.height - self.height - root.cursor-h) / 2 : root.pad-y + (root.compact ? 26 : 34) * root.unit;
         width: root.inner-w;
-        height: (root.compact ? 30 : root.tall ? 72 : root.wide ? 46 : 38) * root.unit;
+        height: (root.compact ? 30 : root.tall ? (root.wide ? 72 : 60) : root.wide ? 46 : 38) * root.unit;
         spacing: 8 * root.unit;
 
         StyleText {
@@ -1608,7 +1657,7 @@ component MeterSplit inherits Rectangle {
             color: root.headline-color;
             font-family: DeckTheme.value-font;
             font-weight: StyleTheme.weight-semibold;
-            font-size: (root.compact ? 26 : root.tall ? 64 : root.wide ? 42 : 34) * root.unit;
+            font-size: (root.compact ? 26 : root.tall ? (root.wide ? 64 : 52) : root.wide ? 42 : 34) * root.unit;
             opacity: root.content-opacity;
         }
 
@@ -1634,7 +1683,7 @@ component MeterSplit inherits Rectangle {
             opacity: root.content-opacity;
         }
 
-        if (root.wide || root.tall) && root.has-cue && root.caption != "": StyleText {
+        if root.wide && root.has-cue && root.caption != "": StyleText {
             min-width: 0px;
             max-width: root.inner-w * 0.48;
             horizontal-stretch: 0;
@@ -1642,6 +1691,35 @@ component MeterSplit inherits Rectangle {
             color: DeckTheme.ink-2;
             font-size: (root.tall ? 24 : 20) * root.unit;
             horizontal-alignment: right;
+            opacity: root.content-opacity;
+        }
+    }
+
+    // 1x2: the cue, or else the caption, on its own line above the track.
+    if !root.wide && root.tall && (root.has-cue || root.caption != ""): Rectangle {
+        x: root.pad-x;
+        y: root.height - root.pad-y - root.cursor-h - 36 * root.unit;
+        width: root.inner-w;
+        height: 26 * root.unit;
+        accessible-role: none;
+
+        if root.has-cue: StatusCue {
+            width: parent.width;
+            height: parent.height;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 20 * root.unit;
+            unit: root.unit;
+            max-text-width: max(0px, root.inner-w - 16 * root.unit);
+        }
+
+        if !root.has-cue: StyleText {
+            width: parent.width;
+            height: parent.height;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: 20 * root.unit;
             opacity: root.content-opacity;
         }
     }
@@ -1712,8 +1790,9 @@ component MeterMatrix inherits Rectangle {
 
     // 1x1: text column on left, 5x5 LED matrix on right (fills bottom-to-top, left-to-right).
     if !root.wide && !root.tall: mat-small := Rectangle {
-        private property <length> cell: (root.compact ? 11 : 14) * root.unit;
-        private property <length> gap: (root.compact ? 3 : 4) * root.unit;
+        // On narrow grids the LEDs shrink so the value column keeps at least ~half the inner width.
+        private property <length> cell: min((root.compact ? 11 : 14) * root.unit, (root.width - 2 * root.pad-x) * 0.4 / 6.2);
+        private property <length> gap: (root.compact ? 3 : 4) * root.unit * self.cell / ((root.compact ? 11 : 14) * root.unit);
         private property <length> grid-s: 5 * self.cell + 4 * self.gap;
         private property <length> left-w: max(0px, root.width - 2 * root.pad-x - self.grid-s - 10 * root.unit);
         private property <int> lit: root.is-no-data || root.level <= 0
@@ -1740,7 +1819,8 @@ component MeterMatrix inherits Rectangle {
             color: root.headline-color;
             font-family: DeckTheme.value-font;
             font-weight: StyleTheme.weight-semibold;
-            font-size: (root.compact ? 24 : 32) * root.unit;
+            // "100%" stays whole in a narrow value column.
+            font-size: min((root.compact ? 24 : 32) * root.unit, mat-small.left-w * 0.38);
             opacity: root.content-opacity;
         }
 
@@ -1805,8 +1885,8 @@ component MeterMatrix inherits Rectangle {
 
     // 2x1: text column on left, 10x5 LED matrix on right (fills column-by-column left-to-right).
     if root.wide && !root.tall: mat-wide := Rectangle {
-        private property <length> cell: 17 * root.unit;
-        private property <length> gap: 5 * root.unit;
+        private property <length> gap: (root.compact ? 4 : 5) * root.unit;
+        private property <length> cell: min(17 * root.unit, (root.height - 2 * root.pad-y - 4 * self.gap) / 5);
         private property <length> grid-w: 10 * self.cell + 9 * self.gap;
         private property <length> grid-h: 5 * self.cell + 4 * self.gap;
         private property <length> left-w: max(0px, root.width - 2 * root.pad-x - self.grid-w - 18 * root.unit);
@@ -1827,14 +1907,14 @@ component MeterMatrix inherits Rectangle {
 
         StyleText {
             x: root.pad-x;
-            y: root.pad-y + 32 * root.unit;
+            y: root.pad-y + (root.compact ? 26 : 32) * root.unit;
             width: mat-wide.left-w;
-            height: 46 * root.unit;
+            height: (root.compact ? 36 : 46) * root.unit;
             text: root.headline;
             color: root.headline-color;
             font-family: DeckTheme.value-font;
             font-weight: StyleTheme.weight-semibold;
-            font-size: 40 * root.unit;
+            font-size: (root.compact ? 30 : 40) * root.unit;
             opacity: root.content-opacity;
         }
 
@@ -1900,8 +1980,13 @@ component MeterMatrix inherits Rectangle {
     // 2x2 / tall: header + figure on top, full-width 10x5 LED matrix below.
     if root.tall: mat-tall := Rectangle {
         private property <length> inner-w: max(0px, root.width - 2 * root.pad-x);
-        private property <length> gap: 8 * root.unit;
-        private property <length> cell: max(4px, min((self.inner-w - 9 * self.gap) / 10, 26 * root.unit));
+        // 1x2: the cue, or else the caption, gets its own line under the figure.
+        private property <bool> sub-line: !root.wide && (root.has-cue || root.caption != "");
+        private property <length> grid-top: root.pad-y + 86 * root.unit + (self.sub-line ? 28 * root.unit : 0px) + 8 * root.unit;
+        private property <length> avail-h: max(0px, root.height - root.pad-y - self.grid-top);
+        // Square cells with gaps of 0.3 cell, sized to fit both the width and the height left.
+        private property <length> cell: max(4px, min(26 * root.unit, min(self.inner-w / 12.7, self.avail-h / 6.2)));
+        private property <length> gap: self.cell * 0.3;
         private property <length> grid-w: 10 * self.cell + 9 * self.gap;
         private property <length> grid-h: 5 * self.cell + 4 * self.gap;
         private property <int> lit: root.is-no-data || root.level <= 0
@@ -1924,7 +2009,7 @@ component MeterMatrix inherits Rectangle {
                 opacity: root.content-opacity;
             }
 
-            if root.has-cue: StatusCue {
+            if root.has-cue && root.wide: StatusCue {
                 horizontal-stretch: 0;
                 text: root.cue-text;
                 light-color: root.cue-light;
@@ -1940,7 +2025,7 @@ component MeterMatrix inherits Rectangle {
             x: root.pad-x;
             y: root.pad-y + 36 * root.unit;
             width: mat-tall.inner-w;
-            height: 54 * root.unit;
+            height: 50 * root.unit;
             spacing: 12 * root.unit;
 
             StyleText {
@@ -1950,11 +2035,11 @@ component MeterMatrix inherits Rectangle {
                 color: root.headline-color;
                 font-family: DeckTheme.value-font;
                 font-weight: StyleTheme.weight-semibold;
-                font-size: 48 * root.unit;
+                font-size: 44 * root.unit;
                 opacity: root.content-opacity;
             }
 
-            if root.caption != "": StyleText {
+            if root.wide && root.caption != "": StyleText {
                 min-width: 0px;
                 max-width: mat-tall.inner-w * 0.48;
                 horizontal-stretch: 0;
@@ -1966,9 +2051,33 @@ component MeterMatrix inherits Rectangle {
             }
         }
 
+        if mat-tall.sub-line && root.has-cue: StatusCue {
+            x: root.pad-x;
+            y: root.pad-y + 86 * root.unit;
+            width: mat-tall.inner-w;
+            height: 26 * root.unit;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 20 * root.unit;
+            unit: root.unit;
+            max-text-width: max(0px, mat-tall.inner-w - 16 * root.unit);
+        }
+
+        if mat-tall.sub-line && !root.has-cue: StyleText {
+            x: root.pad-x;
+            y: root.pad-y + 86 * root.unit;
+            width: mat-tall.inner-w;
+            height: 26 * root.unit;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: 20 * root.unit;
+            opacity: root.content-opacity;
+        }
+
         Rectangle {
             x: (root.width - mat-tall.grid-w) / 2;
-            y: root.height - root.pad-y - mat-tall.grid-h;
+            y: mat-tall.grid-top + max(0px, (mat-tall.avail-h - mat-tall.grid-h) / 2);
             width: mat-tall.grid-w;
             height: mat-tall.grid-h;
             opacity: root.content-opacity;
@@ -1989,7 +2098,7 @@ component MeterMatrix inherits Rectangle {
                     y: 0px;
                     width: mat-tall.cell;
                     height: mat-tall.cell;
-                    border-radius: max(2px, 4 * root.unit);
+                    border-radius: max(2px, min(4 * root.unit, mat-tall.cell * 0.2));
                     background: !self.is-lit
                         ? DeckTheme.track
                         : c >= 9
@@ -2642,6 +2751,7 @@ component NowPlayingSplit inherits Rectangle {
 
 // Style B: Artwork poster & flat opaque scrim (zero blur, >= 4.5:1 text contrast on DeckTheme.bg).
 component NowPlayingPoster inherits Rectangle {
+    in property <bool> stale;
     in property <string> title;
     in property <string> artist;
     in property <int> state;
@@ -2716,7 +2826,8 @@ component NowPlayingPoster inherits Rectangle {
             }
         }
 
-        // Opaque flat scrim (DeckTheme.bg #081018 -> 16.88:1 ink, 6.65:1 ink-2).
+        // Opaque flat scrim in the Tile colour, so the Tile keeps its edge against the screen
+        // (DeckTheme.tile #182030 -> 14.38:1 ink, 5.67:1 ink-2; pressed tile-raised -> 12.39:1, 4.88:1).
         Rectangle {
             x: 0px;
             y: root.height - poster-small.scrim-h;
@@ -2724,7 +2835,7 @@ component NowPlayingPoster inherits Rectangle {
             height: poster-small.scrim-h;
             border-bottom-left-radius: DeckTheme.tile-radius * root.unit;
             border-bottom-right-radius: DeckTheme.tile-radius * root.unit;
-            background: root.pressed-part == "play_pause" ? DeckTheme.tile-raised : DeckTheme.bg;
+            background: root.pressed-part == "play_pause" ? DeckTheme.tile-raised : DeckTheme.tile;
             accessible-role: none;
 
             Rectangle {
@@ -2774,7 +2885,7 @@ component NowPlayingPoster inherits Rectangle {
             height: max(0px, root.height - poster-tall.scrim-y);
             border-bottom-left-radius: DeckTheme.tile-radius * root.unit;
             border-bottom-right-radius: DeckTheme.tile-radius * root.unit;
-            background: DeckTheme.bg;
+            background: DeckTheme.tile;
             accessible-role: none;
 
             Rectangle {
@@ -2843,7 +2954,7 @@ component NowPlayingPoster inherits Rectangle {
             height: root.height;
             border-top-right-radius: DeckTheme.tile-radius * root.unit;
             border-bottom-right-radius: DeckTheme.tile-radius * root.unit;
-            background: DeckTheme.bg;
+            background: DeckTheme.tile;
             accessible-role: none;
 
             Rectangle {
@@ -2919,6 +3030,66 @@ component NowPlayingPoster inherits Rectangle {
             }
         }
     }
+    // Stale dims the look with a screen-coloured veil, which matches opacity over the screen. Opacity
+    // itself is applied per element by the software renderer, so the cover would show through the
+    // panel and past the corner pieces.
+    if root.stale: Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: DeckTheme.tile-radius * root.unit;
+        background: DeckTheme.bg.with-alpha(1 - DeckTheme.stale-opacity);
+        accessible-role: none;
+    }
+
+    // The software renderer clips the full-bleed cover to a plain rectangle, so its corners would
+    // show past the Tile's rounded edge. Four screen-coloured corner pieces round it off again.
+    if root.has-cover: Path {
+        x: 0px;
+        y: 0px;
+        width: DeckTheme.tile-radius * root.unit;
+        height: self.width;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M0 0 L100 0 A100 100 0 0 0 0 100 Z";
+        fill: DeckTheme.bg;
+        accessible-role: none;
+    }
+
+    if root.has-cover: Path {
+        x: root.width - self.width;
+        y: 0px;
+        width: DeckTheme.tile-radius * root.unit;
+        height: self.width;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M0 0 L100 0 L100 100 A100 100 0 0 0 0 0 Z";
+        fill: DeckTheme.bg;
+        accessible-role: none;
+    }
+
+    if root.has-cover: Path {
+        x: 0px;
+        y: root.height - self.height;
+        width: DeckTheme.tile-radius * root.unit;
+        height: self.width;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M0 0 A100 100 0 0 0 100 100 L0 100 Z";
+        fill: DeckTheme.bg;
+        accessible-role: none;
+    }
+
+    if root.has-cover: Path {
+        x: root.width - self.width;
+        y: root.height - self.height;
+        width: DeckTheme.tile-radius * root.unit;
+        height: self.width;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M100 0 L100 100 L0 100 A100 100 0 0 0 100 0 Z";
+        fill: DeckTheme.bg;
+        accessible-role: none;
+    }
 }
 
 // Style C: Transport-first hardware pads.
@@ -2948,14 +3119,18 @@ component NowPlayingPads inherits Rectangle {
 
     // Without 3-part controls (1x1 or 2x1): title + artist on top, one chunky hardware Play/Pause pad below.
     if !root.show-controls: Rectangle {
+        private property <bool> compact: root.height < 120 * root.unit;
         private property <bool> show-thumb: root.wide && root.cover.width > 0 && root.named;
-        private property <length> thumb-s: 44 * root.unit;
+        private property <length> top: (self.compact ? 10 : 14) * root.unit;
+        private property <length> title-h: (self.compact ? 30 : 28) * root.unit;
+        private property <length> thumb-s: (self.compact ? 30 : 44) * root.unit;
         private property <length> header-x: self.show-thumb ? root.pad + self.thumb-s + 12 * root.unit : root.pad;
-        private property <length> pad-h: 48 * root.unit;
+        private property <length> pad-h: (self.compact ? 40 : 48) * root.unit;
+        private property <length> pad-bottom: (self.compact ? 12 : 16) * root.unit;
 
         if self.show-thumb: Rectangle {
             x: root.pad;
-            y: 16 * root.unit;
+            y: parent.top + (parent.title-h - self.height) / 2;
             width: parent.thumb-s;
             height: parent.thumb-s;
             border-radius: 8 * root.unit;
@@ -2974,9 +3149,9 @@ component NowPlayingPads inherits Rectangle {
 
         StyleText {
             x: parent.header-x;
-            y: 14 * root.unit;
+            y: parent.top;
             width: max(0px, root.width - self.x - root.pad);
-            height: 28 * root.unit;
+            height: parent.title-h;
             text: root.title;
             color: root.state == 0 ? DeckTheme.ink-2 : DeckTheme.ink;
             font-family: DeckTheme.value-font;
@@ -2998,7 +3173,7 @@ component NowPlayingPads inherits Rectangle {
             private property <bool> is-pressed: root.pressed-part == "play_pause";
 
             x: root.pad;
-            y: root.height - 16 * root.unit - parent.pad-h;
+            y: root.height - parent.pad-bottom - parent.pad-h;
             width: max(0px, root.width - 2 * root.pad);
             height: parent.pad-h;
             border-radius: StyleTheme.np-art-radius * root.unit;
@@ -3287,7 +3462,8 @@ export component NowPlayingStyled inherits Rectangle {
             : "split";
 
     clip: true;
-    opacity: root.stale ? DeckTheme.stale-opacity : 1;
+    // The poster dims itself (see NowPlayingPoster).
+    opacity: root.stale && root.resolved-style != "poster" ? DeckTheme.stale-opacity : 1;
 
     if root.resolved-style == "split": NowPlayingSplit {
         width: root.width;
@@ -3310,6 +3486,7 @@ export component NowPlayingStyled inherits Rectangle {
     if root.resolved-style == "poster": NowPlayingPoster {
         width: root.width;
         height: root.height;
+        stale: root.stale;
         title: root.title;
         artist: root.artist;
         state: root.state;
