@@ -613,6 +613,46 @@ fn at_the_largest_text_size_spotify_fits_the_narrowest_window() {
 }
 
 #[test]
+fn connect_and_dispatch_errors_show_critical_notice_instead_of_failing_silently() {
+    let rig = Rig::start(960.0);
+    // Default PlaceholderSource: enabling, entering a Client ID, and clicking Connect must show
+    // a plain error notice rather than doing nothing.
+    open_spotify(&rig);
+    rig.one("Spotify on", AccessibleRole::Switch)
+        .invoke_accessible_default_action();
+    rig.until("setup phase on PlaceholderSource", |r| {
+        spotify(r).get_phase() == "setup"
+    });
+    rig.one("Client ID", AccessibleRole::TextInput)
+        .set_accessible_value("placeholder-client-id");
+    rig.until("Connect enabled", |r| {
+        r.one("Connect Spotify", AccessibleRole::Button)
+            .accessible_enabled()
+            == Some(true)
+    });
+    rig.press("Connect Spotify");
+    rig.until("unavailable error shown in notice", |r| {
+        r.text_containing("Spotify isn't available right now. Restart Open TouchDeck, then retry.")
+    });
+    assert_eq!(spotify(&rig).get_notice_severity(), "error");
+
+    // A source returning another SpotifyError also surfaces it with error severity, and a
+    // subsequent successful intent clears the local dispatch error.
+    let source = install_fixture(&rig, fixtures::setup());
+    source.set_next_error(Some(td_host::integrations::spotify::SpotifyError::Transport));
+    rig.press("Connect Spotify");
+    rig.until("transport error shown in notice", |r| {
+        r.text_containing("Can't reach Spotify. Check the internet connection, then retry.")
+    });
+    assert_eq!(spotify(&rig).get_notice_severity(), "error");
+
+    rig.press("Connect Spotify");
+    rig.until("notice cleared on success", |r| {
+        spotify(r).get_notice().is_empty()
+    });
+}
+
+#[test]
 fn mock_startup_opens_plugin_spotify() {
     let rig = Rig::start_at(960.0, Some("plugin:spotify"), |_| {});
     assert_eq!(rig.app.ui.get_page(), Page::Plugins);

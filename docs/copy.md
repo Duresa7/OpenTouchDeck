@@ -1934,7 +1934,22 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Rate limit | Spotify received too many requests. Retry in {time}. |
 | Shared quota | This Spotify developer account reached its request limit. Retry later. |
 | Callback timeout | Spotify sign-in timed out. Connect Spotify again. |
-| Credential Manager unavailable | Windows Credential Manager isn't available. Restart Open TouchDeck, then retry. |
+| Credential Manager unavailable | Windows Credential Manager isn't available. Restart Open TouchDeck, then retry. (On Linux: "No system keychain is available. Start your keyring, then retry.") |
+| Sign-in failed | Couldn't sign in to Spotify. Connect Spotify again. |
+| Browser unavailable | Couldn't open the browser for Spotify sign-in. Check the default browser, then retry. |
+| Sign-in denied | Spotify sign-in was denied. Connect Spotify and allow access to continue. |
+| Sign-in cancelled | Spotify sign-in was cancelled. |
+| Plugin off | Turn on Spotify first. |
+| Action in flight | Another Spotify action is already running. Wait a moment, then retry. |
+| Stale snapshot | Spotify changed while you clicked. Retry the action. |
+| Spotify unavailable (including before the worker is attached) | Spotify isn't available right now. Restart Open TouchDeck, then retry. |
+| Network error | Can't reach Spotify. Check the internet connection, then retry. |
+| Unexpected response | Spotify didn't answer as expected. Retry in a moment. |
+| Invalid Client ID | That doesn't look like a Spotify Client ID. Copy it from the Spotify Developer Dashboard. |
+| Invalid playlist URI | That doesn't look like a Spotify playlist URI or link. Copy it from Spotify, then retry. |
+| Settings storage failed | Couldn't save Spotify settings. Retry, or restart Open TouchDeck. |
+| Rate limit, no retry time | Spotify received too many requests. Wait a moment, then retry. |
+| Idle command failure | Nothing is playing. Start playback in Spotify, then retry. |
 | Idle | Nothing playing |
 | Track saved | Added to Liked Songs |
 | Track removed | Removed from Liked Songs |

@@ -91,6 +91,8 @@ export global Spotify {
     in property <string> notice;
     in property <string> notice-details;
     in property <string> notice-action;
+    // "error", "success", or "info".
+    in property <string> notice-severity: "info";
     // Set to "Copied" after Copy Redirect URI succeeds.
     in property <string> copy-feedback;
     // True when the Spotify desktop app is installed; false switches link text to "Get Spotify Free".
@@ -545,9 +547,11 @@ export component SpotifyPage inherits VerticalLayout {
         text: Spotify.details;
     }
 
-    if Spotify.notice != "": InfoBar {
+    if Spotify.notice != "" && !(root.show-status-bar && Spotify.notice == Spotify.status): InfoBar {
         text: Spotify.notice;
-        severity: Spotify.phase == "error" ? Severity.error : Severity.info;
+        severity: Spotify.notice-severity == "error" ? Severity.error
+            : Spotify.notice-severity == "success" ? Severity.success
+            : Severity.info;
         details: Spotify.notice-details;
     }
 

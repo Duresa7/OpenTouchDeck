@@ -30,10 +30,16 @@ pub(crate) type ClipboardWriter = Arc<dyn Fn(&str) -> Result<(), String> + Send 
 
 type CoverCache = Option<(Arc<[u8]>, Image)>;
 
+struct LocalNotice {
+    message: String,
+    is_error: bool,
+}
+
 pub(super) struct State {
     source: RefCell<Arc<dyn SpotifySource>>,
     clipboard: RefCell<ClipboardWriter>,
     copy_feedback: RefCell<String>,
+    dispatch_notice: RefCell<Option<LocalNotice>>,
     cover_cache: RefCell<CoverCache>,
     up_next: Rc<VecModel<SpotifyQueueItem>>,
     targets: Rc<VecModel<SpotifyTargetItem>>,
@@ -64,6 +70,7 @@ impl Default for State {
             source: RefCell::new(initial_source),
             clipboard: RefCell::new(Arc::new(system_clipboard_write)),
             copy_feedback: RefCell::default(),
+            dispatch_notice: RefCell::default(),
             cover_cache: RefCell::default(),
             up_next: Rc::default(),
             targets: Rc::default(),
@@ -124,7 +131,7 @@ impl SpotifySource for PlaceholderSource {
                 let trimmed = id.trim().to_owned();
                 model.client_id = trimmed;
                 model.client_id_error = None;
-                model.can_connect = !model.client_id.is_empty();
+                model.can_connect = model.enabled && !model.client_id.is_empty();
             }
             SpotifyPageIntent::CopyRedirectUri
             | SpotifyPageIntent::OpenDashboard
@@ -142,6 +149,7 @@ pub(crate) struct FixtureSource {
     model: parking_lot::Mutex<SpotifyPageModel>,
     intents: parking_lot::Mutex<Vec<SpotifyPageIntent>>,
     demands: parking_lot::Mutex<Vec<Demand>>,
+    next_error: parking_lot::Mutex<Option<SpotifyError>>,
 }
 
 #[cfg(any(test, feature = "mock"))]
@@ -151,12 +159,18 @@ impl FixtureSource {
             model: parking_lot::Mutex::new(model),
             intents: parking_lot::Mutex::new(Vec::new()),
             demands: parking_lot::Mutex::new(Vec::new()),
+            next_error: parking_lot::Mutex::new(None),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn set_model(&self, model: SpotifyPageModel) {
         *self.model.lock() = model;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_next_error(&self, error: Option<SpotifyError>) {
+        *self.next_error.lock() = error;
     }
 
     #[cfg(test)]
@@ -182,6 +196,9 @@ impl SpotifySource for FixtureSource {
 
     fn dispatch(&self, intent: SpotifyPageIntent) -> Result<(), SpotifyError> {
         self.intents.lock().push(intent);
+        if let Some(err) = self.next_error.lock().take() {
+            return Err(err);
+        }
         Ok(())
     }
 }
@@ -293,6 +310,98 @@ fn format_mm_ss(duration: Duration) -> String {
     let minutes = total / 60;
     let seconds = total % 60;
     format!("{minutes}:{seconds:02}")
+}
+
+fn format_retry_wait(wait: Duration) -> String {
+    let secs = wait.as_secs().max(1);
+    if secs < 90 {
+        format!("{secs} s")
+    } else {
+        format!("{} min", secs.div_ceil(60))
+    }
+}
+
+/// Plain-language copy for every `SpotifyError` (matching `docs/copy.md`).
+fn spotify_error_message(error: SpotifyError) -> String {
+    match error {
+        SpotifyError::Unauthorized
+        | SpotifyError::Reconnect
+        | SpotifyError::InvalidGrant
+        | SpotifyError::InsufficientScope => {
+            "Spotify needs you to sign in again. Reconnect Spotify.".into()
+        }
+        SpotifyError::AccessRefused => {
+            "Spotify refused access. Check that the app owner has Premium and your account is listed in the Spotify Developer Dashboard, then retry."
+                .into()
+        }
+        SpotifyError::PremiumRequired => {
+            "Spotify Premium is required for playback controls. Use a Premium account, then reconnect."
+                .into()
+        }
+        SpotifyError::RateLimited {
+            retry_after: Some(wait),
+        } => format!(
+            "Spotify received too many requests. Retry in {}.",
+            format_retry_wait(wait)
+        ),
+        SpotifyError::RateLimited { retry_after: None } => {
+            "Spotify received too many requests. Wait a moment, then retry.".into()
+        }
+        SpotifyError::QuotaExceeded { .. } => {
+            "This Spotify developer account reached its request limit. Retry later.".into()
+        }
+        SpotifyError::NoActiveTarget => {
+            "Open Spotify on a playback device, then retry.".into()
+        }
+        SpotifyError::Idle => {
+            "Nothing is playing. Start playback in Spotify, then retry.".into()
+        }
+        SpotifyError::Transport => {
+            "Can't reach Spotify. Check the internet connection, then retry.".into()
+        }
+        SpotifyError::InvalidResponse => {
+            "Spotify didn't answer as expected. Retry in a moment.".into()
+        }
+        SpotifyError::InvalidClientId => {
+            "That doesn't look like a Spotify Client ID. Copy it from the Spotify Developer Dashboard."
+                .into()
+        }
+        SpotifyError::Credentials => {
+            if cfg!(windows) {
+                "Windows Credential Manager isn't available. Restart Open TouchDeck, then retry."
+                    .into()
+            } else {
+                "No system keychain is available. Start your keyring, then retry.".into()
+            }
+        }
+        SpotifyError::SignIn => "Couldn't sign in to Spotify. Connect Spotify again.".into(),
+        SpotifyError::SignInTimeout => {
+            "Spotify sign-in timed out. Connect Spotify again.".into()
+        }
+        SpotifyError::Browser => {
+            "Couldn't open the browser for Spotify sign-in. Check the default browser, then retry."
+                .into()
+        }
+        SpotifyError::Denied => {
+            "Spotify sign-in was denied. Connect Spotify and allow access to continue.".into()
+        }
+        SpotifyError::Cancelled => "Spotify sign-in was cancelled.".into(),
+        SpotifyError::Disabled => "Turn on Spotify first.".into(),
+        SpotifyError::Busy => {
+            "Another Spotify action is already running. Wait a moment, then retry.".into()
+        }
+        SpotifyError::Stale => "Spotify changed while you clicked. Retry the action.".into(),
+        SpotifyError::Unavailable => {
+            "Spotify isn't available right now. Restart Open TouchDeck, then retry.".into()
+        }
+        SpotifyError::InvalidPlaylist => {
+            "That doesn't look like a Spotify playlist URI or link. Copy it from Spotify, then retry."
+                .into()
+        }
+        SpotifyError::Storage => {
+            "Couldn't save Spotify settings. Retry, or restart Open TouchDeck.".into()
+        }
+    }
 }
 
 fn decode_cover(artwork: &Artwork, cache: &RefCell<CoverCache>) -> Option<Image> {
@@ -477,6 +586,7 @@ impl Screens {
 
     pub(super) fn open_spotify(&self) {
         self.spotify.copy_feedback.borrow_mut().clear();
+        *self.spotify.dispatch_notice.borrow_mut() = None;
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<Spotify>().set_full_metadata_open(false);
         }
@@ -505,14 +615,38 @@ impl Screens {
                 .dispatch(SpotifyPageIntent::PreviewVisible(false));
         }
         self.spotify.copy_feedback.borrow_mut().clear();
+        *self.spotify.dispatch_notice.borrow_mut() = None;
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<Spotify>().set_full_metadata_open(false);
         }
     }
 
-    fn dispatch_spotify(&self, intent: SpotifyPageIntent) {
-        let _ = self.spotify.source.borrow().dispatch(intent);
+    fn dispatch_spotify(&self, intent: SpotifyPageIntent) -> bool {
+        let ui_only = matches!(
+            intent,
+            SpotifyPageIntent::CopyRedirectUri
+                | SpotifyPageIntent::OpenDashboard
+                | SpotifyPageIntent::OpenPrivacy
+                | SpotifyPageIntent::PreviewVisible(_)
+                | SpotifyPageIntent::ShowFullMetadata(_)
+        );
+        let ok = match self.spotify.source.borrow().dispatch(intent) {
+            Ok(()) => {
+                if !ui_only {
+                    *self.spotify.dispatch_notice.borrow_mut() = None;
+                }
+                true
+            }
+            Err(err) => {
+                *self.spotify.dispatch_notice.borrow_mut() = Some(LocalNotice {
+                    message: spotify_error_message(err),
+                    is_error: !matches!(err, SpotifyError::Cancelled),
+                });
+                false
+            }
+        };
         self.refresh();
+        ok
     }
 
     #[cfg(test)]
@@ -520,6 +654,7 @@ impl Screens {
         *self.spotify.source.borrow_mut() = source;
         *self.spotify.cover_cache.borrow_mut() = None;
         self.spotify.copy_feedback.borrow_mut().clear();
+        *self.spotify.dispatch_notice.borrow_mut() = None;
         self.refresh();
     }
 
@@ -548,18 +683,41 @@ impl Screens {
         page.set_busy_action(busy_str(model.busy_action).into());
         page.set_copy_feedback(self.spotify.copy_feedback.borrow().as_str().into());
 
-        match &model.notice {
-            Some(notice) => {
+        let local_notice = self.spotify.dispatch_notice.borrow();
+        match (&model.notice, local_notice.as_ref()) {
+            (Some(notice), _) => {
+                let is_info = matches!(
+                    notice.message.as_str(),
+                    "Added to Liked Songs" | "Removed from Liked Songs"
+                );
+                let is_error = !is_info
+                    && (matches!(
+                        model.phase,
+                        ConnectionPhase::Error
+                            | ConnectionPhase::Quota
+                            | ConnectionPhase::RateLimited
+                            | ConnectionPhase::Reconnect
+                    ) || notice.details.is_some()
+                        || local_notice.as_ref().is_some_and(|n| n.is_error));
                 page.set_notice(notice.message.as_str().into());
                 page.set_notice_details(notice.details.as_deref().unwrap_or_default().into());
                 page.set_notice_action(busy_str(notice.action).into());
+                page.set_notice_severity(if is_error { "error" } else { "info" }.into());
             }
-            None => {
+            (None, Some(local)) => {
+                page.set_notice(local.message.as_str().into());
+                page.set_notice_details(SharedString::new());
+                page.set_notice_action(SharedString::new());
+                page.set_notice_severity(if local.is_error { "error" } else { "info" }.into());
+            }
+            (None, None) => {
                 page.set_notice(SharedString::new());
                 page.set_notice_details(SharedString::new());
                 page.set_notice_action(SharedString::new());
+                page.set_notice_severity("info".into());
             }
         }
+        drop(local_notice);
 
         let pb = &model.playback;
         let cover = pb
