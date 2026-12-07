@@ -64,21 +64,29 @@ impl Appearance {
 }
 
 // Keep the IDs used by Serde and Slint in one place. Only deserialization falls back
-// to the default for an unknown ID. A Settings callback must name a known option.
+// to the default, for any value that isn't a known ID: an unknown string, null, a number or an
+// object. A Settings callback must name a known option.
 macro_rules! looks {
     ($name:ident {
         default $default:ident => $default_id:literal;
         $($look:ident => $id:literal),+ $(,)?
     }) => {
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
         pub enum $name {
             $(
                 #[serde(rename = $id)]
                 $look,
             )*
             #[default]
-            #[serde(rename = $default_id, other)]
+            #[serde(rename = $default_id)]
             $default,
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let value = serde_json::Value::deserialize(deserializer)?;
+                Ok(value.as_str().and_then(Self::parse).unwrap_or_default())
+            }
         }
 
         impl $name {
@@ -125,6 +133,15 @@ looks!(CardLook {
     Flat => "flat", Bay => "bay", Layered => "layered",
 });
 
+/// Reads `flavor` so that a value of the wrong shape, such as null or a list, gives the default
+/// looks instead of failing the whole window file.
+fn lenient_flavor<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<FlavorPrefs, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 /// The six independent looks chosen in Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -164,6 +181,7 @@ pub struct WindowPrefs {
     /// The one-time notice that closing keeps the app in the tray has been shown.
     pub close_notice_shown: bool,
     pub appearance: Appearance,
+    #[serde(deserialize_with = "lenient_flavor")]
     pub flavor: FlavorPrefs,
     /// The person folded the editor's Page filmstrip in a wide window.
     pub filmstrip_folded: bool,
@@ -311,6 +329,35 @@ mod tests {
             }
         );
         assert_eq!(prefs.appearance, Appearance::Light);
+    }
+
+    #[test]
+    fn a_look_value_of_the_wrong_type_falls_back_and_keeps_the_rest_of_the_file() {
+        for flavor in [
+            r#"{"switches":null,"buttons":3,"send":{"id":"ring"},"tabs":["rail"],"cards":"bay"}"#,
+            "null",
+            "[]",
+            "7",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join(FILE),
+                format!(r#"{{"appearance":"light","close_notice_shown":true,"flavor":{flavor}}}"#),
+            )
+            .unwrap();
+            let prefs = Prefs::load(dir.path()).value;
+            assert_eq!(prefs.appearance, Appearance::Light, "{flavor}");
+            assert!(prefs.close_notice_shown, "{flavor}");
+            let expected = if flavor.starts_with('{') {
+                FlavorPrefs {
+                    cards: CardLook::Bay,
+                    ..FlavorPrefs::default()
+                }
+            } else {
+                FlavorPrefs::default()
+            };
+            assert_eq!(prefs.flavor, expected, "{flavor}");
+        }
     }
 
     #[test]
