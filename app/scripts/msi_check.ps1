@@ -266,21 +266,44 @@ public static class MsiFixtures
     private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ShowWindowAsync(IntPtr window, int command);
 
-    // Whether the process shows a top-level window with this title. Process.MainWindowHandle can be
-    // winit's hidden event window, which exists before the app window does.
-    public static bool ShowsWindow(uint pid, string title)
+    // Process.MainWindowHandle can be winit's event window, which exists before the app window does.
+    public static IntPtr FindAppWindow(uint pid, string title)
     {
-        var found = false;
+        var found = IntPtr.Zero;
         EnumWindows((window, data) => {
             uint owner;
             GetWindowThreadProcessId(window, out owner);
+            if (owner != pid) return true;
             var text = new System.Text.StringBuilder(256);
             GetWindowText(window, text, text.Capacity);
-            if (owner == pid && IsWindowVisible(window) && text.ToString() == title) found = true;
-            return !found;
+            if (text.ToString() != title) return true;
+            found = window;
+            return false;
         }, IntPtr.Zero);
         return found;
+    }
+
+    public static bool ShowsWindow(uint pid, string title) => IsWindowVisible(FindAppWindow(pid, title));
+
+    public static string HideAppWindow(IntPtr window)
+    {
+        var taskbar = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null);
+        if (taskbar != IntPtr.Zero && FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null) != IntPtr.Zero)
+        {
+            if (!PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero)) // WM_CLOSE
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return "closed to the tray";
+        }
+        if (!ShowWindowAsync(window, 0)) // SW_HIDE
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return "hidden without a notification area";
     }
 
     public static int EndSession(uint pid)
@@ -586,27 +609,39 @@ else {
     $sentinel = Join-Path $outside 'keep.txt'
     Set-Content -LiteralPath $sentinel -Value 'Keep the junction target'
     $decoyRun = 'Open TouchDeck MSI decoy'
-    # Restart Manager closes a running app before an uninstall or update. The app must quit, not show its
-    # first-close notice or hide to the tray, or the installer waits for it.
-    $app = Start-InstalledApp 'session-end'
-    try {
-        # Restart Manager closes apps that are running, not starting: wait for the app window, then for the
-        # UI thread to finish starting up and wait for input.
-        $deadline = [DateTime]::UtcNow.AddSeconds(30)
-        while (-not [MsiFixtures]::ShowsWindow([uint32]$app.Id, $productName) -and [DateTime]::UtcNow -lt $deadline) {
-            Start-Sleep -Milliseconds 100
+    foreach ($name in 'session-end', 'session-end-hidden') {
+        if ($name -eq 'session-end-hidden') {
+            # Skip the one-time close notice so WM_CLOSE takes the normal close-to-tray path.
+            Set-Content -LiteralPath (Join-Path $localRoot 'window.json') -Value '{"close_notice_shown":true}'
         }
-        Assert-That ([MsiFixtures]::ShowsWindow([uint32]$app.Id, $productName)) 'The app shows its Open TouchDeck window.'
-        Assert-That ($app.WaitForInputIdle(10000)) 'The app finishes starting up.'
-        $null = [MsiFixtures]::EndSession([uint32]$app.Id)
-        Assert-That ($app.WaitForExit(5000)) 'Restart Manager''s session-end messages end the running app within 5 s.'
-    } finally {
-        Finish-App $app 'session-end'
+        $app = Start-InstalledApp $name
+        try {
+            $pidOfApp = [uint32]$app.Id
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            while (-not [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
+                Start-Sleep -Milliseconds 100
+            }
+            Assert-That ([MsiFixtures]::ShowsWindow($pidOfApp, $productName)) "$name shows its Open TouchDeck window."
+            Assert-That ($app.WaitForInputIdle(10000)) "$name finishes starting up."
+            if ($name -eq 'session-end-hidden') {
+                $window = [MsiFixtures]::FindAppWindow($pidOfApp, $productName)
+                $summary.sessionEndHiddenMode = [MsiFixtures]::HideAppWindow($window)
+                $deadline = [DateTime]::UtcNow.AddSeconds(10)
+                while ([MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
+                    Start-Sleep -Milliseconds 100
+                }
+                Assert-That (-not $app.HasExited -and -not [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and
+                    [MsiFixtures]::FindAppWindow($pidOfApp, $productName) -eq $window) "The app is $($summary.sessionEndHiddenMode) and still owns the same window."
+            }
+            Assert-That ([MsiFixtures]::EndSession($pidOfApp) -gt 0) "$name has top-level windows for the session-end messages."
+            Assert-That ($app.WaitForExit(5000) -and $app.ExitCode -eq 0) "$name exits cleanly within 5 s of the session-end messages."
+        } finally {
+            Finish-App $app $name
+        }
     }
     $app = Start-InstalledApp 'fresh-install'
     try {
-        # A hosted runner may have no notification area, and then closing the window quits the app. The window
-        # stays open here: uninstall must close a running app either way. Closing to the tray is a desktop check.
+        # Leave the window visible to exercise Restart Manager during a normal uninstall.
         $null = Write-DataFixtures
         $junction = Join-Path $localRoot 'msi-check-junction'
         $null = New-Item -ItemType Junction -Path $junction -Target $outside
