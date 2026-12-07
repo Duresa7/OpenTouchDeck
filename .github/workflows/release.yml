@@ -23,6 +23,7 @@ on:
       - app/crates/td-app/**
       - app/crates/td-updater/**
       - app/crates/td-companion/**
+      - app/crates/td-host/**
       - app/Cargo.lock
       - app/scripts/check_exe.ps1
       - app/scripts/check_imports.ps1
@@ -296,17 +297,17 @@ jobs:
         run: ./app/scripts/check_exe.ps1 -Path app/target/release/td-app.exe -Subsystem gui -Version $env:VERSION
 
       # Hosted runners have the Visual C++ redistributable; a clean Windows 11 doesn't.
-      - name: Check the program doesn't need the Visual C++ runtime
+      - name: Check the programs don't need the Visual C++ runtime
         shell: pwsh
-        run: ./app/scripts/check_imports.ps1 -Path app/target/release/td-app.exe
+        run: ./app/scripts/check_imports.ps1 -Path app/target/release/td-app.exe, app/target/release/td-msi-startup.exe
 
-      - name: Collect the unsigned program
+      - name: Collect the unsigned programs
         id: stage
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $out = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/unsigned-binaries"
-          Copy-Item -LiteralPath app/target/release/td-app.exe -Destination $out
+          Copy-Item -LiteralPath app/target/release/td-app.exe, app/target/release/td-msi-startup.exe -Destination $out
           $hash = (Get-FileHash -LiteralPath "$out/td-app.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           "sha256=$hash" >> $env:GITHUB_OUTPUT
           "td-app.exe sha256 $hash"
@@ -382,6 +383,7 @@ jobs:
           $out = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/unsigned-installer"
           & "$env:RUNNER_TEMP/wix/wix.exe" build -acceptEula wix7 -arch x64 `
             -d "AppIcon=$(Resolve-Path app/icons/app/open-touchdeck.ico)" -d "Version=$env:MSI_VERSION" -d "AppExe=$(Resolve-Path binaries/td-app.exe)" `
+            -d "StartupBridge=$(Resolve-Path binaries/td-msi-startup.exe)" `
             -o "$out/$name" app/installer/OpenTouchDeck.wxs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # WiX leaves a .wixpdb beside the MSI. Only the MSI moves on.
@@ -390,6 +392,31 @@ jobs:
           "name=$name" >> $env:GITHUB_OUTPUT
           "sha256=$hash" >> $env:GITHUB_OUTPUT
           "$name sha256 $hash"
+
+      # The same binaries with the patch version + 1. verify-install upgrades this build to it, so an
+      # upgrade from this release onward is tested with this package's own conditions. Never released.
+      - name: Build the next-version MSI for the upgrade check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parts = $env:MSI_VERSION.Split('.')
+          $parts[2] = [string]([int]$parts[2] + 1)
+          $next = $parts -join '.'
+          $out = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/upgrade-fixture"
+          & "$env:RUNNER_TEMP/wix/wix.exe" build -acceptEula wix7 -arch x64 `
+            -d "AppIcon=$(Resolve-Path app/icons/app/open-touchdeck.ico)" -d "Version=$next" -d "AppExe=$(Resolve-Path binaries/td-app.exe)" `
+            -d "StartupBridge=$(Resolve-Path binaries/td-msi-startup.exe)" `
+            -o "$out/next.msi" app/installer/OpenTouchDeck.wxs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem -LiteralPath $out -Exclude next.msi | Remove-Item -Force
+          "next.msi is version $next"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-fixture
+          path: ${{ runner.temp }}/upgrade-fixture
+          if-no-files-found: error
+          retention-days: 3
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
@@ -588,22 +615,34 @@ jobs:
           if ($msiHash -ne $env:SIGNED_SHA256) { throw 'The installer is not the one that got the update signature.' }
           $exe = 'binaries/td-app.exe'
           $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          # With no provider both files are unsigned, and the program is byte for byte the built one.
-          # With a provider both carry a valid signature.
+          # With no provider the files are unsigned, and td-app.exe is byte for byte the built one.
+          # With a provider each file carries a valid signature.
           $want = if ($env:AUTHENTICODE) { 'Valid' } else { 'NotSigned' }
           if (-not $env:AUTHENTICODE -and $exeHash -ne $env:EXE_SHA256) { throw 'The program is not the one the build job made.' }
-          foreach ($file in @($exe, $msi)) {
+          foreach ($file in @($exe, 'binaries/td-msi-startup.exe', $msi)) {
             $status = (Get-AuthenticodeSignature -LiteralPath $file).Status
             "$(Split-Path -Leaf $file): Authenticode $status"
             if ($status -ne $want) { throw "$file is $status, expected $want." }
           }
           "exe-sha256=$exeHash" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upgrade-fixture
+          path: upgrade-fixture
+      - name: Download the released MSI with the startup deletion bug
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v2.0.1 --repo Duresa7/OpenTouchDeck --pattern OpenTouchDeck-2.0.1-windows-x64.msi --dir previous-release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install for the current user, check, and uninstall
         shell: pwsh
         env:
           PACKAGED_EXE_SHA256: ${{ steps.files.outputs.exe-sha256 }}
         run: |
           ./app/scripts/msi_check.ps1 -Msi "release-assets/$env:MSI" -Expect install -Version $env:VERSION `
+            -PreviousMsi 'previous-release/OpenTouchDeck-2.0.1-windows-x64.msi' -NextMsi 'upgrade-fixture/next.msi' `
             -ExeSha256 $env:PACKAGED_EXE_SHA256 -ArtifactDir "$env:RUNNER_TEMP/msi-check"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

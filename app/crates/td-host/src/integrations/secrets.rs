@@ -1,5 +1,5 @@
 //! Origin-bound credentials. Values and origins are stored together in the OS vault.
-use crate::sources::KeyStore;
+use crate::{credentials, sources::KeyStore};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -7,7 +7,7 @@ use std::{
 };
 use url::{Host, Url};
 
-pub(super) fn validate_id(id: &str) -> Result<(), String> {
+pub(crate) fn validate_id(id: &str) -> Result<(), String> {
     if !id.is_empty()
         && id
             .bytes()
@@ -96,74 +96,80 @@ impl SecretStore for MemorySecrets {
     }
 }
 pub struct OsSecrets;
-fn entry(i: &str, f: &str) -> Result<keyring::Entry, String> {
+fn integration_id(i: &str, f: &str) -> Result<String, String> {
     validate_id(i)?;
     validate_id(f)?;
-    keyring::Entry::new("touchdeck", &format!("integration:{i}:{f}"))
-        .map_err(|_| "Credential store unavailable".into())
+    Ok(format!("integration:{i}:{f}"))
 }
-fn read(e: keyring::Entry) -> Result<Option<String>, String> {
-    match e.get_password() {
-        Ok(v) => Ok(Some(v)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(_) => Err("Credential store unavailable".into()),
-    }
+fn unavailable(_: keyring::Error) -> String {
+    "Credential store unavailable".into()
 }
-fn delete(e: keyring::Entry) -> Result<(), String> {
-    match e.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => Err("Credential store unavailable".into()),
-    }
+fn read(id: &str) -> Result<Option<Secret>, String> {
+    credentials::password(id)
+        .map_err(unavailable)?
+        .map(|s| serde_json::from_str(&s).map_err(|_| "Invalid stored credential".into()))
+        .transpose()
 }
-fn legacy_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new("touchdeck", "cliproxyapi-management-key")
-        .map_err(|_| "Credential store unavailable".into())
+fn put(id: &str, secret: Secret) -> Result<(), String> {
+    credentials::set_password(id, &serde_json::to_string(&secret).unwrap()).map_err(unavailable)
 }
+const LEGACY_MANAGEMENT_KEY: &str = "cliproxyapi-management-key";
+
 impl SecretStore for OsSecrets {
     fn get(&self, i: &str, f: &str) -> Result<Option<Secret>, String> {
-        read(entry(i, f)?)?
-            .map(|s| serde_json::from_str(&s).map_err(|_| "Invalid stored credential".into()))
-            .transpose()
+        read(&integration_id(i, f)?)
     }
     fn put(&self, i: &str, f: &str, s: Secret) -> Result<(), String> {
-        entry(i, f)?
-            .set_password(&serde_json::to_string(&s).unwrap())
-            .map_err(|_| "Credential store unavailable".into())
+        put(&integration_id(i, f)?, s)
     }
     fn delete(&self, i: &str, f: &str) -> Result<(), String> {
-        delete(entry(i, f)?)
+        credentials::delete(&integration_id(i, f)?).map_err(unavailable)
     }
     fn legacy(&self) -> Result<Option<String>, String> {
-        read(legacy_entry()?)
+        credentials::password(LEGACY_MANAGEMENT_KEY).map_err(unavailable)
     }
     fn delete_legacy(&self) -> Result<(), String> {
-        delete(legacy_entry()?)
+        credentials::delete(LEGACY_MANAGEMENT_KEY).map_err(unavailable)
     }
 }
 
 /// Credentials that belong to the app, not to an Integration, such as the Brandfetch API key.
 /// Same vault and value shape as [`OsSecrets`], under `app:{owner}:{field}` entries.
 pub struct OsAppSecrets;
-fn app_entry(owner: &str, field: &str) -> Result<keyring::Entry, String> {
+fn app_id(owner: &str, field: &str) -> Result<String, String> {
     validate_id(owner)?;
     validate_id(field)?;
-    keyring::Entry::new("touchdeck", &format!("app:{owner}:{field}"))
-        .map_err(|_| "Credential store unavailable".into())
+    Ok(format!("app:{owner}:{field}"))
 }
 impl SecretStore for OsAppSecrets {
     fn get(&self, owner: &str, field: &str) -> Result<Option<Secret>, String> {
-        read(app_entry(owner, field)?)?
-            .map(|s| serde_json::from_str(&s).map_err(|_| "Invalid stored credential".into()))
-            .transpose()
+        read(&app_id(owner, field)?)
     }
     fn put(&self, owner: &str, field: &str, s: Secret) -> Result<(), String> {
-        app_entry(owner, field)?
-            .set_password(&serde_json::to_string(&s).unwrap())
-            .map_err(|_| "Credential store unavailable".into())
+        put(&app_id(owner, field)?, s)
     }
     fn delete(&self, owner: &str, field: &str) -> Result<(), String> {
-        delete(app_entry(owner, field)?)
+        credentials::delete(&app_id(owner, field)?).map_err(unavailable)
     }
+}
+
+#[cfg(windows)]
+pub fn known_ids(custom_config: Option<&[u8]>) -> Vec<String> {
+    use super::{cliproxy, custom};
+
+    let mut ids = vec![
+        LEGACY_MANAGEMENT_KEY.into(),
+        app_id("brandfetch", "api_key").unwrap(),
+        integration_id(cliproxy::ID, cliproxy::MANAGEMENT_KEY).unwrap(),
+    ];
+    if let Some(config) = custom_config {
+        ids.extend(
+            custom::stored_secret_fields(config)
+                .into_iter()
+                .filter_map(|field| integration_id(custom::ID, &field).ok()),
+        );
+    }
+    ids
 }
 
 /// Shared with the legacy Tauri adapter. Pollers ask for their immutable URL, so a

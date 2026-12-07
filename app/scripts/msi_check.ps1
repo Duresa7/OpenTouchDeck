@@ -4,9 +4,7 @@ Proves the Open TouchDeck MSI on a GitHub-hosted Windows runner: either that it 
 uninstalls cleanly, or that an older Windows refuses it.
 
 .DESCRIPTION
--Expect install            Checks the package's properties, that it refuses to install beside Open TouchDeck 1.x,
-                           installs it silently, checks the installed program and the per-user registration, then
-                           uninstalls it and checks nothing is left.
+-Expect install            Checks installation, upgrade from the released MSI and full uninstall of a running app.
 -Expect refuse-old-windows Runs on a Windows older than Windows 11 (build 22000) and checks the install is refused
                            with the message that names Windows 11, and that nothing was installed.
 
@@ -21,7 +19,11 @@ param(
     # The version of td-app, such as 2.0.0. Needed for -Expect install.
     [string]$Version,
     # SHA-256 of the td-app.exe the package was built from. Needed for -Expect install.
-    [string]$ExeSha256
+    [string]$ExeSha256,
+    # Released MSI with the startup deletion bug. Needed for -Expect install.
+    [string]$PreviousMsi,
+    # This build again with a higher patch version, never released: upgrades from this build onward. Needed for -Expect install.
+    [string]$NextMsi
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -35,6 +37,19 @@ $windows11Build = 22000
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Open TouchDeck'
 $installedExe = Join-Path $installDir 'td-app.exe'
 $appKey = 'HKCU:\Software\Open TouchDeck'
+$runKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$approvedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+$appId = 'io.github.duresa7.touchdeck'
+$localRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) $appId
+$roamingRoot = Join-Path ([Environment]::GetFolderPath('ApplicationData')) $appId
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Open TouchDeck.lnk'
+$newTarget = 'touchdeck:io.github.duresa7.touchdeck:app:brandfetch:api_key'
+$legacyTarget = 'app:brandfetch:api_key.touchdeck'
+$decoyTarget = 'touchdeck:io.github.duresa7.touchdeck-extra:app:brandfetch:api_key'
+$legacyDecoyTarget = 'other-app:api_key.touchdeck'
+# Inside the exact prefix, but not an ID the app ever writes.
+$unownedDecoyTarget = 'touchdeck:io.github.duresa7.touchdeck:other:brandfetch:api_key'
+$credentialBytes = [byte[]](65, 0, 37, 255)
 
 $msiPath = (Resolve-Path -LiteralPath $Msi).Path
 $null = New-Item -ItemType Directory -Force -Path $ArtifactDir
@@ -90,6 +105,16 @@ function Invoke-Msiexec([string]$Name, [string[]]$Arguments) {
     $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
     Set-Content -LiteralPath (Join-Path $ArtifactDir "$Name.log") -Value (Protect-Text $text) -Encoding utf8
     Write-Host "msiexec $Name exited with $($process.ExitCode)"
+    # The uninstall cleanup writes its steps to the user's temporary folder. Keep each run's copy.
+    foreach ($folder in @($env:TEMP, (Join-Path $env:LOCALAPPDATA 'Temp'), (Join-Path $env:SystemRoot 'SystemTemp'), (Join-Path $env:SystemRoot 'Temp')) | Select-Object -Unique) {
+        $trace = Join-Path $folder 'OpenTouchDeck-uninstall.log'
+        if (Test-Path -LiteralPath $trace) {
+            $steps = Protect-Text (Get-Content -LiteralPath $trace -Raw)
+            Set-Content -LiteralPath (Join-Path $ArtifactDir "$Name-cleanup.log") -Value $steps -Encoding utf8
+            Write-Host "Cleanup steps for $Name ($folder):`n$steps"
+            Remove-Item -LiteralPath $trace -Force
+        }
+    }
     [pscustomobject]@{ ExitCode = $process.ExitCode; Log = $text }
 }
 
@@ -98,6 +123,21 @@ function Get-ComProperty([object]$Object, [string]$Name, [object[]]$Arguments) {
 }
 function Invoke-ComMethod([object]$Object, [string]$Name, [object[]]$Arguments) {
     $Object.GetType().InvokeMember($Name, 'InvokeMethod', $null, $Object, $Arguments)
+}
+
+# Reads MSI actions keyed by name, with their type or sequence number and their target or condition.
+function Read-Actions([object]$Database, [string]$Query) {
+    $view = Invoke-ComMethod $Database 'OpenView' @($Query)
+    $null = Invoke-ComMethod $view 'Execute' $null
+    $rows = @{}
+    while ($record = Invoke-ComMethod $view 'Fetch' $null) {
+        $rows[(Get-ComProperty $record 'StringData' @(1))] = [pscustomobject]@{
+            Number = [int](Get-ComProperty $record 'IntegerData' @(2))
+            Text = [string](Get-ComProperty $record 'StringData' @(3))
+        }
+    }
+    $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($view)
+    $rows
 }
 
 # The package's Property table and the "no elevation needed" bit of its summary, read through Windows Installer.
@@ -126,9 +166,14 @@ function Read-Package([string]$Path) {
     $summary = Get-ComProperty $database 'SummaryInformation' @(0)
     # Summary property 15 is the word count: bit 8 marks a package that never asks for elevation.
     $wordCount = [int](Get-ComProperty $summary 'Property' @(15))
+    $sequence = Read-Actions $database 'SELECT `Action`, `Sequence`, `Condition` FROM `InstallExecuteSequence`'
+    $actions = Read-Actions $database 'SELECT `Action`, `Type`, `Target` FROM `CustomAction`'
     # Let go of the file before msiexec opens it.
     foreach ($object in @($summary, $view2, $view, $database, $installer)) { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($object) }
-    [pscustomobject]@{ Properties = $properties; Upgrades = $upgrades; NoElevation = [bool]($wordCount -band 8) }
+    [pscustomobject]@{
+        Properties = $properties; Upgrades = $upgrades; NoElevation = [bool]($wordCount -band 8)
+        Sequence = $sequence; Actions = $actions
+    }
 }
 
 # Windows Installer names a product's registry keys by its product code with the digits regrouped.
@@ -168,6 +213,243 @@ function Get-Registration([string]$ProductCode) {
     }
 }
 
+function Add-NativeFixtureMethods {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+
+public static class MsiFixtures
+{
+    private const int NotFound = 1168;
+    private const int Generic = 1;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct Credential
+    {
+        public int Flags, Type;
+        public string Target, Comment;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+        public int BlobSize;
+        public IntPtr Blob;
+        public int Persist, AttributeCount;
+        public IntPtr Attributes;
+        public string Alias, UserName;
+    }
+
+    [DllImport("advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredWrite(ref Credential credential, int flags);
+    [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredRead(string target, int type, int flags, out IntPtr credential);
+    [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredDelete(string target, int type, int flags);
+    [DllImport("advapi32.dll")]
+    private static extern void CredFree(IntPtr credential);
+    [DllImport("advapi32.dll", EntryPoint = "RegQueryValueExW", CharSet = CharSet.Unicode)]
+    private static extern int RegQueryValueEx(SafeRegistryHandle key, string name, IntPtr reserved,
+        out int type, [Out] byte[] data, ref int size);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, IntPtr lParam,
+        uint flags, uint timeout, out IntPtr result);
+    private delegate bool EnumWindowsProc(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc proc, IntPtr data);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+
+    // Sends what Restart Manager sends before it closes an app for an install or uninstall: WM_QUERYENDSESSION to
+    // each of the process's top-level windows, then WM_ENDSESSION, both with ENDSESSION_CLOSEAPP. Returns how many
+    // windows got the messages.
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int size);
+
+    // Whether the process shows a top-level window with this title. Process.MainWindowHandle can be
+    // winit's hidden event window, which exists before the app window does.
+    public static bool ShowsWindow(uint pid, string title)
+    {
+        var found = false;
+        EnumWindows((window, data) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            var text = new System.Text.StringBuilder(256);
+            GetWindowText(window, text, text.Capacity);
+            if (owner == pid && IsWindowVisible(window) && text.ToString() == title) found = true;
+            return !found;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static int EndSession(uint pid)
+    {
+        var windows = new System.Collections.Generic.List<IntPtr>();
+        EnumWindows((window, data) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner == pid) windows.Add(window);
+            return true;
+        }, IntPtr.Zero);
+        foreach (var window in windows)
+        {
+            IntPtr agreed;
+            if (SendMessageTimeout(window, 0x0011, IntPtr.Zero, (IntPtr)1, 0x0002, 5000, out agreed) != IntPtr.Zero
+                && agreed == IntPtr.Zero)
+                throw new InvalidOperationException("The app refused WM_QUERYENDSESSION.");
+        }
+        // A window can close while the app quits, so a failed send here is expected.
+        foreach (var window in windows)
+        {
+            IntPtr ignored;
+            SendMessageTimeout(window, 0x0016, (IntPtr)1, (IntPtr)1, 0x0002, 5000, out ignored);
+        }
+        return windows.Count;
+    }
+
+    public static void WriteCredential(string target, byte[] bytes)
+    {
+        var blob = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+        try
+        {
+            var value = new Credential {
+                Type = Generic, Target = target, Blob = blob.AddrOfPinnedObject(),
+                BlobSize = bytes.Length, Persist = 2, UserName = "msi-check"
+            };
+            if (!CredWrite(ref value, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        finally { blob.Free(); }
+    }
+
+    public static string ReadCredential(string target)
+    {
+        if (!CredRead(target, Generic, 0, out IntPtr pointer))
+        {
+            int error = Marshal.GetLastWin32Error();
+            if (error == NotFound) return null;
+            throw new Win32Exception(error);
+        }
+        try
+        {
+            Credential value = Marshal.PtrToStructure<Credential>(pointer);
+            var bytes = new byte[value.BlobSize];
+            Marshal.Copy(value.Blob, bytes, 0, bytes.Length);
+            return Convert.ToBase64String(bytes);
+        }
+        finally { CredFree(pointer); }
+    }
+
+    public static void DeleteCredential(string target)
+    {
+        if (CredDelete(target, Generic, 0)) return;
+        int error = Marshal.GetLastWin32Error();
+        if (error != NotFound) throw new Win32Exception(error);
+    }
+
+    public static string ReadStartupValue(string path)
+    {
+        using (RegistryKey key = Registry.CurrentUser.OpenSubKey(path))
+        {
+            if (key == null) return null;
+            int size = 0;
+            int status = RegQueryValueEx(key.Handle, "Open TouchDeck", IntPtr.Zero, out int type, null, ref size);
+            if (status == 2) return null;
+            if (status != 0) throw new Win32Exception(status);
+            var bytes = new byte[size];
+            status = RegQueryValueEx(key.Handle, "Open TouchDeck", IntPtr.Zero, out type, bytes, ref size);
+            if (status != 0) throw new Win32Exception(status);
+            return type + ":" + Convert.ToBase64String(bytes, 0, size);
+        }
+    }
+}
+'@
+}
+
+function Start-InstalledApp([string]$Name) {
+    $null = New-Item -ItemType Directory -Force -Path $roamingRoot
+    Set-Content -LiteralPath (Join-Path $roamingRoot 'app-settings.json') -Value '{"automatic_update_checks":false}'
+    $errors = Join-Path $env:RUNNER_TEMP "msi-$Name-stderr.txt"
+    $app = Start-Process -FilePath $installedExe -ArgumentList '--packaged' -RedirectStandardError $errors -PassThru
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(60)
+        do {
+            Start-Sleep -Milliseconds 250
+            $app.Refresh()
+        } until ($app.HasExited -or $app.MainWindowHandle -ne 0 -or [DateTime]::UtcNow -ge $deadline)
+        Assert-That (-not $app.HasExited -and $app.MainWindowHandle -ne 0) "$Name shows its installed app window."
+        $run = Get-ItemPropertyValue -LiteralPath "HKCU:\$runKey" -Name $productName
+        Assert-That ($run -eq ('"{0}" --packaged' -f $installedExe)) "$Name registers the app Run command on first launch."
+        Assert-That (Test-Path -LiteralPath (Join-Path $localRoot 'startup-initialized')) "$Name writes the startup initialization marker."
+        $app
+    } catch {
+        Finish-App $app $Name
+        throw
+    }
+}
+
+function Finish-App([Diagnostics.Process]$App, [string]$Name) {
+    if (-not $App.HasExited) {
+        Stop-Process -Id $App.Id -Force
+        if (-not $App.WaitForExit($appExitTimeoutSeconds * 1000)) {
+            Write-Diagnostics "app-exit-$Name" $null
+            throw "FAILED: $Name didn't exit within $appExitTimeoutSeconds s of being stopped."
+        }
+    }
+    $errors = Join-Path $env:RUNNER_TEMP "msi-$Name-stderr.txt"
+    if (Test-Path -LiteralPath $errors) {
+        $diagnostic = Protect-Text (Get-Content -LiteralPath $errors -Raw)
+        Set-Content -LiteralPath (Join-Path $ArtifactDir "$Name-stderr.txt") -Value $diagnostic
+        Write-Host $diagnostic
+    }
+}
+
+function Set-StartupState([string]$State) {
+    if ($State -eq 'missing') {
+        foreach ($key in $runKey, $approvedKey) {
+            if ($null -ne [MsiFixtures]::ReadStartupValue($key)) {
+                Remove-ItemProperty -LiteralPath "HKCU:\$key" -Name $productName
+            }
+        }
+        return
+    }
+    if (-not (Test-Path -LiteralPath "HKCU:\$approvedKey")) {
+        $null = New-Item -Path "HKCU:\$approvedKey" -Force
+    }
+    $value = if ($State -eq 'enabled') { [byte[]](2,0,0,0,0,0,0,0,0,0,0,0) } else { [byte[]](3,0,0,0,1,2,3,4,5,6,7,8) }
+    $null = New-ItemProperty -LiteralPath "HKCU:\$approvedKey" -Name $productName -PropertyType Binary -Value $value -Force
+}
+
+function Write-DataFixtures {
+    $files = @{}
+    foreach ($root in $localRoot, $roamingRoot) {
+        foreach ($name in 'layouts', 'editor-drafts-v1', 'assets', 'virtual-device', 'cache/catalog', 'packs', 'logs') {
+            $dir = Join-Path $root "$name/msi-check"
+            $null = New-Item -ItemType Directory -Force -Path $dir
+            $file = Join-Path $dir 'fixture.txt'
+            Set-Content -LiteralPath $file -Value "Open TouchDeck fixture in $name"
+            $files[$file] = (Get-FileHash -LiteralPath $file).Hash
+        }
+    }
+    $marker = Join-Path $localRoot 'startup-initialized'
+    $files[$marker] = (Get-FileHash -LiteralPath $marker).Hash
+    $files
+}
+
+function Assert-Uninstalled([string]$Name, [string]$Code) {
+    $registration = Get-Registration $Code
+    Assert-That ($registration.State -eq -1) "$Name removed the Windows Installer product."
+    Assert-That (-not $registration.UninstallKeys -and -not $registration.PublishedForUser -and -not $registration.PublishedForPc) "$Name removed the uninstall entry and registration keys."
+    Assert-That (-not (Test-Path -LiteralPath $installDir)) "$Name removed the private install folder."
+    Assert-That (-not (Test-Path -LiteralPath $appKey)) "$Name removed the installer registry key."
+    Assert-That (-not (Test-Path -LiteralPath $shortcut)) "$Name removed the Start menu shortcut."
+    Assert-That (-not (Test-Path -LiteralPath $localRoot) -and -not (Test-Path -LiteralPath $roamingRoot)) "$Name left both default app data roots absent."
+    Assert-That ($null -eq [MsiFixtures]::ReadStartupValue($runKey)) "$Name left the app Run value absent."
+    Assert-That ($null -eq [MsiFixtures]::ReadStartupValue($approvedKey)) "$Name left the app StartupApproved value absent."
+    Assert-That ($null -eq [MsiFixtures]::ReadCredential($newTarget)) "$Name left the prefixed credential absent."
+    Assert-That ($null -eq [MsiFixtures]::ReadCredential($legacyTarget)) "$Name left the exact legacy credential absent."
+}
+
 $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $build = [int]$windows.CurrentBuildNumber
 $summary = [ordered]@{
@@ -198,7 +480,18 @@ if ($Expect -eq 'refuse-old-windows') {
     $summary.refusedMessage = ([regex]::Match($result.Log, 'Open TouchDeck needs Windows 11[^\r\n]*')).Value
 }
 else {
-    if (-not $Version -or $ExeSha256 -notmatch '^[a-f0-9]{64}$') { throw '-Expect install needs -Version and -ExeSha256.' }
+    if (-not $Version -or $ExeSha256 -notmatch '^[a-f0-9]{64}$' -or -not $PreviousMsi -or -not $NextMsi) {
+        throw '-Expect install needs -Version, -ExeSha256, -PreviousMsi and -NextMsi.'
+    }
+    $previousPath = (Resolve-Path -LiteralPath $PreviousMsi).Path
+    $previous = Read-Package $previousPath
+    $previousCode = $previous.Properties['ProductCode']
+    Assert-That ($previousCode -ine $productCode -and $previous.Properties['UpgradeCode'] -ieq $upgradeCode) 'The released fixture is a related product with a different ProductCode.'
+    Assert-That ($previous.Sequence.RemoveAppRun.Text -ceq 'REMOVE="ALL"' -and
+        $previous.Sequence.RemoveAppStartupApproved.Text -ceq 'REMOVE="ALL"') 'The released fixture contains both startup deletions that also run during major upgrades.'
+    $summary.previousMsi = Split-Path -Leaf $previousPath
+    $summary.previousMsiSha256 = (Get-FileHash -LiteralPath $previousPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    Add-NativeFixtureMethods
     Assert-That ($build -ge $windows11Build) "This runner counts as Windows 11: build $build is at least $windows11Build."
 
     # The package itself.
@@ -216,6 +509,26 @@ else {
     Assert-That (-not $package.Properties.ContainsKey('ALLUSERS')) 'The package sets no ALLUSERS: it installs for the current user.'
     Assert-That $package.NoElevation 'The package is marked as never needing elevation.'
     Assert-That (-not (Test-Path -LiteralPath $installDir)) 'The install folder does not exist before the install.'
+    Assert-That ($package.Properties['ARPHELPLINK'] -ceq 'https://github.com/Duresa7/OpenTouchDeck/issues') 'Installed apps links to the project issue tracker.'
+    Assert-That ($package.Properties['ARPNOREPAIR'] -ceq '1') 'Installed apps hides Repair.'
+    $sequence = $package.Sequence
+    $fullRemove = 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE'
+    Assert-That ($sequence.RemoveAppRun.Text -ceq $fullRemove -and $sequence.RemoveAppStartupApproved.Text -ceq $fullRemove) 'Outgoing startup actions run only on a full uninstall.'
+    $cleanup = $sequence.UninstallCleanup
+    Assert-That ($cleanup.Text -ceq "Installed AND $fullRemove AND TD_INSTALLED_EXE" -and
+        $sequence.InstallInitialize.Number -lt $cleanup.Number -and $cleanup.Number -lt $sequence.RemoveFiles.Number -and
+        $package.Actions.UninstallCleanup.Number -eq (0x400 + 18) -and
+        $package.Actions.UninstallCleanup.Text -ceq '--uninstall-cleanup') 'The installed-exe cleanup is checked, deferred and impersonated before RemoveFiles.'
+    Assert-That ($sequence.FindRelatedProducts.Number -lt $sequence.SnapshotStartup.Number -and
+        $sequence.SnapshotStartup.Number -lt $sequence.RemoveExistingProducts.Number -and
+        $sequence.InstallValidate.Number -lt $sequence.RemoveExistingProducts.Number -and
+        $sequence.RemoveExistingProducts.Number -lt $sequence.InstallInitialize.Number -and
+        $sequence.InstallInitialize.Number -lt $sequence.RestoreStartup.Number -and
+        $sequence.RestoreStartup.Number -lt $sequence.InstallFinalize.Number -and
+        $sequence.SnapshotStartup.Text -ceq 'WIX_UPGRADE_DETECTED AND NOT Installed' -and
+        $sequence.RestoreStartup.Text -ceq $sequence.SnapshotStartup.Text -and
+        $package.Actions.SnapshotStartup.Number -eq 2 -and
+        $package.Actions.RestoreStartup.Number -eq (0x400 + 2)) 'The generated MSI captures startup state before old-product removal and restores it during the incoming execute script.'
 
     # Beside Open TouchDeck 1.x: refuse, and leave its folder alone.
     $null = New-Item -ItemType Directory -Force -Path $installDir
@@ -251,61 +564,172 @@ else {
     $summary.publishedForUser = $registration.PublishedForUser
     $summary.publishedForPc = $registration.PublishedForPc
 
-    $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Open TouchDeck.lnk'
     Assert-That (Test-Path -LiteralPath $shortcut) 'The per-user Start menu shortcut exists.'
     $shell = New-Object -ComObject Shell.Application
     $folder = $shell.Namespace((Split-Path $shortcut))
     $item = $folder.ParseName((Split-Path -Leaf $shortcut))
     Assert-That ($item.ExtendedProperty('System.AppUserModel.ID') -ceq 'io.github.duresa7.touchdeck') 'The shortcut carries the app AUMID.'
-    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-    $approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
-    $env:TOUCHDECK_APP_DATA_DIR = Join-Path $env:RUNNER_TEMP 'msi-app-data'
-    $null = New-Item -ItemType Directory -Force -Path (Join-Path $env:TOUCHDECK_APP_DATA_DIR 'config')
-    Set-Content -LiteralPath (Join-Path $env:TOUCHDECK_APP_DATA_DIR 'config/app-settings.json') -Value '{"automatic_update_checks":false}'
+    Remove-Item Env:TOUCHDECK_APP_DATA_DIR, Env:TOUCHDECK_CONFIG_DIR -ErrorAction SilentlyContinue
     # Hosted runners have no guaranteed OpenGL device. Exercise the real winit window
     # with Slint's shipped software renderer.
     $env:SLINT_BACKEND = 'winit-software'
-    $appErrors = Join-Path $env:RUNNER_TEMP 'msi-app-stderr.txt'
-    $app = Start-Process -FilePath $installedExe -ArgumentList '--packaged' -RedirectStandardError $appErrors -PassThru
-    try {
-        $deadline = [DateTime]::UtcNow.AddSeconds(60)
-        do {
-            Start-Sleep -Milliseconds 500
-            $app.Refresh()
-        } until ($app.HasExited -or $app.MainWindowHandle -ne 0 -or [DateTime]::UtcNow -ge $deadline)
-        Assert-That (-not $app.HasExited -and $app.MainWindowHandle -ne 0) 'The installed native app starts and shows its window.'
-        $run = Get-ItemPropertyValue -LiteralPath $runKey -Name 'Open TouchDeck'
-        Assert-That ($run -eq "`"$installedExe`" --packaged") 'First packaged start registers the app Run command.'
-    } finally {
-        if (-not $app.HasExited) {
-            Stop-Process -Id $app.Id -Force
-            if (-not $app.WaitForExit($appExitTimeoutSeconds * 1000)) {
-                Write-Diagnostics 'app-exit' $null
-                throw "FAILED: td-app.exe didn't exit within $appExitTimeoutSeconds s of being stopped."
-            }
-        }
-        if (Test-Path -LiteralPath $appErrors) {
-            $diagnostic = Protect-Text (Get-Content -LiteralPath $appErrors -Raw)
-            Set-Content -LiteralPath (Join-Path $ArtifactDir 'app-stderr.txt') -Value $diagnostic
-            Write-Host $diagnostic
-        }
+    $expectedCredential = [Convert]::ToBase64String($credentialBytes)
+    $siblingFiles = foreach ($root in $localRoot, $roamingRoot) {
+        $sibling = "$root-msi-decoy"
+        $null = New-Item -ItemType Directory -Force -Path $sibling
+        $file = Join-Path $sibling 'keep.txt'
+        Set-Content -LiteralPath $file -Value 'Keep this directory'
+        $file
     }
-    $null = New-Item -Path $approvedKey -Force
-    $null = New-ItemProperty -LiteralPath $approvedKey -Name 'Open TouchDeck' -PropertyType Binary -Value ([byte[]](2,0,0,0,0,0,0,0,0,0,0,0)) -Force
+    $outside = Join-Path $env:RUNNER_TEMP 'msi-junction-decoy'
+    $null = New-Item -ItemType Directory -Force -Path $outside
+    $sentinel = Join-Path $outside 'keep.txt'
+    Set-Content -LiteralPath $sentinel -Value 'Keep the junction target'
+    $decoyRun = 'Open TouchDeck MSI decoy'
+    # Restart Manager closes a running app before an uninstall or update. The app must quit, not show its
+    # first-close notice or hide to the tray, or the installer waits for it.
+    $app = Start-InstalledApp 'session-end'
+    try {
+        # Restart Manager closes apps that are running, not starting: wait for the app window, then for the
+        # UI thread to finish starting up and wait for input.
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        while (-not [MsiFixtures]::ShowsWindow([uint32]$app.Id, $productName) -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-That ([MsiFixtures]::ShowsWindow([uint32]$app.Id, $productName)) 'The app shows its Open TouchDeck window.'
+        Assert-That ($app.WaitForInputIdle(10000)) 'The app finishes starting up.'
+        $null = [MsiFixtures]::EndSession([uint32]$app.Id)
+        Assert-That ($app.WaitForExit(5000)) 'Restart Manager''s session-end messages end the running app within 5 s.'
+    } finally {
+        Finish-App $app 'session-end'
+    }
+    $app = Start-InstalledApp 'fresh-install'
+    try {
+        # A hosted runner may have no notification area, and then closing the window quits the app. The window
+        # stays open here: uninstall must close a running app either way. Closing to the tray is a desktop check.
+        $null = Write-DataFixtures
+        $junction = Join-Path $localRoot 'msi-check-junction'
+        $null = New-Item -ItemType Junction -Path $junction -Target $outside
+        Assert-That ((Get-Content -LiteralPath (Join-Path $junction 'keep.txt') -Raw).Trim() -ceq 'Keep the junction target') 'The junction reaches the outside sentinel before uninstall.'
+        Set-StartupState 'enabled'
+        $null = New-ItemProperty -LiteralPath "HKCU:\$runKey" -Name $decoyRun -PropertyType String -Value 'msi-check' -Force
+        foreach ($target in $newTarget, $legacyTarget, $decoyTarget, $legacyDecoyTarget, $unownedDecoyTarget) {
+            [MsiFixtures]::WriteCredential($target, $credentialBytes)
+            Assert-That ([MsiFixtures]::ReadCredential($target) -ceq $expectedCredential) 'Credential Manager can read the exact seeded bytes.'
+        }
+        Assert-That (-not $app.HasExited) 'The app is still running when silent uninstall starts.'
+        $result = Invoke-Msiexec 'uninstall' @('/x', $productCode)
+        Assert-That ($result.ExitCode -eq 0) "msiexec uninstalls the running app with exit code 0 (got $($result.ExitCode))."
+        Assert-That ($result.Log -match 'CustomActionSchedule\(Action=UninstallCleanup,') 'The MSI ran the deferred cleanup action.'
+        Assert-That ($app.WaitForExit($appExitTimeoutSeconds * 1000)) 'Uninstall closed the running app.'
+        Assert-Uninstalled 'Full uninstall' $productCode
+        Assert-That (Test-Path -LiteralPath (Split-Path $installDir)) 'The shared Programs folder is intact.'
+        foreach ($file in $siblingFiles) {
+            Assert-That ((Get-Content -LiteralPath $file -Raw).Trim() -ceq 'Keep this directory') 'The sibling data folder and its sentinel are intact.'
+        }
+        Assert-That ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ceq 'Keep the junction target') 'The outside junction target and its sentinel are intact.'
+        Assert-That ([MsiFixtures]::ReadCredential($decoyTarget) -ceq $expectedCredential) 'The near-miss prefixed credential is intact.'
+        Assert-That ([MsiFixtures]::ReadCredential($legacyDecoyTarget) -ceq $expectedCredential) 'The near-miss legacy-suffix credential is intact.'
+        Assert-That ([MsiFixtures]::ReadCredential($unownedDecoyTarget) -ceq $expectedCredential) 'A credential inside the prefix with an ID the app never writes is intact.'
+        Assert-That ((Get-ItemPropertyValue -LiteralPath "HKCU:\$runKey" -Name $decoyRun) -ceq 'msi-check') 'The unrelated Run value is intact.'
+        $summary.uninstallExitCode = $result.ExitCode
+    } finally {
+        Finish-App $app 'fresh-install'
+        [MsiFixtures]::DeleteCredential($decoyTarget)
+        [MsiFixtures]::DeleteCredential($legacyDecoyTarget)
+        [MsiFixtures]::DeleteCredential($unownedDecoyTarget)
+        Remove-ItemProperty -LiteralPath "HKCU:\$runKey" -Name $decoyRun -ErrorAction SilentlyContinue
+    }
 
-    # Uninstall.
-    $result = Invoke-Msiexec 'uninstall' @('/x', $productCode)
-    Assert-That ($result.ExitCode -eq 0) "msiexec uninstalls with exit code 0 (got $($result.ExitCode))."
-    Assert-That (-not (Test-Path -LiteralPath $installDir)) 'The install folder is gone.'
-    $registration = Get-Registration $productCode
-    Assert-That ($registration.State -eq -1) 'Windows Installer no longer lists the product.'
-    Assert-That (-not $registration.UninstallKeys -and -not $registration.PublishedForUser -and -not $registration.PublishedForPc) 'Its uninstall entry and its registration keys are gone.'
-    Assert-That (-not (Test-Path -LiteralPath $appKey)) 'The component removed its registry key.'
-    Assert-That (-not (Get-ItemProperty -LiteralPath $runKey -Name 'Open TouchDeck' -ErrorAction SilentlyContinue)) 'Uninstall removes the app Run value.'
-    Assert-That (-not (Get-ItemProperty -LiteralPath $approvedKey -Name 'Open TouchDeck' -ErrorAction SilentlyContinue)) 'Uninstall removes the StartupApproved record.'
-    Assert-That (-not (Test-Path -LiteralPath $shortcut)) 'Uninstall removes the Start menu shortcut.'
-    Assert-That (Test-Path -LiteralPath (Join-Path $env:TOUCHDECK_APP_DATA_DIR 'config/app-settings.json')) 'Uninstall preserves user data.'
-    $summary.uninstallExitCode = $result.ExitCode
+    $result = Invoke-Msiexec 'install-never-launched' @('/i', ('"{0}"' -f $msiPath))
+    Assert-That ($result.ExitCode -eq 0) 'The current MSI installs again.'
+    $result = Invoke-Msiexec 'uninstall-never-launched' @('/x', $productCode)
+    Assert-That ($result.ExitCode -eq 0) 'Uninstall succeeds when the app never created data or startup values.'
+    Assert-Uninstalled 'Never-launched uninstall' $productCode
+
+    # With td-app.exe gone, the cleanup action is skipped (docs/packaging.md): uninstall
+    # succeeds and keeps the data and keys, which the user can remove by hand.
+    $result = Invoke-Msiexec 'install-exe-missing' @('/i', ('"{0}"' -f $msiPath))
+    Assert-That ($result.ExitCode -eq 0) 'The current MSI installs for the missing-program case.'
+    $app = Start-InstalledApp 'exe-missing'
+    Finish-App $app 'exe-missing'
+    $files = Write-DataFixtures
+    [MsiFixtures]::WriteCredential($newTarget, $credentialBytes)
+    Remove-Item -LiteralPath $installedExe -Force
+    $result = Invoke-Msiexec 'uninstall-exe-missing' @('/x', $productCode)
+    Assert-That ($result.ExitCode -eq 0) "Uninstall succeeds with td-app.exe missing (got $($result.ExitCode))."
+    Assert-That ((Get-Registration $productCode).State -eq -1) 'Uninstall with td-app.exe missing removed the product.'
+    Assert-That ($result.Log -notmatch 'CustomActionSchedule\(Action=UninstallCleanup,') 'The cleanup action was skipped with td-app.exe missing.'
+    foreach ($file in $files.GetEnumerator()) {
+        Assert-That ((Test-Path -LiteralPath $file.Key) -and
+            (Get-FileHash -LiteralPath $file.Key).Hash -ceq $file.Value) 'Skipped cleanup kept a seeded app data file byte for byte.'
+    }
+    Assert-That ([MsiFixtures]::ReadCredential($newTarget) -ceq $expectedCredential) 'Skipped cleanup kept the seeded credential.'
+    Remove-Item -LiteralPath $localRoot, $roamingRoot -Recurse -Force -ErrorAction SilentlyContinue
+    [MsiFixtures]::DeleteCredential($newTarget)
+    Set-StartupState 'missing'
+
+    # From this build onward the outgoing product runs this package's own conditions. Upgrade
+    # to the same binaries packaged with a higher patch version: nothing may be cleaned up.
+    $nextPath = (Resolve-Path -LiteralPath $NextMsi).Path
+    $nextCode = (Read-Package $nextPath).Properties['ProductCode']
+    Assert-That ($nextCode -ine $productCode) 'The next-version fixture is a related product with its own ProductCode.'
+    $result = Invoke-Msiexec 'install-current-before-next' @('/i', ('"{0}"' -f $msiPath))
+    Assert-That ($result.ExitCode -eq 0) 'The current MSI installs before the upgrade to the next version.'
+    $app = Start-InstalledApp 'current-before-next'
+    Finish-App $app 'current-before-next'
+    Set-StartupState 'enabled'
+    $beforeRun = [MsiFixtures]::ReadStartupValue($runKey)
+    $beforeApproved = [MsiFixtures]::ReadStartupValue($approvedKey)
+    $files = Write-DataFixtures
+    [MsiFixtures]::WriteCredential($newTarget, $credentialBytes)
+    $result = Invoke-Msiexec 'upgrade-to-next' @('/i', ('"{0}"' -f $nextPath))
+    Assert-That ($result.ExitCode -eq 0) "The upgrade from this build to the next version succeeds (got $($result.ExitCode))."
+    Assert-That ((Get-Registration $productCode).State -eq -1 -and (Get-Registration $nextCode).State -eq 5) 'The next version replaces this build.'
+    Assert-That ($result.Log -notmatch 'CustomActionSchedule\(Action=UninstallCleanup,') 'The outgoing build did not run its cleanup action during the upgrade.'
+    Assert-That ([MsiFixtures]::ReadStartupValue($runKey) -ceq $beforeRun) 'The upgrade to the next version preserves the exact Run value.'
+    Assert-That ([MsiFixtures]::ReadStartupValue($approvedKey) -ceq $beforeApproved) 'The upgrade to the next version preserves the exact StartupApproved value.'
+    foreach ($file in $files.GetEnumerator()) {
+        Assert-That ((Test-Path -LiteralPath $file.Key) -and
+            (Get-FileHash -LiteralPath $file.Key).Hash -ceq $file.Value) 'The upgrade to the next version preserves a seeded app data file byte for byte.'
+    }
+    Assert-That ([MsiFixtures]::ReadCredential($newTarget) -ceq $expectedCredential) 'The upgrade to the next version preserves the seeded credential.'
+    $result = Invoke-Msiexec 'uninstall-next' @('/x', $nextCode)
+    Assert-That ($result.ExitCode -eq 0) 'Uninstall succeeds after the upgrade to the next version.'
+    Assert-Uninstalled 'Uninstall after the upgrade to the next version' $nextCode
+
+    # Without the bridge, the outgoing MSI removes Run and StartupApproved. The enabled
+    # and disabled cases below fail on their raw registry comparisons, before the new app starts.
+    foreach ($state in 'enabled', 'disabled', 'missing') {
+        $result = Invoke-Msiexec "install-previous-$state" @('/i', ('"{0}"' -f $previousPath))
+        Assert-That ($result.ExitCode -eq 0 -and (Get-Registration $previousCode).State -eq 5) "The released MSI installs for the $state upgrade case."
+        $app = Start-InstalledApp "previous-$state"
+        Finish-App $app "previous-$state"
+        Set-StartupState $state
+        $beforeRun = [MsiFixtures]::ReadStartupValue($runKey)
+        $beforeApproved = [MsiFixtures]::ReadStartupValue($approvedKey)
+        $files = Write-DataFixtures
+        foreach ($target in $newTarget, $legacyTarget) {
+            [MsiFixtures]::WriteCredential($target, $credentialBytes)
+        }
+        $result = Invoke-Msiexec "upgrade-$state" @('/i', ('"{0}"' -f $msiPath))
+        Assert-That ($result.ExitCode -eq 0) "The $state upgrade succeeds."
+        Assert-That ((Get-Registration $previousCode).State -eq -1 -and (Get-Registration $productCode).State -eq 5) 'The new registration replaces the previous product.'
+        Assert-That ((Get-FileHash -LiteralPath $installedExe).Hash -ieq $ExeSha256 -and (Test-Path -LiteralPath $shortcut)) 'The upgrade installed the new executable and shortcut.'
+        Assert-That (-not (Get-Process -Name 'td-app' -ErrorAction SilentlyContinue)) 'The new app has not started during the upgrade.'
+        Assert-That ([MsiFixtures]::ReadStartupValue($runKey) -ceq $beforeRun) "The $state upgrade preserves the exact Run value presence, type and bytes."
+        Assert-That ([MsiFixtures]::ReadStartupValue($approvedKey) -ceq $beforeApproved) "The $state upgrade preserves the exact StartupApproved presence, type and bytes."
+        foreach ($file in $files.GetEnumerator()) {
+            Assert-That ((Test-Path -LiteralPath $file.Key) -and
+                (Get-FileHash -LiteralPath $file.Key).Hash -ceq $file.Value) 'The upgrade preserves a seeded app data file byte for byte.'
+        }
+        foreach ($target in $newTarget, $legacyTarget) {
+            Assert-That ([MsiFixtures]::ReadCredential($target) -ceq $expectedCredential) 'The upgrade preserves the exact seeded credential bytes.'
+        }
+        $result = Invoke-Msiexec "uninstall-after-upgrade-$state" @('/x', $productCode)
+        Assert-That ($result.ExitCode -eq 0) "Uninstall succeeds after the $state upgrade."
+        Assert-Uninstalled "Uninstall after the $state upgrade" $productCode
+    }
 }
 
 $summary.checks = $checks

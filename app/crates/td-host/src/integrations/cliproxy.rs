@@ -42,6 +42,9 @@ fn graph_sample(
     })
 }
 
+pub(super) const ID: &str = "cliproxyapi";
+pub(super) const MANAGEMENT_KEY: &str = "management_key";
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -137,7 +140,7 @@ impl CliProxyIntegration {
         }
     }
     fn field(field: &str) -> Result<(), Error> {
-        if field == "management_key" {
+        if field == MANAGEMENT_KEY {
             Ok(())
         } else {
             Err(Error::ConfigInvalid)
@@ -242,7 +245,7 @@ impl Integration for CliProxyIntegration {
         .collect();
         IntegrationSummary {
             revision: self.revision,
-            id: "cliproxyapi".into(),
+            id: ID.into(),
             name: "CLIProxyAPI".into(),
             icon: "activity".into(),
             enabled: self.settings.enabled,
@@ -255,7 +258,7 @@ impl Integration for CliProxyIntegration {
                 ("enabled", "boolean", false),
                 ("url", "string", false),
                 ("interval_s", "integer", false),
-                ("management_key", "string", true),
+                (MANAGEMENT_KEY, "string", true),
             ]
             .into_iter()
             .map(|(name, kind, secret)| ConfigField {
@@ -275,7 +278,7 @@ impl Integration for CliProxyIntegration {
             summary: self.summary(),
             config: serde_json::to_value(&self.settings).unwrap(),
             secrets: BTreeMap::from([(
-                "management_key".into(),
+                MANAGEMENT_KEY.into(),
                 SecretState {
                     set: self.keys.get().map_err(|_| Error::Credentials)?.is_some(),
                 },

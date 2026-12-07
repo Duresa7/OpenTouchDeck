@@ -16,6 +16,8 @@ because the staging folder is in the user's own `%TEMP%`.
 
 End users on Windows 11 download `OpenTouchDeck-X.Y.Z-windows-x64.msi` from the [latest GitHub release](https://github.com/Duresa7/OpenTouchDeck/releases/latest) and run it. It installs for the current user only and needs no administrator rights, Rust, Python or ESP-IDF.
 
+Uninstalling 2.x deletes saved Layouts, settings and keys for the current Windows user. Back up anything you want to keep before uninstalling. If `td-app.exe` is missing, Windows Installer removes the registered program files and shortcut but skips data and key cleanup.
+
 Windows 10 users stay on the 1.x installer on [Releases](https://github.com/Duresa7/OpenTouchDeck/releases). Its source, recipe and release workflows live on the [`release/1.x` branch](https://github.com/Duresa7/OpenTouchDeck/blob/release/1.x/docs/packaging.md), whose copy of this page describes what the 1.x installer holds, how its update is signed and how a 1.x release is made ([ADR 0012](adr/0012-electron-and-react-leave-main-before-cutover.md)). A `v1.Y.Z` tag pushed on that branch runs its **windows release** workflow from the tagged commit.
 
 ## Replacing the maintainer's 1.x install
@@ -25,13 +27,15 @@ The maintainer has the only 1.x app install ([ADR 0013](adr/0013-replace-1x-by-h
 1. Quit Open TouchDeck, then uninstall 1.x from Windows **Installed apps**. When the uninstaller asks whether to delete Layouts and settings, choose **No**. Do not pass its `--delete-app-data` option.
 2. Download the 2.0 MSI from its GitHub release and run it as the same Windows user. The MSI refuses to install while the 1.x uninstaller remains in the shared `%LOCALAPPDATA%\Programs\Open TouchDeck` folder.
 
-The 1.x uninstaller keeps the app's local and roaming data folders when deletion is declined. The 2.0 Companion uses the same `io.github.duresa7.touchdeck` folders for its data and configuration, so the saved files remain in place; there is no copy or conversion step. Integration secrets and Pairing keys use the same `touchdeck` entries in Windows Credential Manager and stay there when 1.x is uninstalled. The uninstaller removes the old start at sign-in marker, so 2.0 sets up its own startup preference on first packaged launch. This replacement has no automatic updater path. Windows 10 users stay on 1.x because the MSI requires Windows 11.
+The 1.x uninstaller keeps the app's local and roaming data folders when you choose **No**. The 2.0 Companion reads the same `io.github.duresa7.touchdeck` folders and migrates known saved keys to its new Windows Credential Manager targets on launch. The 1.x uninstaller removes the old start at sign-in marker, so 2.0 sets up its startup preference on first packaged launch. The move from 1.x requires a manual install on Windows 11.
+
+Back up any Layouts, settings and keys you want to keep before uninstalling 2.x. A full 2.x uninstall deletes them from the default app folders and Credential Manager. Data and key cleanup requires the installed `td-app.exe`.
 
 ## The 2.0 release pipeline
 
 Open TouchDeck 2.0 is one Rust program, installed on Windows 11 by an MSI. Its releases come from **release** (`.github/workflows/release.yml`), which a `v2` tag on `main` starts. A 1.x tag starts the 1.x workflow on `release/1.x`.
 
-The MSI ships `td-app.exe`, which runs the Companion in-process; there is no separate Companion program. Its Start menu shortcut passes `--packaged` and carries `io.github.duresa7.touchdeck` as its AUMID. The app registers start at sign-in on its first packaged start. Uninstall removes its Run and StartupApproved values and leaves user data alone. The MSI refuses coexistence with 1.x in the shared installation folder.
+The MSI installs `td-app.exe`, which runs the Companion in-process. Its Start menu shortcut passes `--packaged` and carries `io.github.duresa7.touchdeck` as its AUMID. The app registers start at sign-in on its first packaged start. Upgrades preserve this choice, the app data and saved keys.
 
 ### Stages
 
@@ -44,7 +48,7 @@ firmware -> firmware signature -> build -> sign hooks and package -> updater sig
 | 1. Firmware | `firmware`, ubuntu-24.04 (`espressif/idf:v6.1`) | Builds the normal ESP32-S3 Firmware with no cache, checks it is radio-free (`firmware/tools/radio_guard.py normal` and `firmware/tools/test_radio_guard.py`), packs and checks `touchdeck.tdfw` (`firmware/tools/make_bundle.py`), and uploads it as `firmware-bundle` with its SHA-256 |
 | Firmware signature | `firmware-signature`, ubuntu-24.04 | Checks the bundle's recorded digest. For an annotated tag on `main`, signs it in the `release` environment with the updater key. Dry runs sign and verify a copy with a throwaway key. Uploads the bundle for the app as `firmware-for-app` and records its SHA-256. |
 | 2. Build | `build`, windows-latest | For a tag, checks that the tag is annotated, is `v` plus the version of `td-app` and that its commit is on `main`. Downloads `firmware-for-app` and builds with the pinned Rust toolchain. `TOUCHDECK_FIRMWARE_BUNDLE` and `TOUCHDECK_FIRMWARE_BUNDLE_SHA256` pin the exact bundle, and `TOUCHDECK_REQUIRE_SIGNED_FIRMWARE=1` requires the release signature on a tag. The job checks the program's version resource and Windows GUI subsystem with `app/scripts/check_exe.ps1`. |
-| 3. Upload | same job | Uploads the unsigned program as the workflow artifact `unsigned-binaries` |
+| 3. Upload | same job | Uploads the unsigned app and startup helper as the workflow artifact `unsigned-binaries` |
 | 4. Sign the programs | `sign hook (programs)` | Has the selected provider sign every program, or passes them through. Uploads `binaries` |
 | 5. Package | `package`, windows-latest | Builds `OpenTouchDeck-X.Y.Z-windows-x64.msi` with WiX from `app/installer/OpenTouchDeck.wxs` and the programs in `binaries`. Uploads `unsigned-installer` |
 | 6. Sign the installer | `sign hook (installer)` | The same hook for the MSI. Uploads `installer` |
@@ -101,7 +105,7 @@ With a provider selected, the hook fails unless every program and installer come
 
 ### The MSI
 
-`app/installer/OpenTouchDeck.wxs` is the whole installer.
+`app/installer/OpenTouchDeck.wxs` defines the installer. It embeds `td-msi-startup.exe` to preserve the current user's start at sign-in settings when upgrading from a 2.0.x MSI that removed them.
 
 - **For the current user.** The package has `Scope="perUser"`: it installs to `%LOCALAPPDATA%\Programs\Open TouchDeck`, registers with Windows Installer for the current user only, needs no administrator rights and shows no elevation prompt.
 - **No Visual C++ runtime needed.** A clean Windows 11 doesn't have `VCRUNTIME140.dll`, and the package doesn't carry the redistributable. `app/.cargo/config.toml` links the C runtime into every Windows program, and `app/scripts/check_imports.ps1` fails the build, the package job and the install check if a program imports `VCRUNTIME*.dll`, `MSVCP*.dll` or `api-ms-win-crt-*.dll`. GitHub's runners have the redistributable installed, so only this check catches the problem there. 2.0.0 and 2.0.1 need the redistributable.
@@ -109,6 +113,7 @@ With a provider selected, the hook fails unless every program and installer come
 - **Not beside 1.x.** Open TouchDeck 1.x installs to the same folder with its own installer. The package refuses to install when it finds the 1.x uninstaller there, and says to uninstall 1.x first.
 - **One name and version.** The product name is `Open TouchDeck`, the manufacturer `Duresa Kadi` and the version the version of `td-app`: the same values as the program's version resource (`app/crates/td-app/build.rs`). An MSI version is three numbers, so a version such as `2.0.0-preview.1` installs as `2.0.0`.
 - **Updates.** A newer package removes the older one first, and an older package refuses to install over a newer one. A package of the same MSI version replaces the installed one too (`AllowSameVersionUpgrades`), so `2.0.0` replaces `2.0.0-preview.1`. Windows finds the installed copy by the package's `UpgradeCode`. Never change it.
+- **Full uninstall.** Before removing files, Windows Installer closes the running app through Restart Manager. An uninstall from Settings first shows Windows' list of apps to close, as for any installed program. The app quits at once when Windows or Restart Manager closes it, without the first-close notice or hiding to the tray. The installer then asks every running copy of the installed app to quit, as tray Quit does, and gives it 20 seconds to exit. A copy still running then is ended, as Windows Installer ends programs during a silent removal. It removes the default local and roaming app folders, start at sign-in values and saved keys. If a copy can't be ended, uninstall stops and changes nothing. The steps are written to `OpenTouchDeck-uninstall.log` in the user's temporary folder. Once it has closed, a file that can't be deleted doesn't stop the uninstall: the program is removed and that file stays. If `td-app.exe` is missing, Windows Installer skips data and key cleanup. An old credential whose name can't be derived from the app's records may remain in Credential Manager.
 
 ### WiX version and licence
 
@@ -125,7 +130,7 @@ WiX's source is open (MS-RL). Since WiX 6 its official binaries come under the [
 Three jobs run on the signed installer, on runners that built none of it:
 
 - **`verify the update signature`** (ubuntu-24.04) checks the `.sig` with the `minisign` program from Ubuntu, a second implementation, so the repo's signer does not check itself. A release must verify against the committed public key, `.github/release-signer/updater.pub`, the key every installed copy trusts. A dry run must verify against its throwaway key, and the committed key must reject it. Either way the signature must name this file and this version, and a copy with one byte changed must fail.
-- **`verify install and uninstall (windows-latest)`** checks the Authenticode state (valid with a provider, unsigned without), then runs `app/scripts/msi_check.ps1`. It reads the package's name, version, `UpgradeCode` and per-user flags; expects the refusal beside a 1.x install; installs with `msiexec /qn` and a log; checks the installed program byte for byte, its version resource and that it imports no Visual C++ runtime DLL; checks that Windows Installer lists the product as installed for the current user and not for the whole PC; then uninstalls and expects the folder, the registration and the registry keys gone.
+- **`verify install and uninstall (windows-latest)`** checks Authenticode and the MSI's per-user install, app binary and shortcut. It sends Restart Manager's session-end messages to the running app and expects it to exit within 5 seconds. It uninstalls while the app runs and verifies app data, keys and registration are removed and neighboring files and credentials survive. It uninstalls with `td-app.exe` missing and verifies data and keys stay. It upgrades the released 2.0.1 MSI, and this build to the same programs at the next patch version, and verifies data, keys and the exact startup values survive. It checks that the installed program imports no Visual C++ runtime DLL.
 - **`verify an older Windows refuses it (windows-2022)`** runs the installer on Windows Server 2022, build 20348, which is below 22000 as every Windows 10 is. It expects exit code 1603, the Windows 11 message in the log, and nothing installed.
 
 `msi_check.ps1` refuses to run outside GitHub Actions, because it writes the real per-user registry. It uploads a summary and logs with the runner's user and computer names removed.
