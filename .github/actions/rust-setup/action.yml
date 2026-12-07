@@ -33,6 +33,22 @@ runs:
         $target = New-Item -ItemType Directory -Force -Path "$env:DEV_DRIVE/target"
         New-Item -ItemType Junction -Path target -Target $target.FullName | Out-Null
 
+    # A cold build of the Slint crates with no cache, as a release runs, used up the Linux runner's memory and disk
+    # and the runner shut down. Remove preinstalled toolchains the build never uses and add swap beside the runner's.
+    - name: Make room for a cold Linux build
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        df -h /
+        free -h
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+        sudo fallocate -l 8G /swapfile-ci
+        sudo chmod 600 /swapfile-ci
+        sudo mkswap /swapfile-ci
+        sudo swapon /swapfile-ci
+        df -h /
+        free -h
+
     # libudev-dev is for the serial port crate. The rest is what a Slint crate needs to build and open a window
     # with its winit backend on Linux, so one can be added without a CI change: fontconfig and xkbcommon to build,
     # Wayland and the X11 libraries Slint's documentation lists to run. A test that opens a window also needs a
