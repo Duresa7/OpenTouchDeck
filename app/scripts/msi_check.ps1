@@ -783,7 +783,7 @@ else {
             Assert-That ($removed.Success -and $injected.Success -and $removed.Index -lt $injected.Index) 'Old-product removal succeeded before the injected failure.'
             Assert-That ($failed.Log -match 'CustomActionSchedule\(Action=RemoveAppRun,' -and
                 $failed.Log -match 'CustomActionSchedule\(Action=RemoveAppStartupApproved,') 'The old product ran both startup deletions.'
-            Assert-That ($failed.Log -match 'CustomActionSchedule\(Action=RollbackStartup,') 'Windows Installer ran the startup rollback action.'
+            Assert-That ($failed.Log -match 'CustomActionRollback\(Action=RollbackStartup,') 'Windows Installer ran the startup rollback action.'
             $old = Get-Registration $previousCode
             $rejected = Get-Registration $rollbackCode
             Assert-That ($old.State -eq 5 -and $old.Info['AssignmentType'] -eq '0' -and
