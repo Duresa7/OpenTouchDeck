@@ -250,6 +250,43 @@ public static class MsiFixtures
     [DllImport("advapi32.dll", EntryPoint = "RegQueryValueExW", CharSet = CharSet.Unicode)]
     private static extern int RegQueryValueEx(SafeRegistryHandle key, string name, IntPtr reserved,
         out int type, [Out] byte[] data, ref int size);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, IntPtr lParam,
+        uint flags, uint timeout, out IntPtr result);
+    private delegate bool EnumWindowsProc(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc proc, IntPtr data);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+
+    // Sends what Restart Manager sends before it closes an app for an install or uninstall: WM_QUERYENDSESSION to
+    // each of the process's top-level windows, then WM_ENDSESSION, both with ENDSESSION_CLOSEAPP. Returns how many
+    // windows got the messages.
+    public static int EndSession(uint pid)
+    {
+        var windows = new System.Collections.Generic.List<IntPtr>();
+        EnumWindows((window, data) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner == pid) windows.Add(window);
+            return true;
+        }, IntPtr.Zero);
+        foreach (var window in windows)
+        {
+            IntPtr agreed;
+            if (SendMessageTimeout(window, 0x0011, IntPtr.Zero, (IntPtr)1, 0x0002, 5000, out agreed) != IntPtr.Zero
+                && agreed == IntPtr.Zero)
+                throw new InvalidOperationException("The app refused WM_QUERYENDSESSION.");
+        }
+        // A window can close while the app quits, so a failed send here is expected.
+        foreach (var window in windows)
+        {
+            IntPtr ignored;
+            SendMessageTimeout(window, 0x0016, (IntPtr)1, (IntPtr)1, 0x0002, 5000, out ignored);
+        }
+        return windows.Count;
+    }
+
     public static void WriteCredential(string target, byte[] bytes)
     {
         var blob = GCHandle.Alloc(bytes, GCHandleType.Pinned);
@@ -528,6 +565,15 @@ else {
     $sentinel = Join-Path $outside 'keep.txt'
     Set-Content -LiteralPath $sentinel -Value 'Keep the junction target'
     $decoyRun = 'Open TouchDeck MSI decoy'
+    # Restart Manager closes a running app before an uninstall or update. The app must quit, not show its
+    # first-close notice or hide to the tray, or the installer waits for it.
+    $app = Start-InstalledApp 'session-end'
+    try {
+        $null = [MsiFixtures]::EndSession([uint32]$app.Id)
+        Assert-That ($app.WaitForExit(5000)) 'Restart Manager''s session-end messages end the running app within 5 s.'
+    } finally {
+        Finish-App $app 'session-end'
+    }
     $app = Start-InstalledApp 'fresh-install'
     try {
         # A hosted runner may have no notification area, and then closing the window quits the app. The window

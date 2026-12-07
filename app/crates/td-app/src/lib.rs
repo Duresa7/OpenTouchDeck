@@ -37,6 +37,8 @@ mod look;
 mod nav;
 pub mod prefs;
 mod screens;
+#[cfg(windows)]
+mod session_end;
 mod virtual_device;
 mod window;
 

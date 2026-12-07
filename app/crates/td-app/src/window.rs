@@ -393,7 +393,9 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         };
         on_close.remember(ui.window());
         let shown = on_close.prefs.borrow().value.close_notice_shown;
-        match close_action(on_close.close_to_tray, shown) {
+        // Windows or Restart Manager is closing the app: an uninstall or update waits for it.
+        let close_to_tray = on_close.close_to_tray && !session_ending();
+        match close_action(close_to_tray, shown) {
             Close::Quit => {
                 on_close.save();
                 on_close.quit();
@@ -460,6 +462,18 @@ pub(crate) fn shown(ui: &AppWindow, state: &Rc<State>) {
         window.set_maximized(true);
     }
     keep_on_screen(window);
+    #[cfg(windows)]
+    {
+        let quitting = Rc::downgrade(state);
+        let ui = ui.as_weak();
+        crate::session_end::watch(window, move || {
+            if let (Some(state), Some(ui)) = (quitting.upgrade(), ui.upgrade()) {
+                state.remember(ui.window());
+                state.save();
+                state.quit();
+            }
+        });
+    }
 
     let weak = Rc::downgrade(state);
     #[cfg(windows)]
@@ -551,6 +565,13 @@ pub(crate) fn shown(ui: &AppWindow, state: &Rc<State>) {
         }
         EventResult::Propagate
     });
+}
+
+fn session_ending() -> bool {
+    #[cfg(windows)]
+    return crate::session_end::ending();
+    #[cfg(not(windows))]
+    false
 }
 
 /// A rectangle in physical screen pixels.
