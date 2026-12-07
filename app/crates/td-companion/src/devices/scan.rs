@@ -549,6 +549,10 @@ fn retry(record: &mut PortRecord) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        devices::{BoardKind, Config, DeviceManager, MockPorts},
+        events::Events,
+    };
 
     fn record(reg: &mut Registry, port: &str, serial: Option<&str>) -> (DeviceId, bool) {
         let info = PortInfo {
@@ -622,32 +626,55 @@ mod tests {
         assert_eq!(lost_reason(td_link::session::DROPPED), LostReason::Closed);
     }
 
-    #[test]
-    fn the_first_scan_after_replug_probes_a_known_device_without_backoff() {
-        use crate::{
-            devices::{BoardKind, Config, DeviceManager},
-            events::Events,
-        };
-
+    fn connected_device() -> (DeviceManager, MockPorts, DeviceId) {
         let manager = DeviceManager::new(Events::default());
         let config = Config::mock(None);
         let ports = config.mock.as_ref().unwrap().0.clone();
         assert!(manager.inner.config.set(config).is_ok());
         let inner = &manager.inner;
 
-        ports.plug("mock0001", BoardKind::Device);
-        let listed = ports.list();
-        let port = &listed[0].port;
         let id = DeviceId::parse("mock0001").unwrap();
-        let expected = vec![(port.clone(), id.clone())];
-        assert_eq!(inner.reconcile(listed.clone()), expected);
-        inner.apply(port, &id, probe(&ports, port));
+        ports.plug(id.as_str(), BoardKind::Device);
+        let listed = ports.list();
+        let port = listed[0].port.clone();
+        assert_eq!(inner.reconcile(listed), vec![(port.clone(), id.clone())]);
+        inner.apply(&port, &id, probe(&ports, &port));
         assert!(matches!(
             manager.get(&id).unwrap().link,
             LinkState::Connected { .. }
         ));
+        (manager, ports, id)
+    }
 
-        inner.reconcile(Vec::new());
+    #[test]
+    fn replug_bypasses_relink_backoff_on_the_first_scan() {
+        let (manager, ports, id) = connected_device();
+        let inner = &manager.inner;
+        let listed = ports.list();
+        let expected = vec![(listed[0].port.clone(), id.clone())];
+
+        // The actor can report a closed stream before the scanner sees the port go away.
+        let generation = {
+            let mut reg = inner.reg.lock();
+            let entry = reg.devices.get_mut(&id).unwrap();
+            entry.quick_drops = 8; // The next quick drop waits MAX_RETRY.
+            entry.actor.as_ref().unwrap().connection
+        };
+        inner.closed(&id, generation, "the deck closed the stream");
+        assert!(matches!(
+            manager.get(&id).unwrap().link,
+            LinkState::Lost {
+                reason: LostReason::Closed,
+                ..
+            }
+        ));
+        assert!(
+            inner.reconcile(listed).is_empty(),
+            "a lost link backs off while the port stays present"
+        );
+
+        ports.unplug(id.as_str());
+        inner.reconcile(ports.list());
         assert!(matches!(
             manager.get(&id).unwrap().link,
             LinkState::Lost {
@@ -655,18 +682,30 @@ mod tests {
                 ..
             }
         ));
+        ports.plug(id.as_str(), BoardKind::Device);
         assert_eq!(
-            inner.reconcile(listed.clone()),
+            inner.reconcile(ports.list()),
             expected,
             "the returning port must be due on its first scan"
         );
+    }
 
-        // A scan with the port still present must honour a manual Disconnect.
+    #[test]
+    fn disconnect_ignores_the_old_link_closing() {
+        let (manager, ports, id) = connected_device();
+        let inner = &manager.inner;
+        let generation = inner.reg.lock().devices[&id]
+            .actor
+            .as_ref()
+            .unwrap()
+            .connection;
         assert_eq!(
             manager.disconnect(&id).unwrap().link,
             LinkState::Disconnected
         );
-        assert!(inner.reconcile(listed).is_empty());
+        inner.closed(&id, generation, "the deck closed the stream");
+        assert_eq!(manager.get(&id).unwrap().link, LinkState::Disconnected);
+        assert!(inner.reconcile(ports.list()).is_empty());
     }
 
     #[test]

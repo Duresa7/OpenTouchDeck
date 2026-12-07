@@ -90,6 +90,7 @@ async fn unplug_reports_the_reason_and_replug_reconnects() {
     let mut socket = td.events().await;
     td.unplug("mock0001").await;
     let is_lost = device_update("mock0001", "lost");
+    // The actor can report `closed` before the scanner reports `unplugged`.
     let lost = frame(&mut socket, |f| {
         is_lost(f) && f["data"]["link"]["reason"] == "unplugged"
     })
@@ -124,7 +125,7 @@ async fn disconnect_holds_until_connect_or_replug() {
     let id = td.plug_device("mock0001").await;
     let summary = td.call::<Disconnect>(path(&id), NoQuery, ()).await.unwrap();
     assert_eq!(summary.link, LinkState::Disconnected);
-    // The scan test also checks that an eligible port stays unprobed after Disconnect.
+    // The scan tests also check that Disconnect ignores the old link's close and skips probing.
     let response = td
         .raw()
         .post("/api/v1/devices/mock0001/console")
@@ -484,9 +485,14 @@ async fn subscribe_and_unsubscribe_gate_device_console() {
     let route = "/api/v1/devices/mock0001/console";
     topic(&mut socket, "subscribe", "console", "mock0001").await;
     assert_eq!(console(&td, route, "version").await.0, 204);
-    let line = frame(&mut socket, |f| f["type"] == "device.console").await;
+    let line = frame(&mut socket, |f| {
+        f["type"] == "device.console"
+            && f["data"]["line"]
+                .as_str()
+                .is_some_and(|line| line.contains("@td "))
+    })
+    .await;
     assert_eq!(line["data"]["device"], "mock0001");
-    assert!(line["data"]["line"].as_str().unwrap().contains("@td "));
     topic(&mut socket, "unsubscribe", "console", "mock0001").await;
     // Wait for the second command's actual reply before triggering the state frame.
     let (status, body) = test_console(&td, "mock0001", json!({"line": "version"})).await;
