@@ -124,6 +124,9 @@ active monitor, counting from 1 in the order the app lists them. Use
 `--virtual-device primary` to select the primary monitor. Both forms require
 the `mock` feature and can run alongside `--mock-devices`.
 
+With mock Devices, command approvals and Firmware consent are answered automatically. Set
+`TOUCHDECK_NATIVE_APPROVALS=1` to get the real dialogs instead, including the Firmware file picker.
+
 ### Windows tray
 
 The program sets the fixed process AUMID `io.github.duresa7.touchdeck` before

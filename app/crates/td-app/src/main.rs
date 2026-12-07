@@ -214,7 +214,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "mock")]
     if let (Some(kinds), Some((ports, _))) = (&args.mock, handle.devices().mock()) {
         use td_companion::features::firmware::ConsentAnswer;
-        handle.firmware().script(vec![ConsentAnswer::Accept; 1024]);
+        // TOUCHDECK_NATIVE_APPROVALS keeps the real file picker and consent dialogs, as it does for commands.
+        if std::env::var_os("TOUCHDECK_NATIVE_APPROVALS").is_none() {
+            handle.firmware().script(vec![ConsentAnswer::Accept; 1024]);
+        }
         for (n, kind) in kinds.iter().enumerate() {
             let serial = format!("mock{:04}", n + 1);
             if let Some(data) = args.data
