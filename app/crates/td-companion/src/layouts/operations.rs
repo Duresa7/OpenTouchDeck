@@ -8,7 +8,7 @@ use crate::{
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use td_core::{Layout, Orientation, ReplyError, layout::Page};
-use td_host::integrations::spotify::source::{Surface, tile_eligibility};
+use td_host::integrations::spotify::source::tile_eligibility;
 use td_link::{
     LinkError, Session,
     xfer::{self, XferError},
@@ -380,11 +380,7 @@ fn check_spotify_tiles(
     device: &crate::devices::DeviceSummary,
     layout: &Layout,
 ) -> Result<(), LayoutError> {
-    let surface = if device.carrier == Some(crate::devices::Carrier::Virtual) {
-        Surface::VirtualDevice
-    } else {
-        Surface::PhysicalDevice
-    };
+    let surface = crate::devices::spotify_surface(Some(device));
     let mut issues = Vec::new();
     for (page_index, page) in layout.pages.iter().enumerate() {
         let Page::Grid { tiles, .. } = page else {

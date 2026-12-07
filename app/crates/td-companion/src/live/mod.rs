@@ -23,7 +23,7 @@ use td_host::integrations::{
 
 pub use router::{Binding, LiveCaps, Report, Router, StreamKey, bindings, stream_source};
 
-use crate::devices::{Carrier, DeviceManager, LinkState};
+use crate::devices::{DeviceManager, LinkState};
 use crate::integrations::{Controls, Service};
 use crate::layouts::LayoutAuthority;
 use crate::link::Links;
@@ -192,7 +192,7 @@ fn round(
     integrations: &Service,
 ) -> Vec<CoverJob> {
     let (generation, changed) = shared.authority.begin_round();
-    let connected: Vec<(String, u64, LiveCaps, Surface)> = devices
+    let connected: Vec<(String, u64, LiveCaps)> = devices
         .summaries()
         .into_iter()
         .filter_map(|device| match device.link {
@@ -201,16 +201,13 @@ fn round(
                 protocol: 2,
                 ..
             } => {
+                let surface = crate::devices::spotify_surface(Some(&device));
                 let caps = LiveCaps::for_device(
                     device.capabilities.as_ref()?,
                     crate::devices::virtual_orientation(&device),
+                    surface,
                 )?;
-                let surface = if device.carrier == Some(Carrier::Virtual) {
-                    Surface::VirtualDevice
-                } else {
-                    Surface::PhysicalDevice
-                };
-                Some((device.id.as_str().to_owned(), since_ms, caps, surface))
+                Some((device.id.as_str().to_owned(), since_ms, caps))
             }
             _ => None,
         })
@@ -240,15 +237,14 @@ fn round(
     samples.extend(integrations.control_live(&wanted));
     #[cfg(any(test, feature = "test-hooks"))]
     samples.extend(shared.injected.lock().clone());
-    for (device, session, caps, surface) in &connected {
-        let device_samples = samples_for_surface(&samples, *surface);
+    for (device, session, caps) in &connected {
         let delivered = links.within(device, LINK_WAIT, |link| {
             shared.router.lock().deliver(
                 device,
                 *session,
                 link,
                 *caps,
-                &device_samples,
+                &samples,
                 Instant::now(),
             )
         });
@@ -268,7 +264,7 @@ fn round(
         let virtual_hidden = shared.hidden.lock().as_ref().is_some_and(|rx| *rx.borrow());
         let surfaces: Vec<(String, u64, Surface)> = connected
             .iter()
-            .map(|(id, session, _, surface)| (id.clone(), *session, *surface))
+            .map(|(id, session, caps)| (id.clone(), *session, caps.surface))
             .collect();
         let reported_pages = devices.reported_pages();
         let pages = spotify_visible_pages(&surfaces, &shown, &reported_pages, virtual_hidden);

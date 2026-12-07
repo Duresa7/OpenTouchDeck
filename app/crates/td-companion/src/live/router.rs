@@ -11,6 +11,7 @@ use td_core::layout::{Action, Page, StreamType, Tile};
 use td_core::live::{ScreenSize, art_size, tile_rect};
 use td_core::{Layout, Orientation};
 use td_host::integrations::LiveSample;
+use td_host::integrations::spotify::source::{Surface, device_eligibility};
 use td_link::asset::{AssetError, AssetReason};
 use td_link::live::{self, LiveError, LiveReason, LiveSet, LiveValue};
 use td_link::{Session, xfer};
@@ -123,18 +124,20 @@ pub struct LiveCaps {
     pub live_images: u32,
     pub image: [u32; 2],
     pub screen: [u32; 2],
+    pub surface: Surface,
     virtual_orientation: Option<Orientation>,
 }
 
 impl LiveCaps {
     /// The caps of a Device that takes live values, or None.
     pub fn of(caps: &crate::devices::Capabilities) -> Option<LiveCaps> {
-        Self::for_device(caps, None)
+        Self::for_device(caps, None, Surface::PhysicalDevice)
     }
 
     pub(super) fn for_device(
         caps: &crate::devices::Capabilities,
         virtual_orientation: Option<Orientation>,
+        surface: Surface,
     ) -> Option<LiveCaps> {
         let caps = LiveCaps {
             live_hz: caps.live_hz,
@@ -144,6 +147,7 @@ impl LiveCaps {
             live_images: caps.live_images,
             image: caps.image,
             screen: caps.screen,
+            surface,
             virtual_orientation,
         };
         (virtual_orientation.is_some() || (caps.live_hz > 0 && caps.live_total_hz > 0))
@@ -314,11 +318,7 @@ impl Router {
                 .filter(|b| b.kind == StreamType::Image)
             {
                 if binding.source.integration == td_host::integrations::spotify::ID
-                    && caps.virtual_orientation.is_none()
-                    && td_host::integrations::spotify::source::device_eligibility(
-                        td_host::integrations::spotify::source::Surface::PhysicalDevice,
-                    )
-                    .is_err()
+                    && device_eligibility(caps.surface).is_err()
                 {
                     continue;
                 }
@@ -410,6 +410,7 @@ impl Router {
         samples: &HashMap<StreamKey, LiveSample>,
         now: Instant,
     ) -> Report {
+        let samples = super::samples_for_surface(samples, caps.surface);
         let state = self.devices.entry(device.to_owned()).or_default();
         if state.session != session_id {
             *state = DeviceState {
@@ -1011,6 +1012,7 @@ mod tests {
         live_images: 0,
         image: [64, 64],
         screen: [1024, 600],
+        surface: Surface::PhysicalDevice,
         virtual_orientation: None,
     };
 

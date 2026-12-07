@@ -501,16 +501,8 @@ impl Actions {
     ) {
         let weak = Arc::downgrade(&self.0);
         let devices = self.0.devices.clone();
-        let surface: crate::controls::SurfaceOf = Arc::new(move |id| {
-            if devices
-                .get(id)
-                .is_some_and(|d| d.carrier == Some(crate::devices::Carrier::Virtual))
-            {
-                td_host::integrations::spotify::source::Surface::VirtualDevice
-            } else {
-                td_host::integrations::spotify::source::Surface::PhysicalDevice
-            }
-        });
+        let surface: crate::controls::SurfaceOf =
+            Arc::new(move |id| crate::devices::spotify_surface(devices.get(id).as_ref()));
         let module = Arc::new(crate::controls::DeviceControls::new(
             authority,
             controls,

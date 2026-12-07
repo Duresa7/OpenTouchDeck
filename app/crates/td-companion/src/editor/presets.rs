@@ -75,11 +75,7 @@ pub fn tile_unavailable(
     tile: &td_core::layout::Tile,
     device: Option<&crate::devices::DeviceSummary>,
 ) -> Option<td_host::integrations::spotify::model::UnavailableReason> {
-    let surface = if device.is_some_and(|d| d.carrier == Some(crate::devices::Carrier::Virtual)) {
-        td_host::integrations::spotify::source::Surface::VirtualDevice
-    } else {
-        td_host::integrations::spotify::source::Surface::PhysicalDevice
-    };
+    let surface = crate::devices::spotify_surface(device);
     td_host::integrations::spotify::source::tile_eligibility(tile, surface).err()
 }
 
