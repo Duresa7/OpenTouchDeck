@@ -4,11 +4,15 @@
 //! on Windows 11, Mica.
 use crate::{AppWindow, ContrastColors, Theme};
 use slint::ComponentHandle;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     /// The last look's [`Look::reduce_motion`], for the other windows on the UI thread.
     static REDUCE_MOTION: Cell<bool> = const { Cell::new(false) };
+    /// The last look's [`Look::high_contrast`], for secondary windows on the UI thread.
+    static HIGH_CONTRAST: Cell<bool> = const { Cell::new(false) };
+    /// The last look's system contrast colours, for secondary windows on the UI thread.
+    static SYSTEM_CONTRAST: RefCell<Option<ContrastColors>> = const { RefCell::new(None) };
 }
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
@@ -97,17 +101,28 @@ fn motion_override() -> bool {
     false
 }
 
-/// Whether the system asks for less motion, as last applied to the main window. The Virtual
-/// Device's window reads it when it draws, which only Windows builds do.
+/// Mirrors the platform look (reduced motion and High contrast colours) onto the Virtual Device
+/// window on the UI thread.
 #[cfg(any(windows, test))]
-pub(crate) fn reduce_motion() -> bool {
-    REDUCE_MOTION.get()
+pub(crate) fn apply_virtual(ui: &crate::VirtualWindow) {
+    ui.set_reduce_motion(REDUCE_MOTION.get());
+    let theme = ui.global::<Theme>();
+    theme.set_high_contrast(HIGH_CONTRAST.get());
+    SYSTEM_CONTRAST.with_borrow(|contrast| {
+        theme.set_has_system_contrast(contrast.is_some());
+        if let Some(colors) = contrast {
+            theme.set_system_contrast(colors.clone());
+        }
+    });
 }
 
 pub(crate) fn apply(ui: &AppWindow, look: &Look) {
     let theme = ui.global::<Theme>();
     theme.set_text_scale(text_scale(scale_override().unwrap_or(look.text_scale)));
-    theme.set_high_contrast(look.high_contrast || contrast_override());
+    let high_contrast = look.high_contrast || contrast_override();
+    HIGH_CONTRAST.set(high_contrast);
+    theme.set_high_contrast(high_contrast);
+    SYSTEM_CONTRAST.replace(look.contrast.clone());
     theme.set_has_system_contrast(look.contrast.is_some());
     if let Some(colors) = &look.contrast {
         theme.set_system_contrast(colors.clone());

@@ -34,6 +34,9 @@ pub(crate) fn close_action(close_to_tray: bool, notice_shown: bool) -> Close {
 
 #[cfg(windows)]
 type RevealHook = Box<dyn Fn(&AppWindow)>;
+/// Tells a secondary window that Settings › General › Theme changed.
+#[cfg(any(windows, test))]
+type AppearanceHook = Box<dyn Fn(crate::prefs::Appearance)>;
 
 /// What `Presence` says to tell the window's listeners.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +122,8 @@ pub(crate) struct State {
     unavailable: RefCell<Option<Box<dyn Fn()>>>,
     available: RefCell<Option<Box<dyn Fn()>>>,
     focus_lost: RefCell<Option<Box<dyn Fn()>>>,
+    #[cfg(any(windows, test))]
+    appearance_changed: RefCell<Option<AppearanceHook>>,
     /// Off Windows, what the platform last said about the window being out of sight.
     presence: RefCell<Presence>,
     /// Reports a `presence` change once the event behind it is done, so the listeners see
@@ -257,9 +262,19 @@ impl State {
         self.prefs.borrow().value.appearance
     }
 
+    /// Called when the user changes Settings › General › Theme, so secondary windows follow it.
+    #[cfg(any(windows, test))]
+    pub(crate) fn on_appearance(&self, callback: impl Fn(crate::prefs::Appearance) + 'static) {
+        self.appearance_changed.replace(Some(Box::new(callback)));
+    }
+
     pub(crate) fn set_appearance(&self, appearance: crate::prefs::Appearance) {
         self.prefs.borrow_mut().value.appearance = appearance;
         self.save();
+        #[cfg(any(windows, test))]
+        if let Some(callback) = self.appearance_changed.borrow().as_ref() {
+            callback(appearance);
+        }
     }
 
     pub(crate) fn flavor(&self) -> FlavorPrefs {
@@ -382,6 +397,8 @@ pub(crate) fn attach(ui: &AppWindow, prefs: Prefs, close_to_tray: bool) -> Rc<St
         unavailable: Default::default(),
         available: Default::default(),
         focus_lost: Default::default(),
+        #[cfg(any(windows, test))]
+        appearance_changed: Default::default(),
         presence: Default::default(),
         settle: Timer::default(),
         #[cfg(windows)]
@@ -1075,6 +1092,25 @@ mod tests {
             centred(MAIN, 4000, 3000),
             (0, 0),
             "a larger window starts at the corner"
+        );
+    }
+
+    #[test]
+    fn set_appearance_notifies_secondary_window_listeners() {
+        use crate::prefs::Appearance;
+        crate::ui_tests::init();
+        let dir = tempfile::tempdir().unwrap();
+        let ui = AppWindow::new().unwrap();
+        let state = attach(&ui, Prefs::load(dir.path()), false);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let record = seen.clone();
+        state.on_appearance(move |appearance| record.borrow_mut().push(appearance));
+        state.set_appearance(Appearance::Light);
+        state.set_appearance(Appearance::Dark);
+        state.set_appearance(Appearance::System);
+        assert_eq!(
+            *seen.borrow(),
+            [Appearance::Light, Appearance::Dark, Appearance::System]
         );
     }
 }

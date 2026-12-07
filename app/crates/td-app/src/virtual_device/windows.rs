@@ -121,6 +121,7 @@ pub(super) async fn run(
     let hidden = companion.virtual_devices().observe_hidden();
     let mut visibility = hidden.clone();
     let hint_shown = Rc::new(Cell::new(false));
+    let appearance = Rc::new(Cell::new(slint::language::ColorScheme::Unknown));
     let mut window: Option<MonitorWindow> = None;
     let mut display_work = JoinSet::new();
 
@@ -144,6 +145,7 @@ pub(super) async fn run(
                             hidden: hidden.clone(),
                             displays: displays.clone(),
                             hint_shown: hint_shown.clone(),
+                            appearance: appearance.clone(),
                             opener: opener.clone(),
                             actions: actions.clone(),
                         },
@@ -201,7 +203,14 @@ pub(super) async fn run(
                     report_change(result);
                 }
                 Some(action) = requests.recv(), if display_work.is_empty() => {
-                    perform_action(&companion, &runtime, Some(current), action, &mut display_work);
+                    perform_action(
+                        &companion,
+                        &runtime,
+                        Some(current),
+                        &appearance,
+                        action,
+                        &mut display_work,
+                    );
                 }
                 updated = current.views.changed() => {
                     if updated.is_err() {
@@ -226,7 +235,14 @@ pub(super) async fn run(
                         report_change(result);
                     }
                     Some(action) = requests.recv(), if display_work.is_empty() => {
-                        perform_action(&companion, &runtime, None, action, &mut display_work);
+                        perform_action(
+                            &companion,
+                            &runtime,
+                            None,
+                            &appearance,
+                            action,
+                            &mut display_work,
+                        );
                     }
                 }
             }
@@ -238,6 +254,8 @@ pub(super) enum WindowAction {
     OpenApp(slint::Weak<AppWindow>),
     /// The main window came back from minimised or moved: re-check Open app's cover.
     RecheckCover(slint::Weak<AppWindow>),
+    /// The app's Theme preference changed, so theme-aware Live tiles follow it.
+    SetAppearance(slint::language::ColorScheme),
     Change(td_companion::devices::DeviceId, DisplayAction),
 }
 
@@ -258,10 +276,17 @@ fn perform_action(
     companion: &Handle,
     runtime: &tokio::runtime::Handle,
     current: Option<&MonitorWindow>,
+    appearance: &Cell<slint::language::ColorScheme>,
     action: WindowAction,
     changes: &mut JoinSet<Result<(), VirtualDeviceError>>,
 ) {
     match action {
+        WindowAction::SetAppearance(scheme) => {
+            appearance.set(scheme);
+            if let Some(current) = current {
+                current.ui.set_appearance(scheme);
+            }
+        }
         WindowAction::Change(id, action) => {
             let handle = companion.clone();
             // JoinSet owns pending work. Once started, the blocking settings change runs
@@ -365,6 +390,7 @@ struct WindowOptions {
     hidden: watch::Receiver<bool>,
     displays: watch::Receiver<VirtualDisplayState>,
     hint_shown: Rc<Cell<bool>>,
+    appearance: Rc<Cell<slint::language::ColorScheme>>,
     opener: Opener,
     actions: mpsc::Sender<WindowAction>,
 }
@@ -400,6 +426,11 @@ impl MonitorWindow {
         ui.set_floating(floating);
         ui.set_can_full_screen(target.can_full_screen());
         ui.set_show_handle(!floating && EDGE_FALLBACK.show_handle);
+        let scheme = options.appearance.get();
+        if scheme != slint::language::ColorScheme::Unknown {
+            ui.set_appearance(scheme);
+        }
+        crate::look::apply_virtual(&ui);
         #[cfg(feature = "trace-frames")]
         crate::frame_trace::attach(ui.window(), "deck");
         let window = ui.window().winit_window().await?;

@@ -11,7 +11,8 @@ export component VirtualWindow inherits Window {
     // The Device's name, so the taskbar and Alt+Tab follow a rename.
     in property <string> device-name;
     // Light, dark or system scheme for theme-aware Live tile variants (such as Spotify).
-    in property <ColorScheme> appearance: ColorScheme.dark;
+    // Defaults to unknown so the window follows the OS unless explicitly set by the app.
+    in property <ColorScheme> appearance: ColorScheme.unknown;
     title: root.device-name != "" ? root.device-name : "Open TouchDeck Virtual Device";
     no-frame: true;
     always-on-top: true;
@@ -21,7 +22,9 @@ export component VirtualWindow inherits Window {
         Palette.color-scheme = self.appearance;
     }
     init => {
-        Palette.color-scheme = self.appearance;
+        if self.appearance != ColorScheme.unknown {
+            Palette.color-scheme = self.appearance;
+        }
     }
 
     in property <bool> floating;
