@@ -949,11 +949,21 @@ component Store inherits VerticalLayout {
             text: "Plugins";
         }
 
-        if !root.wide: SearchField {
-            edited(text) => {
-                root.enter-running = false;
-                Catalogue.typed = text;
-                Catalogue.query = text.to-lowercase();
+        // On its own line it keeps a search box's width (the window's, when narrower), so it
+        // doesn't run the full column at large text.
+        if !root.wide: HorizontalLayout {
+            SearchField {
+                max-width: 280px * min(1.6, Theme.text-scale);
+                edited(text) => {
+                    root.enter-running = false;
+                    Catalogue.typed = text;
+                    Catalogue.query = text.to-lowercase();
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 0.001;
+                min-width: 0px;
+                preferred-width: 0px;
             }
         }
 
@@ -1848,49 +1858,73 @@ component Detail inherits VerticalLayout {
         if Integrations.accounts.length > 0 && !root.table: AccountsBlocks { }
     }
 
-    if root.tiles.length > 0: PluginCard {
-        CardTitle {
-            text: "Tiles";
-        }
+    // The card hugs its columns, so short names don't leave a wide empty card.
+    if root.tiles.length > 0: HorizontalLayout {
+        PluginCard {
+            max-width: tiles.fit;
+            CardTitle {
+                text: "Tiles";
+            }
 
-        // A plain list in columns, each name after the picker's icon for it: these are names, not
-        // buttons.
-        tiles := Rectangle {
-            property <length> inner: root.avail - 32px;
-            property <int> columns: max(1, min(4, floor(self.inner / (176px * Theme.text-scale))));
-            property <length> line: Theme.body * 1.43 + 12px;
-            accessible-role: list;
-            accessible-label: "Tiles";
-            accessible-item-count: root.tiles.length;
-            height: ceil(root.tiles.length / self.columns) * self.line + 4px;
-            for name[index] in root.tiles: Rectangle {
-                x: mod(index, tiles.columns) * (tiles.inner / tiles.columns);
-                y: floor(index / tiles.columns) * tiles.line;
-                width: tiles.inner / tiles.columns - 12px;
-                height: tiles.line;
-                accessible-role: list-item;
-                accessible-label: name;
-                HorizontalLayout {
-                    spacing: 8px;
-                    VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 0;
-                        ActionGlyph {
-                            id: root.tile-action(name);
-                            source: root.plugin.id;
+            // A plain list in columns, each name after the picker's icon for it: these are names, not
+            // buttons. Each column is as wide as the longest name (a layout's preferred width is its
+            // widest child's), with 24 px between columns.
+            tiles := Rectangle {
+                property <length> inner: root.avail - 32px;
+                property <length> col-w: 16px * Theme.icon-scale + 8px + names.preferred-width + 24px;
+                property <int> columns: max(1, min(4, floor((self.inner + 24px) / self.col-w)));
+                out property <length> fit: min(root.avail, 32px + self.columns * self.col-w - 24px);
+                property <length> line: Theme.body * 1.43 + 12px;
+                accessible-role: list;
+                accessible-label: "Tiles";
+                accessible-item-count: root.tiles.length;
+                height: ceil(root.tiles.length / self.columns) * self.line + 4px;
+                Rectangle {
+                    visible: false;
+                    width: 0;
+                    height: 0;
+                    names := VerticalLayout {
+                        for name in root.tiles: Text {
+                            accessible-role: none;
+                            text: name;
+                            font-size: Theme.body;
                         }
                     }
+                }
+                for name[index] in root.tiles: Rectangle {
+                    x: mod(index, tiles.columns) * tiles.col-w;
+                    y: floor(index / tiles.columns) * tiles.line;
+                    width: min(tiles.col-w - 24px, tiles.inner);
+                    height: tiles.line;
+                    accessible-role: list-item;
+                    accessible-label: name;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            ActionGlyph {
+                                id: root.tile-action(name);
+                                source: root.plugin.id;
+                            }
+                        }
 
-                    Text {
-                        accessible-role: none;
-                        text: name;
-                        font-size: Theme.body;
-                        color: Theme.secondary-text;
-                        vertical-alignment: center;
-                        overflow: elide;
+                        Text {
+                            accessible-role: none;
+                            text: name;
+                            font-size: Theme.body;
+                            color: Theme.secondary-text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
                     }
                 }
             }
+        }
+        Rectangle {
+            horizontal-stretch: 0.001;
+            min-width: 0px;
+            preferred-width: 0px;
         }
     }
 }
