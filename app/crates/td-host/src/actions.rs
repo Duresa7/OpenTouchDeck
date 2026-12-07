@@ -8,6 +8,13 @@ use td_core::layout::{Action, Layout, Page, Tile, TileRender};
 
 use crate::approval::CommandSpec;
 
+/// The `now-playing` parts only a Spotify Tile draws.
+const SPOTIFY_PARTS: [&str; 3] = [
+    crate::integrations::spotify::source::OPEN,
+    "shuffle",
+    "repeat",
+];
+
 /// What a press on a tile asks of the PC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
@@ -57,8 +64,9 @@ impl Plan {
     }
 
     /// What a tap that lifted inside a renderer control asks of the PC. Only a `widget` action with a source
-    /// binds one, and only the parts its renderer draws: `previous`, `play_pause` and `next` on `now-playing`,
-    /// `mute` on a `bar` that declares `muted`. The part goes to the Integration unchanged.
+    /// binds one, and only the parts its renderer draws: `previous`, `play_pause` and `next` on `now-playing`
+    /// (plus `open`, `shuffle` and `repeat` on a Spotify one), `mute` on a `bar` that declares `muted`. The part
+    /// goes to the Integration unchanged.
     pub fn part(tile: &Tile, part: &str) -> Option<Plan> {
         let Action::Widget {
             source, account, ..
@@ -68,10 +76,11 @@ impl Plan {
         };
         let drawn = match tile.render? {
             TileRender::NowPlaying => {
+                let spotify = source == crate::integrations::spotify::ID;
                 ["previous", "play_pause", "next"].contains(&part)
-                    // Only the Spotify look draws Open Spotify.
-                    || (part == crate::integrations::spotify::source::OPEN_SPOTIFY
-                        && source == crate::integrations::spotify::ID)
+                    // Only the Spotify look opens what's playing from its cover and title, and
+                    // draws shuffle and repeat.
+                    || (spotify && SPOTIFY_PARTS.contains(&part))
             }
             TileRender::Bar => part == "mute" && tile.streams.as_ref()?.contains_key("muted"),
             TileRender::Gif | TileRender::Graph | TileRender::Meter => false,
@@ -345,16 +354,21 @@ mod tests {
     }
 
     #[test]
-    fn only_a_spotify_now_playing_tile_has_open_spotify() {
+    fn only_a_spotify_now_playing_tile_has_open_shuffle_and_repeat() {
         let spotify = renderer("now-playing", now_playing(), widget("spotify", ""));
-        assert_eq!(
-            Plan::part(&spotify, "open_spotify"),
-            integration("spotify", "", "open_spotify")
-        );
-        // The Spotify look draws no full-metadata button, so nothing can press one.
+        for part in ["open", "shuffle", "repeat"] {
+            assert_eq!(
+                Plan::part(&spotify, part),
+                integration("spotify", "", part)
+            );
+        }
+        // The header pill is gone and no full-metadata button is drawn, so nothing presses them.
+        assert_eq!(Plan::part(&spotify, "open_spotify"), None);
         assert_eq!(Plan::part(&spotify, "metadata"), None);
         let media = renderer("now-playing", now_playing(), widget("media", ""));
-        assert_eq!(Plan::part(&media, "open_spotify"), None);
+        for part in ["open", "shuffle", "repeat", "open_spotify"] {
+            assert_eq!(Plan::part(&media, part), None, "{part}");
+        }
     }
 
     #[test]

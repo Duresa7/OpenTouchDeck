@@ -70,9 +70,6 @@ export global SpotifyTheme {
     out property <color> pressed-bg: high-contrast ? Theme.contrast.highlight : dark ? #303030 : #dfe3e8;
     out property <color> pressed-fg: high-contrast ? Theme.contrast.highlight-text : dark ? #ffffff : #121212;
     out property <color> pressed-border: high-contrast ? Theme.contrast.highlight : dark ? #ffffff : #121212;
-    out property <color> link-fg: high-contrast ? Theme.contrast.hotlight : dark ? #ffffff : #121212;
-    out property <color> link-border: high-contrast ? Theme.contrast.hotlight : dark ? #666666 : #7d838c;
-    out property <color> meta-fg: high-contrast ? Theme.contrast.button-text : dark ? #ffffff : #121212;
     out property <color> button-bg: high-contrast ? Theme.contrast.button-face : transparent;
     out property <color> button-fg: high-contrast ? Theme.contrast.button-text : dark ? #ffffff : #121212;
     out property <color> button-border-primary: high-contrast ? Theme.contrast.highlight : dark ? #ffffff : #121212;
@@ -3477,17 +3474,19 @@ component NowPlayingText inherits Rectangle {
 //     Follows Spotify Design & Branding Guidelines:
 //     - Uncropped, uncovered, unblurred, unanimated album art (ImageFit.contain).
 //     - 4 px corner radius on small/medium Tiles, 8 px on large Tiles.
-//     - Controls, track link ("Open Spotify") and brand mark
-//       all sit off the art at the exact rectangles from td_core::live::now_playing_layout_for.
+//     - Controls and brand mark sit off the art at the exact rectangles from
+//       td_core::live::now_playing_layout_for. The cover and the title/artist link back to
+//       Spotify ("Open in Spotify"); the header holds only the mark.
 //     - Official unmodified Spotify SVG mark (full logo >= 70 px, icon >= 21 px) with
 //       clear space of half the icon height on all four sides: green on pure black (dark),
 //       black on pure white (light), and black/white monochrome in High contrast.
 // ---------------------------------------------------------------------------
 
 // A Spotify Tile control icon from the shared set the Spotify Plugin page uses (Lucide strokes
-// on a 24 px grid), so the Tile and the page draw the same controls. It takes the theme's ink.
+// on a 24 px grid), so the Tile and the page draw the same controls. It takes the theme's ink, or
+// the app accent when lit.
 component SpotifyControlIcon inherits Path {
-    in property <color> color;
+    in property <brush> color;
 
     viewbox-x: 0;
     viewbox-y: 0;
@@ -3650,14 +3649,10 @@ component NowPlayingSpotify inherits Rectangle {
     in property <float> mark-width;
     in property <float> mark-height;
     in property <bool> mark-full;
-    in property <float> link-x;
-    in property <float> link-y;
-    in property <float> link-width;
-    in property <float> link-height;
-    in property <float> meta-x;
-    in property <float> meta-y;
-    in property <float> meta-width;
-    in property <float> meta-height;
+    in property <bool> shuffle-repeat;
+    in property <bool> shuffle;
+    // 0 off, 1 all, 2 one.
+    in property <int> repeat;
     in property <string> pressed-part;
     in property <bool> stale;
     in property <length> unit;
@@ -3681,7 +3676,10 @@ component NowPlayingSpotify inherits Rectangle {
         : root.height - (root.height >= 260 * root.unit ? 112 : 104) * root.unit;
 
     private property <bool> has-controls-box: !root.too-small && root.named && root.controls-width > 0 && root.controls-height > 0;
-    private property <length> part-w: floor(root.controls-width / 3) * root.unit;
+    // Shuffle, previous, play/pause, next, repeat where there is room; the three core ones otherwise.
+    private property <int> control-count: root.shuffle-repeat ? 5 : 3;
+    private property <length> part-w: floor(root.controls-width / root.control-count) * root.unit;
+    private property <bool> can-open: !root.too-small && root.named;
     private property <length> tile-bw: root.hc ? max(2px, 2 * root.unit) : max(1px, 1 * root.unit);
 
     // Solid Tile surface matching light, dark and High contrast.
@@ -3811,46 +3809,28 @@ component NowPlayingSpotify inherits Rectangle {
         full-logo: root.mark-full;
     }
 
-    // Track link hit region ("open_spotify"): opens the active track in Spotify.
-    if !root.too-small && root.named && root.link-width > 0 && root.link-height > 0: link-btn := Rectangle {
+    // The cover and the title/artist link back to Spotify (the "open" part). Nothing is drawn over
+    // the cover: Spotify forbids overlays on artwork. A press shows behind the title instead.
+    if root.can-open && root.art-size > 0: open-cover := Rectangle {
+        x: root.art-x * root.unit;
+        y: root.art-y * root.unit;
+        width: root.art-size * root.unit;
+        height: root.art-size * root.unit;
+        background: transparent;
+        accessible-role: button;
+        accessible-label: "Open in Spotify";
+    }
+
+    if root.can-open && root.text-width > 0 && root.text-height > 0: open-title := Rectangle {
         opacity: root.content-opacity;
-        private property <bool> is-pressed: root.pressed-part == "open_spotify";
-
-        x: root.link-x * root.unit;
-        y: root.link-y * root.unit;
-        width: root.link-width * root.unit;
-        height: root.link-height * root.unit;
-        border-radius: self.height / 2;
-        background: self.is-pressed ? SpotifyTheme.pressed-bg : SpotifyTheme.panel-bg;
-        border-width: max(1px, (root.hc || self.is-pressed ? 1.5 : 1) * root.unit);
-        border-color: self.is-pressed ? SpotifyTheme.pressed-border : SpotifyTheme.link-border;
-        accessible-role: none;
-
-        HorizontalLayout {
-            padding-left: 10 * root.unit;
-            padding-right: 8 * root.unit;
-            spacing: 4 * root.unit;
-            alignment: center;
-
-            StyleText {
-                min-width: 0px;
-                horizontal-stretch: 1;
-                text: "Open Spotify";
-                color: link-btn.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.link-fg;
-                font-size: (root.large ? 13.5 : 12.5) * root.unit;
-                font-weight: StyleTheme.weight-semibold;
-                horizontal-alignment: center;
-            }
-
-            // The shared external-link icon.
-            SpotifyControlIcon {
-                width: 13 * root.unit;
-                height: 13 * root.unit;
-                y: (parent.height - self.height) / 2;
-                color: link-btn.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.link-fg;
-                commands: MediaGlyphs.open-external;
-            }
-        }
+        x: (root.text-x - 4) * root.unit;
+        y: root.text-y * root.unit;
+        width: (root.text-width + 8) * root.unit;
+        height: root.text-height * root.unit;
+        border-radius: 8 * root.unit;
+        background: root.pressed-part == "open" ? SpotifyTheme.pressed-bg : transparent;
+        accessible-role: button;
+        accessible-label: "Open in Spotify";
     }
 
     // Track metadata block (title + artist, plus 3-bar status cue in the `text` look).
@@ -3949,21 +3929,31 @@ component NowPlayingSpotify inherits Rectangle {
         height: root.controls-height * root.unit;
         accessible-role: none;
 
-        for glyph[index] in [
-            MediaGlyphs.previous,
-            root.state == 1 ? MediaGlyphs.play : MediaGlyphs.pause,
-            MediaGlyphs.next
-        ]: Rectangle {
-            private property <string> part-name: index == 0 ? "previous" : index == 1 ? "play_pause" : "next";
+        // Slots: 0 shuffle, 1 previous, 2 play/pause, 3 next, 4 repeat. Three controls use 1 to 3.
+        for index in root.control-count: control-pad := Rectangle {
+            private property <int> slot: root.shuffle-repeat ? index : index + 1;
+            private property <string> part-name: self.slot == 0 ? "shuffle"
+                : self.slot == 1 ? "previous"
+                : self.slot == 2 ? "play_pause"
+                : self.slot == 3 ? "next"
+                : "repeat";
+            // The same icons and states as the Plugin page: shuffle lit when on, repeat lit for
+            // all and one, and repeat one draws the arrows with a 1 inside.
+            private property <string> glyph: self.slot == 0 ? MediaGlyphs.shuffle
+                : self.slot == 1 ? MediaGlyphs.previous
+                : self.slot == 2 ? (root.state == 1 ? MediaGlyphs.play : MediaGlyphs.pause)
+                : self.slot == 3 ? MediaGlyphs.next
+                : root.repeat == 2 ? MediaGlyphs.repeat-one : MediaGlyphs.repeat;
+            private property <bool> lit: (self.slot == 0 && root.shuffle) || (self.slot == 4 && root.repeat > 0);
             private property <bool> is-pressed: root.pressed-part == self.part-name;
-            private property <bool> is-primary: index == 1;
+            private property <bool> is-primary: self.slot == 2;
             private property <bool> accented-primary: self.is-primary && (root.is-poster || root.is-pads);
             private property <bool> filled-pad: root.is-pads;
             private property <length> inset-x: (root.is-pads || root.is-poster ? 3 : 2) * root.unit;
 
             x: index * root.part-w + self.inset-x;
             y: (root.is-poster ? 2 : 0) * root.unit;
-            width: max(0px, (index == 2 ? parent.width - index * root.part-w : root.part-w) - 2 * self.inset-x);
+            width: max(0px, (index == root.control-count - 1 ? parent.width - index * root.part-w : root.part-w) - 2 * self.inset-x);
             height: max(0px, parent.height - (root.is-poster ? 4 : 0) * root.unit);
             border-radius: (root.is-pads ? 10 : root.is-poster ? 12 : 10) * root.unit;
             background: self.is-pressed
@@ -3990,12 +3980,26 @@ component NowPlayingSpotify inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: min(parent.height * 0.56, 26 * root.unit);
                 height: self.width;
-                color: parent.is-pressed
+                // "On" takes the app accent, never Spotify green.
+                color: control-pad.is-pressed
                     ? SpotifyTheme.pressed-fg
-                    : parent.accented-primary
-                        ? SpotifyTheme.primary-fg
-                        : SpotifyTheme.button-fg;
-                commands: glyph;
+                    : control-pad.lit
+                        ? Theme.accent
+                        : control-pad.accented-primary
+                            ? SpotifyTheme.primary-fg
+                            : SpotifyTheme.button-fg;
+                commands: control-pad.glyph;
+            }
+
+            // The "on" mark under a lit shuffle or repeat, as on the Plugin page.
+            if control-pad.lit: lit-mark := Rectangle {
+                width: max(3px, 4 * root.unit);
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - max(2px, 3 * root.unit);
+                border-radius: self.width / 2;
+                background: Theme.accent;
+                accessible-role: none;
             }
         }
     }
@@ -4063,14 +4067,10 @@ export component NowPlayingStyled inherits Rectangle {
     in property <float> mark-width;
     in property <float> mark-height;
     in property <bool> mark-full;
-    in property <float> link-x;
-    in property <float> link-y;
-    in property <float> link-width;
-    in property <float> link-height;
-    in property <float> meta-x;
-    in property <float> meta-y;
-    in property <float> meta-width;
-    in property <float> meta-height;
+    // Spotify only: the control row draws shuffle and repeat, and their live states.
+    in property <bool> shuffle-repeat;
+    in property <bool> shuffle;
+    in property <int> repeat;
     in property <string> pressed-part;
     in property <bool> stale;
     in property <length> unit: 1px;
@@ -4111,14 +4111,9 @@ export component NowPlayingStyled inherits Rectangle {
         mark-width: root.mark-width;
         mark-height: root.mark-height;
         mark-full: root.mark-full;
-        link-x: root.link-x;
-        link-y: root.link-y;
-        link-width: root.link-width;
-        link-height: root.link-height;
-        meta-x: root.meta-x;
-        meta-y: root.meta-y;
-        meta-width: root.meta-width;
-        meta-height: root.meta-height;
+        shuffle-repeat: root.shuffle-repeat;
+        shuffle: root.shuffle;
+        repeat: root.repeat;
         pressed-part: root.pressed-part;
         stale: root.stale;
         unit: root.unit;

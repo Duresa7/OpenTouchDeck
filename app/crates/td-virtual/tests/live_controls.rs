@@ -440,8 +440,15 @@ fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
         // 1024x600 draws one design pixel per screen pixel.
         let drawn = now_playing_layout_for(tile.rect.w, tile.rect.h, style, "spotify");
         let names: Vec<&str> = drawn.parts.iter().map(|(name, _)| *name).collect();
-        let expected: &[&str] = &["previous", "play_pause", "next", "open_spotify"];
+        // The 2x2 Tile and the 4x1 row both have room for shuffle and repeat. The cover and the
+        // title/artist area open what's playing; the header has no pill.
+        let mut expected = vec!["shuffle", "previous", "play_pause", "next", "repeat"];
+        if drawn.art.is_some() {
+            expected.push("open");
+        }
+        expected.push("open");
         assert_eq!(names, expected, "{style} one row: {one_row}");
+        assert!(drawn.shuffle_repeat, "{style} one row: {one_row}");
         for (part, rect) in &drawn.parts {
             link.tap(
                 2,
@@ -455,12 +462,12 @@ fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
             );
             assert_eq!(event["part"], *part, "{style} {part} one row: {one_row}");
         }
-        // Nothing is drawn in the full-metadata space, so a tap there sends nothing.
-        let meta = drawn.metadata.expect("the Spotify look keeps the space");
+        // The header right of the Spotify mark, where the pill was, sends nothing now.
+        let mark = drawn.mark.expect("the Spotify look draws its mark");
         link.tap(
             2,
-            meta.x + i32::from(meta.w) / 2,
-            meta.y + i32::from(meta.h) / 2,
+            mark.x + i32::from(mark.w) + i32::from(mark.h) + 4,
+            mark.y + i32::from(mark.h) / 2,
         );
         link.assert_quiet();
     }

@@ -49,7 +49,7 @@ data rather than files. They are Lucide icons (ISC, `LICENSE-lucide.txt` here): 
 
 `ui/media-glyphs.slint` holds the playback control icons that the Spotify Plugin page and the
 Spotify Tiles share. They are Lucide icons too (ISC): `skip-back`, `play`, `pause`, `skip-forward`,
-`shuffle`, `repeat`, `repeat-1`, `minus`, `plus`, `volume-1` and `external-link`.
+`shuffle`, `repeat`, `repeat-1`, `minus`, `plus` and `volume-1`.
 
 ## Trademarks
 

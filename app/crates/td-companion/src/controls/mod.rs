@@ -283,7 +283,7 @@ fn done(action: &str) -> &'static str {
         "mute" => "Mute changed.",
         "previous" => "Previous track.",
         "next" => "Next track.",
-        "open_spotify" => "Opened Spotify.",
+        "open" => "Opened Spotify.",
         _ => "Playback changed.",
     }
 }

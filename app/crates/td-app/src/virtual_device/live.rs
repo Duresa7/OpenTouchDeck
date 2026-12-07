@@ -122,6 +122,10 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             }
             .into();
             data.artist = text(stream("artist")).unwrap_or_default().into();
+            // The Spotify control row's live states: shuffle 0 off or 1 on, repeat 0 off, 1 all
+            // or 2 one.
+            data.shuffle = number(stream("shuffle")).is_some_and(|on| on != 0.0);
+            data.repeat = repeat_mode(number(stream("repeat")));
             let layout = now_playing_layout_for(
                 (f64::from(tile.rect.w) / unit) as u16,
                 (f64::from(tile.rect.h) / unit) as u16,
@@ -148,8 +152,8 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
     data
 }
 
-/// Copies Rust-computed now-playing geometry onto `DeckLiveData` so Slint draws art, mark,
-/// track link, full-metadata trigger and transport parts at the exact hit-tested rectangles.
+/// Copies Rust-computed now-playing geometry onto `DeckLiveData` so Slint draws art, mark, the
+/// title link and transport parts at the exact hit-tested rectangles.
 pub(super) fn apply_now_playing_layout(data: &mut DeckLiveData, layout: &NowPlayingLayout) {
     if let Some(art) = layout.art {
         data.art_x = art.x as f32;
@@ -193,27 +197,15 @@ pub(super) fn apply_now_playing_layout(data: &mut DeckLiveData, layout: &NowPlay
         data.mark_height = 0.0;
         data.mark_full = false;
     }
-    if let Some(link) = layout.link {
-        data.link_x = link.x as f32;
-        data.link_y = link.y as f32;
-        data.link_width = f32::from(link.w);
-        data.link_height = f32::from(link.h);
-    } else {
-        data.link_x = 0.0;
-        data.link_y = 0.0;
-        data.link_width = 0.0;
-        data.link_height = 0.0;
-    }
-    if let Some(meta) = layout.metadata {
-        data.meta_x = meta.x as f32;
-        data.meta_y = meta.y as f32;
-        data.meta_width = f32::from(meta.w);
-        data.meta_height = f32::from(meta.h);
-    } else {
-        data.meta_x = 0.0;
-        data.meta_y = 0.0;
-        data.meta_width = 0.0;
-        data.meta_height = 0.0;
+    data.shuffle_repeat = layout.shuffle_repeat;
+}
+
+/// The repeat mode a Tile draws from its `repeat` stream: 0 off, 1 all, 2 one.
+fn repeat_mode(value: Option<f64>) -> i32 {
+    match value {
+        Some(1.0) => 1,
+        Some(2.0) => 2,
+        _ => 0,
     }
 }
 
@@ -542,8 +534,7 @@ mod tests {
         assert!(data.art_size >= 48.0);
         assert!(data.mark_width >= 70.0);
         assert!(data.mark_full);
-        assert!(data.link_width > 0.0 && data.link_height > 0.0);
-        assert!(data.meta_width > 0.0 && data.meta_height > 0.0);
+        assert!(data.shuffle_repeat, "a 2x2 Tile has room for shuffle and repeat");
         assert!(data.controls);
         assert!(data.controls_width > 0.0 && data.controls_height > 0.0);
 
@@ -554,8 +545,7 @@ mod tests {
         assert_eq!(data.mark_width, 0.0);
         assert_eq!(data.mark_height, 0.0);
         assert!(!data.mark_full);
-        assert_eq!(data.link_width, 0.0);
-        assert_eq!(data.meta_width, 0.0);
+        assert!(!data.shuffle_repeat);
         assert_eq!(data.controls_width, 0.0);
     }
 
@@ -610,10 +600,15 @@ mod tests {
         assert!(reasons[0].size().width > 0.0 && reasons[0].size().height > 0.0);
     }
 
-    #[test]
-    fn spotify_tile_controls_use_the_shared_playback_icons() {
+    /// Shows one playing Spotify Now playing Tile of `w`x`h` design pixels on a 1024x600 Virtual
+    /// Device, after `edit` adjusts what it draws.
+    fn spotify_window(
+        w: u16,
+        h: u16,
+        style: &str,
+        edit: impl FnOnce(&mut DeckLiveData),
+    ) -> crate::VirtualWindow {
         use crate::{DeckTile, VirtualWindow};
-        use i_slint_backend_testing::ElementHandle;
         use slint::{ComponentHandle, LogicalSize, ModelRc, VecModel};
 
         crate::ui_tests::init();
@@ -621,11 +616,10 @@ mod tests {
         ui.window().set_size(LogicalSize::new(1024.0, 600.0));
         ui.set_screen_w(1024.0);
         ui.set_screen_h(600.0);
-        // A 4x1 Tile: the three controls sit right of the text.
-        let layout = now_playing_layout_for(968, 145, "pads", "spotify");
+        let layout = now_playing_layout_for(w, h, style, "spotify");
         let mut live = DeckLiveData {
             kind: DeckLiveKind::NowPlaying,
-            style: "pads".into(),
+            style: style.into(),
             variant: "spotify".into(),
             title: "Track".into(),
             artist: "Artist".into(),
@@ -633,23 +627,81 @@ mod tests {
             ..DeckLiveData::default()
         };
         apply_now_playing_layout(&mut live, &layout);
+        edit(&mut live);
         ui.set_tiles(ModelRc::new(VecModel::from(vec![DeckTile {
             left: 0.02,
             top: 0.15,
-            width: 968.0 / 1024.0,
-            height: 145.0 / 600.0,
+            width: f32::from(w) / 1024.0,
+            height: f32::from(h) / 600.0,
             name: "Spotify".into(),
             label: "Spotify".into(),
             live,
             ..DeckTile::default()
         }])));
         ui.show().unwrap();
+        ui
+    }
 
-        // Previous, pause and next are the shared MediaGlyphs paths, not font glyphs.
-        let icons: Vec<_> =
-            ElementHandle::find_by_element_id(&ui, "NowPlayingSpotify::control-icon").collect();
-        assert_eq!(icons.len(), 3, "three shared control icons");
-        assert!(icons.iter().all(|icon| icon.size().width > 0.0));
+    #[test]
+    fn spotify_tile_controls_use_the_shared_playback_icons() {
+        use i_slint_backend_testing::ElementHandle;
+
+        let icons = |w: u16, h: u16| {
+            let ui = spotify_window(w, h, "pads", |_| {});
+            let id = "NowPlayingSpotify::control-icon";
+            let icons: Vec<_> = ElementHandle::find_by_element_id(&ui, id).collect();
+            assert!(icons.iter().all(|icon| icon.size().width > 0.0));
+            icons.len()
+        };
+        // Shuffle, previous, pause, next and repeat are the shared MediaGlyphs paths, not font
+        // glyphs: five on a 4x1 row and a 2x2 Tile, the three core ones on a 1x2 Tile.
+        assert_eq!(icons(968, 145), 5, "4x1");
+        assert_eq!(icons(476, 306), 5, "2x2");
+        assert_eq!(icons(230, 306), 3, "1x2");
+    }
+
+    #[test]
+    fn spotify_tile_lights_shuffle_and_repeat_from_the_live_values() {
+        use i_slint_backend_testing::ElementHandle;
+
+        let lit = |shuffle: bool, repeat: i32| {
+            let ui = spotify_window(968, 145, "pads", |live| {
+                live.shuffle = shuffle;
+                live.repeat = repeat;
+            });
+            ElementHandle::find_by_element_id(&ui, "NowPlayingSpotify::lit-mark").count()
+        };
+        assert_eq!(lit(false, 0), 0, "both off");
+        assert_eq!(lit(true, 0), 1, "shuffle on");
+        assert_eq!(lit(false, 1), 1, "repeat all");
+        assert_eq!(lit(true, 2), 2, "shuffle on, repeat one");
+        // The `repeat` stream: 0 off, 1 all, 2 one; anything else draws off.
+        assert_eq!(
+            [None, Some(0.0), Some(1.0), Some(2.0), Some(3.0)].map(repeat_mode),
+            [0, 0, 1, 2, 0]
+        );
+    }
+
+    #[test]
+    fn the_spotify_cover_and_title_are_named_open_in_spotify() {
+        use i_slint_backend_testing::ElementHandle;
+
+        let named = |state: i32, w: u16, h: u16, style: &str| {
+            let ui = spotify_window(w, h, style, |live| live.state = state);
+            ElementHandle::find_by_accessible_label(&ui, "Open in Spotify").count()
+        };
+        assert_eq!(named(2, 476, 306, "split"), 2, "the cover and the title");
+        assert_eq!(named(1, 476, 306, "pads"), 2, "paused");
+        assert_eq!(
+            named(2, 230, 306, "text"),
+            1,
+            "no cover: the title is the link"
+        );
+        assert_eq!(
+            named(0, 476, 306, "split"),
+            0,
+            "nothing playing opens nothing"
+        );
     }
 
     #[test]

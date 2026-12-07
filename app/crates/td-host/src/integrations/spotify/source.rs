@@ -147,13 +147,13 @@ pub fn tile_demand(tile: &Tile) -> Option<(bool, bool)> {
 pub struct Spotify {
     engine: Arc<Engine>,
     worker: Option<Arc<Signal>>,
-    /// Opens a Tile's Open Spotify link in the default app: the Spotify app or the web player.
+    /// Opens what a Tile's cover or title links to in the default app: the Spotify app or the web player.
     /// It opens nothing until [`Self::with_links`] sets the transport's browser.
     links: Arc<dyn Browser>,
 }
 
-/// The Now playing part that opens what's playing in Spotify.
-pub const OPEN_SPOTIFY: &str = "open_spotify";
+/// The Now playing part that opens what's playing in Spotify: a tap on the cover or the title.
+pub const OPEN: &str = td_core::live::OPEN_PART;
 
 #[derive(Default)]
 struct Signal {
@@ -172,7 +172,7 @@ impl Spotify {
         }
     }
 
-    /// Opens Open Spotify links with `links`: the system browser in production, a fake in tests.
+    /// Opens Tile links with `links`: the system browser in production, a fake in tests.
     pub fn with_links(mut self, links: Arc<dyn Browser>) -> Self {
         self.links = links;
         self
@@ -269,7 +269,7 @@ impl Control for Spotify {
         if !account.is_empty() {
             return Err(ControlError::UnknownAccount);
         }
-        if action == OPEN_SPOTIFY {
+        if action == OPEN {
             // The link comes from the last snapshot and is always https://open.spotify.com/….
             let link = self
                 .engine
@@ -280,7 +280,10 @@ impl Control for Spotify {
                 .open(&link)
                 .map_err(|_| ControlError::Unavailable(copy::OPEN.into()));
         }
-        if !matches!(action, "previous" | "play_pause" | "next") {
+        if !matches!(
+            action,
+            "previous" | "play_pause" | "next" | "shuffle" | "repeat"
+        ) {
             return Err(ControlError::UnknownAction);
         }
         self.engine

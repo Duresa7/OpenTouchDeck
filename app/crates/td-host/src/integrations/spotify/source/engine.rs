@@ -10,8 +10,8 @@ use super::super::{
         Artwork, BusyAction, ConnectTarget, ConnectTargetRow, ConnectionPhase, ItemKind, ItemUri,
         NoticeSeverity, PageNotice, PlaybackControl, PlaybackIntent, PlaybackQueue,
         PlaybackSnapshot, PlaybackState, PlaylistRow, PlaylistShortcut, PlaylistUri, PresetId,
-        PresetRow, QueueRow, RowKey, SavedState, SpotifyAction, SpotifyError, SpotifyPageIntent,
-        SpotifyPageModel, SpotifyPlaybackModel, UnavailableReason,
+        PresetRow, QueueRow, RepeatMode, RowKey, SavedState, SpotifyAction, SpotifyError,
+        SpotifyPageIntent, SpotifyPageModel, SpotifyPlaybackModel, UnavailableReason,
     },
     tokens::{AccessToken, TokenSource},
 };
@@ -1156,11 +1156,25 @@ impl Engine {
     }
 
     /// Dispatches a playback press from a Device's Now playing Tile and waits for Spotify's answer.
+    /// Shuffle toggles and repeat moves to its next mode (off, all, one, off) from the last snapshot.
     pub fn act(&self, action: &str, timeout: Duration) -> Result<(), SpotifyError> {
         let intent = match action {
             "previous" => PlaybackIntent::Previous,
             "play_pause" => PlaybackIntent::PlayPause,
             "next" => PlaybackIntent::Next,
+            "shuffle" | "repeat" => {
+                let state = self.state.lock().unwrap();
+                let playback = state.playback.as_ref().ok_or(SpotifyError::Idle)?;
+                if action == "shuffle" {
+                    PlaybackIntent::Shuffle(!playback.shuffle.unwrap_or(false))
+                } else {
+                    PlaybackIntent::Repeat(match playback.repeat.unwrap_or_default() {
+                        RepeatMode::Off => RepeatMode::Context,
+                        RepeatMode::Context => RepeatMode::Track,
+                        RepeatMode::Track => RepeatMode::Off,
+                    })
+                }
+            }
             _ => return Err(SpotifyError::Unavailable),
         };
         let key = self
@@ -1674,7 +1688,7 @@ impl Engine {
         }
     }
 
-    /// The validated `open.spotify.com` link of what's playing, for a Tile's Open Spotify.
+    /// The validated `open.spotify.com` link of what's playing, for a tap on a Tile's cover or title.
     /// It reads the last snapshot only: it never calls the Web API.
     pub fn playing_link(&self) -> Result<Url, SpotifyError> {
         let key = self

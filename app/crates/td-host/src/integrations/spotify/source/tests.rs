@@ -1028,7 +1028,7 @@ fn a_device_press_waits_for_spotify() {
     );
 }
 
-/// Records the links Open Spotify asks to open, instead of starting a browser.
+/// Records the links a Tile's cover or title asks to open, instead of starting a browser.
 #[derive(Default)]
 struct Links(std::sync::Mutex<Vec<String>>);
 
@@ -1040,12 +1040,11 @@ impl super::super::oauth::Browser for Links {
 }
 
 #[test]
-fn open_spotify_opens_what_is_playing_without_the_web_api() {
+fn the_open_part_opens_what_is_playing_without_the_web_api() {
     let rig = Rig::default();
     let links = std::sync::Arc::new(Links::default());
     let spotify = Spotify::manual(rig.deps()).with_links(links.clone());
-    let open =
-        |spotify: &Spotify| crate::integrations::Control::act(spotify, "", OPEN_SPOTIFY, S(1));
+    let open = |spotify: &Spotify| crate::integrations::Control::act(spotify, "", OPEN, S(1));
     assert_eq!(
         open(&spotify),
         Err(crate::integrations::ControlError::Unavailable(
@@ -1065,9 +1064,68 @@ fn open_spotify_opens_what_is_playing_without_the_web_api() {
         Vec::<String>::new(),
         "no Web API call"
     );
+    // The header pill is gone: its old part name opens nothing.
+    for part in ["metadata", "open_spotify"] {
+        assert_eq!(
+            crate::integrations::Control::act(&spotify, "", part, S(1)),
+            Err(crate::integrations::ControlError::UnknownAction),
+            "{part}"
+        );
+    }
+}
+
+/// Presses `part` on a Device's Now playing Tile and steps the source until Spotify answers.
+fn press(spotify: &std::sync::Arc<Spotify>, part: &'static str) {
+    let pressing = spotify.clone();
+    let press =
+        std::thread::spawn(move || crate::integrations::Control::act(&*pressing, "", part, S(5)));
+    let deadline = Instant::now() + S(5);
+    while !press.is_finished() && Instant::now() < deadline {
+        spotify.engine().step();
+        std::thread::yield_now();
+    }
+    assert_eq!(press.join().unwrap(), Ok(()), "{part}");
+}
+
+#[test]
+fn a_tile_toggles_shuffle_and_cycles_repeat_through_act() {
+    let (rig, spotify) = rig();
+    for part in ["shuffle", "repeat"] {
+        assert_eq!(
+            crate::integrations::Control::act(&spotify, "", part, S(1)),
+            Err(crate::integrations::ControlError::Unavailable(
+                copy::IDLE.into()
+            )),
+            "{part} while nothing is playing"
+        );
+    }
+    playing(&rig, &spotify);
+    let spotify = std::sync::Arc::new(spotify);
+    rig.api.take_calls();
+    // The fixture starts with shuffle off and repeat off.
+    press(&spotify, "shuffle");
+    assert_eq!(spotify.page().playback.shuffle, Some(true));
+    press(&spotify, "shuffle");
+    assert_eq!(spotify.page().playback.shuffle, Some(false));
+    for mode in [RepeatMode::Context, RepeatMode::Track, RepeatMode::Off] {
+        press(&spotify, "repeat");
+        assert_eq!(spotify.page().playback.repeat, Some(mode));
+    }
+    let writes: Vec<String> = rig
+        .api
+        .take_calls()
+        .into_iter()
+        .filter(|call| call.starts_with("shuffle") || call.starts_with("repeat"))
+        .collect();
     assert_eq!(
-        crate::integrations::Control::act(&spotify, "", "metadata", S(1)),
-        Err(crate::integrations::ControlError::UnknownAction)
+        writes,
+        [
+            "shuffle true",
+            "shuffle false",
+            "repeat context",
+            "repeat track",
+            "repeat off",
+        ]
     );
 }
 

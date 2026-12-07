@@ -288,7 +288,8 @@ reconnection. The editor never offers approve or deny buttons.
 | Volume looks | Pill, Rail, Fader, Steps |
 | Now playing looks | Classic, Poster, Pads, Text |
 | Spotify Tile too small for its look | Make this Tile larger |
-| Spotify track link (opens what's playing in the Spotify app or web player) | Open Spotify |
+| Spotify Tile cover and title/artist (accessible name; a tap opens what's playing in the Spotify app or web player) | Open in Spotify |
+| Spotify Tile shuffle and repeat (icons, lit in the accent when on; wide one-row and 2-row Tiles) | Same icons and states as the Plugin page's Shuffle and Repeat |
 | Look choice accessible name | `Look: {name}`, for example `Look: Bar` |
 
 ## Patterns
@@ -1768,7 +1769,7 @@ Firmware, draws its latest value as the Device's built-in widget does.
 | Successful previous action | Previous track. |
 | Successful play_pause action | Playback changed. |
 | Successful next action | Next track. |
-| Successful open_spotify action | Opened Spotify. |
+| Successful open action (Spotify Tile cover or title) | Opened Spotify. |
 | Cover storage failure | {device} is out of space for cover art. Remove unused Assets, then retry. |
 | Too many cover Tiles (`layout.live_image_limit`) | This Layout has too many Now playing Tiles for {device}. Remove one, then send it again. |
 | Volume description | Shows and sets this PC's volume. |

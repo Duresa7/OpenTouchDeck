@@ -415,12 +415,11 @@ pub struct NowPlayingLayout {
     /// Inner rectangle of the Spotify brand mark (excluding clear space), when present.
     pub mark: Option<PixelRect>,
     pub mark_kind: Option<SpotifyMarkKind>,
-    /// Track link hit region (`"open_spotify"`), when present.
-    pub link: Option<PixelRect>,
-    /// Space kept beside the track link for a full-metadata button. Nothing draws or hits it
-    /// yet: Open Spotify already shows the untruncated track, artist and album.
-    pub metadata: Option<PixelRect>,
-    /// Wire part name and its half-open rectangle.
+    /// Whether the control row also draws shuffle and repeat: shuffle, previous, play/pause,
+    /// next, repeat. Only Spotify Tiles with room for five controls do.
+    pub shuffle_repeat: bool,
+    /// Wire part name and its half-open rectangle. A Spotify Tile's cover and title/artist area
+    /// are both the `"open"` part, which opens what's playing in Spotify.
     pub parts: Vec<(&'static str, PixelRect)>,
 }
 
@@ -479,32 +478,31 @@ pub fn now_playing_layout(w: u16, h: u16) -> NowPlayingLayout {
         controls_rect,
         mark: None,
         mark_kind: None,
-        link: None,
-        metadata: None,
+        shuffle_repeat: false,
         parts,
     }
 }
 
+/// The Now playing part that opens what's playing in Spotify: a tap on the cover or on the
+/// title and artist.
+pub const OPEN_PART: &str = "open";
+/// The Spotify control row with room for shuffle and repeat, in drawing order.
+pub const SPOTIFY_FIVE_PARTS: [&str; 5] = ["shuffle", "previous", "play_pause", "next", "repeat"];
+const SPOTIFY_THREE_PARTS: [&str; 3] = ["previous", "play_pause", "next"];
+
 const SPOTIFY_ART_MIN: u16 = 48;
 const SPOTIFY_ART_MAX: u16 = 256;
-const SPOTIFY_LINK_W_LARGE: u16 = 124;
-const SPOTIFY_LINK_H_LARGE: u16 = 32;
-const SPOTIFY_META_LARGE: u16 = 32;
-const SPOTIFY_LINK_W_COMPACT: u16 = 112;
-const SPOTIFY_LINK_H_COMPACT: u16 = 30;
-const SPOTIFY_META_COMPACT: u16 = 30;
-const SPOTIFY_HEADER_GAP: u16 = 6;
 const SPOTIFY_TEXT_MIN_W: u16 = 140;
 const SPOTIFY_TEXT_MIN_H: u16 = 44;
-/// The pad row of a wide one-row Pads Tile, and the column width that moves it beside the text.
-const SPOTIFY_PADS_ROW_W: u16 = 216;
-const SPOTIFY_PADS_ROW_MIN_W: u16 = SPOTIFY_PADS_ROW_W + 12 + 2 * SPOTIFY_TEXT_MIN_W;
+/// The smallest control row that fits five controls of at least 48 by 44 design pixels.
+const SPOTIFY_FIVE_W: u16 = 240;
+const SPOTIFY_FIVE_MIN_H: u16 = 44;
+/// The column width from which a one-row Tile (3x1, 4x1) puts a five-control row beside the text.
+const SPOTIFY_WIDE_ROW_MIN_W: u16 = SPOTIFY_FIVE_W + 12 + 2 * SPOTIFY_TEXT_MIN_W;
 
 struct SpotifyHeader {
     mark: PixelRect,
     mark_kind: SpotifyMarkKind,
-    link: PixelRect,
-    metadata: PixelRect,
     bottom: i32,
 }
 
@@ -512,9 +510,6 @@ struct HeaderCandidate {
     kind: SpotifyMarkKind,
     mark_w: u16,
     mark_h: u16,
-    link_w: u16,
-    link_h: u16,
-    meta_s: u16,
 }
 
 const LARGE_HEADER_CANDIDATES: &[HeaderCandidate] = &[
@@ -522,25 +517,16 @@ const LARGE_HEADER_CANDIDATES: &[HeaderCandidate] = &[
         kind: SpotifyMarkKind::FullLogo,
         mark_w: 81,
         mark_h: 22,
-        link_w: SPOTIFY_LINK_W_LARGE,
-        link_h: SPOTIFY_LINK_H_LARGE,
-        meta_s: SPOTIFY_META_LARGE,
     },
     HeaderCandidate {
         kind: SpotifyMarkKind::FullLogo,
         mark_w: 74,
         mark_h: 20,
-        link_w: SPOTIFY_LINK_W_COMPACT,
-        link_h: SPOTIFY_LINK_H_COMPACT,
-        meta_s: SPOTIFY_META_COMPACT,
     },
     HeaderCandidate {
         kind: SpotifyMarkKind::Icon,
         mark_w: 23,
         mark_h: 22,
-        link_w: SPOTIFY_LINK_W_COMPACT,
-        link_h: SPOTIFY_LINK_H_COMPACT,
-        meta_s: SPOTIFY_META_COMPACT,
     },
 ];
 
@@ -549,17 +535,11 @@ const COMPACT_HEADER_CANDIDATES: &[HeaderCandidate] = &[
         kind: SpotifyMarkKind::FullLogo,
         mark_w: 74,
         mark_h: 20,
-        link_w: SPOTIFY_LINK_W_COMPACT,
-        link_h: SPOTIFY_LINK_H_COMPACT,
-        meta_s: SPOTIFY_META_COMPACT,
     },
     HeaderCandidate {
         kind: SpotifyMarkKind::Icon,
         mark_w: 23,
         mark_h: 22,
-        link_w: SPOTIFY_LINK_W_COMPACT,
-        link_h: SPOTIFY_LINK_H_COMPACT,
-        meta_s: SPOTIFY_META_COMPACT,
     },
 ];
 
@@ -574,40 +554,54 @@ fn spotify_header(x: i32, y: i32, w: u16, large: bool) -> Option<SpotifyHeader> 
 
     for c in candidates {
         let clear = c.mark_h.div_ceil(2);
-        let mark_outer_w = c.mark_w + 2 * clear;
-        let band_h = (c.mark_h + 2 * clear).max(c.link_h).max(c.meta_s);
-        let min_w = mark_outer_w + c.link_w + SPOTIFY_HEADER_GAP + c.meta_s;
-        if w >= min_w {
+        let band_h = c.mark_h + 2 * clear;
+        if w >= c.mark_w + 2 * clear {
             let mark = PixelRect {
                 x: x + i32::from(clear),
-                y: y + i32::from((band_h - c.mark_h) / 2),
+                y: y + i32::from(clear),
                 w: c.mark_w,
                 h: c.mark_h,
-            };
-            let meta_x = x + i32::from(w - c.meta_s);
-            let link_x = meta_x - i32::from(SPOTIFY_HEADER_GAP + c.link_w);
-            let link = PixelRect {
-                x: link_x,
-                y: y + i32::from((band_h - c.link_h) / 2),
-                w: c.link_w,
-                h: c.link_h,
-            };
-            let metadata = PixelRect {
-                x: meta_x,
-                y: y + i32::from((band_h - c.meta_s) / 2),
-                w: c.meta_s,
-                h: c.meta_s,
             };
             return Some(SpotifyHeader {
                 mark,
                 mark_kind: c.kind,
-                link,
-                metadata,
                 bottom: y + i32::from(band_h),
             });
         }
     }
     None
+}
+
+/// The control row width beside the text on a one-row Tile: five controls on a wide one (3x1,
+/// 4x1), otherwise at most `three` for the three core ones, keeping `gap` and the text's minimum.
+fn spotify_side_row_w(col_w: u16, three: u16, gap: u16) -> u16 {
+    if col_w >= SPOTIFY_WIDE_ROW_MIN_W {
+        SPOTIFY_FIVE_W
+    } else {
+        three.min(col_w - SPOTIFY_TEXT_MIN_W - gap)
+    }
+}
+
+/// Splits `row` into equal parts named `names`, the last one taking the remainder.
+fn spotify_row_parts(row: PixelRect, names: &[&'static str]) -> Vec<(&'static str, PixelRect)> {
+    let n = names.len() as u16;
+    let each = row.w / n;
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let i = i as u16;
+            (
+                *name,
+                PixelRect {
+                    x: row.x + i32::from(i * each),
+                    y: row.y,
+                    w: if i + 1 == n { row.w - i * each } else { each },
+                    h: row.h,
+                },
+            )
+        })
+        .collect()
 }
 
 fn spotify_build_layout(
@@ -618,28 +612,21 @@ fn spotify_build_layout(
     controls_rect: PixelRect,
     header: SpotifyHeader,
 ) -> NowPlayingLayout {
-    let mut parts = Vec::with_capacity(4);
-    if controls {
-        let each = controls_rect.w / 3;
-        for (i, name) in ["previous", "play_pause", "next"].into_iter().enumerate() {
-            parts.push((
-                name,
-                PixelRect {
-                    x: controls_rect.x + i as i32 * i32::from(each),
-                    y: controls_rect.y,
-                    w: if i == 2 {
-                        controls_rect.w - 2 * each
-                    } else {
-                        each
-                    },
-                    h: controls_rect.h,
-                },
-            ));
-        }
+    let shuffle_repeat =
+        controls && controls_rect.w >= SPOTIFY_FIVE_W && controls_rect.h >= SPOTIFY_FIVE_MIN_H;
+    let mut parts = if shuffle_repeat {
+        spotify_row_parts(controls_rect, &SPOTIFY_FIVE_PARTS)
+    } else if controls {
+        spotify_row_parts(controls_rect, &SPOTIFY_THREE_PARTS)
     } else {
-        parts.push(("play_pause", controls_rect));
+        vec![("play_pause", controls_rect)]
+    };
+    // Spotify asks that its content link back: the cover and the title and artist open it.
+    // Where there is no cover, the title is the link on its own.
+    if let Some(art) = art {
+        parts.push((OPEN_PART, art));
     }
-    parts.push(("open_spotify", header.link));
+    parts.push((OPEN_PART, text));
     NowPlayingLayout {
         art,
         art_radius,
@@ -651,15 +638,14 @@ fn spotify_build_layout(
         controls_rect: Some(controls_rect),
         mark: Some(header.mark),
         mark_kind: Some(header.mark_kind),
-        link: Some(header.link),
-        metadata: Some(header.metadata),
+        shuffle_repeat,
         parts,
     }
 }
 
 /// Computes the Spotify-compliant layout for a Tile of `(w, h)` design pixels and `style`,
 /// returning `None` when the Tile cannot fit the required art, brand mark with clear space,
-/// track link, full-metadata trigger and transport controls without overlap.
+/// title link and transport controls without overlap.
 pub fn spotify_now_playing_layout(
     w: u16,
     h: u16,
@@ -723,7 +709,7 @@ pub fn spotify_now_playing_layout(
                     return None;
                 }
                 if col_w >= SPOTIFY_TEXT_MIN_W + 12 + 168 {
-                    let ctrl_w = 180.min(col_w - SPOTIFY_TEXT_MIN_W - 12);
+                    let ctrl_w = spotify_side_row_w(col_w, 180, 12);
                     let controls_rect = PixelRect {
                         x: col_x + i32::from(col_w - ctrl_w),
                         y: body_y + i32::from((body_h - ctrl_h) / 2),
@@ -794,7 +780,12 @@ pub fn spotify_now_playing_layout(
                         w: art_s,
                         h: art_s,
                     };
-                    let ctrl_w = (inner_w / 2).clamp(174, 216);
+                    // Room for five controls beside text of the minimum width: shuffle and repeat.
+                    let ctrl_w = if inner_w >= SPOTIFY_FIVE_W + 14 + SPOTIFY_TEXT_MIN_W {
+                        (inner_w / 2).clamp(SPOTIFY_FIVE_W, 280)
+                    } else {
+                        (inner_w / 2).clamp(174, 216)
+                    };
                     let text_w = inner_w.checked_sub(ctrl_w + 14)?;
                     if text_w < SPOTIFY_TEXT_MIN_W {
                         return None;
@@ -892,7 +883,7 @@ pub fn spotify_now_playing_layout(
                     return None;
                 }
                 if panel_w >= SPOTIFY_TEXT_MIN_W + 12 + 168 {
-                    let ctrl_w = 180.min(panel_w - SPOTIFY_TEXT_MIN_W - 12);
+                    let ctrl_w = spotify_side_row_w(panel_w, 180, 12);
                     let controls_rect = PixelRect {
                         x: panel_x + i32::from(panel_w - ctrl_w),
                         y: body_y + i32::from((body_h - ctrl_h) / 2),
@@ -1073,8 +1064,8 @@ pub fn spotify_now_playing_layout(
                 let col_x = art.x + i32::from(art.w + pad);
                 let col_w = w.checked_sub(u16::try_from(col_x).ok()?.checked_add(pad)?)?;
                 let header = spotify_header(col_x, 0, col_w, false)?;
-                if col_w >= SPOTIFY_PADS_ROW_MIN_W {
-                    // A wide one-row Tile (3x1, 4x1): the three pads sit right of the text,
+                if col_w >= SPOTIFY_WIDE_ROW_MIN_W {
+                    // A wide one-row Tile (3x1, 4x1): the five pads sit right of the text,
                     // as the other looks place their controls, instead of a long strip below it.
                     let body_y = header.bottom + 4;
                     let body_h = u16::try_from(i32::from(h.checked_sub(pad)?) - body_y).ok()?;
@@ -1082,7 +1073,7 @@ pub fn spotify_now_playing_layout(
                     if body_h < SPOTIFY_TEXT_MIN_H || ctrl_h < 44 {
                         return None;
                     }
-                    let ctrl_w = SPOTIFY_PADS_ROW_W;
+                    let ctrl_w = SPOTIFY_FIVE_W;
                     let controls_rect = PixelRect {
                         x: col_x + i32::from(col_w - ctrl_w),
                         y: body_y + i32::from((body_h - ctrl_h) / 2),
@@ -1216,7 +1207,7 @@ pub fn spotify_now_playing_layout(
                     return None;
                 }
                 if inner_w >= SPOTIFY_TEXT_MIN_W + 14 + 174 {
-                    let ctrl_w = 186.min(inner_w - SPOTIFY_TEXT_MIN_W - 14);
+                    let ctrl_w = spotify_side_row_w(inner_w, 186, 14);
                     let controls_rect = PixelRect {
                         x: i32::from(pad_x + inner_w - ctrl_w),
                         y: body_y + i32::from((body_h - ctrl_h) / 2),
@@ -1268,8 +1259,8 @@ pub fn spotify_now_playing_layout(
 }
 
 /// Whether a Tile of `size` (in 1024×600 design pixels) and `style` can fit the Spotify variant's
-/// required art (when not omitted for limited space), brand mark with clear space, track link,
-/// full-metadata trigger and transport controls.
+/// required art (when not omitted for limited space), brand mark with clear space, title link and
+/// transport controls.
 pub fn spotify_variant_fits(size: ScreenSize, style: &str) -> bool {
     spotify_now_playing_layout(size.w, size.h, NowPlayingStyle::parse(style)).is_some()
 }
@@ -1292,8 +1283,7 @@ pub fn now_playing_layout_for(w: u16, h: u16, style: &str, variant: &str) -> Now
         controls_rect: None,
         mark: None,
         mark_kind: None,
-        link: None,
-        metadata: None,
+        shuffle_repeat: false,
         parts: Vec::new(),
     })
 }

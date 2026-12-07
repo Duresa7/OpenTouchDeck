@@ -294,7 +294,7 @@ fn outside_points_orientation_and_cover_crops() {
 }
 
 #[test]
-fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_include_link_and_mark() {
+fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_open_from_cover_and_title() {
     use td_core::live::{SpotifyMarkKind, now_playing_layout_for, spotify_variant_fits};
 
     let within_tile = |r: PixelRect, w: u16, h: u16| {
@@ -388,49 +388,59 @@ fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_include_link_and_ma
                 "{style} {w}x{h} mark exclusion {exclusion:?} exceeds tile"
             );
 
-            // The track link exists and is hittable; the full-metadata space is not.
-            let link = layout
-                .link
-                .unwrap_or_else(|| panic!("{style} {w}x{h} missing track link region"));
+            // The cover and the title/artist area open what's playing; nothing else does.
+            let open: Vec<PixelRect> = layout
+                .parts
+                .iter()
+                .filter(|(name, _)| *name == "open")
+                .map(|(_, rect)| *rect)
+                .collect();
+            let text_area = PixelRect {
+                x: layout.text_x,
+                y: layout.text_y,
+                w: layout.text_w,
+                h: layout.text_h,
+            };
+            let mut expected_open: Vec<PixelRect> = layout.art.into_iter().collect();
+            expected_open.push(text_area);
+            assert_eq!(
+                open, expected_open,
+                "{style} {w}x{h} the cover and the title are the open part"
+            );
+            for rect in &open {
+                let (cx, cy) = (rect.x + i32::from(rect.w) / 2, rect.y + i32::from(rect.h) / 2);
+                assert_eq!(
+                    layout.part_at(cx, cy, 2),
+                    Some("open"),
+                    "{style} {w}x{h} {rect:?} center must hit open"
+                );
+                assert_eq!(
+                    layout.part_at(cx, cy, 0),
+                    None,
+                    "{style} {w}x{h} idle open must not fire"
+                );
+            }
             assert!(
-                within_tile(link, w, h),
-                "{style} {w}x{h} link {link:?} outside tile"
+                layout
+                    .parts
+                    .iter()
+                    .all(|(name, _)| !matches!(*name, "open_spotify" | "metadata")),
+                "{style} {w}x{h} no header pill or metadata part remains"
             );
-            assert_eq!(
-                layout.part_at(
-                    link.x + i32::from(link.w) / 2,
-                    link.y + i32::from(link.h) / 2,
-                    2
-                ),
-                Some("open_spotify"),
-                "{style} {w}x{h} link center must hit open_spotify"
-            );
-            assert_eq!(
-                layout.part_at(
-                    link.x + i32::from(link.w) / 2,
-                    link.y + i32::from(link.h) / 2,
-                    0
-                ),
-                None,
-                "{style} {w}x{h} idle link must not fire"
-            );
-
-            let meta = layout
-                .metadata
-                .unwrap_or_else(|| panic!("{style} {w}x{h} missing full-metadata region"));
-            assert!(
-                within_tile(meta, w, h),
-                "{style} {w}x{h} metadata {meta:?} outside tile"
-            );
-            assert_eq!(
-                layout.part_at(
-                    meta.x + i32::from(meta.w) / 2,
-                    meta.y + i32::from(meta.h) / 2,
-                    1
-                ),
-                None,
-                "{style} {w}x{h} nothing draws the metadata space, so nothing hits it"
-            );
+            // The header carries only the mark: nothing in its band right of the mark is a part.
+            let band_x = exclusion.x + i32::from(exclusion.w);
+            let band_right = PixelRect {
+                x: band_x,
+                y: exclusion.y,
+                w: u16::try_from(i32::from(w) - band_x).unwrap_or(0),
+                h: exclusion.h,
+            };
+            for (name, rect) in &layout.parts {
+                assert!(
+                    !rect.intersects(band_right),
+                    "{style} {w}x{h} part {name} {rect:?} sits in the header band"
+                );
+            }
 
             // Transport controls exist.
             let transport: Vec<_> = layout
@@ -475,7 +485,9 @@ fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_include_link_and_ma
                     within_tile(*rect, w, h),
                     "{style} {w}x{h} part {name} {rect:?} outside tile"
                 );
-                if let Some(art) = layout.art {
+                if let Some(art) = layout.art
+                    && *name != "open"
+                {
                     assert!(
                         !rect.intersects(art),
                         "{style} {w}x{h} part {name} {rect:?} intersects art {art:?}"
@@ -497,27 +509,34 @@ fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_include_link_and_ma
     }
 }
 
+/// The control parts of a Spotify layout, in drawing order.
+fn spotify_controls(layout: &td_core::live::NowPlayingLayout) -> Vec<(&'static str, PixelRect)> {
+    layout
+        .parts
+        .iter()
+        .filter(|(name, _)| *name != "open")
+        .copied()
+        .collect()
+}
+
 #[test]
-fn a_wide_one_row_spotify_tile_puts_all_three_controls_right_of_the_text() {
+fn a_wide_one_row_spotify_tile_puts_all_five_controls_right_of_the_text() {
     use td_core::live::now_playing_layout_for;
 
     // 3x1 and 4x1 on a 4x3 grid at 1024x600.
     for (w, h) in [(722, 145), (968, 145)] {
         for style in ["split", "poster", "pads", "text"] {
             let layout = now_playing_layout_for(w, h, style, "spotify");
-            let transport: Vec<_> = layout
-                .parts
-                .iter()
-                .filter(|(name, _)| matches!(*name, "previous" | "play_pause" | "next"))
-                .collect();
-            let names: Vec<&str> = transport.iter().map(|(name, _)| *name).collect();
+            let controls = spotify_controls(&layout);
+            let names: Vec<&str> = controls.iter().map(|(name, _)| *name).collect();
             assert_eq!(
                 names,
-                ["previous", "play_pause", "next"],
-                "{style} {w}x{h} draws all three controls"
+                ["shuffle", "previous", "play_pause", "next", "repeat"],
+                "{style} {w}x{h} draws all five controls"
             );
+            assert!(layout.shuffle_repeat, "{style} {w}x{h}");
             let text_right = layout.text_x + i32::from(layout.text_w);
-            for (name, rect) in transport {
+            for (name, rect) in controls {
                 assert!(
                     rect.x >= text_right,
                     "{style} {w}x{h} {name} {rect:?} overlaps text ending at {text_right}"
@@ -526,9 +545,95 @@ fn a_wide_one_row_spotify_tile_puts_all_three_controls_right_of_the_text() {
                     rect.x + i32::from(rect.w) <= i32::from(w),
                     "{style} {w}x{h} {name} {rect:?} stays inside the Tile"
                 );
+                assert!(
+                    rect.w >= 48 && rect.h >= 44,
+                    "{style} {w}x{h} {name} {rect:?} keeps a 48x44 target"
+                );
             }
         }
     }
+}
+
+#[test]
+fn two_row_spotify_tiles_draw_five_controls_and_small_ones_keep_three() {
+    use td_core::live::now_playing_layout_for;
+
+    // 2x2, 3x2 and 4x2 on a 4x3 grid: every look has room for shuffle and repeat.
+    for (w, h) in [(476, 306), (722, 306), (968, 306)] {
+        for style in ["split", "poster", "pads", "text"] {
+            let layout = now_playing_layout_for(w, h, style, "spotify");
+            let controls = spotify_controls(&layout);
+            let names: Vec<&str> = controls.iter().map(|(name, _)| *name).collect();
+            assert_eq!(
+                names,
+                ["shuffle", "previous", "play_pause", "next", "repeat"],
+                "{style} {w}x{h} draws five controls in order"
+            );
+            // Left to right, touching, the same height, each at least 48x44.
+            for pair in controls.windows(2) {
+                let ((_, a), (_, b)) = (pair[0], pair[1]);
+                assert_eq!(a.x + i32::from(a.w), b.x, "{style} {w}x{h} {a:?} {b:?}");
+                assert_eq!((a.y, a.h), (b.y, b.h), "{style} {w}x{h}");
+            }
+            for (name, rect) in &controls {
+                assert!(
+                    rect.w >= 48 && rect.h >= 44,
+                    "{style} {w}x{h} {name} {rect:?} keeps a 48x44 target"
+                );
+            }
+        }
+    }
+
+    // 1x2 and 2x1: too small for five, so the three core controls (or one play/pause) stay.
+    for (w, h) in [(230, 306), (476, 145)] {
+        for style in ["split", "poster", "pads", "text"] {
+            let layout = now_playing_layout_for(w, h, style, "spotify");
+            if layout.mark.is_none() {
+                continue;
+            }
+            let names: Vec<&str> = spotify_controls(&layout)
+                .iter()
+                .map(|(name, _)| *name)
+                .collect();
+            assert!(!layout.shuffle_repeat, "{style} {w}x{h}");
+            assert!(
+                names == ["previous", "play_pause", "next"] || names == ["play_pause"],
+                "{style} {w}x{h} keeps the core controls only: {names:?}"
+            );
+        }
+    }
+    let one_by_two = now_playing_layout_for(230, 306, "pads", "spotify");
+    let names: Vec<&str> = spotify_controls(&one_by_two)
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(names, ["previous", "play_pause", "next"]);
+}
+
+#[test]
+fn a_spotify_tile_without_a_cover_makes_its_title_the_link() {
+    use td_core::live::now_playing_layout_for;
+
+    // A 1x2 Text Tile leaves the cover out for space.
+    let layout = now_playing_layout_for(230, 306, "text", "spotify");
+    assert_eq!(layout.art, None);
+    let open: Vec<PixelRect> = layout
+        .parts
+        .iter()
+        .filter(|(name, _)| *name == "open")
+        .map(|(_, rect)| *rect)
+        .collect();
+    let title = PixelRect {
+        x: layout.text_x,
+        y: layout.text_y,
+        w: layout.text_w,
+        h: layout.text_h,
+    };
+    assert_eq!(open, [title]);
+    assert_eq!(
+        layout.part_at(layout.text_x + 4, layout.text_y + 4, 1),
+        Some("open")
+    );
 }
 
 #[test]

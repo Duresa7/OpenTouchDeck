@@ -229,7 +229,7 @@ fn spotify_tile_look_snapshots() {
             ];
         }
         let mut specs = vec![
-            // Large 2x2 (476x306 design px): 8 px radius, full logo, 3 controls.
+            // Large 2x2 (476x306 design px): 8 px radius, full logo, five controls.
             ([0, 0, 2, 2], 2, "", false),
             // Medium 2x1 (476x145 design px): 4 px radius (text omits art in limited space).
             ([0, 2, 1, 2], 2, "", false),
@@ -237,11 +237,11 @@ fn spotify_tile_look_snapshots() {
             ([2, 0, 1, 2], 1, "", true),
         ];
         // Add a tall-narrow 1x2 (230x306, standalone Spotify icon) for vertical-friendly looks,
-        // or a second 2x1 Paused tile with pressed track link for side-by-side split.
+        // or a second 2x1 Paused tile for side-by-side split. Both show a pressed title link.
         if td_core::live::spotify_variant_fits(ScreenSize { w: 230, h: 306 }, style) {
-            specs.push(([1, 2, 2, 1], 2, "open_spotify", false));
+            specs.push(([1, 2, 2, 1], 2, "open", false));
         } else {
-            specs.push(([1, 2, 1, 2], 1, "open_spotify", false));
+            specs.push(([1, 2, 1, 2], 1, "open", false));
         }
         // Small 1x1 (230x145): too small for the Spotify look; shows icon + "Make this Tile larger".
         specs.push(([2, 3, 1, 1], 2, "", false));
@@ -271,6 +271,9 @@ fn spotify_tile_look_snapshots() {
                     state,
                     stale,
                     pressed_part: pressed.into(),
+                    // Playing Tiles show shuffle lit; repeat shows one, or all on a paused Tile.
+                    shuffle: state == 2,
+                    repeat: if state == 2 { 2 } else { 1 },
                     ..DeckLiveData::default()
                 };
                 super::apply_now_playing_layout(&mut live, &layout);
