@@ -1264,32 +1264,60 @@ component Secret inherits VerticalLayout {
         label-width: root.names;
         info-about: root.secret.label;
         info: "Stored in " + Integrations.page.keychain + ", never in a file.";
-        if !root.secret.typing: HorizontalLayout {
+        // "Saved" and its two actions on one line while they fit (measured from their words);
+        // short of room, "Saved" takes its own line and the actions go under it, so no font's
+        // width pushes a button out of the window.
+        // "Saved" and its two actions on one line while they fit beside the name (measured from
+        // their words); short of room, "Saved" takes its own line and the actions go under it, so
+        // no font's width pushes a button out of the window. It decides by the room the row
+        // gives it (the card's width less the names' column), never by its own size.
+        if !root.secret.typing: saved := VerticalLayout {
+            property <length> button-w: 24px;
+            property <length> line-w: saved-word.preferred-width + 8px + max(96px, self.button-w + replace-word.preferred-width) + 8px + max(96px, self.button-w + forget-word.preferred-width);
+            property <bool> one-line: self.line-w <= root.width - root.names - 16px;
             spacing: 8px;
-            Text {
-                horizontal-stretch: 1;
+            Rectangle {
+                visible: false;
+                width: 0;
+                height: 0;
+                saved-word := Text { accessible-role: none; text: "Saved"; font-size: Theme.caption; }
+                replace-word := Text { accessible-role: none; text: "Replace"; font-size: Theme.body; }
+                forget-word := Text { accessible-role: none; text: "Forget"; font-size: Theme.body; }
+            }
+            if !saved.one-line: Text {
                 accessible-role: AccessibleRole.text;
                 accessible-label: root.secret.label + ": Saved";
                 text: "Saved";
                 font-size: Theme.caption;
                 color: Theme.secondary-text;
-                vertical-alignment: center;
             }
-
-            ActionButton {
-                text: "Replace";
-                label: "Replace the " + root.secret.label.to-lowercase();
-                enabled: root.enabled;
-                clicked => {
-                    Integrations.replace-secret(root.secret.name);
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: saved.one-line ? LayoutAlignment.stretch : LayoutAlignment.start;
+                if saved.one-line: Text {
+                    horizontal-stretch: 1;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: root.secret.label + ": Saved";
+                    text: "Saved";
+                    font-size: Theme.caption;
+                    color: Theme.secondary-text;
+                    vertical-alignment: center;
                 }
-            }
-            ActionButton {
-                text: "Forget";
-                label: "Forget the " + root.secret.label.to-lowercase();
-                enabled: root.enabled;
-                clicked => {
-                    Integrations.confirming-forget = root.secret.name;
+                ActionButton {
+                    text: "Replace";
+                    label: "Replace the " + root.secret.label.to-lowercase();
+                    enabled: root.enabled;
+                    clicked => {
+                        Integrations.replace-secret(root.secret.name);
+                    }
+                }
+                ActionButton {
+                    text: "Forget";
+                    label: "Forget the " + root.secret.label.to-lowercase();
+                    enabled: root.enabled;
+                    clicked => {
+                        Integrations.confirming-forget = root.secret.name;
+                    }
                 }
             }
         }
