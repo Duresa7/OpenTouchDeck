@@ -581,37 +581,76 @@ export component SettingsPage inherits ScrollingPage {
             }
         }
 
-        // At 2.25x or narrow widths, cards stack and fill the full width (P11).
-        if root.stacked-cards: VerticalLayout {
-            spacing: Theme.space-3;
+        // At 2.25x or narrow widths, cards stack, one above the other, as wide as their widest
+        // row needs (measured from its words and control), never wider than the column.
+        if root.stacked-cards: HorizontalLayout {
+            stack := VerticalLayout {
+                spacing: Theme.space-3;
+                // A label, a 48 px gap and its control; 16 px padding each side of the card.
+                property <length> seg-w: seg-words.preferred-width + 3 * 24px + 8px;
+                property <length> device-w: 32px * Theme.icon-scale + 12px + names.preferred-width + 48px + 16px * Theme.icon-scale;
+                property <length> fit: 32px + max(
+                    theme-word.preferred-width + 48px + self.seg-w,
+                    start-word.preferred-width + 48px + 44px * Theme.icon-scale,
+                    about-word.preferred-width + 48px + version-word.preferred-width + 8px + 16px * Theme.icon-scale,
+                    self.device-w,
+                    add-word.preferred-width + 32px * Theme.icon-scale + 12px + 48px + 16px * Theme.icon-scale);
+                min-width: 0px;
+                max-width: self.fit;
+                horizontal-stretch: 1;
+                Rectangle {
+                    visible: false;
+                    width: 0;
+                    height: 0;
+                    seg-words := HorizontalLayout {
+                        Text { accessible-role: none; text: "System"; font-size: Theme.body; }
+                        Text { accessible-role: none; text: "Light"; font-size: Theme.body; }
+                        Text { accessible-role: none; text: "Dark"; font-size: Theme.body; }
+                    }
+                    theme-word := Text { accessible-role: none; text: "Theme"; font-size: Theme.body; }
+                    start-word := Text { accessible-role: none; text: "Start at sign-in"; font-size: Theme.body; }
+                    about-word := Text { accessible-role: none; text: "About"; font-size: Theme.body; }
+                    version-word := Text { accessible-role: none; text: root.version; font-size: Theme.body; }
+                    add-word := Text { accessible-role: none; text: "Add Virtual Device"; font-size: Theme.body; }
+                    names := VerticalLayout {
+                        for entry in root.devices: Text { accessible-role: none; text: entry.name; font-size: Theme.body; }
+                    }
+                }
 
-            GeneralCard {
-                pc: root.pc;
-                version: root.version;
-                set-start(on) => {
-                    root.set-start(on);
+                GeneralCard {
+                    pc: root.pc;
+                    version: root.version;
+                    set-start(on) => {
+                        root.set-start(on);
+                    }
+                    set-appearance(v) => {
+                        root.set-appearance(v);
+                    }
+                    open-about => {
+                        root.open-about();
+                    }
                 }
-                set-appearance(v) => {
-                    root.set-appearance(v);
-                }
-                open-about => {
-                    root.open-about();
+
+                DevicesCard {
+                    devices: root.devices;
+                    virtual-add: root.virtual-add;
+                    has-new-board: root.has-new-board;
+                    open-device(id) => {
+                        root.open-device(id);
+                    }
+                    add-virtual => {
+                        root.add-virtual();
+                    }
+                    open-setup => {
+                        root.open-setup();
+                    }
                 }
             }
-
-            DevicesCard {
-                devices: root.devices;
-                virtual-add: root.virtual-add;
-                has-new-board: root.has-new-board;
-                open-device(id) => {
-                    root.open-device(id);
-                }
-                add-virtual => {
-                    root.add-virtual();
-                }
-                open-setup => {
-                    root.open-setup();
-                }
+            // Takes only what the cards leave past their width.
+            Rectangle {
+                horizontal-stretch: 0.001;
+                min-width: 0px;
+                preferred-width: 0px;
             }
         }
     }
