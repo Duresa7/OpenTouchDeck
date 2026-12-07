@@ -394,7 +394,8 @@ jobs:
           "$name sha256 $hash"
 
       # The same binaries with the patch version + 1. verify-install upgrades this build to it, so an
-      # upgrade from this release onward is tested with this package's own conditions. Never released.
+      # upgrade from this release onward is tested with this package's own conditions. The rollback MSI adds an
+      # injected failure. Neither next.msi nor rollback.msi is ever released; publish refuses both.
       - name: Build the upgrade and rollback test MSIs
         shell: pwsh
         run: |
@@ -736,6 +737,8 @@ jobs:
           [ -s "release-assets/$MSI.sig" ]
           (cd release-assets && sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS")
           mv "$RUNNER_TEMP/SHA256SUMS" release-assets/SHA256SUMS
+          # The upgrade and rollback test MSIs must never ship.
+          if ls release-assets | grep -Eiq '^(next|rollback)\.msi'; then echo "::error::A test MSI is among the release assets."; exit 1; fi
 
       - name: Upload every asset to a draft release
         run: |
