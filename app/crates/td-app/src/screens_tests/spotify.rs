@@ -2027,6 +2027,73 @@ fn a_slider_drag_sends_one_level_when_let_go() {
     assert!(source.take_intents().is_empty());
 }
 
+/// The number beside the slider, read by its element ID (it is quiet to screen readers).
+fn volume_readout(rig: &Rig) -> String {
+    ElementHandle::find_by_element_id(&rig.app.ui, "SpotifyPage::volume-readout")
+        .next()
+        .expect("the volume readout")
+        .accessible_label()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The operator saw the number stay put until the drag was let go. It follows the pointer now,
+/// while the request still waits for the release.
+#[test]
+fn the_volume_number_follows_a_drag_before_it_is_let_go() {
+    let rig = Rig::start(960.0);
+    let source = open_connected(&rig);
+    assert_eq!(volume_readout(&rig), "65%");
+
+    let slider = rig.one("Volume", AccessibleRole::Slider);
+    let origin = slider.absolute_position();
+    let size = slider.size();
+    let y = origin.y + size.height / 2.0;
+    let at = |fraction: f32| slint::LogicalPosition::new(origin.x + size.width * fraction, y);
+    let window = rig.app.ui.window();
+    let left = slint::platform::PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: at(0.2),
+        button: left,
+    });
+    settle(&rig.app);
+    let pressed: u8 = volume_readout(&rig)
+        .trim_end_matches('%')
+        .parse()
+        .expect("a number");
+    assert!((8..=26).contains(&pressed), "pressed near 20 %: {pressed}");
+
+    let mut last = pressed;
+    for step in 1..=6 {
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: at(0.2 + 0.1 * step as f32),
+        });
+        settle(&rig.app);
+        let shown = volume_readout(&rig);
+        assert_eq!(shown, volume_value(&rig), "the number matches the thumb");
+        let level: u8 = shown.trim_end_matches('%').parse().expect("a number");
+        assert!(
+            level > last,
+            "the number rises with the pointer: {level} after {last}"
+        );
+        last = level;
+    }
+    assert!((74..=90).contains(&last), "dragged near 80 %: {last}");
+    assert!(
+        source.take_intents().is_empty(),
+        "nothing is sent before the drag is let go"
+    );
+
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: at(0.8),
+        button: left,
+    });
+    settle(&rig.app);
+    assert_eq!(source.take_intents(), [set_volume(last)]);
+    rest_volume_keys(&rig);
+    assert!(source.take_intents().is_empty(), "one request for the drag");
+}
+
 #[test]
 fn volume_keys_step_one_and_ten_percent_and_send_once_they_rest() {
     let rig = Rig::start(960.0);

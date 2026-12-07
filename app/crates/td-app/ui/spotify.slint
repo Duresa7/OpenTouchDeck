@@ -498,8 +498,9 @@ component MediaButton inherits Rectangle {
     }
 }
 
-// The volume slider. A drag moves only the thumb and sends one level when let go. The arrow keys
-// step 1 % and Page Up and Page Down 10 %; Rust sends once the steps rest.
+// The volume slider. A drag moves the thumb and the shown level with the pointer, and sends one
+// level when let go. The arrow keys step 1 % and Page Up and Page Down 10 %; Rust sends once the
+// steps rest.
 component VolumeSlider inherits Rectangle {
     // The level to show, 0 to 100.
     in property <int> value;
@@ -511,7 +512,9 @@ component VolumeSlider inherits Rectangle {
 
     property <bool> dragging;
     property <int> drag-value;
-    property <int> shown: self.dragging ? self.drag-value : clamp(self.value, 0, 100);
+    // The level under the thumb: the drag's while one runs, else the value. The readout beside
+    // the slider shows this, so the number follows the pointer before the drag is let go.
+    out property <int> shown: self.dragging ? self.drag-value : clamp(self.value, 0, 100);
     property <length> knob: 16px * Theme.icon-scale;
     property <length> track-w: max(1px, self.width - self.knob);
 
@@ -1625,7 +1628,8 @@ export component SpotifyPage inherits VerticalLayout {
                 ModeButtons { }
             }
 
-            // Volume: − and + step 5 %, and the slider sends a drag once, on release.
+            // Volume: − and + step 5 %, and the slider sends a drag once, on release. The readout
+            // follows the thumb while it drags.
             if Spotify.playback.has-volume: HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
@@ -1659,7 +1663,7 @@ export component SpotifyPage inherits VerticalLayout {
 
                 VerticalLayout {
                     alignment: center;
-                    VolumeSlider {
+                    volume-slider := VolumeSlider {
                         value: root.volume-now;
                         enabled: root.volume-ready;
                         commit(level) => {
@@ -1680,11 +1684,13 @@ export component SpotifyPage inherits VerticalLayout {
                     }
                 }
 
-                // The level in words. The slider says it to screen readers, so this is quiet.
-                Text {
+                // The level in words, live during a drag. The slider says it to screen readers, so
+                // this is quiet.
+                volume-readout := Text {
                     accessible-role: none;
+                    accessible-label: self.text;
                     min-width: pct-widest.preferred-width;
-                    text: root.volume-now + "%";
+                    text: volume-slider.shown + "%";
                     font-size: Theme.caption;
                     color: root.volume-ready ? Theme.secondary-text : Theme.disabled-text;
                     horizontal-alignment: right;
