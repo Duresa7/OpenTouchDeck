@@ -664,17 +664,27 @@ fn draw_as_never_offers_a_bar_for_a_percent_stream() {
     let mut checked = 0;
     for summary in r.list() {
         for entry in ENTRIES.iter().filter(|e| e.source == summary.id) {
-            for shows in entry.shows.iter().filter(|s| s.draw.contains(&Draw::Bar)) {
-                let stream = summary.streams.iter().find(|d| d.id == shows.field);
-                assert_ne!(
-                    stream.and_then(|d| d.unit.as_deref()),
-                    Some("%"),
-                    "{} offers a Bar for the percent stream {}",
-                    entry.id,
-                    shows.field
-                );
+            for shows in entry.shows {
+                // Every choice names a stream the Integration publishes, so the unit check below
+                // can't pass by finding nothing.
+                let stream = summary
+                    .streams
+                    .iter()
+                    .find(|d| d.id == shows.field)
+                    .unwrap_or_else(|| {
+                        panic!("{} shows {}, which isn't a stream", entry.id, shows.field)
+                    });
+                checked += 1;
+                if shows.draw.contains(&Draw::Bar) {
+                    assert_ne!(
+                        stream.unit.as_deref(),
+                        Some("%"),
+                        "{} offers a Bar for the percent stream {}",
+                        entry.id,
+                        shows.field
+                    );
+                }
             }
-            checked += 1;
         }
     }
     assert!(
