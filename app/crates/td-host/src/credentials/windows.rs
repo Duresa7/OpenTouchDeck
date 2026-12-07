@@ -4,7 +4,7 @@ use keyring_core::{Entry, api::CredentialStoreApi};
 use std::{
     collections::HashMap,
     io, ptr, slice,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
 };
 use windows_native_keyring_store::Store;
 use windows_sys::Win32::{
@@ -15,6 +15,12 @@ use zeroize::Zeroizing;
 
 const PREFIX: &str = "touchdeck:io.github.duresa7.touchdeck:";
 static STORE: LazyLock<Result<Arc<Store>>> = LazyLock::new(Store::new);
+/// Serializes writes, deletes and migration, so a migration can't undo a concurrent change.
+static WRITES: Mutex<()> = Mutex::new(());
+
+fn writing() -> MutexGuard<'static, ()> {
+    WRITES.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn entry(target: &str) -> Result<Entry> {
     let store = STORE.as_ref().map_err(|_| keyring::Error::NoDefaultStore)?;
@@ -58,12 +64,14 @@ pub fn password(id: &str) -> Result<Option<String>> {
 }
 
 pub fn set_secret(id: &str, value: &[u8]) -> Result<()> {
+    let _writing = writing();
     entry(&current(id))?.set_secret(value)?;
     let _ = delete_target(&legacy(id));
     Ok(())
 }
 
 pub fn set_password(id: &str, value: &str) -> Result<()> {
+    let _writing = writing();
     entry(&current(id))?.set_password(value)?;
     let _ = delete_target(&legacy(id));
     Ok(())
@@ -74,6 +82,7 @@ fn delete_target(target: &str) -> Result<()> {
 }
 
 pub fn delete(id: &str) -> Result<()> {
+    let _writing = writing();
     // Delete the fallback first so a partial failure can't make an old value reappear.
     delete_target(&legacy(id))?;
     delete_target(&current(id))
@@ -114,6 +123,8 @@ fn vault_error(_: keyring::Error) -> io::Error {
 
 /// Copy known entries as raw blobs. Passwords retain the Windows backend's UTF-16 encoding.
 pub fn migrate(id: &str) -> io::Result<()> {
+    // move_legacy re-reads the new target under the lock, so a write that won the race is kept.
+    let _writing = writing();
     move_legacy(
         id,
         |target| {

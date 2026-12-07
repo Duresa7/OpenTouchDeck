@@ -17,6 +17,7 @@ use std::{
 use td_core::app_dirs::APP_ID;
 use windows_sys::{
     Win32::{
+        Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED},
         Storage::FileSystem::*,
         System::Com::CoTaskMemFree,
         UI::Shell::{
@@ -133,7 +134,8 @@ fn delete_tree(path: &Path, depth: usize, budget: &mut Budget) -> io::Result<()>
         ));
     }
     budget.entries -= 1;
-    let Some(file) = if_present(open_no_follow(path, DELETE | FILE_READ_ATTRIBUTES))? else {
+    let access = DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
+    let Some(file) = if_present(open_no_follow(path, access))? else {
         return Ok(());
     };
     let metadata = file.metadata()?;
@@ -142,19 +144,18 @@ fn delete_tree(path: &Path, depth: usize, budget: &mut Budget) -> io::Result<()>
             delete_tree(&entry?.path(), depth + 1, budget)?;
         }
     }
-    let disposition = FILE_DISPOSITION_INFO_EX {
-        Flags: FILE_DISPOSITION_FLAG_DELETE
-            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
-            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-    };
-    // SAFETY: the structure is valid and deletion applies to the opened entry. A reparse
-    // point was opened as a link, so this cannot delete its target.
+    mark_deleted(&file, metadata.file_attributes())
+}
+
+fn set_info<T>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS, value: &T) -> io::Result<()> {
+    // SAFETY: the structure matches the class and the handle is open. Deletion applies to
+    // the opened entry; a reparse point was opened as a link, so its target is untouched.
     let status = unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),
-            FileDispositionInfoEx,
-            ptr::from_ref(&disposition).cast(),
-            mem::size_of_val(&disposition) as u32,
+            class,
+            ptr::from_ref(value).cast(),
+            mem::size_of_val(value) as u32,
         )
     };
     if status == 0 {
@@ -162,6 +163,48 @@ fn delete_tree(path: &Path, depth: usize, budget: &mut Budget) -> io::Result<()>
     } else {
         Ok(())
     }
+}
+
+/// FAT, exFAT and some network shares reject POSIX delete semantics with one of these codes.
+fn needs_classic_delete(error: &io::Error) -> bool {
+    [
+        ERROR_INVALID_PARAMETER,
+        ERROR_NOT_SUPPORTED,
+        ERROR_INVALID_FUNCTION,
+    ]
+    .iter()
+    .any(|&code| error.raw_os_error() == Some(code as i32))
+}
+
+fn mark_deleted(file: &File, attributes: u32) -> io::Result<()> {
+    let posix = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    };
+    match set_info(file, FileDispositionInfoEx, &posix) {
+        Err(error) if needs_classic_delete(&error) => {}
+        result => return result,
+    }
+    // The classic flag refuses read-only entries, so clear that first, as std's remove_dir_all
+    // does. Zero times leave them unchanged, and a zero attribute word means "no change".
+    if attributes & FILE_ATTRIBUTE_READONLY != 0 {
+        let writable = attributes & !FILE_ATTRIBUTE_READONLY;
+        let basic = FILE_BASIC_INFO {
+            FileAttributes: if writable == 0 {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                writable
+            },
+            ..Default::default()
+        };
+        set_info(file, FileBasicInfo, &basic)?;
+    }
+    set_info(
+        file,
+        FileDispositionInfo,
+        &FILE_DISPOSITION_INFO { DeleteFile: true },
+    )
 }
 
 fn read_inventory(root: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
@@ -219,27 +262,92 @@ pub fn run() -> io::Result<()> {
         ));
     }
     let _gate = install_process::gate(5_000)?;
+    // Only a running app stops the uninstall. After this, a failed step must not roll the
+    // uninstall back: keys may already be gone, and a kept program would be half-cleaned.
     install_process::stop_installed()?;
-    let known = known_credentials(&roots.local, &roots.roaming)?;
-    td_host::credentials::purge(&known).map_err(|error| {
-        io::Error::other(format!(
+    for failure in cleanup(
+        || known_credentials(&roots.local, &roots.roaming),
+        td_host::credentials::purge,
+        td_companion::startup::clear_registration,
+        || roots.purge(),
+    ) {
+        eprintln!("{failure}");
+    }
+    Ok(())
+}
+
+/// Runs every cleanup step even when one fails, and returns what failed.
+fn cleanup(
+    known: impl FnOnce() -> io::Result<Vec<String>>,
+    purge_keys: impl FnOnce(&[String]) -> io::Result<()>,
+    clear_startup: impl FnOnce() -> io::Result<()>,
+    purge_data: impl FnOnce() -> io::Result<()>,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    let known = known().unwrap_or_else(|error| {
+        failures.push(format!("Couldn't read the saved key list. {error}"));
+        Vec::new()
+    });
+    if let Err(error) = purge_keys(&known) {
+        failures.push(format!(
             "Couldn't remove saved Open TouchDeck keys. {error}"
-        ))
-    })?;
-    td_companion::startup::clear_registration().map_err(|error| {
-        io::Error::other(format!(
+        ));
+    }
+    if let Err(error) = clear_startup() {
+        failures.push(format!(
             "Couldn't remove Start at sign-in settings. {error}"
-        ))
-    })?;
-    roots.purge().map_err(|error| {
-        io::Error::other(format!("Couldn't remove Open TouchDeck app data. {error}"))
-    })
+        ));
+    }
+    if let Err(error) = purge_data() {
+        failures.push(format!("Couldn't remove Open TouchDeck app data. {error}"));
+    }
+    failures
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, process::Command};
+    use std::{cell::RefCell, env, process::Command};
+
+    #[test]
+    fn every_cleanup_step_runs_after_one_fails() {
+        let ran = RefCell::new(Vec::new());
+        let failures = cleanup(
+            || Err(io::Error::other("unreadable list")),
+            |known| {
+                ran.borrow_mut().push(format!("keys {}", known.len()));
+                Err(io::Error::other("vault locked"))
+            },
+            || {
+                ran.borrow_mut().push("startup".into());
+                Ok(())
+            },
+            || {
+                ran.borrow_mut().push("data".into());
+                Err(io::Error::other("file in use"))
+            },
+        );
+        assert_eq!(*ran.borrow(), ["keys 0", "startup", "data"]);
+        assert_eq!(failures.len(), 3, "{failures:?}");
+        assert!(failures[2].contains("file in use"));
+    }
+
+    #[test]
+    fn only_filesystems_without_posix_delete_fall_back_to_the_classic_flag() {
+        for code in [
+            ERROR_INVALID_PARAMETER,
+            ERROR_NOT_SUPPORTED,
+            ERROR_INVALID_FUNCTION,
+        ] {
+            assert!(needs_classic_delete(&io::Error::from_raw_os_error(
+                code as i32
+            )));
+        }
+        // Access denied, sharing violations and a non-empty folder stay real failures.
+        for code in [5, 32, 145] {
+            assert!(!needs_classic_delete(&io::Error::from_raw_os_error(code)));
+        }
+    }
 
     #[test]
     fn uses_known_folders_even_if_app_paths_are_overridden() {

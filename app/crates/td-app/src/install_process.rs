@@ -13,8 +13,12 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Security::{
-        Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY, TOKEN_USER,
-        TokenUser,
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
+        },
+        GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     System::{Diagnostics::ToolHelp::*, Threading::*},
 };
@@ -67,12 +71,79 @@ fn user_sid(process: HANDLE) -> io::Result<String> {
             &mut size,
         )
     })?;
-    let mut sid = ptr::null_mut();
     let user = unsafe { &*data.as_ptr().cast::<TOKEN_USER>() };
-    last_error_unless(unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid) })?;
-    let text = unsafe { windows::core::PCWSTR::from_raw(sid).to_string() };
-    unsafe { LocalFree(sid.cast()) };
-    text.map_err(io::Error::other)
+    sid_text(user.User.Sid)
+}
+
+fn sid_text(sid: PSID) -> io::Result<String> {
+    let mut text = ptr::null_mut();
+    // SAFETY: the SID is valid for the call, and the string is freed with LocalFree.
+    last_error_unless(unsafe { ConvertSidToStringSidW(sid, &mut text) })?;
+    let value = unsafe { windows::core::PCWSTR::from_raw(text).to_string() };
+    unsafe { LocalFree(text.cast()) };
+    value.map_err(io::Error::other)
+}
+
+/// Creates or opens a Global object that only this user and SYSTEM can open. The name is
+/// Global because the impersonated uninstall action runs in session 0. Another account can
+/// create the name first, so an object that already existed must be owned by this user.
+fn owned_object(
+    sid: &str,
+    create: impl FnOnce(*const SECURITY_ATTRIBUTES) -> HANDLE,
+) -> io::Result<OwnedHandle> {
+    let sddl = wide(&format!("O:{sid}D:P(A;;GA;;;{sid})(A;;GA;;;SY)"));
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the SDDL is NUL-terminated, and the descriptor is freed below.
+    last_error_unless(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            ptr::null_mut(),
+        )
+    })?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    let raw = create(&attributes);
+    // Read the result before LocalFree can change the thread's last error.
+    let created = handle(raw);
+    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    unsafe { LocalFree(descriptor.cast()) };
+    let object = created?;
+    if existed && owner(&object)? != sid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Another account holds an Open TouchDeck system object. Restart the PC and try again.",
+        ));
+    }
+    Ok(object)
+}
+
+fn owner(object: &OwnedHandle) -> io::Result<String> {
+    let mut owner: PSID = ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the handle is open; the descriptor that owns `owner` is freed after use.
+    let status = unsafe {
+        GetSecurityInfo(
+            object.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let text = sid_text(owner);
+    unsafe { LocalFree(descriptor.cast()) };
+    text
 }
 
 pub struct Gate(OwnedHandle);
@@ -89,8 +160,10 @@ pub fn gate(wait_ms: u32) -> io::Result<Gate> {
     let name = wide(&format!(
         "Global\\io.github.duresa7.touchdeck.install.{sid}"
     ));
-    // SAFETY: the name is NUL-terminated. The default security descriptor belongs to the user.
-    let mutex = handle(unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) })?;
+    // SAFETY: the name is NUL-terminated and the attributes outlive the call.
+    let mutex = owned_object(&sid, |attributes| unsafe {
+        CreateMutexW(attributes, 0, name.as_ptr())
+    })?;
     match unsafe { WaitForSingleObject(mutex.as_raw_handle(), wait_ms) } {
         WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Gate(mutex)),
         WAIT_TIMEOUT => Err(io::Error::other(
@@ -105,9 +178,17 @@ fn event_name(pid: u32) -> Vec<u16> {
 }
 
 pub fn register() -> io::Result<OwnedHandle> {
+    let sid = user_sid(unsafe { GetCurrentProcess() })?;
     let name = event_name(std::process::id());
-    // SAFETY: use a NUL-terminated name and the current user's default security descriptor.
-    handle(unsafe { CreateEventW(ptr::null(), 1, 0, name.as_ptr()) })
+    // SAFETY: the name is NUL-terminated and the attributes outlive the call.
+    owned_object(&sid, |attributes| unsafe {
+        CreateEventW(attributes, 1, 0, name.as_ptr())
+    })
+}
+
+/// Another account's process can't be opened or queried. A per-user install never stops it.
+fn not_ours(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
 }
 
 pub async fn listen(event: OwnedHandle, app: td_companion::companion::Handle) {
@@ -144,7 +225,9 @@ fn stop_matching(pid: u32, exe: &Path, sid: &str, deadline: Instant) -> io::Resu
         )
     }) {
         Ok(process) => process,
-        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+        Err(error)
+            if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) || not_ours(&error) =>
+        {
             return Ok(());
         }
         Err(error) => return Err(error),
@@ -155,7 +238,7 @@ fn stop_matching(pid: u32, exe: &Path, sid: &str, deadline: Instant) -> io::Resu
     }
     let owner = match user_sid(process.as_raw_handle()) {
         Ok(owner) => owner,
-        Err(_) if signals(0) == WAIT_OBJECT_0 => return Ok(()),
+        Err(error) if not_ours(&error) || signals(0) == WAIT_OBJECT_0 => return Ok(()),
         Err(error) => return Err(error),
     };
     if owner != sid {
