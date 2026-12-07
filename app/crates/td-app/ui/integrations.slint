@@ -865,8 +865,8 @@ component Store inherits VerticalLayout {
         self.enter-dir = dir;
         self.enter-began = animation-tick();
         self.enter-running = true;
-        enter-timer.running = false;
-        enter-timer.running = true;
+        // Restart: setting running false then true in one handler changes nothing.
+        if enter-timer.running { enter-timer.restart(); } else { enter-timer.running = true; }
     }
     function pick-tab(cat: string, dir: int) {
         Catalogue.cat = cat;

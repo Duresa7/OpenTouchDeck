@@ -1676,4 +1676,49 @@ fn a_sideways_scroll_on_the_canvas_turns_one_page_a_gesture() {
         scroll(-12.0, 0.0);
     }
     rig.until("the next Page", |r| index(r) == start);
+    end_gesture();
+    // A long gesture, with a touchpad's inertia running on past the quiet time, still turns
+    // only one Page: each scroll restarts the wait for the gesture's end.
+    for _ in 0..12 {
+        scroll(12.0, 0.0);
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    }
+    settle(&rig.app);
+    rig.until("the previous Page", |r| index(r) == start - 1);
+    // Past the quiet time, and long enough for a second turn to reach the editor if one came.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    settle(&rig.app);
+    assert_eq!(index(&rig), start - 1, "a 1.2 s gesture turns one Page");
+}
+
+/// After typing, a click on a Page is pointer use again, so the Pages list's keyboard outline
+/// (the "white bar") stays off.
+#[test]
+fn a_click_on_a_page_after_typing_draws_no_keyboard_outline() {
+    let rig = Rig::start(1280.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+    rig.type_and_enter("Page name", "Media");
+    rig.until("the Page name", |r| {
+        r.app.ui.get_editor().page_title == "Media"
+    });
+    let theme = rig.app.ui.global::<Theme>();
+    assert!(theme.get_via_keyboard(), "typing counts as the keyboard");
+    let page = rig
+        .app
+        .ui
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::ListItem)
+        .find_all()
+        .into_iter()
+        .find(|e| e.accessible_label().unwrap_or_default().contains("Media"))
+        .expect("the Page in the Pages list");
+    page.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(&rig.app);
+    assert!(
+        !rig.app.ui.global::<Theme>().get_via_keyboard(),
+        "a click on a Page is pointer use, so no keyboard outline shows"
+    );
 }

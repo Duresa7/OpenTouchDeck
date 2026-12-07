@@ -434,7 +434,9 @@ export component EditorPopover inherits Rectangle {
     in property <bool> closing;
 
     property <string> live-popup: EditorTools.popup;
-    property <string> last-popup: EditorTools.popup;
+    // Snapshots, set in init and on each change: a binding would follow the closing value and
+    // empty the popover on the first frame of its exit.
+    property <string> last-popup;
     property <string> shown-popup: self.closing ? self.last-popup : EditorTools.popup;
     // Quick cross-fade when switching popup kinds while already open (e.g. Style -> Icon).
     property <bool> ready-for-swap;
@@ -445,7 +447,10 @@ export component EditorPopover inherits Rectangle {
         ? clamp((animation-tick() - self.swap-began) / max(1ms, self.swap-span), 0, 1)
         : 1;
     property <float> swap-eased: Theme.ease-out(self.swap-t);
-    init => { self.ready-for-swap = true; }
+    init => {
+        self.last-popup = EditorTools.popup;
+        self.ready-for-swap = true;
+    }
     changed live-popup => {
         if self.live-popup != "" {
             let prev = self.last-popup;
@@ -453,8 +458,8 @@ export component EditorPopover inherits Rectangle {
             if self.ready-for-swap && !self.closing && prev != "" && prev != self.live-popup && self.swap-span > 0ms {
                 self.swap-began = animation-tick();
                 self.swap-running = true;
-                pop-swap.running = false;
-                pop-swap.running = true;
+                // Restart: setting running false then true in one handler changes nothing.
+                if pop-swap.running { pop-swap.restart(); } else { pop-swap.running = true; }
             }
         }
     }
@@ -819,17 +824,20 @@ component RailItem inherits Rectangle {
     // The source id, for its icon: "all" or a source of the picker.
     in property <string> source;
     in property <bool> selected;
+    // The panel is closing: the source neither answers nor speaks.
+    in property <bool> inert;
     callback chosen();
     callback move(int);
     height: max(32px, Theme.control-height);
     accessible-role: tab;
-    accessible-label: self.text;
+    accessible-label: self.inert ? "" : self.text;
     accessible-item-selected: self.selected;
-    accessible-action-default => { root.chosen(); }
+    accessible-action-default => { if !root.inert { root.chosen(); } }
     border-radius: Theme.radius;
-    background: self.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+    background: self.selected ? Theme.selected : touch.has-hover && !self.inert ? Theme.hover : transparent;
     animate background { duration: Theme.fade(100ms); }
     keys := FocusScope {
+        enabled: !root.inert;
         key-pressed(event) => {
             // Up and Down in the rail, Left and Right when it runs along the top.
             if event.text == Key.DownArrow || event.text == Key.RightArrow { Theme.keyboard(); root.move(1); return accept; }
@@ -841,6 +849,7 @@ component RailItem inherits Rectangle {
     }
     // Above the focus scope, so the first click picks the source instead of only taking focus.
     touch := TouchArea {
+        enabled: !root.inert;
         clicked => { Theme.pointer(); root.chosen(); }
     }
     changed selected => { if self.selected && Theme.via-keyboard { keys.focus(); } }
@@ -913,8 +922,8 @@ component PickerList inherits Rectangle {
         if self.ready-for-swap && !root.inert && !root.searching && self.swap-span > 0ms {
             self.swap-began = animation-tick();
             self.swap-running = true;
-            source-settle.running = false;
-            source-settle.running = true;
+            // Restart: setting running false then true in one handler changes nothing.
+            if source-settle.running { source-settle.restart(); } else { source-settle.running = true; }
         }
     }
     source-settle := Timer {
@@ -982,8 +991,9 @@ export component TilePicker inherits Rectangle {
     property <string> live-picker: EditorTools.picker;
     property <bool> live-detail: EditorTools.picker-detail;
     property <string> live-tile: EditorTools.state.tile;
-    property <string> last-picker: EditorTools.picker;
-    property <bool> last-detail: EditorTools.picker-detail;
+    // Snapshots, set in init and on each change, so the exit keeps showing what was open.
+    property <string> last-picker;
+    property <bool> last-detail;
     out property <string> shown-picker: self.closing ? self.last-picker : EditorTools.picker;
     out property <bool> shown-detail: self.closing ? self.last-detail : EditorTools.picker-detail;
     property <bool> searching: EditorTools.picker-query != "";
@@ -1006,10 +1016,12 @@ export component TilePicker inherits Rectangle {
         self.swap-dir = dir;
         self.swap-began = animation-tick();
         self.swap-running = true;
-        swap-settle.running = false;
-        swap-settle.running = true;
+        // Restart: setting running false then true in one handler changes nothing.
+        if swap-settle.running { swap-settle.restart(); } else { swap-settle.running = true; }
     }
     init => {
+        self.last-picker = EditorTools.picker;
+        self.last-detail = EditorTools.picker-detail;
         self.ready-for-swap = true;
     }
     changed live-picker => {
@@ -1161,6 +1173,7 @@ export component TilePicker inherits Rectangle {
                     accessible-role: tab-list;
                     accessible-label: root.closing ? "" : "Source";
                     for source[i] in EditorTools.picker-sources: RailItem {
+                        inert: root.closing;
                         horizontal-stretch: 0;
                         text: source.name;
                         source: source.id;
@@ -1181,6 +1194,7 @@ export component TilePicker inherits Rectangle {
                     accessible-role: tab-list;
                     accessible-label: root.closing ? "" : "Source";
                     for source[i] in EditorTools.picker-sources: RailItem {
+                        inert: root.closing;
                         x: mod(i, sources.cols) * (sources.cell-w + 4px);
                         y: floor(i / sources.cols) * (sources.row-h + 4px);
                         width: min(sources.cell-w, sources.width);
@@ -1222,6 +1236,7 @@ export component TilePicker inherits Rectangle {
                         accessible-role: tab-list;
                         accessible-label: root.closing ? "" : "Source";
                         for source[i] in EditorTools.picker-sources: RailItem {
+                            inert: root.closing;
                             text: source.name;
                             source: source.id;
                             selected: !root.searching && EditorTools.picker-source == source.id;

@@ -33,7 +33,7 @@ These rules come from the maintainer's corrections to the 2.0 app. They win over
 
 ### Navigation
 
-- **Tabs across the top, and a back arrow on every page below them.** The main sections are tabs in a bar across the top of the window. Every page reached from another page shows a ← back arrow with the parent's name at its top left, at `Theme.page-margin`.
+- **Tabs across the top, and a back arrow on every page below them.** The main sections are tabs in a bar across the top of the window. Every page reached from another page shows a ← back arrow with the parent's name at its top left, at `Theme.page-margin`. The Layout editor is the exception: its back arrow sits on the editor's own left edge, above the Layout menu, so the two line up.
   Why: without an arrow it isn't noticeable how to go back a page.
   <!-- 2026-12-06: "have the home layout setup… on the top rather than be like a sidecard. Kind of like a tab approach"; "it's not really noticeable how to go back a page… maybe have some sort of arrow" -->
 

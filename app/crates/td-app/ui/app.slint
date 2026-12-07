@@ -60,8 +60,8 @@ component PageSlide inherits Rectangle {
         self.travel = travel;
         self.began = animation-tick();
         self.running = true;
-        settle.running = false;
-        settle.running = true;
+        // Restart: setting running false then true in one handler changes nothing.
+        if settle.running { settle.restart(); } else { settle.running = true; }
     }
     // 1 comes in from the right (forward), -1 from the left (back).
     public function play(direction: int) {
