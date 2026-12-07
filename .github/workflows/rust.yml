@@ -17,6 +17,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Line tables keep backtraces readable and need far less memory and disk than full debug info.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
   # Lints and tests run in parallel on each system to take clippy off the critical path.
@@ -40,6 +43,19 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           cache: ${{ inputs.cache }}
+      # A cold build compiles td-app's library twice at once, for the app and for its tests, and each rustc
+      # passes 5 GB. Two of them used up a hosted Linux runner's memory and it lost contact. So on Linux the
+      # dependencies build in parallel first, with one td-app compile at most, then what is left builds one
+      # target at a time. Memory is logged each minute.
+      - name: Build the tests, td-app one target at a time
+        if: runner.os == 'Linux'
+        run: |
+          (while sleep 60; do echo "mem $(date -u +%T) $(free -m | awk 'NR==2{print $3"/"$2" MB"} NR==3{print "swap "$3" MB"}' | paste -sd' ')"; done) &
+          logger=$!
+          cargo test --workspace --no-run --exclude td-app
+          cargo build -p td-app --lib
+          cargo test --workspace --no-run --jobs 1
+          kill "$logger"
       - run: cargo test --workspace
 
   clippy:
