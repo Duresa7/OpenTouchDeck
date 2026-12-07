@@ -627,6 +627,7 @@ fn editor(dir: &Path, width: f32, folded: bool) -> App {
         device_name: "Desk".into(),
         aspect: 1024.0 / 600.0,
         save_state: "Unsent changes".into(),
+        save_mark: "dot".into(),
         page_id: "main".into(),
         page_title: "Main".into(),
         page_count: 2,

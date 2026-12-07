@@ -96,6 +96,9 @@ export struct EditorState {
     aspect: float,
     save-state: string,
     save-caution: bool,
+    // The save state's mark: "check" (Sent), "dot" (Unsent changes), "ring" (Sending), or "" for
+    // a caution, which says itself in words.
+    save-mark: string,
     sending: bool,
     // 0 to 100, or -1 while the size is unknown.
     progress: int,
@@ -442,7 +445,10 @@ component DeviceCanvas inherits Rectangle {
 
     // The screen's size on the canvas.
     property <float> aspect: max(0.1, root.editor.aspect);
-    property <length> sw: max(0px, min(root.width - 52px, (root.height - 52px) * self.aspect));
+    // At most 970 px, so the bezel stops at 990 px: a wide window doesn't blow a 5-inch screen up
+    // to a slab (the wide-window rule), and the toolbar under it stays dense.
+    out property <length> max-screen: 970px;
+    property <length> sw: max(0px, min(root.width - 52px, (root.height - 52px) * self.aspect, self.max-screen));
     property <length> sh: self.sw / self.aspect;
     // The bezel's width, so the toolbar under it can share its edges.
     out property <length> bezel-width: self.sw + 20px;
@@ -654,7 +660,7 @@ component DeviceCanvas inherits Rectangle {
                         }
                     }
                     // Add Tile outlines the free cell the new Tile will land in, in the
-                    // app's accent (the system highlight in a contrast theme).
+                    // canvas mark (chosen by the canvas's luminance).
                     if EditorTools.picker == "add" && cell.row == EditorTools.picker-row && cell.col == EditorTools.picker-col: Rectangle {
                         border-radius: 6px * root.scale;
                         border-width: 2px;
@@ -671,8 +677,10 @@ component DeviceCanvas inherits Rectangle {
                     height: root.ghost.h * root.sh;
                     border-radius: 6px * root.scale;
                     border-width: 2px;
-                    border-color: Theme.accent;
-                    background: Theme.accent.transparentize(85%);
+                    // The same mark as a selected Tile and the Add Tile cell: chosen to show on
+                    // the canvas, and hollow in a contrast theme.
+                    border-color: Theme.canvas-mark;
+                    background: Theme.high-contrast ? transparent : Theme.accent.transparentize(85%);
                 }
 
                 for tile in root.tiles: tile-box := Rectangle {
@@ -1039,7 +1047,9 @@ component SendButton inherits Rectangle {
     }
 
     horizontal-stretch: 0;
-    property <length> steady-w: max(116px * Theme.text-scale, 24px + 16px * Theme.icon-scale + 8px + sending-word.preferred-width);
+    // Its longest word ("Sending", beside the ring) and padding, so it never changes width and
+    // never takes more than it needs at large text.
+    property <length> steady-w: max(116px, 24px + 16px * Theme.icon-scale + 8px + sending-word.preferred-width);
     min-width: self.steady-w;
     preferred-width: self.steady-w;
     min-height: button.min-height;
@@ -1301,20 +1311,25 @@ export component EditorScreen inherits Rectangle {
                 property <length> full-pages-w: 24px + 16px * Theme.icon-scale + 8px + pages-word.preferred-width;
                 property <length> full-left: layout-btn.preferred-width + 8px + self.full-save-w;
                 property <length> full-right: self.full-pages-w + 8px + self.full-preview-w + 8px + self.send-w;
-                property <length> small-left: layout-btn.preferred-width + 8px + self.mark-w;
+                property <length> half-right: self.icon-w + 8px + self.full-preview-w + 8px + self.send-w;
+                // A caution always says itself in words, so it never counts as its mark.
+                property <length> small-left: layout-btn.preferred-width + 8px + (root.editor.save-caution ? self.full-save-w : self.mark-w);
                 property <length> small-right: self.icon-w * 2 + 16px + self.send-w;
                 // The Device's name may shrink to this before anything else gives way.
                 property <length> pick-min: min(pick.preferred-width, 160px * Theme.text-scale);
-                // Words give way by room, not by text size: 0 = all words on one line; 1 = Pages
-                // and Preview as icons; 2 = the save state as its mark too (it still names
-                // itself aloud); 3 = two lines, where each side keeps its words if its own line
-                // has room.
-                property <int> tier: max(self.full-left, self.full-right) * 2 + self.gap * 2 + self.pick-min <= self.width ? 0
-                    : max(self.full-left, self.small-right) * 2 + self.gap * 2 + self.pick-min <= self.width ? 1
-                    : max(self.small-left, self.small-right) * 2 + self.gap * 2 + self.pick-min <= self.width ? 2 : 3;
-                property <bool> compact: self.tier == 1 || self.tier == 2 || (self.tier == 3 && self.full-right > self.width);
-                property <bool> save-compact: self.tier == 2 || (self.tier == 3 && self.full-left + self.gap + min(pick.preferred-width, self.width * 0.4) > self.width);
-                property <length> save-max-w: self.save-compact ? self.mark-w : self.full-save-w;
+                // Words give way one at a time, by room, not by text size: 0 = all words on one
+                // line; 1 = Pages as its icon; 2 = Preview too; 3 = the save state as its mark
+                // (it still names itself aloud); 4 = two lines, where each side keeps its words if
+                // its own line has room.
+                pure function fits(l: length, r: length) -> bool { return max(l, r) * 2 + bar.gap * 2 + bar.pick-min <= bar.width; }
+                property <int> tier: self.fits(self.full-left, self.full-right) ? 0
+                    : self.fits(self.full-left, self.half-right) ? 1
+                    : self.fits(self.full-left, self.small-right) ? 2
+                    : self.fits(self.small-left, self.small-right) ? 3 : 4;
+                property <bool> pages-compact: (self.tier >= 1 && self.tier <= 3) || (self.tier == 4 && self.full-right > self.width);
+                property <bool> compact: (self.tier >= 2 && self.tier <= 3) || (self.tier == 4 && self.half-right > self.width);
+                property <bool> save-compact: self.tier == 3 || (self.tier == 4 && self.full-left + self.gap + min(pick.preferred-width, self.width * 0.4) > self.width);
+                property <length> save-max-w: self.save-compact && !root.editor.save-caution ? self.mark-w : self.full-save-w;
                 property <length> left-steady: layout-btn.preferred-width + 8px + self.save-max-w;
                 property <length> preview-w: self.compact ? self.icon-w : self.full-preview-w;
                 // The right group as drawn: Preview holds its widest word, so it doesn't move.
@@ -1324,15 +1339,33 @@ export component EditorScreen inherits Rectangle {
                 property <length> pick-room: self.width - 2 * max(self.left-steady, self.right-steady) - 2 * self.gap;
                 property <length> pick-fit: min(pick.preferred-width, max(self.pick-min, min(self.width * 0.4, self.pick-room)));
                 property <length> fit-side: (self.width - self.pick-fit) / 2 - self.gap;
-                property <bool> one-line: self.tier < 3 && self.left-steady <= self.fit-side && self.right-steady <= self.fit-side;
+                property <bool> one-line: self.tier < 4 && self.left-steady <= self.fit-side && self.right-steady <= self.fit-side;
                 // On two lines (a narrow window) the name goes back to its 40 % share, so the
                 // Layout menu beside it keeps its word whole.
                 property <length> pick-w: self.one-line ? self.pick-fit : min(pick.preferred-width, self.width * 0.4);
                 property <length> side: (self.width - self.pick-w) / 2 - self.gap;
-                property <bool> centred: self.left-steady <= self.side;
-                property <length> left-room: min(self.left-steady, max(layout-btn.preferred-width, self.width - self.pick-w - self.gap));
+                // On two lines, a caution that won't fit beside the Device gets its own line under
+                // the actions, where it wraps instead of being cut short.
+                property <bool> caution-below: root.editor.save-caution && !self.one-line && self.left-steady + self.gap + self.pick-w > self.width;
+                property <length> left-drawn: self.caution-below ? layout-btn.preferred-width : self.left-steady;
+                property <bool> centred: self.left-drawn <= self.side;
+                property <length> left-room: min(self.left-drawn, max(layout-btn.preferred-width, self.width - self.pick-w - self.gap));
                 property <length> line-h: max(32px, left.preferred-height, pick.preferred-height, right.preferred-height);
-                height: self.one-line ? self.line-h : self.line-h * 2 + 8px;
+                height: (self.one-line ? self.line-h : self.line-h * 2 + 8px) + (self.caution-below ? 8px + caution-tall.preferred-height : 0px);
+
+                if self.caution-below: Text {
+                    x: 0;
+                    y: parent.line-h * 2 + 16px;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    accessible-role: text;
+                    accessible-label: root.editor.save-state;
+                    accessible-live-region: polite;
+                    text: root.editor.save-state;
+                    color: Theme.caution;
+                    font-size: Theme.body;
+                    wrap: word-wrap;
+                }
 
                 Rectangle {
                     visible: false;
@@ -1347,6 +1380,14 @@ export component EditorScreen inherits Rectangle {
                         accessible-role: none;
                         text: "Couldn't confirm";
                         font-size: Theme.body;
+                    }
+                    // The caution on its own line, wrapped to the bar's width.
+                    caution-tall := Text {
+                        accessible-role: none;
+                        width: bar.width;
+                        text: root.editor.save-state;
+                        font-size: Theme.body;
+                        wrap: word-wrap;
                     }
                     end-preview-word := Text {
                         accessible-role: none;
@@ -1385,26 +1426,39 @@ export component EditorScreen inherits Rectangle {
                     if root.editor.save-state != "": HorizontalLayout {
                         spacing: 6px;
                         padding-left: 4px;
-                        if !root.editor.save-caution: VerticalLayout {
+                        // Short of room the mark alone says it, so each state has its own: a
+                        // check only once Sent, a dot for unsent changes, a ring while sending.
+                        if root.editor.save-mark != "": VerticalLayout {
                             alignment: center;
-                            // At large text the mark alone says it.
-                            Path {
+                            Rectangle {
                                 accessible-role: text;
                                 accessible-label: bar.save-compact ? root.editor.save-state : "";
                                 width: 14px * Theme.icon-scale;
                                 height: self.width;
-                                viewbox-width: 24;
-                                viewbox-height: 24;
-                                commands: Icons.check;
-                                fill: transparent;
-                                stroke: Theme.secondary-text;
-                                stroke-width: max(1.25px, self.width * 0.1);
-                                stroke-line-cap: round;
-                                stroke-line-join: round;
+                                if root.editor.save-mark == "check": Path {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: Icons.check;
+                                    fill: transparent;
+                                    stroke: Theme.secondary-text;
+                                    stroke-width: max(1.25px, self.width * 0.1);
+                                    stroke-line-cap: round;
+                                    stroke-line-join: round;
+                                }
+                                if root.editor.save-mark == "dot" || root.editor.save-mark == "ring": Rectangle {
+                                    width: parent.width * 0.55;
+                                    height: self.width;
+                                    border-radius: self.width / 2;
+                                    background: root.editor.save-mark == "dot" ? Theme.secondary-text : transparent;
+                                    border-width: root.editor.save-mark == "ring" ? max(1.25px, parent.width * 0.1) : 0;
+                                    border-color: Theme.secondary-text;
+                                }
                             }
                         }
                         // A caution always says itself in words.
-                        if !bar.save-compact || root.editor.save-caution: Text {
+                        if (!bar.save-compact || root.editor.save-caution) && !bar.caution-below: Text {
                             accessible-role: text;
                             accessible-label: root.editor.save-state;
                             accessible-live-region: polite;
@@ -1464,7 +1518,7 @@ export component EditorScreen inherits Rectangle {
                     spacing: 8px;
 
                     ActionButton {
-                        text: bar.compact ? "" : "Pages";
+                        text: bar.pages-compact ? "" : "Pages";
                         label: root.folded ? "Show Pages" : "Hide Pages";
                         glyph: Icons.layers;
                         changed has-focus => {
@@ -1560,7 +1614,7 @@ export component EditorScreen inherits Rectangle {
                     vertical-stretch: 1;
                     // No taller than the Device needs, so the bezel sits under the bar and the
                     // toolbar right under the bezel instead of at the window's foot.
-                    max-height: root.toolbar-under ? max(120px, (self.width - 52px) / max(0.1, root.editor.aspect) + 52px) : 100000px;
+                    max-height: root.toolbar-under ? max(120px, min(self.width - 52px, self.max-screen) / max(0.1, root.editor.aspect) + 52px) : 100000px;
                     editor: root.editor;
                     tiles: root.tiles;
                     cells: root.cells;
@@ -1600,16 +1654,11 @@ export component EditorScreen inherits Rectangle {
                         return root.drop-target(id, px, py, x, y, resize);
                     }
                 }
-                // Right under the bezel and as wide as it (never below the toolbar's own minimum;
-                // at large text at most 1,240 px). The slot's height comes from the toolbar's last height (it reports
-                // it), not a binding, so the bezel can follow the canvas without a layout loop.
-                // Its controls go compact by the room it has here: the window's width less what
-                // the bezel takes from the room the toolbar would have at the page's foot, so the
-                // calibrated window-width steps still apply.
+                // Right under the bezel and edge to edge with it at every text size (never below
+                // the toolbar's least width). The slot's height comes from the toolbar's last
+                // height (it reports it), not a binding, so the bezel can follow the canvas without
+                // a layout loop. Its controls go compact by that width, measured from its words.
                 if root.toolbar-under: Rectangle {
-                    // Edge to edge with the bezel; at large text no wider than 1,240 px.
-                    property <length> under-w: Theme.text-scale >= 1.5 ? min(1240px, canvas.bezel-width) : canvas.bezel-width;
-                    property <length> foot-w: min(1240px, canvas.width + dock.width - 32px);
                     // The slot takes the column's width; without these the toolbar's own width
                     // becomes the column's maximum and shrinks the canvas to it.
                     min-width: 0px;
@@ -1617,10 +1666,13 @@ export component EditorScreen inherits Rectangle {
                     horizontal-stretch: 1;
                     height: EditorTools.toolbar-height;
                     under := EditorToolbar {
-                        width: min(parent.width, max(self.min-width, parent.under-w));
+                        // As wide as the bezel; wider (up to 1,240 px) only when its controls
+                        // wouldn't fit there, so it never drops one for want of room it has.
+                        width: min(parent.width, max(self.least-width, canvas.bezel-width, min(self.full-width, 1240px)));
+                        room: self.width;
                         x: (parent.width - self.width) / 2;
                         y: 0;
-                        window-width: root.window-width - max(0px, parent.foot-w - parent.under-w);
+                        window-width: root.window-width;
                     }
                 }
                 // Takes only the height the canvas can't use (past its aspect cap); an equal
@@ -1674,6 +1726,7 @@ export component EditorScreen inherits Rectangle {
               EditorToolbar {
                   horizontal-stretch: 1;
                   max-width: 1240px;
+                  room: min(1240px, root.width - 32px);
                   window-width: root.window-width;
               }
           }

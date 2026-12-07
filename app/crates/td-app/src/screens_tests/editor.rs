@@ -183,16 +183,19 @@ fn a_view_maps_to_the_filmstrip_canvas_and_header() {
 #[test]
 fn save_states_conflicts_and_failures_read_as_words() {
     let mut shown = view(vec![grid("main", "Main", Vec::new())]);
-    for (save, text, caution) in [
-        (SaveState::None, "", false),
-        (SaveState::Saved, "Sent", false),
-        (SaveState::Unsent, "Unsent changes", false),
-        (SaveState::Unconfirmed, "Couldn't confirm", true),
+    // Each state has its own mark for when the bar is short of room: a check only once Sent.
+    for (save, text, caution, mark) in [
+        (SaveState::None, "", false, ""),
+        (SaveState::Saved, "Sent", false, "check"),
+        (SaveState::Unsent, "Unsent changes", false, "dot"),
+        (SaveState::Sending, "Sending…", false, "ring"),
+        (SaveState::Unconfirmed, "Couldn't confirm", true, ""),
     ] {
         shown.save_state = save;
         let state = map(&shown, SCREEN, "Desk", false).state;
         assert_eq!(state.save_state, text);
         assert_eq!(state.save_caution, caution);
+        assert_eq!(state.save_mark, mark, "{text}");
         assert_eq!(state.progress, -1);
     }
 
@@ -784,6 +787,46 @@ fn at_large_text_the_layout_bar_keeps_one_line_and_drops_words_only_for_room() {
 }
 
 #[test]
+fn a_caution_that_wont_fit_beside_the_device_gets_its_own_line() {
+    let rig = Rig::start(520.0);
+    rig.app.ui.window().set_size(LogicalSize::new(520.0, 800.0));
+    look::apply(
+        &rig.app.ui,
+        &look::Look {
+            text_scale: 2.25,
+            ..Default::default()
+        },
+    );
+    rig.plug("mock0001", BoardKind::Device);
+    rig.plug("mock0002", BoardKind::Device);
+    start_blank(&rig);
+    let mut editor = rig.app.ui.get_editor();
+    editor.save_state = "Couldn't confirm".into();
+    editor.save_caution = true;
+    editor.save_mark = "".into();
+    rig.app.ui.set_editor(editor);
+    settle(&rig.app);
+    let caution: Vec<_> = rig
+        .labelled("Couldn't confirm")
+        .into_iter()
+        .filter(|e| e.accessible_role() == Some(AccessibleRole::Text))
+        .collect();
+    assert_eq!(caution.len(), 1, "the caution, once");
+    let send = rig.one("Send to Device", AccessibleRole::Button);
+    let (at, size) = (caution[0].absolute_position(), caution[0].size());
+    // Below the actions, in the window, and as wide as the bar, so it wraps instead of eliding.
+    assert!(
+        at.y >= send.absolute_position().y + send.size().height,
+        "the caution sits under Send"
+    );
+    assert!(
+        at.x >= 0.0 && at.x + size.width <= 520.0,
+        "inside the window"
+    );
+    assert!(size.width > 400.0, "the caution has the bar's width");
+}
+
+#[test]
 fn the_corner_handle_follows_the_pointer_one_to_one() {
     use slint::{LogicalPosition, platform::PointerEventButton};
     let rig = Rig::start(960.0);
@@ -892,7 +935,7 @@ fn page_toolbar_edits_the_page_grid_layout_and_orientation() {
         .mock_single_click(slint::platform::PointerEventButton::Left);
     escape(&rig);
     assert!(!rig.app.ui.global::<EditorTools>().get_preview());
-    rig.press("More");
+    // At 800 px the toolbar has room for Orientation itself, so More doesn't repeat it.
     rig.press("Orientation");
     rig.until("the portrait orientation", |r| {
         worker(r).view().orientation == Orientation::Portrait
@@ -1092,16 +1135,19 @@ fn escape_closes_a_popover_before_clearing_the_tile_and_toolbar_fits_at_800() {
     );
     escape(&rig);
     rig.until("the second Escape clears selection", |r| !tools(r).selected);
+    // The toolbar keeps a control while its own width has room for it, whatever the window's.
+    rig.one("Orientation", AccessibleRole::Button);
     rig.app
         .ui
         .window()
-        .set_size(LogicalSize::new(799.0, 2000.0));
+        .set_size(LogicalSize::new(480.0, 2000.0));
     settle(&rig.app);
     assert!(!rig.has("Orientation"));
-    // Preview stays in the top bar; Orientation moves into More.
+    // Preview stays in the top bar; Orientation moves into More, and only it.
     rig.one("Preview", AccessibleRole::Button);
     rig.press("More");
     rig.one("Orientation", AccessibleRole::Button);
+    rig.one("Rows and columns", AccessibleRole::Button);
 }
 
 #[test]

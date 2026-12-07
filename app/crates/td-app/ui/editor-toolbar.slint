@@ -65,6 +65,9 @@ export global EditorTools {
     // The width the toolbar sizes its controls by, so its menu offers exactly what the toolbar
     // left out (Action, Style, Duplicate, Remove Tile).
     in-out property <length> toolbar-room: 100000px;
+    // What the toolbar left out for want of room, so the More menu holds exactly that.
+    in-out property <bool> toolbar-compact;
+    in-out property <bool> toolbar-tiny;
     callback edit(string, string);
     callback add(string);
     callback preset(string, string);
@@ -192,8 +195,46 @@ component PickerControls inherits VerticalLayout {
 
 export component EditorToolbar inherits Rectangle {
     in property <length> window-width;
-    property <bool> compact: root.window-width < 1050px * Theme.text-scale;
-    property <bool> tiny: root.window-width < 800px * Theme.text-scale;
+    // The width the toolbar has, from its parent's geometry (never from the toolbar's own
+    // content, so there's no layout loop). Below 0 it falls back to the window's width.
+    in property <length> room: -1px;
+    // A ToolButton with a word: 12 px padding each side, its icon, an 8 px gap and the word.
+    property <length> icon: 16px * Theme.icon-scale;
+    property <length> icon-btn: max(32px, 16px + self.icon);
+    property <length> field-w: 200px * min(1.6, Theme.text-scale);
+    // The name field gives way to here before a button leaves the toolbar.
+    property <length> field-least: 140px * min(1.6, Theme.text-scale);
+    pure function btn(word: length) -> length { return max(32px, 24px + root.icon + 8px + word); }
+    // The row: 8 px padding each side and 4 px between items; a divider is 9 px.
+    pure function page-row(field: length) -> length { return 16px + field + 9px + root.btn(grid-word.preferred-width) + root.btn(max(landscape-word.preferred-width, portrait-word.preferred-width)) + root.btn(add-word.preferred-width) + root.icon-btn + 6 * 4px; }
+    property <length> page-compact: 16px + root.field-least + 9px + root.btn(grid-word.preferred-width) + root.btn(add-word.preferred-width) + root.icon-btn + 5 * 4px;
+    property <length> tail: (EditorTools.state.usage ? 0px : root.btn(add-word.preferred-width) + 4px) + root.icon-btn + (EditorTools.picker == "" ? 4px + max(32px, 24px + done-word.preferred-width) : 0px);
+    pure function tile-row(field: length) -> length { return 16px + field + 8px + 14px * Theme.icon-scale + 6px + min(action-word.preferred-width, 160px * Theme.text-scale) + 9px + root.btn(action-btn-word.preferred-width) + root.btn(icon-word.preferred-width) + root.btn(style-word.preferred-width) + 9px + root.btn(duplicate-word.preferred-width) + root.btn(remove-word.preferred-width) + root.tail + 9 * 4px; }
+    property <length> tile-compact: 16px + root.field-least + 9px + root.btn(action-btn-word.preferred-width) + root.btn(style-word.preferred-width) + root.tail + 4 * 4px;
+    // The width that shows every control for the current selection.
+    out property <length> full-width: EditorTools.state.selected ? root.tile-row(root.field-w) : root.page-row(root.field-w);
+    // The narrowest the toolbar can be: the name field at its least and what always stays.
+    out property <length> least-width: 16px + 60px + (EditorTools.state.selected ? root.tail : root.btn(add-word.preferred-width) + 4px + root.icon-btn) + 2 * 4px;
+    property <bool> compact: root.room >= 0 ? (EditorTools.state.selected ? root.tile-row(root.field-least) : root.page-row(root.field-least)) > root.room : root.window-width < 1050px * Theme.text-scale;
+    property <bool> tiny: root.room >= 0 ? (EditorTools.state.selected ? root.tile-compact : root.page-compact) > root.room : root.window-width < 800px * Theme.text-scale;
+    changed compact => { EditorTools.toolbar-compact = self.compact; }
+    changed tiny => { EditorTools.toolbar-tiny = self.tiny; }
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        grid-word := Text { accessible-role: none; text: EditorTools.state.rows + " × " + EditorTools.state.cols; font-size: Theme.body; }
+        landscape-word := Text { accessible-role: none; text: "Landscape"; font-size: Theme.body; }
+        portrait-word := Text { accessible-role: none; text: "Portrait"; font-size: Theme.body; }
+        add-word := Text { accessible-role: none; text: "Add Tile"; font-size: Theme.body; }
+        done-word := Text { accessible-role: none; text: "Done"; font-size: Theme.body; }
+        action-word := Text { accessible-role: none; text: EditorTools.state.action; font-size: Theme.caption; }
+        action-btn-word := Text { accessible-role: none; text: "Action"; font-size: Theme.body; }
+        icon-word := Text { accessible-role: none; text: "Icon"; font-size: Theme.body; }
+        style-word := Text { accessible-role: none; text: "Style"; font-size: Theme.body; }
+        duplicate-word := Text { accessible-role: none; text: "Duplicate"; font-size: Theme.body; }
+        remove-word := Text { accessible-role: none; text: "Remove"; font-size: Theme.body; }
+    }
     accessible-role: groupbox;
     accessible-label: EditorTools.state.selected ? "Tile: " + EditorTools.state.label : "Page: " + EditorTools.state.page;
     background: Theme.card;
@@ -205,6 +246,8 @@ export component EditorToolbar inherits Rectangle {
     property <length> at-y: self.absolute-position.y;
     changed window-width => { EditorTools.toolbar-room = self.window-width; }
     init => {
+        EditorTools.toolbar-compact = self.compact;
+        EditorTools.toolbar-tiny = self.tiny;
         EditorTools.toolbar-room = self.window-width;
         EditorTools.toolbar-height = self.height;
         EditorTools.toolbar-x = self.at-x;
@@ -465,14 +508,15 @@ export component EditorPopover inherits Rectangle {
                         Body { text: "Layout name"; }
                         ToolField { label: "Layout name"; value: EditorTools.state.layout; accepted(value) => { EditorTools.edit("name", value); } }
                         ToggleSwitch { label: "Full screen"; checked: EditorTools.state.full-screen; toggled(on) => { EditorTools.edit("full-screen", on ? "true" : "false"); } }
-                        ToolButton { text: "Rows and columns"; enabled: !EditorTools.state.usage; clicked => { EditorTools.toggle("grid"); } }
-                        ToolButton { text: "Orientation"; description: EditorTools.state.portrait ? "Portrait" : "Landscape"; clicked => { EditorTools.edit("orientation", EditorTools.state.portrait ? "landscape" : "portrait"); } }
+                        // Only what the toolbar left out for want of room.
+                        if EditorTools.toolbar-tiny || EditorTools.state.usage: ToolButton { text: "Rows and columns"; enabled: !EditorTools.state.usage; clicked => { EditorTools.toggle("grid"); } }
+                        if EditorTools.toolbar-compact: ToolButton { text: "Orientation"; description: EditorTools.state.portrait ? "Portrait" : "Landscape"; clicked => { EditorTools.edit("orientation", EditorTools.state.portrait ? "landscape" : "portrait"); } }
                         // Preview sits in the top bar and Add Tile on the toolbar at every width.
                     }
                     if EditorTools.state.selected: VerticalLayout {
                         spacing: 8px;
-                        if root.window-width < 800px * Theme.text-scale: ToolButton { text: "Action"; clicked => { EditorTools.popup = ""; EditorTools.open-action(); } }
-                        if root.window-width < 800px * Theme.text-scale: ToolButton { text: "Style"; clicked => { EditorTools.toggle("look"); } }
+                        if EditorTools.toolbar-tiny: ToolButton { text: "Action"; clicked => { EditorTools.popup = ""; EditorTools.open-action(); } }
+                        if EditorTools.toolbar-tiny: ToolButton { text: "Style"; clicked => { EditorTools.toggle("look"); } }
                         Body { text: "Position and size"; }
                         Body { text: "Row"; }
                         ToolField { label: "Row"; value: EditorTools.state.row; accepted(value) => { EditorTools.edit("row", value); } }
@@ -482,8 +526,8 @@ export component EditorPopover inherits Rectangle {
                         ToolField { label: "Row span"; value: EditorTools.state.row-span; accepted(value) => { EditorTools.edit("row-span", value); } }
                         Body { text: "Column span"; }
                         ToolField { label: "Column span"; value: EditorTools.state.col-span; accepted(value) => { EditorTools.edit("col-span", value); } }
-                        if root.window-width < 1050px * Theme.text-scale: ToolButton { text: "Duplicate"; clicked => { EditorTools.edit("duplicate", ""); } }
-                        if root.window-width < 1050px * Theme.text-scale: ToolButton { text: "Remove Tile"; clicked => { EditorTools.popup = ""; EditorTools.edit("remove", ""); } }
+                        if EditorTools.toolbar-compact: ToolButton { text: "Duplicate"; clicked => { EditorTools.edit("duplicate", ""); } }
+                        if EditorTools.toolbar-compact: ToolButton { text: "Remove Tile"; clicked => { EditorTools.popup = ""; EditorTools.edit("remove", ""); } }
                     }
                 }
                 ToolButton { text: "Close"; clicked => { EditorTools.close(); } }

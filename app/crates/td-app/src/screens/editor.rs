@@ -712,12 +712,14 @@ pub(crate) fn map(view: &EditorView, screen: ScreenSize, name: &str, reading: bo
         .tile
         .as_ref()
         .and_then(|id| page.tiles.iter().map(|t| &t.tile).find(|t| &t.id == id));
-    let (save_state, caution) = match view.save_state {
-        SaveState::None => ("", false),
-        SaveState::Saved => ("Sent", false),
-        SaveState::Unsent => ("Unsent changes", false),
-        SaveState::Sending => ("Sending…", false),
-        SaveState::Unconfirmed => ("Couldn't confirm", true),
+    // The words, whether they're a caution, and the mark that stands for them when the bar is
+    // short of room: a check only once Sent, so it never reads as done before then.
+    let (save_state, caution, mark) = match view.save_state {
+        SaveState::None => ("", false, ""),
+        SaveState::Saved => ("Sent", false, "check"),
+        SaveState::Unsent => ("Unsent changes", false, "dot"),
+        SaveState::Sending => ("Sending…", false, "ring"),
+        SaveState::Unconfirmed => ("Couldn't confirm", true, ""),
     };
     let progress = view
         .push_progress
@@ -745,6 +747,7 @@ pub(crate) fn map(view: &EditorView, screen: ScreenSize, name: &str, reading: bo
             controls_notice: toolbar::controls_notice(&view.control_layout).into(),
             save_state: save_state.into(),
             save_caution: caution,
+            save_mark: mark.into(),
             sending: view.save_state == SaveState::Sending,
             progress: progress.unwrap_or(-1),
             progress_text: progress.map(|p| format!("{p}%")).unwrap_or_default().into(),
