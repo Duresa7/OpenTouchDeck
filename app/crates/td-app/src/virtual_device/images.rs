@@ -96,6 +96,13 @@ struct DecodeJobs {
 }
 
 impl DecodeJobs {
+    #[cfg_attr(
+        not(windows),
+        allow(
+            dead_code,
+            reason = "only the Windows Virtual Device window uses it; tests use the rest"
+        )
+    )]
     fn abort_hidden(&self, visible: &HashSet<Source>) {
         for (source, task) in self.sources.values() {
             if !visible.contains(source) {
@@ -317,12 +324,26 @@ fn paint_and_schedule(state: &Rc<RefCell<State>>) {
     });
 }
 
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "only the Windows Virtual Device window uses it; tests use the rest"
+    )
+)]
 pub(super) struct Images {
     state: Rc<RefCell<State>>,
     wake: watch::Sender<()>,
     task: Option<slint::JoinHandle<()>>,
 }
 
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "only the Windows Virtual Device window uses it; tests use the rest"
+    )
+)]
 impl Images {
     pub(super) fn new(
         ui: &VirtualWindow,
