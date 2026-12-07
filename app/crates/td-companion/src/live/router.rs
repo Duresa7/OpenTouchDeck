@@ -2265,4 +2265,75 @@ mod tests {
         assert!(held.sent.is_empty());
         assert_eq!(device.lines().len(), lines);
     }
+
+    #[test]
+    fn spotify_values_and_covers_go_only_to_virtual_devices() {
+        let layout: Layout = serde_json::from_value(serde_json::json!({
+            "schema": 2,
+            "name": "Spotify",
+            "orientation": "landscape",
+            "pages": [{
+                "kind": "grid", "id": "main", "title": "Spotify", "rows": 2, "cols": 2,
+                "tiles": [{
+                    "id": "np", "label": "Spotify", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 2,
+                    "icon": null, "render": "now-playing",
+                    "streams": {"title": "text", "artist": "text", "cover": "image", "state": "number"},
+                    "action": {"type": "widget", "source": "spotify", "account": "", "field": "title"}
+                }]
+            }]
+        }))
+        .unwrap();
+        let device = MockDeck::v2();
+        device.set_media_capabilities(true);
+        let session = open(&device);
+        show(&session, &layout);
+        let samples = HashMap::from([
+            (
+                key("spotify", "title"),
+                sample(1, LiveValue::Text("Track A".into())),
+            ),
+            (
+                key("spotify", "cover"),
+                sample(2, LiveValue::Image(Some("sha256:art1".into()))),
+            ),
+        ]);
+
+        // Physical Device: no Spotify values delivered, no cover jobs queued.
+        let mut router = Router::default();
+        let t0 = Instant::now();
+        let physical = LiveCaps {
+            surface: Surface::PhysicalDevice,
+            ..MEDIA_CAPS
+        };
+        let report = router.deliver("d", 1, &session, physical, &samples, t0);
+        assert!(
+            report.sent.is_empty(),
+            "physical device got {:?}",
+            report.sent
+        );
+        assert!(device.live_sets().is_empty());
+        assert!(router.cover_jobs(&samples).is_empty());
+
+        // Virtual Device: delivers Spotify title and queues the cover job.
+        let virtual_caps = LiveCaps {
+            surface: Surface::VirtualDevice,
+            ..MEDIA_CAPS
+        };
+        let report = router.deliver(
+            "d",
+            2,
+            &session,
+            virtual_caps,
+            &samples,
+            t0 + Duration::from_secs(1),
+        );
+        assert!(report.sent.get("spotify").copied().unwrap_or(0) >= 1);
+        assert_eq!(
+            device.live("main", "np", "title").unwrap().value,
+            Value::String("Track A".into())
+        );
+        let jobs = router.cover_jobs(&samples);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].source, key("spotify", "cover"));
+    }
 }
