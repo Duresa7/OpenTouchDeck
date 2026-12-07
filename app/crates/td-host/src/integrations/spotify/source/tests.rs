@@ -255,6 +255,29 @@ fn the_plugin_preview_is_demand_and_reads_up_next() {
 }
 
 #[test]
+fn a_playback_only_preview_does_not_read_up_next() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    rig.api.set_up_next(&["Track B"]);
+
+    let mut demand = Demand {
+        plugin_preview: true,
+        ..Demand::default()
+    };
+    spotify.set_demand(demand.clone());
+    run_for(&rig.clock, &spotify, S(3));
+    assert_eq!(text(&spotify, "title"), "Track A");
+    assert_eq!(rig.api.count("queue"), 0);
+
+    demand.queue_preview = true;
+    spotify.set_demand(demand);
+    run_for(&rig.clock, &spotify, S(3));
+    assert_eq!(rig.api.count("queue"), 1);
+    assert_eq!(spotify.page().up_next[0].title, "Track B");
+}
+
+#[test]
 fn up_next_keeps_its_floor_while_visible() {
     let (rig, spotify) = rig();
     rig.api

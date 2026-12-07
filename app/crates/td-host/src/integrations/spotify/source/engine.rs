@@ -15,7 +15,7 @@ use super::super::{
     },
     tokens::{AccessToken, TokenSource},
 };
-use super::{Demand, SpotifySettings, VisiblePage, copy};
+use super::{Demand, SpotifySettings, copy};
 use crate::integrations::LiveSample;
 use sha2::{Digest, Sha256};
 use std::{
@@ -180,8 +180,7 @@ struct State {
     /// Rises on Off, Disconnect and Client ID change. Results and commands from an older value are dropped.
     auth: u64,
     generations: u64,
-    pages: Vec<VisiblePage>,
-    demand_preview: bool,
+    requested_demand: Demand,
     preview: bool,
     demanded: bool,
     queue_demanded: bool,
@@ -228,15 +227,14 @@ impl State {
     }
 
     fn demand(&self) -> Demand {
-        Demand {
-            pages: self.pages.clone(),
-            plugin_preview: self.preview || self.demand_preview,
-            queue_preview: self.preview || self.demand_preview,
-        }
+        let mut demand = self.requested_demand.clone();
+        demand.plugin_preview |= self.preview;
+        demand.queue_preview |= self.preview;
+        demand
     }
 
     fn preview(&self) -> bool {
-        self.preview || self.demand_preview
+        self.preview || self.requested_demand.plugin_preview
     }
 
     fn cooling(&self, now: Instant) -> Option<Duration> {
@@ -405,12 +403,10 @@ impl Engine {
     pub fn set_demand(&self, demand: Demand) {
         {
             let mut state = self.state.lock().unwrap();
-            let preview = demand.plugin_preview || demand.queue_preview;
-            if state.pages == demand.pages && state.demand_preview == preview {
+            if state.requested_demand == demand {
                 return;
             }
-            state.pages = demand.pages;
-            state.demand_preview = preview;
+            state.requested_demand = demand;
         }
         self.poke();
     }
