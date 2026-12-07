@@ -63,7 +63,7 @@ pub(crate) use editor::gif_support;
 #[cfg(test)]
 pub(crate) use editor::{MAX_PAGES, drop_target, failure_text, map, problem_text};
 
-pub(crate) use settings::{FolderPicker, scheme};
+pub(crate) use settings::{FolderPicker, apply_flavor, scheme};
 use settings::{StartAtSignIn, UpdateChecks};
 
 thread_local! {

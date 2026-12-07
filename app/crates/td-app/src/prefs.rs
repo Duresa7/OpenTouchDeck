@@ -63,6 +63,100 @@ impl Appearance {
     }
 }
 
+// Keep the IDs used by Serde and Slint in one place. Only deserialization falls back
+// to the default for an unknown ID. A Settings callback must name a known option.
+macro_rules! looks {
+    ($name:ident {
+        default $default:ident => $default_id:literal;
+        $($look:ident => $id:literal),+ $(,)?
+    }) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum $name {
+            $(
+                #[serde(rename = $id)]
+                $look,
+            )*
+            #[default]
+            #[serde(rename = $default_id, other)]
+            $default,
+        }
+
+        impl $name {
+            pub(crate) fn id(self) -> &'static str {
+                match self {
+                    $(Self::$look => $id,)*
+                    Self::$default => $default_id,
+                }
+            }
+
+            fn parse(id: &str) -> Option<Self> {
+                match id {
+                    $($id => Some(Self::$look),)*
+                    $default_id => Some(Self::$default),
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+looks!(SwitchLook {
+    default Detent => "detent";
+    Standard => "standard", Square => "square", Check => "check",
+});
+looks!(ButtonLook {
+    default Bevel => "bevel";
+    Standard => "standard", Sheen => "sheen", Keycap => "keycap",
+});
+looks!(SendLook {
+    default Lights => "lights";
+    Ring => "ring", Sweep => "sweep", Ticks => "ticks", Plane => "plane",
+});
+looks!(TabLook {
+    default Tray => "tray";
+    Underline => "underline", Rail => "rail", Sheet => "sheet", Capsule => "capsule",
+});
+looks!(EmptyLook {
+    default Device => "device";
+    Plain => "plain", Halo => "halo", Brackets => "brackets", Quiet => "quiet",
+});
+looks!(CardLook {
+    default Sheen => "sheen";
+    Flat => "flat", Bay => "bay", Layered => "layered",
+});
+
+/// The six independent looks chosen in Settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FlavorPrefs {
+    pub switches: SwitchLook,
+    pub buttons: ButtonLook,
+    pub send: SendLook,
+    pub tabs: TabLook,
+    pub empty: EmptyLook,
+    pub cards: CardLook,
+}
+
+impl FlavorPrefs {
+    pub(crate) fn is_default(self) -> bool {
+        self == Self::default()
+    }
+
+    /// Returns the updated preferences if both the spot and its look ID are valid.
+    pub(crate) fn with_look(mut self, spot: &str, id: &str) -> Option<Self> {
+        match spot {
+            "switches" => self.switches = SwitchLook::parse(id)?,
+            "buttons" => self.buttons = ButtonLook::parse(id)?,
+            "send" => self.send = SendLook::parse(id)?,
+            "tabs" => self.tabs = TabLook::parse(id)?,
+            "empty" => self.empty = EmptyLook::parse(id)?,
+            "cards" => self.cards = CardLook::parse(id)?,
+            _ => return None,
+        }
+        Some(self)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowPrefs {
@@ -70,6 +164,7 @@ pub struct WindowPrefs {
     /// The one-time notice that closing keeps the app in the tray has been shown.
     pub close_notice_shown: bool,
     pub appearance: Appearance,
+    pub flavor: FlavorPrefs,
     /// The person folded the editor's Page filmstrip in a wide window.
     pub filmstrip_folded: bool,
     /// The Device the editor showed last, so it opens there next time.
@@ -150,6 +245,72 @@ mod tests {
         let again = Prefs::load(dir.path());
         assert_eq!(again.value.placement, Some(placement()));
         assert!(again.value.close_notice_shown);
+    }
+
+    #[test]
+    fn looks_round_trip_as_ids_in_window_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Prefs::load(dir.path());
+        let flavor = FlavorPrefs {
+            switches: SwitchLook::Square,
+            buttons: ButtonLook::Sheen,
+            send: SendLook::Plane,
+            tabs: TabLook::Capsule,
+            empty: EmptyLook::Quiet,
+            cards: CardLook::Layered,
+        };
+        prefs.value.flavor = flavor;
+        prefs.save().unwrap();
+
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(prefs.path()).unwrap()).unwrap();
+        assert_eq!(
+            file["flavor"],
+            serde_json::json!({
+                "switches": "square",
+                "buttons": "sheen",
+                "send": "plane",
+                "tabs": "capsule",
+                "empty": "quiet",
+                "cards": "layered",
+            })
+        );
+        assert_eq!(Prefs::load(dir.path()).value.flavor, flavor);
+    }
+
+    #[test]
+    fn an_old_window_file_uses_default_looks() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            br#"{"appearance":"dark","close_notice_shown":true}"#,
+        )
+        .unwrap();
+
+        let prefs = Prefs::load(dir.path()).value;
+        assert!(prefs.flavor.is_default());
+        assert_eq!(prefs.appearance, Appearance::Dark);
+        assert!(prefs.close_notice_shown);
+    }
+
+    #[test]
+    fn unknown_and_missing_look_ids_fall_back_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            br#"{"appearance":"light","flavor":{"switches":"future","send":"ring"}}"#,
+        )
+        .unwrap();
+
+        let prefs = Prefs::load(dir.path()).value;
+        assert_eq!(
+            prefs.flavor,
+            FlavorPrefs {
+                send: SendLook::Ring,
+                ..FlavorPrefs::default()
+            }
+        );
+        assert_eq!(prefs.appearance, Appearance::Light);
     }
 
     #[test]
