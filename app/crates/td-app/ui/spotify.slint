@@ -77,6 +77,9 @@ export global Spotify {
     in property <string> phase: "off";
     in property <bool> pending;
     in property <string> status;
+    // "error" or "info", set in Rust. The status bar is never green: a connected source only
+    // shows it when something is wrong.
+    in property <string> status-severity: "info";
     in property <string> details;
     in property <string> client-id;
     in property <string> client-id-error;
@@ -91,7 +94,7 @@ export global Spotify {
     in property <string> notice;
     in property <string> notice-details;
     in property <string> notice-action;
-    // "error", "success", or "info".
+    // "error" or "info".
     in property <string> notice-severity: "info";
     // Set to "Copied" after Copy Redirect URI succeeds, or an error string on failure.
     in property <string> copy-feedback;
@@ -533,9 +536,7 @@ export component SpotifyPage inherits VerticalLayout {
     // Status message and sanitized Details for non-trivial phases (errors, rate limit, quota, reconnect, waiting).
     if root.show-status-bar: InfoBar {
         text: Spotify.status;
-        severity: (Spotify.phase == "error" || Spotify.phase == "quota") ? Severity.error
-            : Spotify.phase == "connected" ? Severity.success
-            : Severity.info;
+        severity: Spotify.status-severity == "error" ? Severity.error : Severity.info;
         details: Spotify.details;
     }
 
@@ -545,9 +546,7 @@ export component SpotifyPage inherits VerticalLayout {
 
     if Spotify.notice != "" && !(root.show-status-bar && Spotify.notice == Spotify.status): InfoBar {
         text: Spotify.notice;
-        severity: Spotify.notice-severity == "error" ? Severity.error
-            : Spotify.notice-severity == "success" ? Severity.success
-            : Severity.info;
+        severity: Spotify.notice-severity == "error" ? Severity.error : Severity.info;
         details: Spotify.notice-details;
     }
 

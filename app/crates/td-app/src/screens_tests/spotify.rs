@@ -11,7 +11,7 @@ use std::{cell::RefCell, sync::Arc};
 use td_host::integrations::spotify::{
     DASHBOARD_URL, PRIVACY_URL,
     model::{
-        PlaybackControl, PlaybackIntent, PresetId, RepeatMode, RowKey, SavedState,
+        BusyAction, PlaybackControl, PlaybackIntent, PresetId, RepeatMode, RowKey, SavedState,
         SpotifyPageIntent, UnavailableReason,
     },
     oauth::REDIRECT_URI,
@@ -316,6 +316,7 @@ fn every_phase_shows_its_copy_status_details_and_connection_actions() {
     dup_premium.notice = Some(td_host::integrations::spotify::model::PageNotice {
         generation: 9,
         action: Some(td_host::integrations::spotify::model::BusyAction::Playback),
+        severity: td_host::integrations::spotify::model::NoticeSeverity::Error,
         message: dup_premium.status.clone(),
         details: None,
     });
@@ -385,58 +386,19 @@ fn copy_redirect_uri_writes_registered_uri_and_announces_copied() {
 
 #[test]
 fn physical_esp32_device_disables_spotify_presets_with_model_reason() {
-    use td_core::layout::{Action, Tile};
-    use td_host::integrations::spotify::source::{Surface, device_eligibility, tile_eligibility};
-
     let rig = Rig::start(960.0);
-    // Plug a real mock physical ESP32 Device and verify both core eligibility and UI gating.
-    let device_id = rig.plug("mock0001", BoardKind::Device);
-    let device = rig
-        .handle()
-        .devices()
-        .get(&device_id)
-        .expect("plugged ESP32 device");
-    let surface = if device.carrier == Some(td_companion::devices::Carrier::Virtual) {
-        Surface::VirtualDevice
-    } else {
-        Surface::PhysicalDevice
-    };
-    assert_eq!(surface, Surface::PhysicalDevice);
-    assert_eq!(
-        device_eligibility(surface),
-        Err(UnavailableReason::PhysicalDevice)
-    );
-    let spotify_tile = Tile {
-        id: "t1".into(),
-        row: 0,
-        col: 0,
-        row_span: 1,
-        col_span: 2,
-        label: "Now playing".into(),
-        icon: None,
-        asset: None,
-        render: None,
-        streams: None,
-        unit: None,
-        warn: None,
-        input: false,
-        action: Action::Widget {
-            source: td_host::integrations::spotify::ID.into(),
-            field: "now_playing".into(),
-            account: String::new(),
-        },
-    };
-    assert_eq!(
-        tile_eligibility(&spotify_tile, surface),
-        Err(UnavailableReason::PhysicalDevice)
-    );
-
-    let mut model = fixtures::connected();
-    model.presets = crate::screens::spotify::default_presets(surface, true);
-    let source = install_fixture(&rig, model);
+    // The source says the presets are eligible (connected, no Device known to it). Plugging a
+    // physical Device is all it takes for the page to refuse them with the model's reason.
+    let source = install_fixture(&rig, fixtures::connected());
+    rig.plug("mock0001", BoardKind::Device);
     open_spotify(&rig);
 
     let expected_reason = UnavailableReason::PhysicalDevice.message();
+    rig.until("the physical Device's reason", |r| {
+        r.one("Add Now playing to Layout", AccessibleRole::Button)
+            .accessible_enabled()
+            == Some(false)
+    });
     // Shared reason renders once under Tiles, not repeated per preset row.
     let shown_count = rig
         .app
@@ -458,11 +420,23 @@ fn physical_esp32_device_disables_spotify_presets_with_model_reason() {
             "{label}"
         );
     }
-
-    // On Virtual Device (eligible), both presets enable and emit AddPreset.
-    source.set_model(fixtures::connected());
-    rig.screens.refresh();
+    source.take_intents();
+    rig.one("Add Now playing to Layout", AccessibleRole::Button)
+        .invoke_accessible_default_action();
     settle(&rig.app);
+    assert!(
+        !source
+            .take_intents()
+            .contains(&SpotifyPageIntent::AddPreset(PresetId::NowPlaying)),
+        "a refused preset is never added"
+    );
+}
+
+#[test]
+fn without_a_device_the_models_eligibility_stands() {
+    let rig = Rig::start(960.0);
+    let source = install_fixture(&rig, fixtures::connected());
+    open_spotify(&rig);
     source.take_intents();
     rig.press("Add Now playing to Layout");
     assert_eq!(
@@ -632,7 +606,7 @@ fn playback_preview_controls_like_targets_queue_playlists_and_disabled_guards() 
     assert_eq!(spotify(&rig).get_draft_playlist_uri(), "not-a-playlist");
     source.take_intents();
 
-    // Once accepted by the source, the draft clears.
+    // The source accepting the send isn't enough: the draft clears once it lists the shortcut.
     rig.one("Playlist URI or link", AccessibleRole::TextInput)
         .set_accessible_value("spotify:playlist:37i9dQZF1DX0SM0LYsmbMT");
     rig.press("Add playlist shortcut");
@@ -643,8 +617,26 @@ fn playback_preview_controls_like_targets_queue_playlists_and_disabled_guards() 
             uri: "spotify:playlist:37i9dQZF1DX0SM0LYsmbMT".into(),
         }]
     );
+    assert_eq!(spotify(&rig).get_draft_playlist_label(), "Morning Jazz");
+    let mut listed = fixtures::connected();
+    listed
+        .playlists
+        .push(td_host::integrations::spotify::model::PlaylistRow {
+            key: RowKey {
+                generation: 7,
+                index: 22,
+            },
+            label: "Morning Jazz".into(),
+            can_start: true,
+        });
+    source.set_model(listed);
+    rig.screens.refresh();
+    settle(&rig.app);
     assert!(spotify(&rig).get_draft_playlist_label().is_empty());
     assert!(spotify(&rig).get_draft_playlist_uri().is_empty());
+    source.set_model(fixtures::connected());
+    rig.screens.refresh();
+    settle(&rig.app);
 
     // Active target is computed in Rust across any number of targets (not capped at 4).
     let mut many_targets = fixtures::connected();
@@ -834,8 +826,9 @@ fn at_the_largest_text_size_spotify_fits_the_narrowest_window() {
 #[test]
 fn connect_and_dispatch_errors_show_critical_notice_instead_of_failing_silently() {
     let rig = Rig::start(960.0);
-    // Default PlaceholderSource: enabling, entering a Client ID, and clicking Connect must show
-    // a plain error notice rather than doing nothing.
+    // PlaceholderSource, the fallback without a Companion source: enabling, entering a Client ID,
+    // and clicking Connect must show a plain error notice rather than doing nothing.
+    rig.screens.use_spotify_placeholder();
     open_spotify(&rig);
     rig.one("Spotify on", AccessibleRole::Switch)
         .invoke_accessible_default_action();
@@ -850,9 +843,11 @@ fn connect_and_dispatch_errors_show_critical_notice_instead_of_failing_silently(
             == Some(true)
     });
     rig.press("Connect Spotify");
+    // Restarting brings the same placeholder back, so the message offers no restart.
     rig.until("unavailable error shown in notice", |r| {
-        r.text_containing("Spotify isn't available right now. Restart Open TouchDeck, then retry.")
+        r.text_containing("Spotify isn't available in this build yet.")
     });
+    assert!(!rig.text_containing("Restart Open TouchDeck"));
     assert_eq!(spotify(&rig).get_notice_severity(), "error");
 
     // A source returning another SpotifyError also surfaces it with error severity, and a
@@ -1332,6 +1327,43 @@ fn spotify_ui_snapshots() {
         ),
     ];
 
+    // Only the states this round changed when TOUCHDECK_SPOTIFY_SNAPSHOTS=r3.
+    let only_r3 = env::var("TOUCHDECK_SPOTIFY_SNAPSHOTS").is_ok_and(|v| v == "r3");
+    let mut cases = cases;
+    if only_r3 {
+        cases.retain(|case| {
+            [
+                "connect-error",
+                "esp32-unavailable",
+                "rate-limited",
+                "connected-dark-1x",
+            ]
+            .iter()
+            .any(|name| case.0.starts_with(name))
+        });
+    }
+    for (name, model) in [
+        ("connected-problem", fixtures::connected_problem()),
+        ("placeholder", fixtures::placeholder_unavailable()),
+    ] {
+        for (scheme, hc, label) in [
+            ("light", false, "light"),
+            ("dark", false, "dark"),
+            ("dark", true, "hc"),
+        ] {
+            cases.push((
+                Box::leak(format!("{name}-{label}-1x.png").into_boxed_str()),
+                "plugin:spotify",
+                model.clone(),
+                hc,
+                scheme,
+                1.0,
+                1280,
+                960,
+            ));
+        }
+    }
+
     app.open_page("plugins");
     app.ui.show().unwrap();
 
@@ -1410,6 +1442,7 @@ fn a_failed_action_shows_over_the_last_message() {
     model.notice = Some(td_host::integrations::spotify::model::PageNotice {
         generation: 3,
         action: None,
+        severity: td_host::integrations::spotify::model::NoticeSeverity::Info,
         message: "Added to Liked Songs".into(),
         details: None,
     });
@@ -1422,4 +1455,215 @@ fn a_failed_action_shows_over_the_last_message() {
         r.text_containing("Another Spotify action is already running.")
     });
     assert_eq!(spotify(&rig).get_notice_severity(), "error");
+}
+
+#[test]
+fn spotify_page_uses_companions_source_when_present() {
+    use td_host::integrations::spotify::{model::ConnectionPhase, source::SpotifySource};
+
+    let rig = Rig::start(960.0);
+    let companion_spotify = rig
+        .handle()
+        .integrations()
+        .spotify()
+        .expect("Companion exposes Spotify source");
+    assert!(!companion_spotify.page().enabled);
+
+    open_spotify(&rig);
+    // Turning Spotify on via the page must drive the Companion's real source, not PlaceholderSource.
+    rig.one("Spotify on", AccessibleRole::Switch)
+        .invoke_accessible_default_action();
+    rig.until("Companion Spotify enabled and in setup phase", |r| {
+        companion_spotify.page().enabled
+            && companion_spotify.page().phase == ConnectionPhase::Setup
+            && spotify(r).get_phase() == "setup"
+    });
+
+    // Editing Client ID via the page must persist into the Companion's source.
+    let valid_id = "0123456789abcdef0123456789abcdef";
+    rig.one("Client ID", AccessibleRole::TextInput)
+        .set_accessible_value(valid_id);
+    rig.until("Companion Spotify received Client ID", |r| {
+        companion_spotify.page().client_id == valid_id
+            && companion_spotify.page().can_connect
+            && spotify(r).get_can_connect()
+    });
+
+    // Changes made directly on the Companion's source reflect on the page on refresh.
+    companion_spotify
+        .dispatch(SpotifyPageIntent::SetEnabled(false))
+        .unwrap();
+    rig.until("page reflects Companion Spotify disabled", |r| {
+        !spotify(r).get_enabled() && spotify(r).get_phase() == "off"
+    });
+}
+
+#[test]
+fn a_connected_status_with_a_problem_is_red_and_never_green() {
+    let rig = Rig::start(960.0);
+    let mut model = fixtures::connected();
+    model.status = "Can't reach Spotify. Check the internet connection, then retry.".into();
+    model.details = Some("Transport".into());
+    let source = install_fixture(&rig, model);
+    open_spotify(&rig);
+    assert!(rig.text_containing("Can't reach Spotify."));
+    assert_eq!(spotify(&rig).get_status_severity(), "error");
+
+    // Nothing else in the connected phase reads as an error, and nothing is ever "success".
+    let mut quiet = fixtures::connected();
+    quiet.status = "Spotify changed while you clicked. Retry the action.".into();
+    source.set_model(quiet);
+    rig.screens.refresh();
+    settle(&rig.app);
+    assert_eq!(spotify(&rig).get_status_severity(), "info");
+    for model in [
+        fixtures::access_error(),
+        fixtures::quota(),
+        fixtures::premium_error(),
+    ] {
+        source.set_model(model);
+        rig.screens.refresh();
+        settle(&rig.app);
+        assert_eq!(spotify(&rig).get_status_severity(), "error");
+    }
+}
+
+#[test]
+fn notice_severity_comes_from_the_model_not_its_words() {
+    use td_host::integrations::spotify::model::{NoticeSeverity, PageNotice};
+    let rig = Rig::start(960.0);
+    // An info notice reworded in copy, shown during an error phase, stays info.
+    let mut model = fixtures::access_error();
+    model.notice = Some(PageNotice {
+        generation: 4,
+        action: Some(BusyAction::SavedState),
+        severity: NoticeSeverity::Info,
+        message: "Saved to your library".into(),
+        details: None,
+    });
+    let source = install_fixture(&rig, model);
+    open_spotify(&rig);
+    assert!(rig.text_containing("Saved to your library"));
+    assert_eq!(spotify(&rig).get_notice_severity(), "info");
+
+    // A failure without details in a connected phase is still an error.
+    let mut model = fixtures::connected();
+    model.notice = Some(PageNotice {
+        generation: 5,
+        action: Some(BusyAction::Playback),
+        severity: NoticeSeverity::Error,
+        message: "Open Spotify on a playback device, then retry.".into(),
+        details: None,
+    });
+    source.set_model(model);
+    rig.screens.refresh();
+    settle(&rig.app);
+    assert_eq!(spotify(&rig).get_notice_severity(), "error");
+}
+
+#[test]
+fn the_playlist_draft_waits_for_the_source_through_old_notices_and_late_errors() {
+    use td_host::integrations::spotify::model::{NoticeSeverity, PageNotice, PlaylistRow};
+    let rig = Rig::start(960.0);
+    let playlist_error = |generation| {
+        PageNotice {
+        generation,
+        action: Some(BusyAction::Playlist),
+        severity: NoticeSeverity::Error,
+        message: "That doesn't look like a Spotify playlist URI or link. Copy it from Spotify, then retry.".into(),
+        details: None,
+    }
+    };
+    // An old Playlist error is still on the model from an earlier try.
+    let mut model = fixtures::connected();
+    model.notice = Some(playlist_error(40));
+    let source = install_fixture(&rig, model.clone());
+    open_spotify(&rig);
+    let fill = |label: &str, uri: &str| {
+        rig.one("Playlist shortcut label", AccessibleRole::TextInput)
+            .set_accessible_value(label);
+        rig.one("Playlist URI or link", AccessibleRole::TextInput)
+            .set_accessible_value(uri);
+    };
+
+    // A later send the source lists clears the draft despite the old notice.
+    fill("Morning Jazz", "spotify:playlist:37i9dQZF1DX0SM0LYsmbMT");
+    rig.press("Add playlist shortcut");
+    assert_eq!(spotify(&rig).get_draft_playlist_label(), "Morning Jazz");
+    model.playlists.push(PlaylistRow {
+        key: RowKey {
+            generation: 7,
+            index: 22,
+        },
+        label: "Morning Jazz".into(),
+        can_start: true,
+    });
+    source.set_model(model.clone());
+    rig.screens.refresh();
+    settle(&rig.app);
+    assert!(spotify(&rig).get_draft_playlist_label().is_empty());
+    assert!(spotify(&rig).get_draft_playlist_uri().is_empty());
+
+    // A send the source refuses later keeps the draft, and the error shows.
+    fill("Night Jazz", "spotify:playlist:fixture-night");
+    rig.press("Add playlist shortcut");
+    model.notice = Some(playlist_error(41));
+    source.set_model(model.clone());
+    rig.screens.refresh();
+    settle(&rig.app);
+    assert_eq!(spotify(&rig).get_draft_playlist_label(), "Night Jazz");
+    assert_eq!(
+        spotify(&rig).get_draft_playlist_uri(),
+        "spotify:playlist:fixture-night"
+    );
+    assert_eq!(spotify(&rig).get_notice_severity(), "error");
+}
+
+#[test]
+fn retry_follows_the_sources_rate_limit_cooldown() {
+    use std::time::Duration;
+    use td_host::integrations::spotify::{
+        SpotifyError,
+        source::{Spotify as SpotifySourceImpl, fake},
+    };
+    let rig = Rig::start(960.0);
+    let fakes = fake::Rig::default();
+    let source = Arc::new(SpotifySourceImpl::manual(fakes.deps()));
+    rig.screens.set_spotify_source(source.clone());
+    open_spotify(&rig);
+    fakes.api.fail(SpotifyError::RateLimited {
+        retry_after: Some(Duration::from_secs(60)),
+    });
+    for _ in 0..30 {
+        if source.engine().page().phase
+            == td_host::integrations::spotify::model::ConnectionPhase::RateLimited
+        {
+            break;
+        }
+        source.engine().step();
+        fakes.clock.advance(Duration::from_secs(1));
+    }
+    rig.screens.refresh();
+    settle(&rig.app);
+    assert_eq!(spotify(&rig).get_phase(), "rate-limited");
+    let retry = rig.one("Retry Spotify", AccessibleRole::Button);
+    assert_eq!(retry.accessible_enabled(), Some(false));
+
+    // Partway through the cooldown Retry stays closed; once it ends Retry opens.
+    fakes.clock.advance(Duration::from_secs(30));
+    rig.screens.refresh();
+    settle(&rig.app);
+    assert_eq!(
+        rig.one("Retry Spotify", AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(false)
+    );
+    fakes.clock.advance(Duration::from_secs(40));
+    rig.screens.refresh();
+    settle(&rig.app);
+    assert_eq!(
+        rig.one("Retry Spotify", AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(true)
+    );
 }

@@ -258,6 +258,7 @@ impl Screens {
         screens.wire_icon_packs(ui);
         screens.wire_brandfetch(ui);
         screens.wire_spotify(ui);
+        screens.attach_companion_spotify();
         screens.wire_nav(ui);
         let weak = Rc::downgrade(&screens);
         screens.window.on_unavailable(move || {
@@ -459,7 +460,7 @@ impl Screens {
         self.refresh_integrations(&ui);
         self.refresh_icon_packs(&ui);
         self.refresh_brandfetch(&ui);
-        self.refresh_spotify(&ui);
+        self.refresh_spotify(&ui, &devices);
         about::show_update(&ui, &self.handle.updates().snapshot());
         self.refreshing.set(false);
     }

@@ -12,13 +12,19 @@ use crate::{
 use slint::{
     ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+use td_companion::devices::DeviceSummary;
 use td_host::integrations::spotify::{
     DASHBOARD_URL,
     model::{
-        Artwork, BusyAction, ConnectionPhase, PlaybackControl, PlaybackIntent, PresetId, PresetRow,
-        RepeatMode, RowKey, SavedState, SpotifyError, SpotifyPageIntent, SpotifyPageModel,
-        UnavailableReason,
+        Artwork, BusyAction, ConnectionPhase, NoticeSeverity, PlaybackControl, PlaybackIntent,
+        PresetId, PresetRow, RepeatMode, RowKey, SavedState, SpotifyError, SpotifyPageIntent,
+        SpotifyPageModel, UnavailableReason,
     },
     oauth::REDIRECT_URI,
     source::{Demand, SpotifySource, Surface, device_eligibility},
@@ -35,8 +41,30 @@ struct LocalNotice {
     is_error: bool,
 }
 
+/// Where the page's model comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+    /// The Companion has no Spotify source, so nothing past setup can work in this build.
+    Placeholder,
+    /// A mock fixture (`TOUCHDECK_SPOTIFY_FIXTURE`) or a test's source.
+    Fixture,
+    /// The Companion's Spotify worker.
+    Companion,
+}
+
+/// A playlist shortcut the page sent and the source hasn't shown yet. The draft stays in the
+/// form until the source lists it, so an error that arrives later still finds what was typed.
+struct PendingPlaylist {
+    label: String,
+    uri: String,
+    rows_before: Vec<(RowKey, String)>,
+    notice_before: Option<u64>,
+}
+
 pub(super) struct State {
     source: RefCell<Arc<dyn SpotifySource>>,
+    kind: Cell<SourceKind>,
+    pending_playlist: RefCell<Option<PendingPlaylist>>,
     clipboard: RefCell<ClipboardWriter>,
     copy_feedback: RefCell<(String, bool)>,
     dispatch_notice: RefCell<Option<LocalNotice>>,
@@ -50,24 +78,32 @@ pub(super) struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let initial_source: Arc<dyn SpotifySource> = {
+        let (initial_source, kind): (Arc<dyn SpotifySource>, SourceKind) = {
             #[cfg(feature = "mock")]
             {
                 if let Ok(name) = std::env::var("TOUCHDECK_SPOTIFY_FIXTURE")
                     && let Some(model) = fixtures::by_name(&name)
                 {
-                    Arc::new(FixtureSource::new(model))
+                    (Arc::new(FixtureSource::new(model)), SourceKind::Fixture)
                 } else {
-                    Arc::new(PlaceholderSource::default())
+                    (
+                        Arc::new(PlaceholderSource::default()),
+                        SourceKind::Placeholder,
+                    )
                 }
             }
             #[cfg(not(feature = "mock"))]
             {
-                Arc::new(PlaceholderSource::default())
+                (
+                    Arc::new(PlaceholderSource::default()),
+                    SourceKind::Placeholder,
+                )
             }
         };
         Self {
             source: RefCell::new(initial_source),
+            kind: Cell::new(kind),
+            pending_playlist: RefCell::default(),
             clipboard: RefCell::new(Arc::new(system_clipboard_write)),
             copy_feedback: RefCell::default(),
             dispatch_notice: RefCell::default(),
@@ -81,8 +117,10 @@ impl Default for State {
     }
 }
 
-/// Default placeholder source used while the Companion Spotify worker is not yet attached.
-struct PlaceholderSource {
+/// The fallback source when the Companion has no Spotify worker. It lets the switch and Client
+/// ID work and refuses everything else as unavailable.
+#[derive(Debug)]
+pub(crate) struct PlaceholderSource {
     model: parking_lot::Mutex<SpotifyPageModel>,
 }
 
@@ -321,6 +359,10 @@ fn format_retry_wait(wait: Duration) -> String {
     }
 }
 
+/// What the placeholder says when asked for anything past setup. Restarting brings back the same
+/// placeholder, so it offers no fix that wouldn't work.
+pub(crate) const PLACEHOLDER_UNAVAILABLE: &str = "Spotify isn't available in this build yet.";
+
 /// Plain-language copy for every `SpotifyError` (matching `docs/copy.md`).
 fn spotify_error_message(error: SpotifyError) -> String {
     match error {
@@ -549,24 +591,24 @@ impl Screens {
             page,
             on_set_playlist,
             |s, label: SharedString, uri: SharedString| {
+                let before = s.spotify.source.borrow().page();
+                *s.spotify.pending_playlist.borrow_mut() = Some(PendingPlaylist {
+                    label: label.trim().to_owned(),
+                    uri: uri.to_string(),
+                    rows_before: before
+                        .playlists
+                        .iter()
+                        .map(|row| (row.key, row.label.clone()))
+                        .collect(),
+                    notice_before: before.notice.as_ref().map(|n| n.generation),
+                });
+                // The draft clears in refresh once the source lists the shortcut.
                 let ok = s.dispatch_spotify(SpotifyPageIntent::SetPlaylist {
                     label: label.into(),
                     uri: uri.into(),
                 });
-                if ok {
-                    let failed = s
-                        .spotify
-                        .source
-                        .borrow()
-                        .page()
-                        .notice
-                        .as_ref()
-                        .is_some_and(|n| n.action == Some(BusyAction::Playlist));
-                    if !failed && let Some(ui) = s.ui.upgrade() {
-                        let g = ui.global::<Spotify>();
-                        g.set_draft_playlist_label(SharedString::new());
-                        g.set_draft_playlist_uri(SharedString::new());
-                    }
+                if !ok {
+                    *s.spotify.pending_playlist.borrow_mut() = None;
                 }
             }
         );
@@ -588,7 +630,10 @@ impl Screens {
             }
         );
         on!(self, page, on_add_preset, |s, id: SharedString| {
-            if let Some(id) = parse_preset_id(&id) {
+            // A preset the page shows as unavailable, such as on a physical Device, is never added.
+            let eligible =
+                slint::Model::iter(&*s.spotify.presets).any(|row| row.id == id && row.eligible);
+            if eligible && let Some(id) = parse_preset_id(&id) {
                 s.dispatch_spotify(SpotifyPageIntent::AddPreset(id));
             }
         });
@@ -597,6 +642,7 @@ impl Screens {
     pub(super) fn open_spotify(&self) {
         *self.spotify.copy_feedback.borrow_mut() = (String::new(), false);
         *self.spotify.dispatch_notice.borrow_mut() = None;
+        *self.spotify.pending_playlist.borrow_mut() = None;
         if let Some(ui) = self.ui.upgrade() {
             let g = ui.global::<Spotify>();
             g.set_full_metadata_open(false);
@@ -629,6 +675,7 @@ impl Screens {
         }
         *self.spotify.copy_feedback.borrow_mut() = (String::new(), false);
         *self.spotify.dispatch_notice.borrow_mut() = None;
+        *self.spotify.pending_playlist.borrow_mut() = None;
         if let Some(ui) = self.ui.upgrade() {
             let g = ui.global::<Spotify>();
             g.set_full_metadata_open(false);
@@ -654,8 +701,13 @@ impl Screens {
                 true
             }
             Err(err) => {
+                let placeholder = self.spotify.kind.get() == SourceKind::Placeholder;
                 *self.spotify.dispatch_notice.borrow_mut() = Some(LocalNotice {
-                    message: spotify_error_message(err),
+                    message: if placeholder && err == SpotifyError::Unavailable {
+                        PLACEHOLDER_UNAVAILABLE.into()
+                    } else {
+                        spotify_error_message(err)
+                    },
                     is_error: !matches!(err, SpotifyError::Cancelled),
                 });
                 false
@@ -665,12 +717,46 @@ impl Screens {
         ok
     }
 
+    /// True while a mock `TOUCHDECK_SPOTIFY_FIXTURE` drives the page.
+    pub(super) fn has_spotify_fixture(&self) -> bool {
+        self.spotify.kind.get() == SourceKind::Fixture
+    }
+
+    /// Drives the page from the Companion's Spotify worker, refreshing on the UI thread
+    /// whenever its model changes. Without one the placeholder stays.
+    pub(super) fn attach_companion_spotify(&self) {
+        if self.has_spotify_fixture() {
+            return;
+        }
+        let Some(spotify) = self.handle.integrations().spotify() else {
+            return;
+        };
+        td_host::integrations::Control::subscribe(&*spotify, Arc::new(super::wake));
+        self.use_spotify_source(spotify, SourceKind::Companion);
+    }
+
+    /// A test's own source, such as a [`FixtureSource`] or a manual [`td_host`] source.
     #[cfg(test)]
     pub(crate) fn set_spotify_source(&self, source: Arc<dyn SpotifySource>) {
+        self.use_spotify_source(source, SourceKind::Fixture);
+    }
+
+    /// The fallback used when the Companion has no Spotify worker.
+    #[cfg(test)]
+    pub(crate) fn use_spotify_placeholder(&self) {
+        self.use_spotify_source(
+            Arc::new(PlaceholderSource::default()),
+            SourceKind::Placeholder,
+        );
+    }
+
+    fn use_spotify_source(&self, source: Arc<dyn SpotifySource>, kind: SourceKind) {
         *self.spotify.source.borrow_mut() = source;
+        self.spotify.kind.set(kind);
         *self.spotify.cover_cache.borrow_mut() = None;
         *self.spotify.copy_feedback.borrow_mut() = (String::new(), false);
         *self.spotify.dispatch_notice.borrow_mut() = None;
+        *self.spotify.pending_playlist.borrow_mut() = None;
         if let Some(ui) = self.ui.upgrade() {
             let g = ui.global::<Spotify>();
             g.set_draft_playlist_label(SharedString::new());
@@ -684,8 +770,14 @@ impl Screens {
         *self.spotify.clipboard.borrow_mut() = writer;
     }
 
-    pub(super) fn refresh_spotify(&self, ui: &AppWindow) {
-        let model = self.spotify.source.borrow().page();
+    pub(super) fn refresh_spotify(&self, ui: &AppWindow, devices: &[DeviceSummary]) {
+        let mut model = self.spotify.source.borrow().page();
+        // The Device the editor would open on decides where a Spotify Tile would go.
+        let surface = self
+            .editor_choice(devices)
+            .and_then(|id| devices.iter().find(|d| d.id.as_str() == id))
+            .map(|device| td_companion::devices::spotify_surface(Some(device)));
+        model.presets = presets_on(model.presets, surface);
         let page = ui.global::<Spotify>();
         page.set_loaded(model.loaded);
         page.set_enabled(model.enabled);
@@ -693,6 +785,7 @@ impl Screens {
         page.set_phase(phase_str(model.phase).into());
         page.set_pending(model.pending);
         page.set_status(model.status.as_str().into());
+        page.set_status_severity(status_severity(&model).into());
         page.set_details(model.details.as_deref().unwrap_or_default().into());
         page.set_client_id(model.client_id.as_str().into());
         page.set_client_id_error(model.client_id_error.as_deref().unwrap_or_default().into());
@@ -718,22 +811,16 @@ impl Screens {
                 page.set_notice_severity(if local.is_error { "error" } else { "info" }.into());
             }
             (Some(notice), None) => {
-                let is_info = matches!(
-                    notice.message.as_str(),
-                    "Added to Liked Songs" | "Removed from Liked Songs"
-                );
-                let is_error = !is_info
-                    && (matches!(
-                        model.phase,
-                        ConnectionPhase::Error
-                            | ConnectionPhase::Quota
-                            | ConnectionPhase::RateLimited
-                            | ConnectionPhase::Reconnect
-                    ) || notice.details.is_some());
                 page.set_notice(notice.message.as_str().into());
                 page.set_notice_details(notice.details.as_deref().unwrap_or_default().into());
                 page.set_notice_action(busy_str(notice.action).into());
-                page.set_notice_severity(if is_error { "error" } else { "info" }.into());
+                page.set_notice_severity(
+                    match notice.severity {
+                        NoticeSeverity::Error => "error",
+                        NoticeSeverity::Info => "info",
+                    }
+                    .into(),
+                );
             }
             (None, None) => {
                 page.set_notice(SharedString::new());
@@ -743,6 +830,7 @@ impl Screens {
             }
         }
         drop(local_notice);
+        self.confirm_playlist(ui, &model);
 
         let pb = &model.playback;
         let cover = pb
@@ -867,6 +955,67 @@ impl Screens {
                 })
                 .collect(),
         );
+    }
+}
+
+impl Screens {
+    /// Clears the playlist form once the source lists what was sent, or forgets the send when
+    /// the source reports it failed. A draft edited since stays.
+    fn confirm_playlist(&self, ui: &AppWindow, model: &SpotifyPageModel) {
+        let mut pending = self.spotify.pending_playlist.borrow_mut();
+        let Some(sent) = pending.as_ref() else {
+            return;
+        };
+        let listed = model.playlists.iter().any(|row| {
+            row.label == sent.label
+                && !sent
+                    .rows_before
+                    .iter()
+                    .any(|(key, label)| *key == row.key && *label == row.label)
+        });
+        let failed = model.notice.as_ref().is_some_and(|n| {
+            n.action == Some(BusyAction::Playlist)
+                && n.severity == NoticeSeverity::Error
+                && Some(n.generation) != sent.notice_before
+        });
+        if listed {
+            let g = ui.global::<Spotify>();
+            if g.get_draft_playlist_label().trim() == sent.label
+                && g.get_draft_playlist_uri() == sent.uri.as_str()
+            {
+                g.set_draft_playlist_label(SharedString::new());
+                g.set_draft_playlist_uri(SharedString::new());
+            }
+            *pending = None;
+        } else if failed {
+            *pending = None;
+        }
+    }
+}
+
+/// Spotify presets refuse a physical Device with its reason. `None` means no Device, so the
+/// model's own eligibility stands.
+fn presets_on(presets: Vec<PresetRow>, surface: Option<Surface>) -> Vec<PresetRow> {
+    let Some(Err(reason)) = surface.map(device_eligibility) else {
+        return presets;
+    };
+    presets
+        .into_iter()
+        .map(|row| PresetRow {
+            eligible: false,
+            reason: Some(reason),
+            ..row
+        })
+        .collect()
+}
+
+/// The status bar's tone. It is never green: errors are red and everything else is info.
+fn status_severity(model: &SpotifyPageModel) -> &'static str {
+    match model.phase {
+        ConnectionPhase::Error | ConnectionPhase::Quota => "error",
+        // A connected source with a problem says so in its status, with details.
+        ConnectionPhase::Connected if model.details.is_some() => "error",
+        _ => "info",
     }
 }
 
@@ -1280,8 +1429,32 @@ pub(crate) mod fixtures {
         model.notice = Some(td_host::integrations::spotify::model::PageNotice {
             generation: 10,
             action: Some(BusyAction::Connect),
-            message: spotify_error_message(SpotifyError::Unavailable),
-            details: Some("SpotifyError::Unavailable".into()),
+            severity: NoticeSeverity::Error,
+            message: spotify_error_message(SpotifyError::Transport),
+            details: None,
+        });
+        model
+    }
+
+    /// Connected, with a problem the source reports in its status. Never a green bar.
+    #[cfg(feature = "mock")]
+    pub(crate) fn connected_problem() -> SpotifyPageModel {
+        let mut model = connected();
+        model.status = spotify_error_message(SpotifyError::Transport);
+        model.details = Some("Transport".into());
+        model
+    }
+
+    /// The placeholder's refusal, as the page shows it without a Companion source.
+    #[cfg(feature = "mock")]
+    pub(crate) fn placeholder_unavailable() -> SpotifyPageModel {
+        let mut model = setup();
+        model.notice = Some(td_host::integrations::spotify::model::PageNotice {
+            generation: 11,
+            action: Some(BusyAction::Connect),
+            severity: NoticeSeverity::Error,
+            message: PLACEHOLDER_UNAVAILABLE.into(),
+            details: None,
         });
         model
     }
@@ -1308,6 +1481,8 @@ pub(crate) mod fixtures {
             "access-error" | "error" => Some(access_error()),
             "premium-error" => Some(premium_error()),
             "esp32" => Some(esp32_unavailable()),
+            "connected-problem" => Some(connected_problem()),
+            "placeholder" => Some(placeholder_unavailable()),
             _ => None,
         }
     }

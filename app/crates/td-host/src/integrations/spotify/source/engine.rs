@@ -8,10 +8,10 @@ use super::super::{
     api::SpotifyApi,
     model::{
         Artwork, BusyAction, ConnectTarget, ConnectTargetRow, ConnectionPhase, ItemKind, ItemUri,
-        PageNotice, PlaybackControl, PlaybackIntent, PlaybackQueue, PlaybackSnapshot,
-        PlaybackState, PlaylistRow, PlaylistShortcut, PlaylistUri, PresetId, PresetRow, QueueRow,
-        RowKey, SavedState, SpotifyAction, SpotifyError, SpotifyPageIntent, SpotifyPageModel,
-        SpotifyPlaybackModel, UnavailableReason,
+        NoticeSeverity, PageNotice, PlaybackControl, PlaybackIntent, PlaybackQueue,
+        PlaybackSnapshot, PlaybackState, PlaylistRow, PlaylistShortcut, PlaylistUri, PresetId,
+        PresetRow, QueueRow, RowKey, SavedState, SpotifyAction, SpotifyError, SpotifyPageIntent,
+        SpotifyPageModel, SpotifyPlaybackModel, UnavailableReason,
     },
     tokens::{AccessToken, TokenSource},
 };
@@ -308,6 +308,7 @@ impl State {
         self.notice = Some(PageNotice {
             generation,
             action,
+            severity: NoticeSeverity::Info,
             message,
             details: None,
         });
@@ -318,6 +319,7 @@ impl State {
         self.notice = Some(PageNotice {
             generation,
             action,
+            severity: NoticeSeverity::Error,
             message: copy::error(error),
             details: Some(format!("{error:?}")),
         });
