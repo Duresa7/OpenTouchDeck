@@ -496,6 +496,9 @@ const SPOTIFY_META_COMPACT: u16 = 30;
 const SPOTIFY_HEADER_GAP: u16 = 6;
 const SPOTIFY_TEXT_MIN_W: u16 = 140;
 const SPOTIFY_TEXT_MIN_H: u16 = 44;
+/// The pad row of a wide one-row Pads Tile, and the column width that moves it beside the text.
+const SPOTIFY_PADS_ROW_W: u16 = 216;
+const SPOTIFY_PADS_ROW_MIN_W: u16 = SPOTIFY_PADS_ROW_W + 12 + 2 * SPOTIFY_TEXT_MIN_W;
 
 struct SpotifyHeader {
     mark: PixelRect,
@@ -1070,6 +1073,37 @@ pub fn spotify_now_playing_layout(
                 let col_x = art.x + i32::from(art.w + pad);
                 let col_w = w.checked_sub(u16::try_from(col_x).ok()?.checked_add(pad)?)?;
                 let header = spotify_header(col_x, 0, col_w, false)?;
+                if col_w >= SPOTIFY_PADS_ROW_MIN_W {
+                    // A wide one-row Tile (3x1, 4x1): the three pads sit right of the text,
+                    // as the other looks place their controls, instead of a long strip below it.
+                    let body_y = header.bottom + 4;
+                    let body_h = u16::try_from(i32::from(h.checked_sub(pad)?) - body_y).ok()?;
+                    let ctrl_h = body_h.min(56);
+                    if body_h < SPOTIFY_TEXT_MIN_H || ctrl_h < 44 {
+                        return None;
+                    }
+                    let ctrl_w = SPOTIFY_PADS_ROW_W;
+                    let controls_rect = PixelRect {
+                        x: col_x + i32::from(col_w - ctrl_w),
+                        y: body_y + i32::from((body_h - ctrl_h) / 2),
+                        w: ctrl_w,
+                        h: ctrl_h,
+                    };
+                    let text = PixelRect {
+                        x: col_x,
+                        y: body_y,
+                        w: col_w - ctrl_w - 12,
+                        h: body_h,
+                    };
+                    return Some(spotify_build_layout(
+                        Some(art),
+                        art_radius,
+                        text,
+                        true,
+                        controls_rect,
+                        header,
+                    ));
+                }
                 let pads_h: u16 = 42;
                 let pads_y = i32::from(h.checked_sub(pad + pads_h)?);
                 let text_y = header.bottom + 2;

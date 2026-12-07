@@ -314,6 +314,7 @@ fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_include_link_and_ma
         (312, 226), // 3x2 grid 1x1 (medium)
         (640, 226), // 3x2 grid 2x1 (wide)
         (722, 145), // 4x3 grid 3x1 (very wide short)
+        (968, 145), // 4x3 grid 4x1 (widest one-row)
         (968, 306), // 4x3 grid 4x2 (very large)
     ];
 
@@ -493,6 +494,40 @@ fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_include_link_and_ma
             }
         }
         assert!(tested_any, "no eligible test size exercised for {style}");
+    }
+}
+
+#[test]
+fn a_wide_one_row_spotify_tile_puts_all_three_controls_right_of_the_text() {
+    use td_core::live::now_playing_layout_for;
+
+    // 3x1 and 4x1 on a 4x3 grid at 1024x600.
+    for (w, h) in [(722, 145), (968, 145)] {
+        for style in ["split", "poster", "pads", "text"] {
+            let layout = now_playing_layout_for(w, h, style, "spotify");
+            let transport: Vec<_> = layout
+                .parts
+                .iter()
+                .filter(|(name, _)| matches!(*name, "previous" | "play_pause" | "next"))
+                .collect();
+            let names: Vec<&str> = transport.iter().map(|(name, _)| *name).collect();
+            assert_eq!(
+                names,
+                ["previous", "play_pause", "next"],
+                "{style} {w}x{h} draws all three controls"
+            );
+            let text_right = layout.text_x + i32::from(layout.text_w);
+            for (name, rect) in transport {
+                assert!(
+                    rect.x >= text_right,
+                    "{style} {w}x{h} {name} {rect:?} overlaps text ending at {text_right}"
+                );
+                assert!(
+                    rect.x + i32::from(rect.w) <= i32::from(w),
+                    "{style} {w}x{h} {name} {rect:?} stays inside the Tile"
+                );
+            }
+        }
     }
 }
 

@@ -408,12 +408,20 @@ fn schema_four_styles_keep_volume_and_transport_hit_regions() {
 
 #[test]
 fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
-    for style in ["split", "poster", "pads", "text"] {
+    // The Media example's 2x2 Tile, then the same Tile as a 4x1 row on a 4x3 grid.
+    for (style, one_row) in ["split", "poster", "pads", "text"]
+        .into_iter()
+        .flat_map(|style| [(style, false), (style, true)])
+    {
         let mut layout = Layout::parse(MEDIA).unwrap();
         layout.schema = 4;
-        let Page::Grid { tiles, .. } = &mut layout.pages[0] else {
+        let Page::Grid { rows, tiles, .. } = &mut layout.pages[0] else {
             panic!("media grid")
         };
+        if one_row {
+            *rows = 3;
+            (tiles[2].row, tiles[2].col, tiles[2].row_span, tiles[2].col_span) = (2, 0, 1, 4);
+        }
         tiles[2].style = Some(style.into());
         tiles[2].action = Action::Widget {
             source: "spotify".into(),
@@ -427,10 +435,8 @@ fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
         // 1024x600 draws one design pixel per screen pixel.
         let drawn = now_playing_layout_for(tile.rect.w, tile.rect.h, style, "spotify");
         let names: Vec<&str> = drawn.parts.iter().map(|(name, _)| *name).collect();
-        assert!(
-            names.contains(&"open_spotify") && names.contains(&"play_pause"),
-            "{style}: {names:?}"
-        );
+        let expected: &[&str] = &["previous", "play_pause", "next", "open_spotify"];
+        assert_eq!(names, expected, "{style} one row: {one_row}");
         for (part, rect) in &drawn.parts {
             link.tap(
                 2,
@@ -438,8 +444,8 @@ fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
                 rect.y + i32::from(rect.h) / 2,
             );
             let event = link.event();
-            assert_eq!(event["tile"], "playing", "{style} {part}");
-            assert_eq!(event["part"], *part, "{style} {part}");
+            assert_eq!(event["tile"], "playing", "{style} {part} one row: {one_row}");
+            assert_eq!(event["part"], *part, "{style} {part} one row: {one_row}");
         }
         // Nothing is drawn in the full-metadata space, so a tap there sends nothing.
         let meta = drawn.metadata.expect("the Spotify look keeps the space");

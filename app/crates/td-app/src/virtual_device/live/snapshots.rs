@@ -187,7 +187,7 @@ fn synthetic_album_art() -> slint::Image {
 }
 
 #[test]
-#[ignore = "renders 12 Spotify look snapshots (4 looks x light/dark/high-contrast) via TOUCHDECK_SNAPSHOT_DIR"]
+#[ignore = "renders 24 Spotify look snapshots (4 looks x mixed/one-row x light/dark/high-contrast) via TOUCHDECK_SNAPSHOT_DIR"]
 // Each snapshot has a stale Tile; the check after rendering proves its mark is never dimmed.
 fn spotify_tile_look_snapshots() {
     use slint::{ModelRc, VecModel, language::ColorScheme};
@@ -210,8 +210,24 @@ fn spotify_tile_look_snapshots() {
     let screen = ScreenSize { w: 1920, h: 1080 };
     let cover = synthetic_album_art();
 
+    /// The look a case draws: "split" or, for the one-row snapshot, "split-rows".
+    fn look(case: &str) -> &str {
+        case.strip_suffix("-rows").unwrap_or(case)
+    }
+
     /// The Tiles of one snapshot: (cell, state, pressed part, stale).
-    fn specs(style: &str) -> Vec<([u8; 4], i32, &'static str, bool)> {
+    fn specs(case: &str) -> Vec<([u8; 4], i32, &'static str, bool)> {
+        let style = look(case);
+        if case.ends_with("-rows") {
+            // One-row Tiles: 4x1, 3x1 beside a 1x1, and two 2x1, one of them paused.
+            return vec![
+                ([0, 0, 1, 4], 2, "", false),
+                ([1, 0, 1, 3], 2, "", false),
+                ([1, 3, 1, 1], 2, "", false),
+                ([2, 0, 1, 2], 2, "", false),
+                ([2, 2, 1, 2], 1, "", false),
+            ];
+        }
         let mut specs = vec![
             // Large 2x2 (476x306 design px): 8 px radius, full logo, 3 controls.
             ([0, 0, 2, 2], 2, "", false),
@@ -232,13 +248,14 @@ fn spotify_tile_look_snapshots() {
         specs
     }
 
-    fn build_tiles(style: &str, screen: ScreenSize) -> ModelRc<DeckTile> {
+    fn build_tiles(case: &str, screen: ScreenSize) -> ModelRc<DeckTile> {
+        let style = look(case);
         let unit = f64::from(screen.w.min(screen.h)) / 600.0;
         let long_title =
             "Midnight Transmission Over The Pacific (Extended Anniversary Studio Remaster)";
         let long_artist = "The Electronic Cartographers featuring Aurora Borealis Chamber Ensemble";
 
-        let tiles: Vec<DeckTile> = specs(style)
+        let tiles: Vec<DeckTile> = specs(case)
             .into_iter()
             .map(|(cell, state, pressed, stale)| {
                 let rect = cell_rect(screen, false, [3, 4], cell).unwrap();
@@ -290,27 +307,29 @@ fn spotify_tile_look_snapshots() {
         ui.set_tile_images(ModelRc::new(VecModel::from(covers)));
     }
 
-    let cases: Vec<(&'static str, &'static str, ColorScheme, bool, String)> =
-        ["split", "poster", "pads", "text"]
+    let looks = ["split", "poster", "pads", "text"];
+    let rows = ["split-rows", "poster-rows", "pads-rows", "text-rows"];
+    let cases: Vec<(&'static str, &'static str, ColorScheme, bool, String)> = looks
+        .into_iter()
+        .chain(rows)
+        .flat_map(|style| {
+            [
+                ("light", ColorScheme::Light, false),
+                ("dark", ColorScheme::Dark, false),
+                ("high-contrast", ColorScheme::Dark, true),
+            ]
             .into_iter()
-            .flat_map(|style| {
-                [
-                    ("light", ColorScheme::Light, false),
-                    ("dark", ColorScheme::Dark, false),
-                    ("high-contrast", ColorScheme::Dark, true),
-                ]
-                .into_iter()
-                .map(move |(theme_name, scheme, hc)| {
-                    (
-                        style,
-                        theme_name,
-                        scheme,
-                        hc,
-                        format!("{style}-{theme_name}.png"),
-                    )
-                })
+            .map(move |(theme_name, scheme, hc)| {
+                (
+                    style,
+                    theme_name,
+                    scheme,
+                    hc,
+                    format!("{style}-{theme_name}.png"),
+                )
             })
-            .collect();
+        })
+        .collect();
 
     for (_, _, _, _, filename) in &cases {
         let path = dir.join(filename);
@@ -373,6 +392,9 @@ fn spotify_tile_look_snapshots() {
     for (style, theme_name, _, hc, filename) in &cases {
         let path = dir.join(filename);
         assert!(path.exists(), "missing snapshot {}", path.display());
+        if style.ends_with("-rows") {
+            continue;
+        }
         let file = fs::File::open(&path).unwrap();
         let mut png = png::Decoder::new(file).read_info().unwrap();
         assert_eq!((png.info().width, png.info().height), (1920, 1080));
