@@ -5,11 +5,12 @@ use super::integrations::{has_tile, pick_tab, press_tile, tile, tile_state};
 use super::*;
 use crate::{
     Integrations, Spotify,
-    screens::spotify::{FixtureSource, fixtures},
+    screens::spotify::{ContentLinks, FixtureSource, fixtures},
 };
+use slint::Model;
 use std::{cell::RefCell, sync::Arc};
 use td_host::integrations::spotify::{
-    DASHBOARD_URL, PRIVACY_URL,
+    DASHBOARD_URL, PRIVACY_URL, SpotifyError,
     model::{
         BusyAction, PlaybackControl, PlaybackIntent, PresetId, RepeatMode, RowKey, SavedState,
         SpotifyPageIntent, UnavailableReason,
@@ -495,12 +496,12 @@ fn playback_preview_controls_like_targets_queue_playlists_and_disabled_guards() 
     rig.until("full metadata closed", |r| !r.has("Close full metadata"));
 
     // Playback transport, shuffle, repeat, volume, and Like.
-    rig.press("Previous track");
+    rig.press("Previous");
     rig.press("Pause");
-    rig.press("Next track");
-    rig.press("Shuffle");
-    rig.press("Repeat");
-    rig.press("Increase volume");
+    rig.press("Next");
+    rig.press("Shuffle on");
+    rig.press("Repeat all");
+    rig.press("Volume up");
     rig.press("Remove from Liked Songs");
     assert_eq!(
         source.take_intents(),
@@ -698,12 +699,12 @@ fn playback_preview_controls_like_targets_queue_playlists_and_disabled_guards() 
     rig.screens.refresh();
     settle(&rig.app);
     for label in [
-        "Previous track",
-        "Next track",
-        "Shuffle",
-        "Repeat",
-        "Decrease volume",
-        "Increase volume",
+        "Previous",
+        "Next",
+        "Shuffle on",
+        "Repeat all",
+        "Volume down",
+        "Volume up",
         "Save to Liked Songs",
     ] {
         assert_eq!(
@@ -712,6 +713,12 @@ fn playback_preview_controls_like_targets_queue_playlists_and_disabled_guards() 
             "{label} should be disabled when disallowed"
         );
     }
+    assert_eq!(
+        rig.one("Volume", AccessibleRole::Slider)
+            .accessible_enabled(),
+        Some(false),
+        "the volume slider should be disabled when disallowed"
+    );
     assert_eq!(
         rig.one("Play", AccessibleRole::Button).accessible_enabled(),
         Some(true)
@@ -879,14 +886,14 @@ fn pending_flag_disables_interactive_controls() {
     );
     for label in [
         "Disconnect Spotify",
-        "Previous track",
+        "Previous",
         "Pause",
-        "Next track",
+        "Next",
         "Remove from Liked Songs",
-        "Shuffle",
-        "Repeat",
-        "Decrease volume",
-        "Increase volume",
+        "Shuffle on",
+        "Repeat all",
+        "Volume down",
+        "Volume up",
         "Refresh playback devices",
         "Switch playback to Living Room Speaker",
         "Play Deep Focus",
@@ -909,6 +916,12 @@ fn pending_flag_disables_interactive_controls() {
             "{input} must be disabled while pending"
         );
     }
+    assert_eq!(
+        rig.one("Volume", AccessibleRole::Slider)
+            .accessible_enabled(),
+        Some(false),
+        "the volume slider must be disabled while pending"
+    );
 
     // In setup/error phases with pending=true, Client ID, Connect and Retry are also disabled.
     let mut setup_pending = fixtures::setup();
@@ -1440,7 +1453,7 @@ fn a_failed_action_shows_over_the_last_message() {
     open_spotify(&rig);
     assert!(rig.text_containing("Added to Liked Songs"));
     source.set_next_error(Some(td_host::integrations::spotify::SpotifyError::Busy));
-    rig.press("Next track");
+    rig.press("Next");
     rig.until("the Busy error shown", |r| {
         r.text_containing("Another Spotify action is already running.")
     });
@@ -1717,4 +1730,356 @@ fn opening_and_closing_the_page_adds_no_playback_poll() {
         "no playback poll before the 15 s cadence: {:?}",
         fakes.api.calls()
     );
+}
+
+const TRACK: RowKey = RowKey {
+    generation: 7,
+    index: 0,
+};
+
+/// The connected fixture's page with the window tall enough that every control takes the pointer.
+fn open_connected(rig: &Rig) -> Arc<FixtureSource> {
+    rig.app
+        .ui
+        .window()
+        .set_size(LogicalSize::new(960.0, 6000.0));
+    let source = install_fixture(rig, fixtures::connected());
+    open_spotify(rig);
+    source.take_intents();
+    source
+}
+
+fn show_model(
+    rig: &Rig,
+    source: &FixtureSource,
+    model: td_host::integrations::spotify::SpotifyPageModel,
+) {
+    source.set_model(model);
+    rig.screens.refresh();
+    settle(&rig.app);
+}
+
+fn volume_value(rig: &Rig) -> String {
+    rig.one("Volume", AccessibleRole::Slider)
+        .accessible_value()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn rest_volume_keys(rig: &Rig) {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(300));
+    settle(&rig.app);
+}
+
+fn set_volume(percent: u8) -> SpotifyPageIntent {
+    SpotifyPageIntent::SetVolume {
+        key: TRACK,
+        percent,
+    }
+}
+
+fn playback(intent: PlaybackIntent) -> SpotifyPageIntent {
+    SpotifyPageIntent::PlaybackAction {
+        key: TRACK,
+        action: intent,
+    }
+}
+
+/// The flicker: a volume press made the source busy, and the page greyed out every control,
+/// "Add to Layout" and the playlist fields too, until the command ended. A queued command must
+/// leave the page's models, enabled controls and focus as they were.
+#[test]
+fn a_volume_update_keeps_the_models_the_controls_and_the_focus() {
+    let rig = Rig::start(960.0);
+    let source = open_connected(&rig);
+    let page = spotify(&rig);
+    let up_next = page.get_up_next();
+    let targets = page.get_targets();
+    let playlists = page.get_playlists();
+    let presets = page.get_presets();
+    let rows = (
+        up_next.row_count(),
+        targets.row_count(),
+        playlists.row_count(),
+        presets.row_count(),
+    );
+
+    // A person types a shortcut label, then presses Volume up while the field keeps focus.
+    rig.focus_and_type("Playlist shortcut label", "Foc");
+    settle(&rig.app);
+    rig.press("Volume up");
+    assert_eq!(source.take_intents(), [set_volume(70)]);
+
+    // The source answers with the new level while the command is still running.
+    let mut model = fixtures::connected();
+    model.playback.volume_percent = Some(70);
+    model.pending = true;
+    model.busy_action = Some(BusyAction::Playback);
+    show_model(&rig, &source, model);
+
+    let page = spotify(&rig);
+    assert_eq!(page.get_playback().volume_percent, 70);
+    assert!(page.get_up_next() == up_next, "Up next keeps its model");
+    assert!(page.get_targets() == targets, "targets keep their model");
+    assert!(page.get_playlists() == playlists, "playlists keep their model");
+    assert!(page.get_presets() == presets, "presets keep their model");
+    assert_eq!(
+        (
+            up_next.row_count(),
+            targets.row_count(),
+            playlists.row_count(),
+            presets.row_count(),
+        ),
+        rows
+    );
+    for label in [
+        "Disconnect Spotify",
+        "Previous",
+        "Pause",
+        "Next",
+        "Shuffle on",
+        "Repeat all",
+        "Volume down",
+        "Volume up",
+        "Remove from Liked Songs",
+        "Refresh playback devices",
+        "Switch playback to Living Room Speaker",
+        "Play Deep Focus",
+        "Remove Deep Focus",
+        "Add Now playing to Layout",
+        "Add Up next to Layout",
+    ] {
+        assert_eq!(
+            rig.one(label, AccessibleRole::Button).accessible_enabled(),
+            Some(true),
+            "{label} must stay enabled while a queued command runs"
+        );
+    }
+    for input in ["Playlist shortcut label", "Playlist URI or link"] {
+        assert_eq!(
+            rig.one(input, AccessibleRole::TextInput)
+                .accessible_enabled(),
+            Some(true),
+            "{input} must stay enabled while a queued command runs"
+        );
+    }
+    assert_eq!(
+        rig.one("Spotify on", AccessibleRole::Switch)
+            .accessible_enabled(),
+        Some(true)
+    );
+
+    // Focus never moved: the next key still lands in the label field.
+    let window = rig.app.ui.window();
+    window.dispatch_event(WindowEvent::KeyPressed { text: "x".into() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: "x".into() });
+    settle(&rig.app);
+    let label = spotify(&rig).get_draft_playlist_label();
+    assert!(
+        label.len() == 4 && label.contains('x'),
+        "the typed key reached the label field: {label:?}"
+    );
+}
+
+#[test]
+fn each_playback_icon_sends_its_command_and_repeat_cycles() {
+    let rig = Rig::start(960.0);
+    let source = open_connected(&rig);
+
+    // Playing, shuffle on, repeat all, volume 65.
+    rig.press("Previous");
+    rig.press("Pause");
+    rig.press("Next");
+    rig.press("Shuffle on");
+    rig.press("Repeat all");
+    rig.press("Volume down");
+    rig.press("Volume up");
+    assert_eq!(
+        source.take_intents(),
+        [
+            playback(PlaybackIntent::Previous),
+            playback(PlaybackIntent::Pause),
+            playback(PlaybackIntent::Next),
+            playback(PlaybackIntent::Shuffle(false)),
+            playback(PlaybackIntent::Repeat(RepeatMode::Track)),
+            set_volume(60),
+            set_volume(70),
+        ]
+    );
+
+    // Paused with shuffle off: Play and Shuffle off name the other state.
+    let mut paused = fixtures::connected();
+    paused.playback.playing = false;
+    paused.playback.shuffle = Some(false);
+    show_model(&rig, &source, paused);
+    rig.press("Play");
+    rig.press("Shuffle off");
+    assert_eq!(
+        source.take_intents(),
+        [
+            playback(PlaybackIntent::Play),
+            playback(PlaybackIntent::Shuffle(true)),
+        ]
+    );
+
+    // Repeat cycles off → all → one → off, and its name says the mode it is in.
+    for (mode, name, next) in [
+        (RepeatMode::Off, "Repeat off", RepeatMode::Context),
+        (RepeatMode::Context, "Repeat all", RepeatMode::Track),
+        (RepeatMode::Track, "Repeat one", RepeatMode::Off),
+    ] {
+        let mut model = fixtures::connected();
+        model.playback.repeat = Some(mode);
+        show_model(&rig, &source, model);
+        rig.press(name);
+        assert_eq!(
+            source.take_intents(),
+            [playback(PlaybackIntent::Repeat(next))],
+            "{name} moves to the next mode"
+        );
+    }
+
+    // The steps are 5 % and stop at the ends.
+    let mut low = fixtures::connected();
+    low.playback.volume_percent = Some(3);
+    show_model(&rig, &source, low);
+    rig.press("Volume down");
+    assert_eq!(source.take_intents(), [set_volume(0)]);
+}
+
+#[test]
+fn a_slider_drag_sends_one_level_when_let_go() {
+    let rig = Rig::start(960.0);
+    let source = open_connected(&rig);
+    assert_eq!(volume_value(&rig), "65%");
+
+    let slider = rig.one("Volume", AccessibleRole::Slider);
+    let origin = slider.absolute_position();
+    let size = slider.size();
+    let y = origin.y + size.height / 2.0;
+    let at = |fraction: f32| slint::LogicalPosition::new(origin.x + size.width * fraction, y);
+    let window = rig.app.ui.window();
+    let left = slint::platform::PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: at(0.2),
+        button: left,
+    });
+    for step in 1..=12 {
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: at(0.2 + 0.05 * step as f32),
+        });
+    }
+    assert!(
+        source.take_intents().is_empty(),
+        "a drag sends nothing while it moves"
+    );
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: at(0.8),
+        button: left,
+    });
+    settle(&rig.app);
+
+    let sent = source.take_intents();
+    assert_eq!(sent.len(), 1, "one request for the whole drag: {sent:?}");
+    let SpotifyPageIntent::SetVolume { key, percent } = sent[0].clone() else {
+        panic!("expected SetVolume, got {sent:?}");
+    };
+    assert_eq!(key, TRACK);
+    assert!((78..=88).contains(&percent), "let go near 80 %: {percent}");
+    // Nothing more follows once the drag rests.
+    rest_volume_keys(&rig);
+    assert!(source.take_intents().is_empty());
+}
+
+#[test]
+fn volume_keys_step_one_and_ten_percent_and_send_once_they_rest() {
+    let rig = Rig::start(960.0);
+    let source = open_connected(&rig);
+    // A click gives the slider the keys (and sends the level clicked).
+    rig.one("Volume", AccessibleRole::Slider)
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(&rig.app);
+    source.take_intents();
+    assert_eq!(volume_value(&rig), "65%");
+
+    // Arrows step 1 %: the slider shows each step and sends nothing until the keys rest.
+    send_key(&rig, Key::RightArrow);
+    send_key(&rig, Key::RightArrow);
+    send_key(&rig, Key::UpArrow);
+    assert_eq!(volume_value(&rig), "68%");
+    assert!(source.take_intents().is_empty(), "held keys don't flood");
+    rest_volume_keys(&rig);
+    assert_eq!(source.take_intents(), [set_volume(68)]);
+
+    // Page Up and Page Down step 10 %, from the source's 65 again.
+    send_key(&rig, Key::PageUp);
+    assert_eq!(volume_value(&rig), "75%");
+    send_key(&rig, Key::PageDown);
+    send_key(&rig, Key::PageDown);
+    assert_eq!(volume_value(&rig), "55%");
+    rest_volume_keys(&rig);
+    assert_eq!(source.take_intents(), [set_volume(55)]);
+
+    send_key(&rig, Key::LeftArrow);
+    send_key(&rig, Key::DownArrow);
+    rest_volume_keys(&rig);
+    assert_eq!(source.take_intents(), [set_volume(63)]);
+}
+
+#[test]
+fn unreadable_settings_say_so_and_never_show_the_save_message() {
+    let rig = Rig::start(960.0);
+    let source = install_fixture(&rig, fixtures::setup());
+    open_spotify(&rig);
+    // lane-1 variant
+    source.set_next_error(Some(SpotifyError::SettingsUnreadable));
+    rig.press("Connect Spotify");
+    rig.until("the read message", |r| {
+        r.text_containing("Spotify's settings on this PC couldn't be read.")
+    });
+    assert!(rig.text_containing("Paste your Client ID again, then reconnect."));
+    assert_eq!(spotify(&rig).get_notice_severity(), "error");
+    assert!(!rig.text_containing("Couldn't save"));
+}
+
+#[test]
+fn listen_on_spotify_opens_the_checked_link_and_nothing_else() {
+    let rig = Rig::start(960.0);
+    let opened = Rc::new(RefCell::new(Vec::<String>::new()));
+    let record = opened.clone();
+    rig.app
+        .ui
+        .on_open_url(move |url| record.borrow_mut().push(url.into()));
+    let source = open_connected(&rig);
+    let queue_key = RowKey {
+        generation: 7,
+        index: 1,
+    };
+    let track_url = "https://open.spotify.com/track/fixtureTrack0000000001";
+    let links: ContentLinks = Rc::new(move |key: RowKey| {
+        if key == TRACK {
+            Ok(track_url.to_owned())
+        } else if key == queue_key {
+            // A link that only looks like Spotify's.
+            Ok("https://open.spotify.com.evil.example/track/x".to_owned())
+        } else {
+            Err(SpotifyError::Stale)
+        }
+    });
+    rig.screens.set_spotify_links(links);
+
+    rig.press("Listen on Spotify: Night Drive");
+    assert_eq!(*opened.borrow(), [track_url]);
+    assert_eq!(
+        source.take_intents(),
+        [SpotifyPageIntent::OpenContent(TRACK)]
+    );
+
+    rig.press("Listen on Spotify: Signal Path");
+    assert_eq!(opened.borrow().len(), 1, "an unchecked link opens nothing");
+    assert_eq!(
+        source.take_intents(),
+        [SpotifyPageIntent::OpenContent(queue_key)]
+    );
+    assert_eq!(spotify(&rig).get_notice_severity(), "error");
 }

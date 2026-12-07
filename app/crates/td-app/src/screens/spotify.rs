@@ -10,7 +10,8 @@ use crate::{
     SpotifyQueueItem, SpotifyTargetItem,
 };
 use slint::{
-    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
+    VecModel,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -21,13 +22,14 @@ use std::{
 use td_companion::devices::DeviceSummary;
 use td_host::integrations::spotify::{
     DASHBOARD_URL,
+    api::content_url,
     model::{
         Artwork, BusyAction, ConnectionPhase, NoticeSeverity, PlaybackControl, PlaybackIntent,
         PresetId, PresetRow, RepeatMode, RowKey, SavedState, SpotifyError, SpotifyPageIntent,
         SpotifyPageModel, UnavailableReason,
     },
     oauth::REDIRECT_URI,
-    source::{Demand, SpotifySource, Surface, device_eligibility},
+    source::{Demand, Spotify as SpotifyWorker, SpotifySource, Surface, device_eligibility},
 };
 
 /// Injectable clipboard writer so headless tests verify the copied string without touching the
@@ -35,6 +37,28 @@ use td_host::integrations::spotify::{
 pub(crate) type ClipboardWriter = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 type CoverCache = Option<(Arc<[u8]>, Image)>;
+
+/// Finds the Spotify link for a row the page shows. The Companion's source answers from its last
+/// snapshot, never from a Web API call.
+pub(crate) type ContentLinks = Rc<dyn Fn(RowKey) -> Result<String, SpotifyError>>;
+
+/// The links when the source can't give any: every row is unavailable.
+fn no_content_links() -> ContentLinks {
+    Rc::new(|_| Err(SpotifyError::Unavailable))
+}
+
+/// The Companion source's link for a row, from its last snapshot.
+fn companion_link(worker: &SpotifyWorker, key: RowKey) -> Result<String, SpotifyError> {
+    worker.engine().content_link(key).map(|u| u.to_string())
+}
+
+/// The link when it is `https://open.spotify.com/…`; anything else is unavailable.
+fn checked_link(link: String) -> Result<String, SpotifyError> {
+    match content_url(&link) {
+        Some(url) => Ok(url.to_string()),
+        None => Err(SpotifyError::Unavailable),
+    }
+}
 
 struct LocalNotice {
     message: String,
@@ -66,6 +90,7 @@ pub(super) struct State {
     kind: Cell<SourceKind>,
     pending_playlist: RefCell<Option<PendingPlaylist>>,
     clipboard: RefCell<ClipboardWriter>,
+    content_links: RefCell<ContentLinks>,
     copy_feedback: RefCell<(String, bool)>,
     dispatch_notice: RefCell<Option<LocalNotice>>,
     cover_cache: RefCell<CoverCache>,
@@ -74,6 +99,10 @@ pub(super) struct State {
     playlists: Rc<VecModel<SpotifyPlaylistItem>>,
     presets: Rc<VecModel<SpotifyPresetItem>>,
     preview_open: RefCell<bool>,
+    /// Holds a keyboard volume step until the keys rest, so a held arrow sends one level.
+    volume_timer: Timer,
+    /// The level waiting on `volume_timer`, with the track it was set on.
+    volume_queued: Cell<Option<(RowKey, u8)>>,
 }
 
 impl Default for State {
@@ -105,6 +134,7 @@ impl Default for State {
             kind: Cell::new(kind),
             pending_playlist: RefCell::default(),
             clipboard: RefCell::new(Arc::new(system_clipboard_write)),
+            content_links: RefCell::new(no_content_links()),
             copy_feedback: RefCell::default(),
             dispatch_notice: RefCell::default(),
             cover_cache: RefCell::default(),
@@ -113,6 +143,8 @@ impl Default for State {
             playlists: Rc::default(),
             presets: Rc::default(),
             preview_open: RefCell::new(false),
+            volume_timer: Timer::default(),
+            volume_queued: Cell::new(None),
         }
     }
 }
@@ -327,6 +359,38 @@ pub(crate) fn decode_row_key(text: &str) -> Option<RowKey> {
     })
 }
 
+fn parse_repeat_mode(mode: &str) -> Option<RepeatMode> {
+    match mode {
+        "off" => Some(RepeatMode::Off),
+        "context" => Some(RepeatMode::Context),
+        "track" => Some(RepeatMode::Track),
+        _ => None,
+    }
+}
+
+/// How long keyboard volume steps rest before the page sends their level.
+pub(crate) const VOLUME_SETTLE: Duration = Duration::from_millis(250);
+
+/// Whether the source queues `action` behind others, so the page can keep taking input while it
+/// runs. Connecting and disconnecting can't be queued.
+fn queued_by_source(action: BusyAction) -> bool {
+    match action {
+        BusyAction::Playback
+        | BusyAction::Targets
+        | BusyAction::Transfer
+        | BusyAction::SavedState
+        | BusyAction::Playlist => true,
+        BusyAction::Connect | BusyAction::Disconnect => false,
+    }
+}
+
+/// Whether the page's controls wait for the source. Only connecting and disconnecting hold
+/// them. Greying the page out for each queued command made every button blink on each volume
+/// press, and the disabled playlist field's light edge looked like focus.
+fn controls_locked(model: &SpotifyPageModel) -> bool {
+    model.pending && !model.busy_action.is_some_and(queued_by_source)
+}
+
 fn parse_playback_intent(action: &str) -> Option<PlaybackIntent> {
     match action {
         "play" => Some(PlaybackIntent::Play),
@@ -444,6 +508,11 @@ fn spotify_error_message(error: SpotifyError) -> String {
         SpotifyError::Storage => {
             "Couldn't save Spotify settings. Retry, or restart Open TouchDeck.".into()
         }
+        // lane-1 variant: a settings file that can't be read on load, never the save message.
+        SpotifyError::SettingsUnreadable => {
+            "Spotify's settings on this PC couldn't be read. Paste your Client ID again, then reconnect."
+                .into()
+        }
     }
 }
 
@@ -535,8 +604,38 @@ impl Screens {
             on_set_volume,
             |s, key: SharedString, percent: i32| {
                 if let Some(key) = decode_row_key(&key) {
-                    let percent = percent.clamp(0, 100) as u8;
-                    s.dispatch_spotify(SpotifyPageIntent::SetVolume { key, percent });
+                    s.send_volume(key, percent);
+                }
+            }
+        );
+        on!(
+            self,
+            page,
+            on_step_volume,
+            |s, key: SharedString, percent: i32| {
+                if let Some(key) = decode_row_key(&key) {
+                    s.queue_volume(key, percent);
+                }
+            }
+        );
+        on!(
+            self,
+            page,
+            on_set_shuffle,
+            |s, key: SharedString, on: bool| {
+                if let Some(key) = decode_row_key(&key) {
+                    s.send_shuffle(key, on);
+                }
+            }
+        );
+        on!(
+            self,
+            page,
+            on_set_repeat,
+            |s, key: SharedString, mode: SharedString| {
+                let mode = parse_repeat_mode(&mode);
+                if let (Some(key), Some(mode)) = (decode_row_key(&key), mode) {
+                    s.send_repeat(key, mode);
                 }
             }
         );
@@ -550,7 +649,7 @@ impl Screens {
         });
         on!(self, page, on_open_content, |s, key: SharedString| {
             if let Some(key) = decode_row_key(&key) {
-                s.dispatch_spotify(SpotifyPageIntent::OpenContent(key));
+                s.open_spotify_content(key);
             }
         });
         on!(self, page, on_show_full_metadata, |s, key: SharedString| {
@@ -661,6 +760,10 @@ impl Screens {
     }
 
     pub(super) fn close_spotify(&self) {
+        // A volume step still resting goes out now rather than being lost with the page.
+        if let Some((key, percent)) = self.spotify.volume_queued.take() {
+            self.send_volume(key, i32::from(percent));
+        }
         if *self.spotify.preview_open.borrow() {
             *self.spotify.preview_open.borrow_mut() = false;
             let _ = self
@@ -677,6 +780,80 @@ impl Screens {
             g.set_full_metadata_open(false);
             g.set_draft_playlist_label(SharedString::new());
             g.set_draft_playlist_uri(SharedString::new());
+        }
+    }
+
+    // The page's playback commands. Every shuffle, repeat and volume control reaches the source
+    // through one of these.
+
+    /// Sets the volume where `key` plays to `percent` now, replacing a step still resting.
+    pub(crate) fn send_volume(&self, key: RowKey, percent: i32) {
+        self.spotify.volume_timer.stop();
+        self.spotify.volume_queued.set(None);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<Spotify>().set_volume_draft(-1);
+        }
+        let percent = percent.clamp(0, 100) as u8;
+        self.dispatch_spotify(SpotifyPageIntent::SetVolume { key, percent });
+    }
+
+    /// Shows `percent` at once and sends it once the steps rest for [`VOLUME_SETTLE`], so a run of
+    /// key presses sends one level.
+    pub(crate) fn queue_volume(self: &Rc<Self>, key: RowKey, percent: i32) {
+        let percent = percent.clamp(0, 100) as u8;
+        self.spotify.volume_queued.set(Some((key, percent)));
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<Spotify>().set_volume_draft(i32::from(percent));
+        }
+        let weak = Rc::downgrade(self);
+        let send = move || {
+            if let Some(s) = weak.upgrade()
+                && let Some((key, percent)) = s.spotify.volume_queued.take()
+            {
+                s.send_volume(key, i32::from(percent));
+            }
+        };
+        let timer = &self.spotify.volume_timer;
+        timer.start(TimerMode::SingleShot, VOLUME_SETTLE, send);
+    }
+
+    /// Turns shuffle on or off where `key` plays.
+    pub(crate) fn send_shuffle(&self, key: RowKey, on: bool) {
+        self.dispatch_spotify(SpotifyPageIntent::PlaybackAction {
+            key,
+            action: PlaybackIntent::Shuffle(on),
+        });
+    }
+
+    /// Sets the repeat mode where `key` plays.
+    pub(crate) fn send_repeat(&self, key: RowKey, mode: RepeatMode) {
+        self.dispatch_spotify(SpotifyPageIntent::PlaybackAction {
+            key,
+            action: PlaybackIntent::Repeat(mode),
+        });
+    }
+
+    /// Opens the row's Spotify link in the browser through the window's open-URL path. Only a
+    /// link the source gives and `content_url` accepts (`https://open.spotify.com/…`) opens;
+    /// anything else opens nothing and says the link is unavailable.
+    fn open_spotify_content(&self, key: RowKey) {
+        if !self.dispatch_spotify(SpotifyPageIntent::OpenContent(key)) {
+            return;
+        }
+        let link = (self.spotify.content_links.borrow())(key);
+        match link.and_then(checked_link) {
+            Ok(url) => {
+                if let Some(ui) = self.ui.upgrade() {
+                    ui.invoke_open_url(url.into());
+                }
+            }
+            Err(err) => {
+                *self.spotify.dispatch_notice.borrow_mut() = Some(LocalNotice {
+                    message: spotify_error_message(err),
+                    is_error: true,
+                });
+                self.refresh();
+            }
         }
     }
 
@@ -728,7 +905,10 @@ impl Screens {
             return;
         };
         td_host::integrations::Control::subscribe(&*spotify, Arc::new(super::wake));
+        let worker = spotify.clone();
         self.use_spotify_source(spotify, SourceKind::Companion);
+        let links: ContentLinks = Rc::new(move |key| companion_link(&worker, key));
+        *self.spotify.content_links.borrow_mut() = links;
     }
 
     /// A test's own source, such as a [`FixtureSource`] or a manual [`td_host`] source.
@@ -750,6 +930,9 @@ impl Screens {
         *self.spotify.source.borrow_mut() = source;
         self.spotify.kind.set(kind);
         *self.spotify.cover_cache.borrow_mut() = None;
+        *self.spotify.content_links.borrow_mut() = no_content_links();
+        self.spotify.volume_timer.stop();
+        self.spotify.volume_queued.set(None);
         *self.spotify.copy_feedback.borrow_mut() = (String::new(), false);
         *self.spotify.dispatch_notice.borrow_mut() = None;
         *self.spotify.pending_playlist.borrow_mut() = None;
@@ -757,8 +940,15 @@ impl Screens {
             let g = ui.global::<Spotify>();
             g.set_draft_playlist_label(SharedString::new());
             g.set_draft_playlist_uri(SharedString::new());
+            g.set_volume_draft(-1);
         }
         self.refresh();
+    }
+
+    /// A test's own row links, standing in for the Companion source's.
+    #[cfg(test)]
+    pub(crate) fn set_spotify_links(&self, links: ContentLinks) {
+        *self.spotify.content_links.borrow_mut() = links;
     }
 
     #[cfg(test)]
@@ -780,6 +970,7 @@ impl Screens {
         page.set_switch_enabled(model.switch_enabled);
         page.set_phase(phase_str(model.phase).into());
         page.set_pending(model.pending);
+        page.set_locked(controls_locked(&model));
         page.set_status(model.status.as_str().into());
         page.set_status_severity(status_severity(&model).into());
         page.set_details(model.details.as_deref().unwrap_or_default().into());

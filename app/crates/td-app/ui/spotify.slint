@@ -5,6 +5,8 @@ import { ActionButton, Details, EndButtons, FocusOutline, Hint, InfoBar, Link, P
 import { CardTitle, LocalBareSwitch, PluginBack, PluginCard, PluginInfoTip, PluginRowBlock, PluginStatus, RowLine } from "integration-item.slint";
 import { TileArt } from "plugin-tiles.slint";
 import { Focus } from "page.slint";
+import { InfoTips } from "info-tip.slint";
+import { MediaGlyphs } from "media-glyphs.slint";
 
 export struct SpotifyPlaybackView {
     available: bool,
@@ -76,6 +78,9 @@ export global Spotify {
     // off, setup, authorizing, connected, reconnect, rate-limited, quota, or error.
     in property <string> phase: "off";
     in property <bool> pending;
+    // The page's controls wait for the source: only while connecting or disconnecting. Queued
+    // playback, device, Like and playlist commands never grey the page out (set in Rust).
+    in property <bool> locked;
     in property <string> status;
     // "error" or "info", set in Rust. The status bar is never green: a connected source only
     // shows it when something is wrong.
@@ -102,6 +107,8 @@ export global Spotify {
     // True when the Spotify desktop app is installed; false switches link text to "Get Spotify Free".
     in property <bool> app-installed: true;
     in property <SpotifyPlaybackView> playback;
+    // A volume level the keys stepped to and Rust hasn't sent yet, or -1 for none.
+    in property <int> volume-draft: -1;
     in property <[SpotifyQueueItem]> up-next;
     in property <[SpotifyTargetItem]> targets;
     // Active target key computed in Rust (first active target, else first unrestricted target).
@@ -132,7 +139,13 @@ export global Spotify {
     callback open-dashboard();
     callback open-privacy();
     callback playback-action(string, string);
+    // Sends a volume level now: a − or + press, or a slider drag let go.
     callback set-volume(string, int);
+    // A key step on the volume slider: Rust shows it at once and sends once the steps rest.
+    callback step-volume(string, int);
+    callback set-shuffle(string, bool);
+    // "off", "context" or "track".
+    callback set-repeat(string, string);
     callback refresh-targets();
     callback transfer-playback(string);
     callback open-content(string);
@@ -346,6 +359,378 @@ component SpotifyLikeButton inherits Rectangle {
     }
 }
 
+// An icon button for playback: a Lucide stroke from MediaGlyphs, named for screen readers and in
+// a tooltip with its state ("Shuffle on"). An "on" state draws the icon in the app's accent with a
+// dot under it, so it never rests on colour alone, and never in Spotify green. A click acts without
+// taking focus, as ActionButton does.
+component MediaButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> lit;
+    // Play and pause: a slightly larger icon.
+    in property <bool> major;
+    callback clicked();
+
+    // The number InfoTips gave this button when it last opened the tooltip.
+    property <int> ticket: -1;
+    property <bool> showing: InfoTips.open && InfoTips.owner == self.ticket;
+    property <brush> ink: !root.enabled ? Theme.disabled-text : root.lit ? Theme.accent : Theme.control-text;
+
+    function show-tip() {
+        root.ticket = InfoTips.show(root.label, root.absolute-position.x, root.absolute-position.y, root.width, root.height, 0, false);
+    }
+
+    // A press changes the state ("Shuffle off" to "Shuffle on"): an open tooltip follows it.
+    changed label => {
+        if root.showing {
+            root.show-tip();
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    // Never under 36 px, well over the 24 px minimum target, and it grows with the icons.
+    width: max(36px, 32px * Theme.icon-scale);
+    height: self.width;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.high-contrast ? (root.enabled ? Theme.contrast.button-text : Theme.contrast.gray-text) : Theme.control-stroke;
+    background: !root.enabled ? Theme.control
+        : touch.pressed && root.enabled ? Theme.control-pressed
+        : touch.has-hover ? Theme.control-hover
+        : Theme.control;
+    animate background { duration: Theme.fade(120ms); }
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: (root.major ? 20px : 16px) * Theme.icon-scale;
+        height: self.width;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.glyph;
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: max(1.25px, self.width * 0.1);
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    // The "on" mark under the icon.
+    if root.lit: Rectangle {
+        width: 4px * Theme.icon-scale;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 3px;
+        border-radius: self.width / 2;
+        background: root.ink;
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && root.enabled && !event.repeat {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+                // Tab reaches it: name it, as a hover would.
+                if Theme.via-keyboard {
+                    root.show-tip();
+                }
+            } else {
+                InfoTips.hide(root.ticket);
+            }
+        }
+    }
+
+    // Takes hover even while disabled, so the tooltip still names it.
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.enabled {
+                Theme.pointer();
+                root.clicked();
+            }
+        }
+        changed has-hover => {
+            if self.has-hover {
+                if InfoTips.warm && !InfoTips.pinned {
+                    root.show-tip();
+                }
+            } else if !InfoTips.pinned {
+                InfoTips.hide(root.ticket);
+            }
+        }
+    }
+
+    // The first hover waits briefly; once a tooltip is warm, the next opens at once.
+    Timer {
+        interval: 500ms;
+        running: touch.has-hover && !touch.pressed && !InfoTips.warm && !root.showing;
+        triggered => {
+            if !InfoTips.pinned {
+                root.show-tip();
+            }
+        }
+    }
+
+    if keys.has-focus && Theme.via-keyboard: FocusOutline {
+        radius: Theme.radius;
+    }
+}
+
+// The volume slider. A drag moves only the thumb and sends one level when let go. The arrow keys
+// step 1 % and Page Up and Page Down 10 %; Rust sends once the steps rest.
+component VolumeSlider inherits Rectangle {
+    // The level to show, 0 to 100.
+    in property <int> value;
+    in property <bool> enabled: true;
+    // A drag let go at a level: send it now.
+    callback commit(int);
+    // A key step to a level: send it once the steps rest.
+    callback step(int);
+
+    property <bool> dragging;
+    property <int> drag-value;
+    property <int> shown: self.dragging ? self.drag-value : clamp(self.value, 0, 100);
+    property <length> knob: 16px * Theme.icon-scale;
+    property <length> track-w: max(1px, self.width - self.knob);
+
+    pure function level-at(px: length) -> int {
+        return round(clamp((px - root.knob / 2) / root.track-w, 0.0, 1.0) * 100);
+    }
+    function step-by(delta: int) {
+        root.step(clamp(root.shown + delta, 0, 100));
+    }
+
+    accessible-role: slider;
+    accessible-label: "Volume";
+    accessible-value: root.shown + "%";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 1;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => {
+        if root.enabled {
+            root.step-by(1);
+        }
+    }
+    accessible-action-decrement => {
+        if root.enabled {
+            root.step-by(-1);
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-width: 80px;
+    preferred-width: 160px * min(Theme.text-scale, 1.5);
+    height: max(32px, 24px * Theme.icon-scale);
+
+    // The track, filled up to the level in the accent.
+    Rectangle {
+        x: root.knob / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.track-w;
+        height: Theme.high-contrast ? 6px : 4px;
+        border-radius: self.height / 2;
+        background: Theme.high-contrast ? Theme.contrast.window : Theme.tertiary-text;
+        border-width: Theme.high-contrast ? 1px : 0px;
+        border-color: root.enabled ? Theme.text : Theme.disabled-text;
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width * root.shown / 100;
+            height: parent.height;
+            border-radius: parent.border-radius;
+            background: root.enabled ? Theme.accent : Theme.disabled-fill;
+        }
+    }
+
+    Rectangle {
+        x: root.track-w * root.shown / 100;
+        y: (parent.height - self.height) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: self.width / 2;
+        background: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #454545 : #ffffff;
+        border-width: 1px;
+        border-color: Theme.high-contrast ? (root.enabled ? Theme.text : Theme.disabled-text) : Theme.stroke-strong;
+
+        Rectangle {
+            width: parent.width * 0.5;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: root.enabled ? Theme.accent : Theme.disabled-fill;
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if !root.enabled {
+                return reject;
+            }
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                Theme.keyboard();
+                root.step-by(1);
+                return accept;
+            }
+            // Alt+Left goes back a page.
+            if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.DownArrow {
+                Theme.keyboard();
+                root.step-by(-1);
+                return accept;
+            }
+            if event.text == Key.PageUp {
+                Theme.keyboard();
+                root.step-by(10);
+                return accept;
+            }
+            if event.text == Key.PageDown {
+                Theme.keyboard();
+                root.step-by(-10);
+                return accept;
+            }
+            if event.text == Key.Home {
+                Theme.keyboard();
+                root.step(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                Theme.keyboard();
+                root.step(100);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                Theme.pointer();
+                // The slider takes the keys next, as a clicked slider does.
+                keys.focus();
+                root.drag-value = root.level-at(self.mouse-x);
+                root.dragging = true;
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging {
+                root.dragging = false;
+                if root.drag-value != root.value {
+                    root.commit(root.drag-value);
+                }
+            } else if event.kind == PointerEventKind.cancel {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if root.dragging {
+                root.drag-value = root.level-at(self.mouse-x);
+            }
+        }
+    }
+
+    if keys.has-focus && Theme.via-keyboard: FocusOutline {
+        radius: root.height / 2;
+    }
+}
+
+// Previous, play or pause, and next.
+component TransportButtons inherits HorizontalLayout {
+    spacing: 8px;
+    alignment: start;
+
+    MediaButton {
+        glyph: MediaGlyphs.previous;
+        label: "Previous";
+        enabled: Spotify.playback.can-previous && !Spotify.locked;
+        clicked => {
+            Spotify.playback-action(Spotify.playback.key, "previous");
+        }
+    }
+
+    MediaButton {
+        glyph: Spotify.playback.playing ? MediaGlyphs.pause : MediaGlyphs.play;
+        label: Spotify.playback.playing ? "Pause" : "Play";
+        major: true;
+        enabled: (Spotify.playback.playing ? Spotify.playback.can-pause : Spotify.playback.can-play) && !Spotify.locked;
+        clicked => {
+            Spotify.playback-action(Spotify.playback.key, Spotify.playback.playing ? "pause" : "play");
+        }
+    }
+
+    MediaButton {
+        glyph: MediaGlyphs.next;
+        label: "Next";
+        enabled: Spotify.playback.can-next && !Spotify.locked;
+        clicked => {
+            Spotify.playback-action(Spotify.playback.key, "next");
+        }
+    }
+}
+
+// Shuffle, repeat and Like. Repeat cycles off, all, then one.
+component ModeButtons inherits HorizontalLayout {
+    spacing: 8px;
+    alignment: start;
+
+    MediaButton {
+        glyph: MediaGlyphs.shuffle;
+        label: Spotify.playback.shuffle ? "Shuffle on" : "Shuffle off";
+        lit: Spotify.playback.shuffle;
+        enabled: Spotify.playback.can-shuffle && !Spotify.locked;
+        clicked => {
+            Spotify.set-shuffle(Spotify.playback.key, !Spotify.playback.shuffle);
+        }
+    }
+
+    MediaButton {
+        // Repeat one draws Lucide's repeat-1, its arrows with a small 1 inside.
+        glyph: Spotify.playback.repeat == "track" ? MediaGlyphs.repeat-one : MediaGlyphs.repeat;
+        label: Spotify.playback.repeat == "track" ? "Repeat one" : Spotify.playback.repeat == "context" ? "Repeat all" : "Repeat off";
+        lit: Spotify.playback.repeat == "context" || Spotify.playback.repeat == "track";
+        enabled: Spotify.playback.can-repeat && !Spotify.locked;
+        clicked => {
+            Spotify.set-repeat(Spotify.playback.key, Spotify.playback.repeat == "off" ? "context" : Spotify.playback.repeat == "context" ? "track" : "off");
+        }
+    }
+
+    SpotifyLikeButton {
+        saved: Spotify.playback.saved == "saved";
+        enabled: Spotify.playback.saved != "unknown"
+            && (Spotify.playback.saved == "saved" ? Spotify.playback.can-remove : Spotify.playback.can-save)
+            && !Spotify.locked;
+        clicked => {
+            Spotify.set-saved(Spotify.playback.key, Spotify.playback.saved != "saved");
+        }
+    }
+}
+
 // Official Spotify Full Logo with required minimum size (>= 70 px wide) and exclusion zone
 // (>= half the icon height on all four sides).
 component SpotifyFullLogo inherits Rectangle {
@@ -399,7 +784,7 @@ export component SpotifyPage inherits VerticalLayout {
     property <bool> status-beside: self.switch-beside && self.phase-word != "" && self.avail >= self.head + 16px + status-measure.preferred-width;
     property <bool> show-status-bar: Spotify.status != "" && Spotify.status != self.phase-word && !(Spotify.phase == "connected" && Spotify.status == "Connected");
     property <bool> show-preview: Spotify.phase == "connected" || Spotify.playback.available || Spotify.up-next.length > 0 || Spotify.targets.length > 0 || Spotify.playlists.length > 0;
-    property <bool> editable-id: Spotify.loaded && !Spotify.pending && Spotify.phase != "authorizing";
+    property <bool> editable-id: Spotify.loaded && !Spotify.locked && Spotify.phase != "authorizing";
 
     // Connection setup fields collapse behind a disclosure while connected.
     property <bool> connection-details-open;
@@ -407,13 +792,9 @@ export component SpotifyPage inherits VerticalLayout {
     // Setup steps disclosure state.
     property <bool> setup-open;
 
-    pure function next-repeat(mode: string) -> string {
-        return mode == "off" ? "repeat-context" : mode == "context" ? "repeat-track" : "repeat-off";
-    }
-
-    pure function repeat-label(mode: string) -> string {
-        return mode == "track" ? "Repeat: Track" : mode == "context" ? "Repeat: All" : "Repeat: Off";
-    }
+    // The volume shown: a key step not yet sent, else the source's level.
+    property <int> volume-now: Spotify.volume-draft >= 0 ? Spotify.volume-draft : Spotify.playback.volume-percent;
+    property <bool> volume-ready: Spotify.playback.can-volume && !Spotify.locked;
 
     spacing: 12px;
 
@@ -487,7 +868,7 @@ export component SpotifyPage inherits VerticalLayout {
                     label: "Spotify on";
                     description: root.phase-word;
                     checked: Spotify.enabled;
-                    enabled: Spotify.switch-enabled && !Spotify.pending;
+                    enabled: Spotify.switch-enabled && !Spotify.locked;
                     toggled(on) => {
                         Spotify.set-enabled(on);
                     }
@@ -507,7 +888,7 @@ export component SpotifyPage inherits VerticalLayout {
                 label: "Spotify on";
                 description: root.phase-word;
                 checked: Spotify.enabled;
-                enabled: Spotify.switch-enabled && !Spotify.pending;
+                enabled: Spotify.switch-enabled && !Spotify.locked;
                 toggled(on) => {
                     Spotify.set-enabled(on);
                 }
@@ -763,7 +1144,7 @@ export component SpotifyPage inherits VerticalLayout {
                     {
                         text: "Retry",
                         label: "Retry Spotify",
-                        enabled: Spotify.can-retry && !Spotify.pending,
+                        enabled: Spotify.can-retry && !Spotify.locked,
                         shown: Spotify.can-retry || Spotify.phase == "rate-limited",
                     },
                     {
@@ -775,21 +1156,21 @@ export component SpotifyPage inherits VerticalLayout {
                     {
                         text: Spotify.busy-action == "disconnect" ? "Disconnecting…" : "Disconnect",
                         label: "Disconnect Spotify",
-                        enabled: Spotify.can-disconnect && !Spotify.pending,
+                        enabled: Spotify.can-disconnect && !Spotify.locked,
                         shown: Spotify.can-disconnect,
                     },
                     {
                         text: "Reconnect Spotify",
                         label: "Reconnect Spotify",
                         primary: true,
-                        enabled: Spotify.can-connect && !Spotify.pending,
+                        enabled: Spotify.can-connect && !Spotify.locked,
                         shown: Spotify.phase == "reconnect",
                     },
                     {
                         text: "Connect Spotify",
                         label: "Connect Spotify",
                         primary: true,
-                        enabled: Spotify.can-connect && !Spotify.pending,
+                        enabled: Spotify.can-connect && !Spotify.locked,
                         shown: Spotify.phase == "off" || Spotify.phase == "setup"
                             || (Spotify.phase != "connected" && Spotify.phase != "reconnect" && Spotify.phase != "authorizing" && Spotify.can-connect),
                     },
@@ -891,7 +1272,7 @@ export component SpotifyPage inherits VerticalLayout {
                             text: "Add to Layout";
                             label: "Add " + preset.label + " to Layout";
                             description: preset.reason;
-                            enabled: preset.eligible && !Spotify.pending;
+                            enabled: preset.eligible && !Spotify.locked;
                             clicked => {
                                 Spotify.add-preset(preset.id);
                             }
@@ -918,7 +1299,7 @@ export component SpotifyPage inherits VerticalLayout {
                             text: "Add to Layout";
                             label: "Add " + preset.label + " to Layout";
                             description: preset.reason;
-                            enabled: preset.eligible && !Spotify.pending;
+                            enabled: preset.eligible && !Spotify.locked;
                             clicked => {
                                 Spotify.add-preset(preset.id);
                             }
@@ -1221,112 +1602,96 @@ export component SpotifyPage inherits VerticalLayout {
                 }
             }
 
-            // Playback controls (all outside artwork; strictly gated on allowed flags and pending).
-            VerticalLayout {
+            // Playback controls, in keyboard order: previous, play or pause, next, shuffle,
+            // repeat and Like, then volume. Each waits only on its allowed flag, never on a queued
+            // command. Two rows when narrow.
+            if !root.narrow-controls: HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+                TransportButtons { }
+                ModeButtons { }
+            }
+            if root.narrow-controls: VerticalLayout {
                 spacing: 8px;
+                alignment: start;
+                TransportButtons { }
+                ModeButtons { }
+            }
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
+            // Volume: − and + step 5 %, and the slider sends a drag once, on release.
+            if Spotify.playback.has-volume: HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
 
-                    ActionButton {
-                        text: "Previous";
-                        label: "Previous track";
-                        compact: true;
-                        enabled: Spotify.playback.can-previous && !Spotify.pending;
-                        clicked => {
-                            Spotify.playback-action(Spotify.playback.key, "previous");
-                        }
+                if !root.narrow-controls: VerticalLayout {
+                    alignment: center;
+                    Path {
+                        width: 16px * Theme.icon-scale;
+                        height: self.width;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: MediaGlyphs.volume;
+                        fill: transparent;
+                        stroke: root.volume-ready ? Theme.secondary-text : Theme.disabled-text;
+                        stroke-width: max(1.25px, self.width * 0.1);
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
                     }
+                }
 
-                    ActionButton {
-                        text: Spotify.playback.playing ? "Pause" : "Play";
-                        label: Spotify.playback.playing ? "Pause" : "Play";
-                        primary: true;
-                        compact: true;
-                        enabled: (Spotify.playback.playing ? Spotify.playback.can-pause : Spotify.playback.can-play) && !Spotify.pending;
-                        clicked => {
-                            Spotify.playback-action(Spotify.playback.key, Spotify.playback.playing ? "pause" : "play");
-                        }
+                MediaButton {
+                    glyph: MediaGlyphs.volume-down;
+                    label: "Volume down";
+                    enabled: root.volume-ready && root.volume-now > 0;
+                    clicked => {
+                        Spotify.set-volume(Spotify.playback.key, max(0, root.volume-now - 5));
                     }
+                }
 
-                    ActionButton {
-                        text: "Next";
-                        label: "Next track";
-                        compact: true;
-                        enabled: Spotify.playback.can-next && !Spotify.pending;
-                        clicked => {
-                            Spotify.playback-action(Spotify.playback.key, "next");
+                VerticalLayout {
+                    alignment: center;
+                    VolumeSlider {
+                        value: root.volume-now;
+                        enabled: root.volume-ready;
+                        commit(level) => {
+                            Spotify.set-volume(Spotify.playback.key, level);
                         }
-                    }
-
-                    SpotifyLikeButton {
-                        saved: Spotify.playback.saved == "saved";
-                        enabled: Spotify.playback.saved != "unknown"
-                            && (Spotify.playback.saved == "saved" ? Spotify.playback.can-remove : Spotify.playback.can-save)
-                            && !Spotify.pending;
-                        clicked => {
-                            Spotify.set-saved(Spotify.playback.key, Spotify.playback.saved != "saved");
+                        step(level) => {
+                            Spotify.step-volume(Spotify.playback.key, level);
                         }
                     }
                 }
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-
-                    ActionButton {
-                        text: Spotify.playback.shuffle ? "Shuffle: On" : "Shuffle: Off";
-                        label: "Shuffle";
-                        compact: true;
-                        enabled: Spotify.playback.can-shuffle && !Spotify.pending;
-                        clicked => {
-                            Spotify.playback-action(Spotify.playback.key, Spotify.playback.shuffle ? "shuffle-off" : "shuffle-on");
-                        }
-                    }
-
-                    ActionButton {
-                        text: root.repeat-label(Spotify.playback.repeat);
-                        label: "Repeat";
-                        compact: true;
-                        enabled: Spotify.playback.can-repeat && !Spotify.pending;
-                        clicked => {
-                            Spotify.playback-action(Spotify.playback.key, root.next-repeat(Spotify.playback.repeat));
-                        }
+                MediaButton {
+                    glyph: MediaGlyphs.volume-up;
+                    label: "Volume up";
+                    enabled: root.volume-ready && root.volume-now < 100;
+                    clicked => {
+                        Spotify.set-volume(Spotify.playback.key, min(100, root.volume-now + 5));
                     }
                 }
 
-                // Volume controls (shown when target supports volume).
-                if Spotify.playback.has-volume: HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
+                // The level in words. The slider says it to screen readers, so this is quiet.
+                Text {
+                    accessible-role: none;
+                    min-width: pct-widest.preferred-width;
+                    text: root.volume-now + "%";
+                    font-size: Theme.caption;
+                    color: root.volume-ready ? Theme.secondary-text : Theme.disabled-text;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
 
-                    Text {
-                        accessible-role: AccessibleRole.text;
-                        accessible-label: "Volume: " + Spotify.playback.volume-percent + "%";
-                        text: "Volume " + Spotify.playback.volume-percent + "%";
-                        font-size: Theme.caption;
-                        color: Theme.secondary-text;
-                        vertical-alignment: center;
-                    }
-
-                    ActionButton {
-                        text: "−";
-                        label: "Decrease volume";
-                        compact: true;
-                        enabled: Spotify.playback.can-volume && Spotify.playback.volume-percent > 0 && !Spotify.pending;
-                        clicked => {
-                            Spotify.set-volume(Spotify.playback.key, max(0, Spotify.playback.volume-percent - 5));
-                        }
-                    }
-
-                    ActionButton {
-                        text: "+";
-                        label: "Increase volume";
-                        compact: true;
-                        enabled: Spotify.playback.can-volume && Spotify.playback.volume-percent < 100 && !Spotify.pending;
-                        clicked => {
-                            Spotify.set-volume(Spotify.playback.key, min(100, Spotify.playback.volume-percent + 5));
+                    // Holds the readout at its widest so the row never shifts as the level moves.
+                    Rectangle {
+                        visible: false;
+                        width: 0;
+                        height: 0;
+                        pct-widest := Text {
+                            accessible-role: none;
+                            text: "100%";
+                            font-size: Theme.caption;
                         }
                     }
                 }
@@ -1354,7 +1719,7 @@ export component SpotifyPage inherits VerticalLayout {
                         text: Spotify.busy-action == "targets" ? "Refreshing…" : "Refresh";
                         label: "Refresh playback devices";
                         compact: true;
-                        enabled: !Spotify.pending;
+                        enabled: !Spotify.locked;
                         clicked => {
                             Spotify.refresh-targets();
                         }
@@ -1402,7 +1767,7 @@ export component SpotifyPage inherits VerticalLayout {
                             text: "Switch";
                             label: "Switch playback to " + target.name;
                             compact: true;
-                            enabled: target.can-transfer && !target.restricted && !Spotify.pending;
+                            enabled: target.can-transfer && !target.restricted && !Spotify.locked;
                             clicked => {
                                 Spotify.transfer-playback(target.key);
                             }
@@ -1531,7 +1896,7 @@ export component SpotifyPage inherits VerticalLayout {
                             text: "Play";
                             label: "Play " + shortcut.label;
                             compact: true;
-                            enabled: shortcut.can-start && Spotify.active-target-key != "" && !Spotify.pending;
+                            enabled: shortcut.can-start && Spotify.active-target-key != "" && !Spotify.locked;
                             clicked => {
                                 Spotify.start-playlist(shortcut.key, Spotify.active-target-key);
                             }
@@ -1540,7 +1905,7 @@ export component SpotifyPage inherits VerticalLayout {
                             text: "Remove";
                             label: "Remove " + shortcut.label;
                             compact: true;
-                            enabled: !Spotify.pending;
+                            enabled: !Spotify.locked;
                             clicked => {
                                 Spotify.remove-playlist(shortcut.key);
                             }
@@ -1563,7 +1928,7 @@ export component SpotifyPage inherits VerticalLayout {
                                 text: "Play";
                                 label: "Play " + shortcut.label;
                                 compact: true;
-                                enabled: shortcut.can-start && Spotify.active-target-key != "" && !Spotify.pending;
+                                enabled: shortcut.can-start && Spotify.active-target-key != "" && !Spotify.locked;
                                 clicked => {
                                     Spotify.start-playlist(shortcut.key, Spotify.active-target-key);
                                 }
@@ -1572,7 +1937,7 @@ export component SpotifyPage inherits VerticalLayout {
                                 text: "Remove";
                                 label: "Remove " + shortcut.label;
                                 compact: true;
-                                enabled: !Spotify.pending;
+                                enabled: !Spotify.locked;
                                 clicked => {
                                     Spotify.remove-playlist(shortcut.key);
                                 }
@@ -1593,7 +1958,7 @@ export component SpotifyPage inherits VerticalLayout {
                     label: "Playlist shortcut label";
                     value: Spotify.draft-playlist-label;
                     placeholder: "Focus";
-                    enabled: !Spotify.pending;
+                    enabled: !Spotify.locked;
                     commit-on-leave: false;
                     edited(text) => {
                         Spotify.draft-playlist-label = text;
@@ -1611,7 +1976,7 @@ export component SpotifyPage inherits VerticalLayout {
                     label: "Playlist URI or link";
                     value: Spotify.draft-playlist-uri;
                     placeholder: "spotify:playlist:…";
-                    enabled: !Spotify.pending;
+                    enabled: !Spotify.locked;
                     commit-on-leave: false;
                     edited(text) => {
                         Spotify.draft-playlist-uri = text;
@@ -1630,7 +1995,7 @@ export component SpotifyPage inherits VerticalLayout {
                 ActionButton {
                     text: "Add shortcut";
                     label: "Add playlist shortcut";
-                    enabled: !Spotify.pending && Spotify.draft-playlist-label != "" && Spotify.draft-playlist-uri != "";
+                    enabled: !Spotify.locked && Spotify.draft-playlist-label != "" && Spotify.draft-playlist-uri != "";
                     clicked => {
                         Spotify.set-playlist(Spotify.draft-playlist-label, Spotify.draft-playlist-uri);
                     }

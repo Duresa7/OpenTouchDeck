@@ -2032,9 +2032,13 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Full metadata close button | Close (accessible name: Close full metadata) |
 | Spotify content link (app installed) | Listen on Spotify |
 | Spotify content link (app absent) | Get Spotify Free |
-| Playback controls (labels) | Previous, Play, Pause, Next, Shuffle: On, Shuffle: Off, Repeat: Off, Repeat: All, Repeat: Track |
-| Playback controls (accessible names) | Previous track, Play, Pause, Next track, Shuffle, Repeat, Save to Liked Songs, Remove from Liked Songs |
-| Volume label, readout and steppers | Volume, Volume {n}%, Decrease volume, Increase volume |
+| Playback controls (icons; accessible name and tooltip) | Previous, Play, Pause, Next |
+| Shuffle (icon, lit in the accent when on; accessible name and tooltip) | Shuffle on, Shuffle off |
+| Repeat (icon, cycles off → all → one; lit in the accent when on, one shows a small 1; accessible name and tooltip) | Repeat off, Repeat all, Repeat one |
+| Like button (accessible name) | Save to Liked Songs, Remove from Liked Songs |
+| Volume steppers (icons, 5% a step; accessible name and tooltip) | Volume down, Volume up |
+| Volume slider (arrows 1%, Page Up and Page Down 10%) | Accessible name: Volume. Value: {n}% |
+| Volume readout | {n}% |
 | Playback device heading | Playback device |
 | Refresh targets button | Refresh (in progress: Refreshing…) |
 | Playback device list, empty | Open Spotify on a playback device, then refresh. |
