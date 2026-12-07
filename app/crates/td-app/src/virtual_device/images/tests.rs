@@ -78,6 +78,7 @@ fn page(assets: &[&str]) -> View {
                 pressed: false,
                 modifier: ModifierLook::Off,
                 dim_when_offline: false,
+                widget: None,
             })
             .collect(),
         modifiers: [ModState::Off; 4],

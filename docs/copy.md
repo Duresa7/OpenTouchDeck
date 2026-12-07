@@ -1691,6 +1691,17 @@ tile. A stale graph keeps its last line at 60% opacity, as on the Device.
 | Reset caption in hours | {n} hr left (3 hr left) |
 | Reset caption in days | Resets in {n} days (Resets in 4 days) |
 
+## Virtual Device widget Tiles
+
+A plain widget Tile, such as a Number tile or a meter downgraded for older
+Firmware, draws its latest value as the Device's built-in widget does.
+
+| State | Copy |
+| --- | --- |
+| No value yet | `--` over the Tile's label |
+| Value without a caption | {value} over the Tile's label |
+| Expired value | Stale, with a status light; the value and caption dim to 60% |
+
 ## Custom Integration
 
 | Element | String |

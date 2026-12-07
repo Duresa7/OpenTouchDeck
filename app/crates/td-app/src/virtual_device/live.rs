@@ -139,6 +139,17 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             data.controls_y = layout.parts[0].1.y as f32;
             // #435 resolves the "cover" stream's Asset reference into data.cover.
         }
+        None => {
+            if let Some(widget) = &tile.widget {
+                data.kind = DeckLiveKind::Widget;
+                data.available = !widget.value.is_empty();
+                data.headline = widget.value.as_str().into();
+                data.caption = widget.caption.as_str().into();
+                data.widget_bar = widget.bar as f32;
+                data.stale = widget.stale;
+                data.status = if widget.stale { "Stale" } else { "" }.into();
+            }
+        }
         _ => {}
     }
     data
