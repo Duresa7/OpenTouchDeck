@@ -278,14 +278,33 @@ fn a_loop_longer_than_the_frame_budget_drops_frames_instead_of_truncating() {
 /// One frame per source index, each a distinct colour, so the output shows which
 /// source frames were kept.
 fn numbered(count: u16, delay: u16) -> Vec<u8> {
-    let frames: Vec<_> = (0..count)
-        .map(|i| {
+    numbered_delays(&vec![delay; usize::from(count)])
+}
+
+/// [`numbered`] with its own delay for each frame.
+fn numbered_delays(delays: &[u16]) -> Vec<u8> {
+    let frames: Vec<_> = (0..)
+        .zip(delays)
+        .map(|(i, &delay)| {
             let mut f = frame(4, 4, 0, delay);
             f.palette = Some(numbered_color(i).to_vec());
             f
         })
         .collect();
     source(4, 4, &frames)
+}
+
+/// The source frame each output frame shows, by its [`numbered_color`].
+fn shown_frames(bytes: &[u8]) -> Vec<u16> {
+    pixels(bytes)
+        .iter()
+        .map(|f| {
+            let p = f.get_pixel(0, 0).0;
+            (0..=255)
+                .find(|&i| numbered_color(i) == [p[0], p[1], p[2]])
+                .expect("a numbered colour")
+        })
+        .collect()
 }
 
 fn numbered_color(i: u16) -> [u8; 3] {
@@ -330,6 +349,65 @@ fn short_frames_merge_before_frames_are_dropped() {
 }
 
 #[test]
+fn a_merged_group_shows_the_frame_the_source_shows_longest() {
+    // At 100 ms minimum: a 20 ms frame that sets up a 90 ms one, a 100 ms frame alone,
+    // then a 30 ms frame merged with the 80 ms frame after it.
+    let input = numbered_delays(&[2, 9, 10, 3, 8]);
+    let output = normalize_gif(&input, target(), &limits()).unwrap();
+    assert_eq!(output.delays_ms, [110, 100, 110]);
+    assert_eq!(shown_frames(&output.bytes), [1, 2, 4]);
+}
+
+#[test]
+fn a_spread_group_shows_the_frame_the_source_shows_longest_and_the_first_on_a_tie() {
+    let mut caps = limits();
+    caps.max_frames = 2;
+    // Four groups kept as two: frames 0 and 1, where frame 1 lasts 300 ms, then the tie
+    // between frames 2 and 3.
+    let input = numbered_delays(&[10, 30, 10, 10]);
+    let output = normalize_gif(&input, target(), &caps).unwrap();
+    assert_eq!(output.delays_ms, [400, 200]);
+    assert_eq!(shown_frames(&output.bytes), [1, 2]);
+}
+
+#[test]
+fn a_short_tail_joins_the_last_group_and_can_be_the_frame_it_shows() {
+    // At 100 ms minimum, 50 + 60 ms make one group; the 80 ms tail is too short to stand
+    // alone, so it joins that group and, lasting longest, is what the group shows.
+    let input = numbered_delays(&[5, 6, 8]);
+    let output = normalize_gif(&input, target(), &limits()).unwrap();
+    assert_eq!(output.delays_ms, [190]);
+    assert_eq!(shown_frames(&output.bytes), [2]);
+}
+
+#[test]
+fn the_frame_a_group_shows_keeps_the_short_setup_frame_drawn_before_it() {
+    // A 20 ms patch sets up the corner, then a 90 ms frame covers the rest and leaves the
+    // corner transparent. The group shows the 90 ms frame, with the patch still drawn.
+    let mut setup = frame(1, 1, 2, 2);
+    setup.dispose = gif::DisposalMethod::Keep;
+    let mut cover = frame(4, 4, 3, 9);
+    cover.transparent = Some(0);
+    let mut indices = vec![3; 16];
+    indices[0] = 0;
+    cover.buffer = Cow::Owned(indices);
+    let input = source(4, 4, &[frame(4, 4, 1, 10), setup, cover]);
+    let output = normalize_gif(&input, target(), &limits()).unwrap();
+    assert_eq!(output.delays_ms, [100, 110]);
+    let shown = played(&output.bytes);
+    assert_eq!(
+        shown[1].get_pixel(0, 0).0,
+        [0, 255, 0, 255],
+        "the setup patch"
+    );
+    assert_eq!(
+        shown[1].get_pixel(1, 0).0,
+        [0, 0, 255, 255],
+        "the longer frame"
+    );
+}
+
+#[test]
 fn a_dropped_frame_still_draws_on_the_canvas_for_later_frames() {
     let patch = |x: u16, color: u8, delay: u16, dispose| {
         let mut f = frame(1, 1, color, delay);
@@ -337,15 +415,16 @@ fn a_dropped_frame_still_draws_on_the_canvas_for_later_frames() {
         f.dispose = dispose;
         f
     };
-    // Frames 2 to 4 last 30 ms each, so they merge into frame 1's 110 ms group and are dropped.
+    // Frames 2 to 4 last 20 ms each, so they merge into frame 1's 110 ms group. Frame 1
+    // lasts longest there, 50 ms, so the group shows it and the patches are dropped.
     let input = source(
         4,
         4,
         &[
-            frame(4, 4, 1, 2),
-            patch(0, 2, 3, gif::DisposalMethod::Keep),
-            patch(1, 3, 3, gif::DisposalMethod::Background),
-            patch(2, 2, 3, gif::DisposalMethod::Previous),
+            frame(4, 4, 1, 5),
+            patch(0, 2, 2, gif::DisposalMethod::Keep),
+            patch(1, 3, 2, gif::DisposalMethod::Background),
+            patch(2, 2, 2, gif::DisposalMethod::Previous),
             patch(3, 3, 10, gif::DisposalMethod::Keep),
         ],
     );

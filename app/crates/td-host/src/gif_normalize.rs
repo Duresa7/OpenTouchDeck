@@ -1,7 +1,9 @@
 use std::{
     borrow::Cow,
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     fmt,
+    ops::Range,
 };
 
 use gif::{ColorOutput, DecodeOptions, DisposalMethod, Encoder, Frame, Repeat};
@@ -135,8 +137,9 @@ struct Scan {
 /// It streams: each source frame is composited onto one canvas and only the frames
 /// it keeps are fitted to the output size, so memory scales with the output.
 /// Frames shorter than the minimum delay merge with the frames after them; if the
-/// loop still has more frames than the Device allows, evenly spaced frames are kept
-/// and each lasts until the next kept one, so the loop length is unchanged.
+/// loop still has more frames than the Device allows, evenly spaced spans are kept
+/// and each lasts until the next kept one, so the loop length is unchanged. A merged
+/// or kept span shows the source frame that is on screen longest in it, the first on a tie.
 /// Source delays below 20 ms become 100 ms, matching browser playback.
 /// Contain centres on a transparent canvas; cover crops the centre. Alpha is
 /// thresholded at 128 for GIF's binary transparency. Background disposal clears
@@ -437,7 +440,7 @@ fn shrink_fitted(
 }
 
 /// Merges frames shorter than the minimum delay into the frames after them, then
-/// keeps evenly spaced frames if the loop has more than the Device allows. Each
+/// keeps evenly spaced spans if the loop has more than the Device allows. Each
 /// entry is a source frame index and how long it shows, in 10 ms units.
 fn resample(delays_cs: &[u32], limits: &AnimLimits) -> Result<Vec<(usize, u32)>, GifError> {
     let min_cs = limits.min_delay_ms.div_ceil(10);
@@ -451,22 +454,25 @@ fn resample(delays_cs: &[u32], limits: &AnimLimits) -> Result<Vec<(usize, u32)>,
             duration_ms: total * 10,
         });
     }
-    let mut groups = Vec::new();
+    // Each group is the source frames it spans and how long they last together.
+    let mut groups: Vec<(Range<usize>, u32)> = Vec::new();
     let (mut first, mut elapsed) = (0, 0);
     for (index, &delay) in delays_cs.iter().enumerate() {
         elapsed += delay;
         if elapsed >= min_cs {
-            groups.push((first, elapsed));
+            groups.push((first..index + 1, elapsed));
             first = index + 1;
             elapsed = 0;
         }
     }
     if elapsed != 0 {
-        groups.last_mut().ok_or(GifError::Corrupt)?.1 += elapsed;
+        let last = groups.last_mut().ok_or(GifError::Corrupt)?;
+        last.0.end = delays_cs.len();
+        last.1 += elapsed;
     }
     let mut keep = groups.len().min(limits.max_frames).max(1);
     loop {
-        let timeline = split_long_delays(&spread(&groups, keep), min_cs)?;
+        let timeline = split_long_delays(&spread(delays_cs, &groups, keep), min_cs)?;
         if timeline.len() <= limits.max_frames || keep == 1 {
             return within_frame_budget(timeline, limits);
         }
@@ -474,23 +480,40 @@ fn resample(delays_cs: &[u32], limits: &AnimLimits) -> Result<Vec<(usize, u32)>,
     }
 }
 
-/// Keeps `keep` evenly spaced groups; each kept group lasts until the next kept one.
-fn spread(groups: &[(usize, u32)], keep: usize) -> Vec<(usize, u32)> {
-    if keep >= groups.len() {
-        return groups.to_vec();
-    }
+/// Keeps `keep` evenly spaced groups; each kept group lasts until the next kept one and
+/// shows the frame on screen longest from its start to there.
+fn spread(delays_cs: &[u32], groups: &[(Range<usize>, u32)], keep: usize) -> Vec<(usize, u32)> {
+    let keep = keep.min(groups.len());
     let starts: Vec<usize> = (0..keep).map(|j| j * groups.len() / keep).collect();
     starts
         .iter()
         .enumerate()
         .map(|(j, &start)| {
-            let end = starts.get(j + 1).copied().unwrap_or(groups.len());
+            let span = &groups[start..starts.get(j + 1).copied().unwrap_or(groups.len())];
+            let frames = span.first().map_or(0, |g| g.0.start)..span.last().map_or(0, |g| g.0.end);
             (
-                groups[start].0,
-                groups[start..end].iter().map(|g| g.1).sum(),
+                shown_longest(delays_cs, frames),
+                span.iter().map(|g| g.1).sum(),
             )
         })
         .collect()
+}
+
+/// The frame of `frames` that is on screen longest, the first on a tie: what a viewer
+/// mostly sees over that span. A short frame that only sets up the next one gives way to
+/// it. The kept canvas has every earlier frame drawn and disposed on it, so it matches
+/// the source at that moment whatever the disposals. Browsers raise only delays under
+/// 20 ms, as `scan` does, then show every frame, so they too show this one longest.
+fn shown_longest(delays_cs: &[u32], frames: Range<usize>) -> usize {
+    let start = frames.start;
+    delays_cs
+        .get(frames)
+        .and_then(|delays| {
+            (start..)
+                .zip(delays)
+                .max_by_key(|&(index, &delay)| (delay, Reverse(index)))
+        })
+        .map_or(start, |(index, _)| index)
 }
 
 fn split_long_delays(groups: &[(usize, u32)], min_cs: u32) -> Result<Vec<(usize, u32)>, GifError> {
@@ -706,34 +729,82 @@ pub struct GifInfo {
     pub min_delay_ms: u32,
 }
 
+/// Checks that `bytes` is a GIF the normalizer could have written: the Asset store's admission.
 pub fn inspect_normalized(bytes: &[u8]) -> Result<GifInfo, GifError> {
-    bound(SourceLimit::Bytes, bytes.len(), 1 << 20)?;
-    if !bytes.starts_with(b"GIF89a") {
-        return Err(GifError::NotGif);
+    crate::deck_assets::count_gif_decode();
+    let mut frames = NormalizedFrames::open(bytes)?;
+    while frames.next()?.is_some() {}
+    frames.finish()
+}
+
+/// One frame of a normalized GIF: global palette indices over the whole canvas.
+pub(crate) struct IndexedFrame<'a> {
+    pub(crate) delay_cs: u16,
+    pub(crate) transparent: Option<u8>,
+    pub(crate) indices: &'a [u8],
+    /// The global palette, three bytes a colour.
+    pub(crate) palette: &'a [u8],
+}
+
+/// Reads a normalized GIF a frame at a time and refuses it at the first frame
+/// [`inspect_normalized`] would refuse, so a decode can check it in the same pass.
+pub(crate) struct NormalizedFrames<'a> {
+    decoder: gif::Decoder<&'a [u8]>,
+    palette: Vec<u8>,
+    info: GifInfo,
+    transparent: Option<u8>,
+    pixels: Vec<u8>,
+}
+
+impl<'a> NormalizedFrames<'a> {
+    pub(crate) fn open(bytes: &'a [u8]) -> Result<Self, GifError> {
+        bound(SourceLimit::Bytes, bytes.len(), 1 << 20)?;
+        if !bytes.starts_with(b"GIF89a") {
+            return Err(GifError::NotGif);
+        }
+        let decoder = DecodeOptions::new()
+            .read_info(bytes)
+            .map_err(|_| GifError::Corrupt)?;
+        let (width, height) = (decoder.width(), decoder.height());
+        bound(SourceLimit::Width, width.into(), SOURCE_SIDE)?;
+        bound(SourceLimit::Height, height.into(), SOURCE_SIDE)?;
+        let palette = decoder.global_palette().ok_or(GifError::Corrupt)?.to_vec();
+        if width == 0 || height == 0 {
+            return Err(GifError::Corrupt);
+        }
+        Ok(Self {
+            decoder,
+            palette,
+            info: GifInfo {
+                width,
+                height,
+                frames: 0,
+                min_delay_ms: u32::MAX,
+            },
+            transparent: None,
+            pixels: Vec::new(),
+        })
     }
-    let mut decoder = DecodeOptions::new()
-        .read_info(bytes)
-        .map_err(|_| GifError::Corrupt)?;
-    let (width, height) = (decoder.width(), decoder.height());
-    bound(SourceLimit::Width, width.into(), SOURCE_SIDE)?;
-    bound(SourceLimit::Height, height.into(), SOURCE_SIDE)?;
-    if width == 0 || height == 0 || decoder.global_palette().is_none() {
-        return Err(GifError::Corrupt);
+
+    pub(crate) fn info(&self) -> &GifInfo {
+        &self.info
     }
-    let palette_colors = decoder.global_palette().map_or(0, |p| p.len() / 3);
-    let mut transparent = None;
-    let mut info = GifInfo {
-        width,
-        height,
-        frames: 0,
-        min_delay_ms: u32::MAX,
-    };
-    while let Some(frame) = decoder.next_frame_info().map_err(|_| GifError::Corrupt)? {
-        info.frames += 1;
-        bound(SourceLimit::Frames, info.frames, STORED_FRAMES)?;
+
+    pub(crate) fn next(&mut self) -> Result<Option<IndexedFrame<'_>>, GifError> {
+        let Some(frame) = self
+            .decoder
+            .next_frame_info()
+            .map_err(|_| GifError::Corrupt)?
+        else {
+            return Ok(None);
+        };
+        let (width, height) = (self.info.width, self.info.height);
+        let palette_colors = self.palette.len() / 3;
+        self.info.frames += 1;
+        bound(SourceLimit::Frames, self.info.frames, STORED_FRAMES)?;
         bound(
             SourceLimit::DecodedRgba,
-            info.frames * usize::from(width) * usize::from(height) * 4,
+            self.info.frames * usize::from(width) * usize::from(height) * 4,
             SOURCE_RGBA,
         )?;
         if frame.left != 0
@@ -747,28 +818,40 @@ pub fn inspect_normalized(bytes: &[u8]) -> Result<GifInfo, GifError> {
         {
             return Err(GifError::Corrupt);
         }
-        if let Some(index) = frame.transparent {
+        let (delay_cs, transparent) = (frame.delay, frame.transparent);
+        if let Some(index) = transparent {
             if usize::from(index) >= palette_colors
-                || transparent.is_some_and(|previous| previous != index)
+                || self.transparent.is_some_and(|previous| previous != index)
             {
                 return Err(GifError::Corrupt);
             }
-            transparent = Some(index);
+            self.transparent = Some(index);
         }
-        info.min_delay_ms = info.min_delay_ms.min(u32::from(frame.delay) * 10);
-        let mut pixels = vec![0; decoder.buffer_size()];
-        decoder
-            .read_into_buffer(&mut pixels)
+        self.info.min_delay_ms = self.info.min_delay_ms.min(u32::from(delay_cs) * 10);
+        self.pixels.resize(self.decoder.buffer_size(), 0);
+        self.decoder
+            .read_into_buffer(&mut self.pixels)
             .map_err(|_| GifError::Corrupt)?;
-        if pixels
+        if self
+            .pixels
             .iter()
             .any(|index| usize::from(*index) >= palette_colors)
         {
             return Err(GifError::Corrupt);
         }
+        Ok(Some(IndexedFrame {
+            delay_cs,
+            transparent,
+            indices: &self.pixels,
+            palette: &self.palette,
+        }))
     }
-    if info.frames == 0 || decoder.repeat() != Repeat::Infinite {
-        return Err(GifError::Corrupt);
+
+    /// Call once [`Self::next`] returns `None`.
+    pub(crate) fn finish(self) -> Result<GifInfo, GifError> {
+        if self.info.frames == 0 || self.decoder.repeat() != Repeat::Infinite {
+            return Err(GifError::Corrupt);
+        }
+        Ok(self.info)
     }
-    Ok(info)
 }

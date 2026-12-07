@@ -5,7 +5,10 @@ use std::{fmt, time::Duration};
 use gif::{ColorOutput, DecodeOptions, DisposalMethod};
 use image::Rgba;
 
-use crate::icon_pack::{self, COLOR_BYTES, HEADER_BYTES, SIDE};
+use crate::{
+    gif_normalize::NormalizedFrames,
+    icon_pack::{self, COLOR_BYTES, HEADER_BYTES, SIDE},
+};
 
 pub type Rgba8Image = image::RgbaImage;
 
@@ -92,8 +95,9 @@ impl GifFrames {
 /// The bounds are checked before allocating pixel buffers for each frame.
 /// This decoder accepts more GIFs than the Firmware does; Assets are validated when stored by
 /// `td_link::asset_store::AssetStore` through `inspect_normalized`, so callers must not treat
-/// `decode_gif` as the validity gate.
+/// `decode_gif` as the validity gate; [`decode_stored_gif`] is one.
 pub fn decode_gif(bytes: &[u8], limits: GifLimits) -> Result<GifFrames, AssetError> {
+    count_gif_decode();
     let invalid = |_| AssetError::InvalidGif;
     let mut options = DecodeOptions::new();
     options.set_color_output(ColorOutput::RGBA);
@@ -170,6 +174,69 @@ pub fn decode_gif(bytes: &[u8], limits: GifLimits) -> Result<GifFrames, AssetErr
         return Err(AssetError::InvalidGif);
     }
     Ok(GifFrames(frames))
+}
+
+/// Decodes a stored GIF Asset in the same pass that checks it: it refuses what
+/// [`crate::gif_normalize::inspect_normalized`] refuses, as the Asset store does, then what
+/// [`decode_gif`] refuses under `limits`, and gives the same frames as [`decode_gif`].
+pub fn decode_stored_gif(bytes: &[u8], limits: GifLimits) -> Result<GifFrames, AssetError> {
+    count_gif_decode();
+    let invalid = |_| AssetError::InvalidGif;
+    let mut reader = NormalizedFrames::open(bytes).map_err(invalid)?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    let byte_limit = AssetError::GifDecodedBytesLimit {
+        limit: limits.max_decoded_bytes,
+    };
+    let frame_bytes = usize::from(width)
+        .checked_mul(usize::from(height))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(byte_limit)?;
+    // Made once a frame is known to fit the limits, so an oversized GIF allocates nothing.
+    let mut canvas = None;
+    let mut frames = Vec::new();
+    while let Some(frame) = reader.next().map_err(invalid)? {
+        if frames.len() >= limits.max_frames {
+            return Err(AssetError::GifFrameLimit {
+                limit: limits.max_frames,
+            });
+        }
+        if frames.len() >= limits.max_decoded_bytes / frame_bytes {
+            return Err(byte_limit);
+        }
+        let canvas = canvas.get_or_insert_with(|| Rgba8Image::new(width.into(), height.into()));
+        let delay_ms = u32::from(frame.delay_cs) * 10;
+        if delay_ms < GIF_MIN_DELAY_MS {
+            return Err(AssetError::GifDelayTooShort { delay_ms });
+        }
+        // Every frame covers the canvas and keeps the previous one (disposal 1), so a
+        // transparent index leaves what was drawn before.
+        for (pixel, &index) in canvas.pixels_mut().zip(frame.indices) {
+            let color = usize::from(index) * 3;
+            if frame.transparent != Some(index)
+                && let Some(&[r, g, b]) = frame.palette.get(color..color + 3)
+            {
+                *pixel = Rgba([r, g, b, 255]);
+            }
+        }
+        frames.push(GifFrame {
+            image: canvas.clone(),
+            delay: Duration::from_millis(delay_ms.into()),
+        });
+    }
+    reader.finish().map_err(invalid)?;
+    Ok(GifFrames(frames))
+}
+
+#[cfg(any(test, feature = "testing"))]
+thread_local! {
+    /// Full GIF decodes on this thread, for tests that check a GIF isn't decoded twice.
+    pub(crate) static GIF_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a full decode of a GIF's frames when the `testing` feature is on.
+pub(crate) fn count_gif_decode() {
+    #[cfg(any(test, feature = "testing"))]
+    GIF_DECODES.with(|count| count.set(count.get() + 1));
 }
 
 /// Playback timing for a decoded GIF. The caller supplies elapsed time from its playback epoch.

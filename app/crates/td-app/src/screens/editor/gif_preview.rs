@@ -1,8 +1,9 @@
 //! Plays each GIF Tile's prepared Asset on the editor canvas, as the Device plays it.
 //!
 //! The Asset is read from this PC's Asset store and decoded on a blocking thread, once per
-//! Asset. The UI thread keeps the frames while the Page shows them, and a single-shot Slint
-//! timer moves each GIF Tile's canvas icon to its next frame at the GIF's own delays.
+//! Asset: the decode that checks it is a prepared GIF also gives the frames. The UI thread
+//! keeps the frames while the Page shows them, and a single-shot Slint timer moves each GIF
+//! Tile's canvas icon to its next frame at the GIF's own delays.
 
 use crate::CanvasTile;
 use slint::{
@@ -15,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 use td_companion::companion::Handle;
-use td_host::deck_assets::{GifPlayer, decode_gif};
+use td_host::deck_assets::GifPlayer;
 use tokio::sync::oneshot;
 
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
@@ -26,9 +27,11 @@ struct Decoded {
     player: GifPlayer,
 }
 
-/// Reads and decodes a prepared GIF. `None` when this PC doesn't hold it or it can't be decoded.
-fn decode(bytes: &[u8]) -> Option<Decoded> {
-    let gif = decode_gif(bytes, td_virtual::gif_decode_limits())
+/// Blocking. Reads and decodes a prepared GIF. `None` when this PC doesn't hold it or it isn't a
+/// prepared GIF the Device can play.
+fn load(handle: &Handle, asset: &str) -> Option<Decoded> {
+    let gif = handle
+        .prepared_gif(asset)?
         .inspect_err(|error| eprintln!("Open TouchDeck: can't preview a GIF: {error}"))
         .ok()?;
     Some(Decoded {
@@ -195,9 +198,7 @@ impl GifPreviews {
         let (reply, result) = oneshot::channel();
         let (handle, reference) = (handle.clone(), asset.to_owned());
         let task = runtime.spawn_blocking(move || {
-            let decoded = handle
-                .prepared_gif(&reference)
-                .and_then(|bytes| decode(&bytes));
+            let decoded = load(&handle, &reference);
             let _ = reply.send(decoded);
             wake();
         });
@@ -252,5 +253,88 @@ impl GifPreviews {
 impl Drop for GifPreviews {
     fn drop(&mut self) {
         self.state.borrow().timer.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load;
+    use td_companion::companion::{Companion, Config};
+    use td_host::{
+        deck_assets::{AssetError, decode_gif},
+        testing::gif_decodes,
+    };
+
+    /// A 4 by 4 GIF of two 100 ms frames. With `looping` it is one the editor could have
+    /// prepared; without, the Asset store refuses it, but it still decodes.
+    fn two_frames(looping: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = gif::Encoder::new(&mut bytes, 4, 4, &[255, 0, 0, 0, 0, 255]).unwrap();
+            if looping {
+                encoder.set_repeat(gif::Repeat::Infinite).unwrap();
+            }
+            for index in 0..2 {
+                encoder
+                    .write_frame(&gif::Frame {
+                        width: 4,
+                        height: 4,
+                        delay: 10,
+                        buffer: std::borrow::Cow::Owned(vec![index; 16]),
+                        ..gif::Frame::default()
+                    })
+                    .unwrap();
+            }
+        }
+        bytes
+    }
+
+    fn with_companion(test: impl FnOnce(&td_companion::companion::Handle, &std::path::Path)) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let companion = runtime
+            .block_on(Companion::start(Config::mock(data.clone())))
+            .unwrap();
+        test(&companion.handle(), &data);
+        runtime.block_on(companion.shutdown());
+    }
+
+    #[test]
+    fn a_prepared_gif_is_decoded_once_for_its_preview() {
+        with_companion(|handle, _| {
+            let id = handle.put_asset(&two_frames(true)).unwrap();
+            // The counter is per thread: it sees these decodes because `load` decodes on the
+            // calling thread. A decode moved to another thread would need a shared counter.
+            let before = gif_decodes();
+            let decoded = load(handle, &format!("sha256:{id}")).expect("the preview's frames");
+            assert_eq!(gif_decodes() - before, 1, "decodes for one preview");
+            assert_eq!(decoded.frames.len(), 2);
+            assert_eq!(decoded.frames[1].as_bytes()[..4], [0, 0, 255, 255]);
+        });
+    }
+
+    #[test]
+    fn a_stored_file_that_is_not_a_prepared_gif_has_no_preview() {
+        with_companion(|handle, data| {
+            // Written past the store's own check, named by its hash as a stored Asset is.
+            let file = two_frames(false);
+            let id = td_link::asset::asset_id(&file);
+            let assets = data.join("assets");
+            std::fs::create_dir_all(&assets).unwrap();
+            std::fs::write(assets.join(format!("{id}.bin")), &file).unwrap();
+            let reference = format!("sha256:{id}");
+            // Only the prepared-GIF check refuses it: the plain decode takes it.
+            assert!(decode_gif(&file, td_virtual::gif_decode_limits()).is_ok());
+            assert!(matches!(
+                handle.prepared_gif(&reference),
+                Some(Err(AssetError::InvalidGif))
+            ));
+            assert!(load(handle, &reference).is_none());
+        });
     }
 }
