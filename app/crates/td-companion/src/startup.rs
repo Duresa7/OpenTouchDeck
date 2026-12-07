@@ -50,6 +50,19 @@ mod native {
     const APPROVED: &str =
         "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
     const NAME: &str = "Open TouchDeck";
+    pub fn clear() -> std::io::Result<()> {
+        for path in [KEY, APPROVED] {
+            // SAFETY: both the key and the single value name are NUL-terminated.
+            let status = unsafe {
+                RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(path).as_ptr(), wide(NAME).as_ptr())
+            };
+            match status {
+                ERROR_SUCCESS | ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => {}
+                _ => return Err(std::io::Error::from_raw_os_error(status as i32)),
+            }
+        }
+        Ok(())
+    }
     fn approved() -> Result<bool, CommonError> {
         let mut bytes = [0; 12];
         let mut size = bytes.len() as u32;
@@ -167,6 +180,8 @@ mod native {
         }
     }
 }
+#[cfg(windows)]
+pub use native::clear as clear_registration;
 #[cfg(not(windows))]
 impl Startup for NativeStartup {
     fn get(&self) -> Result<bool, CommonError> {

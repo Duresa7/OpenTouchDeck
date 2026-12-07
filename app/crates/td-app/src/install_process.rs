@@ -1,0 +1,226 @@
+//! Per-user shutdown for the installed app. The app exit path is the same as tray Quit.
+use std::{
+    ffi::OsString,
+    io, mem,
+    os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::{Path, PathBuf},
+    ptr,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Security::{
+        Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
+    },
+    System::{Diagnostics::ToolHelp::*, Threading::*},
+};
+
+const STOP_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn handle(raw: HANDLE) -> io::Result<OwnedHandle> {
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a successful Win32 call transferred ownership of a handle.
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+fn last_error_unless(success: i32) -> io::Result<()> {
+    if success == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn wide(name: &str) -> Vec<u16> {
+    name.encode_utf16().chain(Some(0)).collect()
+}
+
+fn user_sid(process: HANDLE) -> io::Result<String> {
+    let mut token = ptr::null_mut();
+    // SAFETY: the process is open and the output parameter is valid.
+    last_error_unless(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) })?;
+    let token = handle(token)?;
+    let mut size = 0;
+    // SAFETY: use the documented size query followed by an aligned writable buffer.
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            ptr::null_mut(),
+            0,
+            &mut size,
+        )
+    };
+    let mut data = vec![0usize; (size as usize).div_ceil(mem::size_of::<usize>())];
+    last_error_unless(unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            data.as_mut_ptr().cast(),
+            size,
+            &mut size,
+        )
+    })?;
+    let mut sid = ptr::null_mut();
+    let user = unsafe { &*data.as_ptr().cast::<TOKEN_USER>() };
+    last_error_unless(unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid) })?;
+    let text = unsafe { windows::core::PCWSTR::from_raw(sid).to_string() };
+    unsafe { LocalFree(sid.cast()) };
+    text.map_err(io::Error::other)
+}
+
+pub struct Gate(OwnedHandle);
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        // SAFETY: acquisition and release both run on the app's main thread.
+        unsafe { ReleaseMutex(self.0.as_raw_handle()) };
+    }
+}
+
+pub fn gate(wait_ms: u32) -> io::Result<Gate> {
+    let sid = user_sid(unsafe { GetCurrentProcess() })?;
+    let name = wide(&format!(
+        "Global\\io.github.duresa7.touchdeck.install.{sid}"
+    ));
+    // SAFETY: the name is NUL-terminated. The default security descriptor belongs to the user.
+    let mutex = handle(unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) })?;
+    match unsafe { WaitForSingleObject(mutex.as_raw_handle(), wait_ms) } {
+        WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Gate(mutex)),
+        WAIT_TIMEOUT => Err(io::Error::other(
+            "Open TouchDeck is starting or being uninstalled. Try again.",
+        )),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn event_name(pid: u32) -> Vec<u16> {
+    wide(&format!("Global\\io.github.duresa7.touchdeck.quit.{pid}"))
+}
+
+pub fn register() -> io::Result<OwnedHandle> {
+    let name = event_name(std::process::id());
+    // SAFETY: use a NUL-terminated name and the current user's default security descriptor.
+    handle(unsafe { CreateEventW(ptr::null(), 1, 0, name.as_ptr()) })
+}
+
+pub async fn listen(event: OwnedHandle, app: td_companion::companion::Handle) {
+    loop {
+        // SAFETY: event owns an open handle until this task ends.
+        if unsafe { WaitForSingleObject(event.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+            app.request_shutdown();
+            return;
+        }
+        tokio::select! {
+            _ = app.stopping() => return,
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+    }
+}
+
+fn image(process: &OwnedHandle) -> io::Result<PathBuf> {
+    let mut path = vec![0; 32_768];
+    let mut len = path.len() as u32;
+    // SAFETY: the process handle and output buffer stay valid during the query.
+    last_error_unless(unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut len)
+    })?;
+    Ok(OsString::from_wide(&path[..len as usize]).into())
+}
+
+fn stop_matching(pid: u32, exe: &Path, sid: &str, deadline: Instant) -> io::Result<()> {
+    // SAFETY: OpenProcess returns an owned handle for a live PID or fails.
+    let process = match handle(unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    }) {
+        Ok(process) => process,
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let signals = |ms| unsafe { WaitForSingleObject(process.as_raw_handle(), ms) };
+    if signals(0) == WAIT_OBJECT_0 {
+        return Ok(());
+    }
+    let owner = match user_sid(process.as_raw_handle()) {
+        Ok(owner) => owner,
+        Err(_) if signals(0) == WAIT_OBJECT_0 => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if owner != sid {
+        return Ok(());
+    }
+    let candidate = match image(&process).and_then(|path| path.canonicalize()) {
+        Ok(path) => path,
+        Err(_) if signals(0) == WAIT_OBJECT_0 => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if candidate != exe {
+        return Ok(());
+    }
+    // The verified process handle stays open during signaling and waiting.
+    let name = event_name(pid);
+    match handle(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) }) {
+        Ok(event) => last_error_unless(unsafe { SetEvent(event.as_raw_handle()) })?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    match signals(
+        deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32,
+    ) {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => Err(io::Error::other(
+            "Couldn't close Open TouchDeck. Quit it from the tray and retry uninstalling.",
+        )),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+pub fn stop_installed() -> io::Result<()> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let sid = user_sid(unsafe { GetCurrentProcess() })?;
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    // SAFETY: the snapshot and PROCESSENTRY32W remain valid during enumeration.
+    let snapshot = handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
+    let mut process = PROCESSENTRY32W {
+        dwSize: mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    last_error_unless(unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut process) })?;
+    loop {
+        let end = process
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(process.szExeFile.len());
+        let name = OsString::from_wide(&process.szExeFile[..end]);
+        if process.th32ProcessID != std::process::id()
+            && exe
+                .file_name()
+                .is_some_and(|file| file.eq_ignore_ascii_case(&name))
+        {
+            stop_matching(process.th32ProcessID, &exe, &sid, deadline)?;
+        }
+        if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut process) } == 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                Ok(())
+            } else {
+                Err(error)
+            };
+        }
+    }
+}
