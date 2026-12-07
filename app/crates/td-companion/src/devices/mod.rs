@@ -901,6 +901,14 @@ impl DeviceManager {
         let reg = self.inner.reg.lock();
         reg.devices.values().map(|e| e.summary.clone()).collect()
     }
+    /// Each connected Device's most recent `v2.page` report, by Device id.
+    pub(crate) fn reported_pages(&self) -> std::collections::HashMap<String, String> {
+        let reg = self.inner.reg.lock();
+        reg.devices
+            .iter()
+            .filter_map(|(id, entry)| Some((id.as_str().to_owned(), entry.reported_page.clone()?)))
+            .collect()
+    }
     pub fn get(&self, id: &DeviceId) -> Option<DeviceSummary> {
         let reg = self.inner.reg.lock();
         reg.devices.get(id).map(|e| e.summary.clone())

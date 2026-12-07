@@ -111,6 +111,11 @@ impl Session {
                 match issue.and_then(|i| i.get("rule")).and_then(|v| v.as_str()) {
                     Some("label.too-long") => "Tile labels can be up to 16 characters.".into(),
                     Some("label.blank") => "Give the Tile a name.".into(),
+                    Some("tile.spotify_device") => issue
+                        .and_then(|i| i.get("message"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Spotify Tiles work only on the Virtual Device. Remove this Tile, then send the Layout again.")
+                        .into(),
                     _ => "That change breaks a Layout rule.".into(),
                 }
             }

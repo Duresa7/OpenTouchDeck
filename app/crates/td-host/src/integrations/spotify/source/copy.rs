@@ -7,7 +7,8 @@ pub const SETUP: &str = "Set up Spotify";
 pub const AUTHORIZING: &str = "Waiting for Spotify…";
 pub const CONNECTED: &str = "Connected";
 pub const IDLE: &str = "Nothing playing";
-pub const CLIENT_ID: &str = "Enter the 32-character Client ID from the Spotify Developer Dashboard.";
+pub const CLIENT_ID: &str =
+    "Enter the 32-character Client ID from the Spotify Developer Dashboard.";
 pub const RECONNECT: &str = "Spotify needs you to sign in again. Reconnect Spotify.";
 pub const PREMIUM: &str =
     "Spotify Premium is required for playback controls. Use a Premium account, then reconnect.";

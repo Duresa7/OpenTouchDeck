@@ -395,7 +395,10 @@ fn check_spotify_tiles(
                 issues.push(LayoutIssue {
                     rule: "tile.spotify_device".into(),
                     path: format!("/pages/{page_index}/tiles/{tile_index}/action"),
-                    message: reason.message().into(),
+                    message: format!(
+                        "{} Remove this Tile, then send the Layout again.",
+                        reason.message()
+                    ),
                 });
             }
         }

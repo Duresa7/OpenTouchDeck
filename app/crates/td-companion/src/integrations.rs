@@ -28,6 +28,7 @@ pub struct Service {
     /// The store behind every Integration's secrets, so a failed save can put them back.
     secrets: Arc<dyn td_host::integrations::secrets::SecretStore>,
     pub(crate) controls: Controls,
+    spotify: Option<Arc<td_host::integrations::spotify::source::Spotify>>,
     #[cfg(any(test, feature = "test-hooks"))]
     media: Option<td_host::integrations::media::fake::FakeMedia>,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -291,6 +292,7 @@ impl Service {
                 .map(Registry::controls)
                 .unwrap_or_default(),
         );
+        let spotify = registry.as_ref().ok().and_then(Registry::spotify);
         let published: Arc<Published> = Arc::new(Mutex::new(
             registry
                 .as_ref()
@@ -315,6 +317,7 @@ impl Service {
             events: events.clone(),
             secrets,
             controls,
+            spotify,
             #[cfg(any(test, feature = "test-hooks"))]
             media,
             #[cfg(any(test, feature = "test-hooks"))]
@@ -378,6 +381,10 @@ impl Service {
     }
     pub fn summaries(&self) -> Vec<IntegrationSummary> {
         self.summaries.lock().unwrap().clone()
+    }
+    /// The Spotify source, reached outside the registry lock for Page demand and the Plugin page.
+    pub fn spotify(&self) -> Option<Arc<td_host::integrations::spotify::source::Spotify>> {
+        self.spotify.clone()
     }
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn media_fake(&self) -> Option<td_host::integrations::media::fake::FakeMedia> {

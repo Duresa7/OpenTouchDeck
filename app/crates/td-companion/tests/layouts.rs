@@ -419,6 +419,41 @@ async fn image_budget_is_checked_before_starting_a_push() {
 }
 
 #[tokio::test]
+async fn push_refuses_spotify_tiles_on_physical_devices_with_actionable_copy() {
+    let td = TestCompanion::start().await;
+    let device = td.plug_media_device("mock0001").await;
+    let mut value = serde_json::to_value(layout("Spotify", Orientation::Landscape, None)).unwrap();
+    value["schema"] = json!(2);
+    let tile = &mut value["pages"][0]["tiles"][0];
+    tile["render"] = json!("now-playing");
+    tile["action"] = json!({"type":"widget","source":"spotify","account":"","field":"title"});
+    tile["streams"] = json!({"title":"text","artist":"text","state":"number","cover":"image"});
+    let layout = Layout::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    let (status, error) = failure(td.request::<Push>(
+        path(device.as_str(), Orientation::Landscape),
+        NoQuery,
+        &LayoutBody::new(&layout),
+    ))
+    .await;
+    assert_eq!(
+        (status, error["code"].as_str()),
+        (422, Some("layout.invalid"))
+    );
+    let issues = error["details"]["issues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["rule"], "tile.spotify_device");
+    assert_eq!(
+        issues[0]["message"],
+        "Spotify Tiles work only on the Virtual Device. Remove this Tile, then send the Layout again."
+    );
+    assert!(
+        td.deck(device.as_str())
+            .layout(Orientation::Landscape)
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn control_layout_get_sync_and_updates_agree_after_push_and_reconnect() {
     use td_companion::devices::ControlLayout;
     use td_companion::features::devices::{DevicePath, Get as DeviceGet, List as Devices};

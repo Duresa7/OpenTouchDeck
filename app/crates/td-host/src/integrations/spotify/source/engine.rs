@@ -445,11 +445,7 @@ impl Engine {
         state.settings.enabled && phase == ConnectionPhase::Connected
     }
 
-    fn housekeeping(
-        state: &mut State,
-        phase: ConnectionPhase,
-        now: Instant,
-    ) -> bool {
+    fn housekeeping(state: &mut State, phase: ConnectionPhase, now: Instant) -> bool {
         let before = state.sample;
         let demand = state.demand();
         let needs = Self::connected(state, phase) && demand.needs_playback();
@@ -629,11 +625,7 @@ impl Engine {
             .unwrap_or(now);
             let mut due = Vec::new();
             if state.targets_wanted {
-                due.push(
-                    state
-                        .last_targets
-                        .map_or(now, |last| last + TARGETS_FLOOR),
-                );
+                due.push(state.last_targets.map_or(now, |last| last + TARGETS_FLOOR));
             }
             if state.demanded {
                 due.extend(state.next_playback);
@@ -656,14 +648,7 @@ impl Engine {
         &self,
         request: impl Fn(&AccessToken) -> Result<T, SpotifyError>,
     ) -> Result<T, SpotifyError> {
-        let token = self.deps.tokens.access_token()?;
-        match request(&token) {
-            Err(SpotifyError::Unauthorized) => {
-                let token = self.deps.tokens.on_unauthorized(&token)?;
-                request(&token)
-            }
-            result => result,
-        }
+        super::super::api::authorized(&*self.deps.tokens, request)
     }
 
     fn run(&self, job: Job, auth: u64) {
@@ -813,7 +798,9 @@ impl Engine {
                         if state.pictures.len() == PICTURES {
                             state.pictures.pop_front();
                         }
-                        state.pictures.push_back((id.clone(), artwork.bytes.clone()));
+                        state
+                            .pictures
+                            .push_back((id.clone(), artwork.bytes.clone()));
                     }
                     state.cover = Some(Cover { url, id, artwork });
                     state.sample += 1;
@@ -868,8 +855,9 @@ impl Engine {
                     Some(wait) => wait + clock.jitter(RETRY_AFTER_JITTER),
                     None => {
                         let doublings = (state.rate_strikes - 1).min(16);
-                        (RATE_LIMIT_DEFAULT * 2u32.pow(doublings) + clock.jitter(RETRY_AFTER_JITTER))
-                            .min(RATE_LIMIT_CAP)
+                        (RATE_LIMIT_DEFAULT * 2u32.pow(doublings)
+                            + clock.jitter(RETRY_AFTER_JITTER))
+                        .min(RATE_LIMIT_CAP)
                     }
                 };
                 state.cooldown = Some(now + wait);
@@ -878,7 +866,8 @@ impl Engine {
                 });
             }
             SpotifyError::QuotaExceeded { retry_after } => {
-                let wait = retry_after.unwrap_or(RATE_LIMIT_DEFAULT) + clock.jitter(RETRY_AFTER_JITTER);
+                let wait =
+                    retry_after.unwrap_or(RATE_LIMIT_DEFAULT) + clock.jitter(RETRY_AFTER_JITTER);
                 state.cooldown = Some(now + wait);
                 state.quota = true;
                 state.error = Some(error);
@@ -916,7 +905,10 @@ impl Engine {
         now: Instant,
     ) {
         if let Some(item) = snapshot.item.as_mut() {
-            for text in [&mut item.title, &mut item.collection].into_iter().flatten() {
+            for text in [&mut item.title, &mut item.collection]
+                .into_iter()
+                .flatten()
+            {
                 bound(text);
             }
             item.artists.iter_mut().for_each(bound);
@@ -951,6 +943,7 @@ impl Engine {
         if let Some(playback) = state.playback.as_ref()
             && playback.state == PlaybackState::Playing
             && let (Some(progress), Some(duration)) = (playback.progress, playback.duration)
+            && progress < duration
         {
             let boundary = duration.saturating_sub(progress) + RECONCILE_DELAY;
             wait = wait.min(boundary.max(PLAYBACK_FLOOR));
@@ -1026,8 +1019,11 @@ impl Engine {
                 }
                 if state.demanded {
                     let reconcile = now + RECONCILE_DELAY;
-                    state.next_playback =
-                        Some(state.next_playback.map_or(reconcile, |due| due.min(reconcile)));
+                    state.next_playback = Some(
+                        state
+                            .next_playback
+                            .map_or(reconcile, |due| due.min(reconcile)),
+                    );
                 }
                 state.sample += 1;
                 command.finish(Ok(()));
@@ -1173,7 +1169,10 @@ impl Engine {
             SpotifyPageIntent::PlaybackAction { key, action } => {
                 let mut state = self.guard()?;
                 let playback = Self::current(&state, key)?;
-                let target = playback.target.as_ref().and_then(|target| target.id.clone());
+                let target = playback
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.id.clone());
                 let (action, control) = match action {
                     PlaybackIntent::Play => (SpotifyAction::Play { target }, PlaybackControl::Play),
                     PlaybackIntent::Pause => {
@@ -1186,9 +1185,10 @@ impl Engine {
                         (SpotifyAction::Play { target }, PlaybackControl::Play)
                     }
                     PlaybackIntent::Next => (SpotifyAction::Next { target }, PlaybackControl::Next),
-                    PlaybackIntent::Previous => {
-                        (SpotifyAction::Previous { target }, PlaybackControl::Previous)
-                    }
+                    PlaybackIntent::Previous => (
+                        SpotifyAction::Previous { target },
+                        PlaybackControl::Previous,
+                    ),
                     PlaybackIntent::Shuffle(enabled) => (
                         SpotifyAction::Shuffle { target, enabled },
                         PlaybackControl::Shuffle,
@@ -1220,7 +1220,10 @@ impl Engine {
                     return Err(SpotifyError::Unavailable);
                 }
                 self.scope(MODIFY_PLAYBACK)?;
-                let target = playback.target.as_ref().and_then(|target| target.id.clone());
+                let target = playback
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.id.clone());
                 let percent = percent.min(100);
                 let generation = state.playback_gen;
                 let auth = state.auth;
@@ -1467,7 +1470,7 @@ impl Engine {
 
     fn edit_client_id(&self, id: String) -> Result<(), SpotifyError> {
         let id = id.trim().to_owned();
-        let previous = {
+        {
             let mut state = self.state.lock().unwrap();
             state.client_id_draft = id.clone();
             if !valid_client_id(&id) {
@@ -1479,18 +1482,15 @@ impl Engine {
                 return Ok(());
             }
             let mut next = state.settings.clone();
-            let previous = std::mem::replace(&mut next.client_id, id);
+            let previous = std::mem::replace(&mut next.client_id, id.clone());
             self.deps.settings.save(&next)?;
             state.settings = next;
             if !previous.is_empty() {
                 state.reset_account();
             }
-            previous
-        };
-        if !previous.is_empty() {
-            // A grant belongs to the Client ID that made it.
-            self.deps.tokens.disconnect()?;
         }
+        // A grant belongs to the Client ID that made it; update the token source's saved ID too.
+        self.deps.tokens.set_client_id(&id)?;
         Ok(())
     }
 
@@ -1520,7 +1520,10 @@ impl Engine {
                 state.client_id_draft.clear();
                 state.reset_account();
                 drop(state);
-                self.deps.tokens.disconnect()?;
+                match self.deps.tokens.set_client_id("") {
+                    Ok(()) | Err(SpotifyError::InvalidClientId) => {}
+                    Err(error) => return Err(error),
+                }
             } else {
                 self.edit_client_id(client_id.to_owned())?;
             }
@@ -1581,7 +1584,10 @@ impl Engine {
             ),
             ConnectionPhase::Quota => (copy::QUOTA.to_owned(), None),
             ConnectionPhase::Error => {
-                let error = state.halted.or(state.error).unwrap_or(SpotifyError::Unavailable);
+                let error = state
+                    .halted
+                    .or(state.error)
+                    .unwrap_or(SpotifyError::Unavailable);
                 (copy::error(error), Some(format!("{error:?}")))
             }
         };
@@ -1592,15 +1598,13 @@ impl Engine {
                 stale,
                 playing: playback.state == PlaybackState::Playing,
                 key: state.playback_key(),
-                title: item
-                    .and_then(|item| item.title.clone())
-                    .unwrap_or_else(|| {
-                        if item.is_none() {
-                            copy::IDLE.to_owned()
-                        } else {
-                            String::new()
-                        }
-                    }),
+                title: item.and_then(|item| item.title.clone()).unwrap_or_else(|| {
+                    if item.is_none() {
+                        copy::IDLE.to_owned()
+                    } else {
+                        String::new()
+                    }
+                }),
                 artist: item.map(subtitle).unwrap_or_default(),
                 album: item
                     .and_then(|item| item.collection.clone())
@@ -1772,10 +1776,7 @@ impl Engine {
             ),
             (
                 "cover",
-                LiveValue::Image(
-                    item.and(state.cover.as_ref())
-                        .map(|cover| cover.id.clone()),
-                ),
+                LiveValue::Image(item.and(state.cover.as_ref()).map(|cover| cover.id.clone())),
             ),
             ("state", LiveValue::Number(playback)),
             ("up_next", LiveValue::Text(up_next)),

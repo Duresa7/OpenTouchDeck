@@ -4,6 +4,7 @@
 mod covers;
 mod router;
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Weak};
@@ -11,12 +12,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
-use td_core::live::LiveValue;
-use td_host::integrations::{Delivery, LiveSample};
+use td_core::{Layout, layout::Page, live::LiveValue};
+use td_host::integrations::{
+    Delivery, LiveSample,
+    spotify::{
+        self,
+        source::{Demand, SpotifySource, Surface, VisiblePage, device_eligibility, tile_demand},
+    },
+};
 
 pub use router::{Binding, LiveCaps, Report, Router, StreamKey, bindings, stream_source};
 
-use crate::devices::{DeviceManager, LinkState};
+use crate::devices::{Carrier, DeviceManager, LinkState};
 use crate::integrations::{Controls, Service};
 use crate::layouts::LayoutAuthority;
 use crate::link::Links;
@@ -40,6 +47,7 @@ struct Shared {
     covers: Mutex<Prepared>,
     /// Requests each Device accepted per Integration, for the Integration's delivery status.
     sent: Mutex<HashMap<(String, String), u64>>,
+    hidden: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
     #[cfg(any(test, feature = "test-hooks"))]
     injected: Mutex<HashMap<StreamKey, LiveSample>>,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -57,6 +65,7 @@ impl Shared {
             samples: Mutex::default(),
             covers: Mutex::default(),
             sent: Mutex::default(),
+            hidden: Mutex::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             injected: Mutex::default(),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -73,6 +82,16 @@ impl Shared {
 pub struct Live(Arc<Shared>);
 
 impl Live {
+    pub(crate) fn wake(&self) {
+        self.0.wake();
+    }
+
+    /// Tracks whether the Virtual Device is hidden so Spotify drops its Page demand while hidden.
+    pub(crate) fn observe_hidden(&self, hidden: tokio::sync::watch::Receiver<bool>) {
+        *self.0.hidden.lock() = Some(hidden);
+        self.0.wake();
+    }
+
     pub(crate) fn stop(&self) {
         self.0
             .stopped
@@ -173,7 +192,7 @@ fn round(
     integrations: &Service,
 ) -> Vec<CoverJob> {
     let (generation, changed) = shared.authority.begin_round();
-    let connected: Vec<(String, u64, LiveCaps)> = devices
+    let connected: Vec<(String, u64, LiveCaps, Surface)> = devices
         .summaries()
         .into_iter()
         .filter_map(|device| match device.link {
@@ -186,7 +205,12 @@ fn round(
                     device.capabilities.as_ref()?,
                     crate::devices::virtual_orientation(&device),
                 )?;
-                Some((device.id.as_str().to_owned(), since_ms, caps))
+                let surface = if device.carrier == Some(Carrier::Virtual) {
+                    Surface::VirtualDevice
+                } else {
+                    Surface::PhysicalDevice
+                };
+                Some((device.id.as_str().to_owned(), since_ms, caps, surface))
             }
             _ => None,
         })
@@ -216,12 +240,17 @@ fn round(
     samples.extend(integrations.control_live(&wanted));
     #[cfg(any(test, feature = "test-hooks"))]
     samples.extend(shared.injected.lock().clone());
-    for (device, session, caps) in &connected {
+    for (device, session, caps, surface) in &connected {
+        let device_samples = samples_for_surface(&samples, *surface);
         let delivered = links.within(device, LINK_WAIT, |link| {
-            shared
-                .router
-                .lock()
-                .deliver(device, *session, link, *caps, &samples, Instant::now())
+            shared.router.lock().deliver(
+                device,
+                *session,
+                link,
+                *caps,
+                &device_samples,
+                Instant::now(),
+            )
         });
         if let Some(Ok(report)) = delivered {
             record(shared, integrations, device, report);
@@ -235,13 +264,91 @@ fn round(
             router.layouts(),
         )
     };
+    if let Some(spotify) = integrations.spotify() {
+        let virtual_hidden = shared.hidden.lock().as_ref().is_some_and(|rx| *rx.borrow());
+        let surfaces: Vec<(String, u64, Surface)> = connected
+            .iter()
+            .map(|(id, session, _, surface)| (id.clone(), *session, *surface))
+            .collect();
+        let reported_pages = devices.reported_pages();
+        let pages = spotify_visible_pages(&surfaces, &shown, &reported_pages, virtual_hidden);
+        spotify.set_demand(Demand {
+            pages,
+            plugin_preview: false,
+            queue_preview: false,
+        });
+    }
     let failed = connected
         .iter()
-        .filter(|(id, session, _)| shared.router.lock().read_failed(id, *session))
-        .map(|(id, session, _)| (id.clone(), *session))
+        .filter(|(id, session, ..)| shared.router.lock().read_failed(id, *session))
+        .map(|(id, session, ..)| (id.clone(), *session))
         .collect();
     shared.authority.publish(generation, shown, layouts, failed);
     jobs
+}
+
+/// Drops Spotify samples for Devices that are not eligible for Spotify delivery.
+pub(crate) fn samples_for_surface<'a>(
+    samples: &'a HashMap<StreamKey, LiveSample>,
+    surface: Surface,
+) -> Cow<'a, HashMap<StreamKey, LiveSample>> {
+    if device_eligibility(surface).is_ok() {
+        return Cow::Borrowed(samples);
+    }
+    Cow::Owned(
+        samples
+            .iter()
+            .filter(|(key, _)| key.integration != spotify::ID)
+            .map(|(key, sample)| (key.clone(), sample.clone()))
+            .collect(),
+    )
+}
+
+/// Builds Spotify Page demand from each connected Device's active Layout and reported visible Page.
+/// A hidden Virtual Device, an unmatched Page or a Page without Spotify Tiles produces no demand.
+pub(crate) fn spotify_visible_pages(
+    connected: &[(String, u64, Surface)],
+    shown: &HashMap<String, (u64, Arc<Layout>)>,
+    reported_pages: &HashMap<String, String>,
+    virtual_hidden: bool,
+) -> Vec<VisiblePage> {
+    let mut pages = Vec::new();
+    for (device_id, session, surface) in connected {
+        if *surface == Surface::VirtualDevice && virtual_hidden {
+            continue;
+        }
+        let Some((shown_session, layout)) = shown.get(device_id) else {
+            continue;
+        };
+        if shown_session != session {
+            continue;
+        }
+        let Some(page_id) = reported_pages.get(device_id) else {
+            continue;
+        };
+        let Some(Page::Grid { tiles, .. }) = layout.pages.iter().find(|page| page.id() == page_id)
+        else {
+            continue;
+        };
+        let (mut now_playing, mut up_next) = (false, false);
+        for tile in tiles {
+            if let Some((np, un)) = tile_demand(tile) {
+                now_playing |= np;
+                up_next |= un;
+            }
+        }
+        if now_playing || up_next {
+            pages.push(VisiblePage {
+                device_id: device_id.clone(),
+                session: *session,
+                page_id: page_id.clone(),
+                surface: *surface,
+                now_playing,
+                up_next,
+            });
+        }
+    }
+    pages
 }
 
 fn make_covers(shared: Weak<Shared>, controls: Controls, queue: Receiver<Vec<CoverJob>>) {

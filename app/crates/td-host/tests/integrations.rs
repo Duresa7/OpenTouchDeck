@@ -557,8 +557,30 @@ fn set_enabled_changes_only_enabled_keeps_every_secret_and_is_saved() {
         .configure(json!({"enabled":true,"sources":[{"id":"temperature","name":"Temperature","interval_s":60,"kind":"number","input":{"type":"http","url":"https://hub.example/metrics","value_path":"$.value","headers":{"Authorization":"auth"}}}]}))
         .unwrap();
     custom.secret_put("auth", "fixture-header").unwrap();
+    let spotify_client = "0123456789abcdef0123456789abcdef";
+    let spotify = r.get("spotify").unwrap();
+    spotify
+        .configure(json!({"enabled":true,"client_id":spotify_client}))
+        .unwrap();
+    let spotify_store = td_host::integrations::spotify::tokens::SecretTokenStore(store.clone());
+    let spotify_record = td_host::integrations::spotify::tokens::RefreshRecord {
+        version: td_host::integrations::spotify::tokens::REFRESH_RECORD_VERSION,
+        client_id: spotify_client.into(),
+        refresh_token: "fixture-spotify-refresh".into(),
+        authorized_at: std::time::SystemTime::now(),
+        granted_scopes: ["user-read-playback-state".to_owned()].into(),
+    };
+    td_host::integrations::spotify::tokens::TokenStore::save(&spotify_store, &spotify_record)
+        .unwrap();
     let ids: Vec<String> = r.list().into_iter().map(|s| s.id).collect();
-    for id in ["cliproxyapi", "custom", "media", "this_pc", "volume"] {
+    for id in [
+        "cliproxyapi",
+        "custom",
+        "media",
+        "spotify",
+        "this_pc",
+        "volume",
+    ] {
         assert!(ids.iter().any(|i| i == id), "{id}");
     }
     for id in &ids {
@@ -591,7 +613,11 @@ fn set_enabled_changes_only_enabled_keeps_every_secret_and_is_saved() {
         store.get("custom", "auth").unwrap().unwrap().value,
         "fixture-header"
     );
-    let mut reloaded = registry_with(store, file);
+    assert_eq!(
+        td_host::integrations::spotify::tokens::TokenStore::load(&spotify_store).unwrap(),
+        Some(spotify_record.clone())
+    );
+    let mut reloaded = registry_with(store.clone(), file);
     for id in &ids {
         let view = reloaded.get(id).unwrap().view().unwrap();
         assert!(!view.summary.enabled, "{id}");
@@ -603,6 +629,15 @@ fn set_enabled_changes_only_enabled_keeps_every_secret_and_is_saved() {
     );
     assert!(proxy.secrets["management_key"].set);
     assert!(reloaded.get("custom").unwrap().view().unwrap().secrets["auth"].set);
+    let spotify = reloaded.get("spotify").unwrap().view().unwrap();
+    assert_eq!(
+        spotify.config,
+        json!({"enabled":false,"client_id":spotify_client})
+    );
+    assert_eq!(
+        td_host::integrations::spotify::tokens::TokenStore::load(&spotify_store).unwrap(),
+        Some(spotify_record)
+    );
 }
 
 #[test]

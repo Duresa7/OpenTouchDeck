@@ -19,7 +19,16 @@ use std::{
     time::{Duration, Instant},
 };
 use td_core::layout::{StreamType, TileRender};
-use td_host::{actions::Plan, integrations::ControlError};
+use td_host::{
+    actions::Plan,
+    integrations::{
+        ControlError,
+        spotify::{
+            self,
+            source::{Surface, device_eligibility},
+        },
+    },
+};
 const INPUT_PACE: Duration = Duration::from_millis(20);
 pub(crate) const ACT_TIMEOUT: Duration = Duration::from_secs(2);
 const UNAVAILABLE: &str = "This Tile's control isn't available.";
@@ -37,6 +46,7 @@ pub(crate) fn takes_input(tile: &td_core::layout::Tile, stream: &str) -> bool {
 
 pub(crate) type Settable = Arc<dyn Fn(&StreamKey) -> bool + Send + Sync>;
 pub(crate) type TurnedOn = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub(crate) type SurfaceOf = Arc<dyn Fn(&DeviceId) -> Surface + Send + Sync>;
 
 type Worker = Box<dyn FnOnce() + Send>;
 type Spawn = Arc<dyn Fn(Worker) + Send + Sync>;
@@ -46,6 +56,7 @@ struct Execution {
     controls: Controls,
     settable: Settable,
     turned_on: TurnedOn,
+    surface: SurfaceOf,
     active: Arc<Mutex<std::collections::BTreeSet<String>>>,
     log: Log,
     #[cfg(test)]
@@ -72,6 +83,7 @@ impl DeviceControls {
         controls: Controls,
         settable: Settable,
         turned_on: TurnedOn,
+        surface: SurfaceOf,
         events: Events,
         log: Log,
     ) -> Self {
@@ -84,6 +96,7 @@ impl DeviceControls {
                 controls,
                 settable,
                 turned_on,
+                surface,
                 active: Arc::default(),
                 log,
                 #[cfg(test)]
@@ -169,6 +182,11 @@ impl Execution {
         else {
             return (self.log)(&request, "failed", UNAVAILABLE.into());
         };
+        if source == spotify::ID
+            && let Err(reason) = device_eligibility((wiring.surface)(device))
+        {
+            return (self.log)(&request, "failed", reason.message().into());
+        }
         let Some(control) = wiring.controls.get(&source) else {
             return (self.log)(&request, "failed", UNAVAILABLE.into());
         };
@@ -215,6 +233,11 @@ impl Execution {
             return None;
         }
         let source = stream_source(&tile, &input.stream)?;
+        if source.integration == spotify::ID
+            && let Err(reason) = device_eligibility((wiring.surface)(device))
+        {
+            return Some(Err(reason.message().into()));
+        }
         if !(wiring.turned_on)(&source.integration) {
             return None;
         }

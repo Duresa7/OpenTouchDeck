@@ -5,8 +5,8 @@ use super::super::{
     api::SpotifyApi,
     model::{
         Artwork, ConnectDeviceId, ConnectTarget, ConnectionPhase, ItemKind, ItemUri,
-        PlaybackControl, PlaybackItem, PlaybackQueue, PlaybackSnapshot, PlaybackState,
-        PlaylistUri, QueueItem, RepeatMode, SavedState, SpotifyError,
+        PlaybackControl, PlaybackItem, PlaybackQueue, PlaybackSnapshot, PlaybackState, PlaylistUri,
+        QueueItem, RepeatMode, SavedState, SpotifyError,
     },
     tokens::{AccessToken, TokenSource},
 };
@@ -140,6 +140,11 @@ impl TokenSource for FakeTokens {
 
     fn set_enabled(&self, enabled: bool) {
         self.log(&format!("set_enabled {enabled}"));
+    }
+
+    fn set_client_id(&self, client_id: &str) -> Result<(), SpotifyError> {
+        self.log(&format!("set_client_id {client_id}"));
+        self.disconnect()
     }
 
     fn phase(&self) -> ConnectionPhase {

@@ -313,6 +313,15 @@ impl Router {
                 .iter()
                 .filter(|b| b.kind == StreamType::Image)
             {
+                if binding.source.integration == td_host::integrations::spotify::ID
+                    && caps.virtual_orientation.is_none()
+                    && td_host::integrations::spotify::source::device_eligibility(
+                        td_host::integrations::spotify::source::Surface::PhysicalDevice,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
                 let Some(sample) = samples.get(&binding.source) else {
                     continue;
                 };

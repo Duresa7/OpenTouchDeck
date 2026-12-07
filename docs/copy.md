@@ -1881,3 +1881,45 @@ when the Device advertises the `bluetooth` sink. A Bluetooth shortcut hint ends 
 
 Imported Bluetooth Tiles keep **Send to** visible on Devices without that destination.
 Show the inline error: “This Device can't send to Bluetooth. Choose This PC (Companion).”
+
+## Spotify
+
+Spotify belongs in Audio alongside Media and Volume. Its Tiles run on the Virtual Device; physical Devices refuse them with the reason below.
+
+| Element | String |
+| --- | --- |
+| Plugin name | Spotify |
+| Presets | Now playing; Up next |
+| Status, setup | Set up Spotify |
+| Status, authorizing | Waiting for Spotify… |
+| Status, connected | Connected |
+| Playback, nothing playing | Nothing playing |
+| Client ID validation error | Enter the 32-character Client ID from the Spotify Developer Dashboard. |
+| Reconnect required (401, `invalid_grant` or expired grant) | Spotify needs you to sign in again. Reconnect Spotify. |
+| Premium required | Spotify Premium is required for playback controls. Use a Premium account, then reconnect. |
+| Access refused (403) | Spotify refused access. Check that the app owner has Premium and your account is listed in the Spotify Developer Dashboard, then retry. |
+| Insufficient scope | Reconnect Spotify to allow this. |
+| No active playback device | Open Spotify on a playback device, then retry. |
+| Quota exceeded | This Spotify developer account reached its request limit. Retry later. |
+| Rate limited (429) | Spotify received too many requests. Retry in {time}. |
+| Sign-in timed out | Spotify sign-in timed out. Connect Spotify again. |
+| Credential store or storage unavailable | Windows Credential Manager isn't available. Restart Open TouchDeck, then retry. |
+| Sign-in failed or cancelled | Couldn't sign in to Spotify. Connect Spotify again. |
+| Browser failed to open | Couldn't open the browser. Open it, then connect Spotify again. |
+| Sign-in declined | Spotify sign-in was declined. Connect Spotify again to allow access. |
+| Stale action or superseded skip | What's playing changed. Check it, then retry. |
+| Device control timeout | Spotify didn't respond. |
+| Device control, idle | Nothing is playing. |
+| Transport or invalid response | Couldn't reach Spotify. Check the internet connection, then retry. |
+| Control unavailable, disabled or busy | This Spotify control isn't available now. |
+| Invalid playlist input | Paste a Spotify playlist link or URI. |
+| Saved to Liked Songs notice | Added to Liked Songs |
+| Removed from Liked Songs notice | Removed from Liked Songs |
+| Loopback callback, accepted | Return to Open TouchDeck to finish. |
+| Loopback callback, rejected | Couldn't use this sign-in link. Return to Open TouchDeck and connect again. |
+| Unavailable, physical Device | Spotify Tiles work only on the Virtual Device. |
+| Layout push refusal, physical Device | Spotify Tiles work only on the Virtual Device. Remove this Tile, then send the Layout again. |
+| Unavailable, Tile too small | Choose a larger Tile to fit the Spotify mark and track link. |
+| Unavailable, not connected | Connect Spotify to use this Tile. |
+
+`{time}` uses whole units: `1 second`, `{n} seconds`, `1 minute` or `{n} minutes`. Put typed error details under Details, never raw service text or bearer tokens.

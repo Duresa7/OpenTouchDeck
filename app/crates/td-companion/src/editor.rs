@@ -2,7 +2,7 @@
 //! Editor remains usable independently for deterministic lifecycle tests and offline drafts.
 //! Keep one owner per Device; UI adapters render snapshots and own dialogs and window state.
 mod presets;
-pub use presets::placed_appearance;
+pub use presets::{placed_appearance, tile_unavailable};
 mod session;
 mod worker;
 use serde::{Deserialize, Serialize};

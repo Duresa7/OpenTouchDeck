@@ -145,6 +145,10 @@ pub trait TokenSource: Send + Sync {
     fn disconnect(&self) -> Result<(), SpotifyError>;
     /// Turn the flow off while keeping the stored grant. Invalidate in-flight work.
     fn set_enabled(&self, enabled: bool);
+    /// Record a changed Client ID and delete any stored grant bound to the old one.
+    fn set_client_id(&self, _client_id: &str) -> Result<(), SpotifyError> {
+        self.disconnect()
+    }
     fn phase(&self) -> ConnectionPhase;
     fn granted_scopes(&self) -> BTreeSet<String>;
 }
@@ -557,6 +561,10 @@ impl TokenSource for SpotifyTokens {
             state.stop();
         }
         state.enabled = enabled;
+    }
+
+    fn set_client_id(&self, client_id: &str) -> Result<(), SpotifyError> {
+        SpotifyTokens::set_client_id(self, client_id)
     }
 
     fn phase(&self) -> ConnectionPhase {

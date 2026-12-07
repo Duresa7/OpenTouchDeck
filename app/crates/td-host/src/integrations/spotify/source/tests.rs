@@ -337,13 +337,7 @@ fn progress_extrapolates_while_playing_and_stops_at_the_duration() {
     let (rig, spotify) = rig();
     rig.api
         .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
-    rig.api
-        .playback
-        .lock()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .progress = Some(S(190));
+    rig.api.playback.lock().unwrap().as_mut().unwrap().progress = Some(S(190));
     now_playing(&spotify);
     spotify.engine().step();
     rig.clock.advance(S(4));
@@ -357,13 +351,7 @@ fn a_predicted_track_end_polls_early_but_never_within_five_seconds() {
     let (rig, spotify) = rig();
     rig.api
         .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
-    rig.api
-        .playback
-        .lock()
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .progress = Some(S(198));
+    rig.api.playback.lock().unwrap().as_mut().unwrap().progress = Some(S(198));
     now_playing(&spotify);
     run_for(&rig.clock, &spotify, S(4));
     assert_eq!(rig.api.count("playback"), 1);
@@ -733,9 +721,8 @@ fn a_device_press_waits_for_spotify() {
     playing(&rig, &spotify);
     let spotify = std::sync::Arc::new(spotify);
     let pressing = spotify.clone();
-    let press = std::thread::spawn(move || {
-        crate::integrations::Control::act(&*pressing, "", "next", S(5))
-    });
+    let press =
+        std::thread::spawn(move || crate::integrations::Control::act(&*pressing, "", "next", S(5)));
     let deadline = Instant::now() + S(5);
     while rig.api.count("next") == 0 && Instant::now() < deadline {
         spotify.engine().step();
@@ -745,6 +732,29 @@ fn a_device_press_waits_for_spotify() {
     assert_eq!(
         crate::integrations::Control::act(&*spotify, "", "mute", S(1)),
         Err(crate::integrations::ControlError::UnknownAction)
+    );
+}
+
+#[test]
+fn actions_are_refused_while_off_disconnected_or_cooling_down() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    let shown = key(&spotify);
+    rig.tokens.set_phase(ConnectionPhase::Reconnect);
+    assert_eq!(
+        spotify.dispatch(SpotifyPageIntent::PlaybackAction {
+            key: shown,
+            action: PlaybackIntent::Next,
+        }),
+        Err(SpotifyError::Reconnect)
+    );
+    rig.tokens.set_phase(ConnectionPhase::Connected);
+    spotify
+        .dispatch(SpotifyPageIntent::SetEnabled(false))
+        .unwrap();
+    assert_eq!(
+        spotify.dispatch(SpotifyPageIntent::RefreshTargets),
+        Err(SpotifyError::Disabled)
     );
 }
 
@@ -815,6 +825,11 @@ fn a_new_client_id_drops_the_old_grant_and_an_invalid_one_is_kept_as_a_draft() {
             "fedcba9876543210fedcba9876543210".into(),
         ))
         .unwrap();
+    assert!(
+        rig.tokens
+            .calls()
+            .contains(&"set_client_id fedcba9876543210fedcba9876543210".to_owned())
+    );
     assert!(rig.tokens.calls().contains(&"disconnect".to_owned()));
     assert!(!spotify.page().playback.available);
     spotify.dispatch(SpotifyPageIntent::Connect).unwrap();
@@ -867,7 +882,10 @@ fn spotify_tiles_are_only_eligible_on_the_pc_and_virtual_device() {
     );
     assert_eq!(tile_eligibility(&tile(ID), Surface::VirtualDevice), Ok(()));
     assert_eq!(tile_eligibility(&tile(ID), Surface::Pc), Ok(()));
-    assert_eq!(tile_eligibility(&tile("media"), Surface::PhysicalDevice), Ok(()));
+    assert_eq!(
+        tile_eligibility(&tile("media"), Surface::PhysicalDevice),
+        Ok(())
+    );
     assert_eq!(tile_demand(&tile(ID)), Some((true, false)));
     assert_eq!(tile_demand(&tile("media")), None);
 }

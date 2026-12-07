@@ -2,13 +2,12 @@
 
 use super::{
     ID,
-    api::SpotifyApi,
+    api::HttpSpotifyApi,
     model::{
-        Artwork, ConnectDeviceId, ConnectTarget, ConnectionPhase, ItemUri, PlaybackQueue,
-        PlaybackSnapshot, PlaylistUri, RepeatMode, SpotifyError, SpotifyPageIntent,
-        SpotifyPageModel, UnavailableReason,
+        ConnectionPhase, SpotifyError, SpotifyPageIntent, SpotifyPageModel, UnavailableReason,
     },
-    tokens::{AccessToken, TokenSource},
+    oauth::{HttpTokenEndpoint, SystemBrowser},
+    tokens::{self, SecretTokenStore, SpotifyTokens, TokenDeps},
 };
 use crate::{
     integrations::{
@@ -21,7 +20,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{
         Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -29,7 +28,6 @@ use std::{
     time::Duration,
 };
 use td_core::layout::{Action, StreamType, Tile, TileRender};
-use url::Url;
 
 pub mod copy;
 mod engine;
@@ -40,9 +38,9 @@ mod tests;
 pub use engine::{
     BACKOFF_MAX, BACKOFF_MIN, CACHE_TTL, Clock, Deps, Done, Engine, FileSettings, HEARTBEAT,
     IDLE_INTERVAL, LIVE_TTL_MS, MemorySettings, PAUSED_INTERVAL, PLAYBACK_FLOOR, PLAYING_INTERVAL,
-    POLL_JITTER, QUEUE_FLOOR, RATE_LIMIT_CAP, RATE_LIMIT_DEFAULT, RECONCILE_DELAY,
-    REQUEST_SPACING, RETRY_AFTER_JITTER, SettingsStore, SystemClock, TARGETS_FLOOR, extrapolate,
-    normalize_playlist, valid_client_id,
+    POLL_JITTER, QUEUE_FLOOR, RATE_LIMIT_CAP, RATE_LIMIT_DEFAULT, RECONCILE_DELAY, REQUEST_SPACING,
+    RETRY_AFTER_JITTER, SettingsStore, SystemClock, TARGETS_FLOOR, extrapolate, normalize_playlist,
+    valid_client_id,
 };
 
 /// One switch for physical Device delivery and controls. Enable only after the
@@ -436,114 +434,26 @@ impl Integration for Registered {
     }
 }
 
-/// Stands in for the OAuth flow and Web API client until they are wired in: Setup, and every request refused.
-struct Unwired;
-
-impl TokenSource for Unwired {
-    fn access_token(&self) -> Result<AccessToken, SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn on_unauthorized(&self, _: &AccessToken) -> Result<AccessToken, SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn connect(&self, _: &str) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn cancel(&self) {}
-    fn disconnect(&self) -> Result<(), SpotifyError> {
-        Ok(())
-    }
-    fn set_enabled(&self, _: bool) {}
-    fn phase(&self) -> ConnectionPhase {
-        ConnectionPhase::Setup
-    }
-    fn granted_scopes(&self) -> BTreeSet<String> {
-        BTreeSet::new()
-    }
-}
-
-impl SpotifyApi for Unwired {
-    fn playback(&self, _: &AccessToken) -> Result<PlaybackSnapshot, SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn queue(&self, _: &AccessToken) -> Result<PlaybackQueue, SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn devices(&self, _: &AccessToken) -> Result<Vec<ConnectTarget>, SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn transfer(&self, _: &AccessToken, _: &ConnectDeviceId) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn play(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn pause(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn next(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn previous(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn shuffle(
-        &self,
-        _: &AccessToken,
-        _: Option<&ConnectDeviceId>,
-        _: bool,
-    ) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn repeat(
-        &self,
-        _: &AccessToken,
-        _: Option<&ConnectDeviceId>,
-        _: RepeatMode,
-    ) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn volume(
-        &self,
-        _: &AccessToken,
-        _: Option<&ConnectDeviceId>,
-        _: u8,
-    ) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn start_context(
-        &self,
-        _: &AccessToken,
-        _: &ConnectDeviceId,
-        _: &PlaylistUri,
-    ) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn save(&self, _: &AccessToken, _: &ItemUri) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn remove(&self, _: &AccessToken, _: &ItemUri) -> Result<(), SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn contains(&self, _: &AccessToken, _: &ItemUri) -> Result<bool, SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-    fn artwork(&self, _: &Url) -> Result<Artwork, SpotifyError> {
-        Err(SpotifyError::Unavailable)
-    }
-}
-
 fn create(env: &Environment) -> Result<Box<dyn Integration>, Error> {
     let settings: Arc<dyn SettingsStore> = match &env.config_file {
         Some(file) => Arc::new(FileSettings(file.with_file_name("spotify.json"))),
         None => Arc::new(MemorySettings::default()),
     };
-    settings.load().map_err(|_| Error::Storage)?;
-    // The OAuth token source (lane A) and the Web API client (lane B) replace `Unwired` here.
-    let unwired = Arc::new(Unwired);
+    let loaded = settings.load().map_err(|_| Error::Storage)?;
+    let tokens = Arc::new(SpotifyTokens::new(
+        TokenDeps {
+            endpoint: Arc::new(HttpTokenEndpoint::new()),
+            store: Arc::new(SecretTokenStore(env.secrets.clone())),
+            browser: Arc::new(SystemBrowser),
+            clock: Arc::new(tokens::SystemClock),
+        },
+        loaded.enabled,
+        (!loaded.client_id.is_empty()).then_some(loaded.client_id.as_str()),
+    ));
+    let api = Arc::new(HttpSpotifyApi::new());
     let spotify = Spotify::start(Deps {
-        api: unwired.clone(),
-        tokens: unwired,
+        api,
+        tokens,
         clock: Arc::new(SystemClock),
         settings,
     });
