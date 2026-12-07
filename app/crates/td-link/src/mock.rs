@@ -305,7 +305,7 @@ impl State {
 
     fn capabilities(&self) -> Value {
         let mut caps = json!({"screen":[1024,600],"grid":[8,8],"pages":8,"tiles":64,
-            "layout_bytes":32768,"layout_schemas":[1,2],"free_bytes":asset_space(self).3,"tile_kinds":["static","graph","photo-frame","clock"],
+            "layout_bytes":32768,"layout_schemas":[1,2,3],"free_bytes":asset_space(self).3,"tile_kinds":["static","graph","photo-frame","clock"],
             "asset_bytes":ICON_BYTES,"formats":["tdi1"],"image":[64,64],"gif_frames":0,"gif_pixels":0,
             "photo_bytes":PHOTO_BYTES_MAX,"live_hz":MOCK_LIVE_HZ,"live_total_hz":MOCK_LIVE_TOTAL_HZ,"series":MOCK_SERIES,"text_bytes":0,"streams":1});
         if self.gif_capabilities {
