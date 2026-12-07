@@ -195,6 +195,7 @@ Old Layouts map one to one (the build needs the round-trip test PLAN.md asks for
 | "You're up to date." | Up to date | Status only. |
 | Version 2.0.0 | 2.0.0 | It sits under the app's name. |
 | Licence (section) | Licences (sub-page) | About stays one card. |
+| (new) | Privacy policy (row in About) | Links to `docs/privacy.md` from About and from Spotify setup. |
 | Components | Third-party software | The usual name. |
 | Made with Slint | Removed | Per the plan. The licence text still names Slint. |
 | (new) | Trademarks | Per the plan. |
@@ -1872,3 +1873,104 @@ when the Device advertises the `bluetooth` sink. A Bluetooth shortcut hint ends 
 
 Imported Bluetooth Tiles keep **Send to** visible on Devices without that destination.
 Show the inline error: “This Device can't send to Bluetooth. Choose This PC (Companion).”
+
+## Spotify
+
+The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by default and uses a personal Spotify Developer Dashboard Client ID.
+
+### Catalog and header
+
+| Element | String |
+| --- | --- |
+| Plugin name | Spotify |
+| Switch accessible name | Spotify on |
+| Status, off | Off |
+| Status, setup | Set up Spotify |
+| Status, authorizing | Waiting for Spotify… |
+| Status, connected | Connected |
+| Status, reconnect | Reconnect Spotify |
+| Status, rate-limited | Rate limited |
+| Status, quota | Request limit reached |
+| Status, error | Problem |
+
+### Connection and setup
+
+| Element | String |
+| --- | --- |
+| Section heading | Connection |
+| Dashboard link | Open Spotify Developer Dashboard |
+| Client ID field label | Client ID |
+| Client ID placeholder | Paste your Spotify Client ID |
+| Redirect URI label | Redirect URI |
+| Redirect URI value | `http://127.0.0.1/spotify/callback` |
+| Copy button | Copy (accessible name: Copy Redirect URI) |
+| Copy feedback | Copied |
+| Setup disclosure | How to set up Spotify |
+| Setup step 1 | Open the Spotify Developer Dashboard and create a personal-use app with a distinct name and description. |
+| Setup step 2 | Select Web API when prompted and accept Spotify's Developer Terms. |
+| Setup step 3 | In Settings, add `http://127.0.0.1/spotify/callback` as a Redirect URI and save. |
+| Setup step 4 | In Users and Access, add your Spotify account if it differs from the app owner. |
+| Setup step 5 | Copy the Client ID from Settings, paste it above, and click Connect Spotify. |
+| Connect button | Connect Spotify |
+| Reconnect button | Reconnect Spotify |
+| Cancel button | Cancel |
+| Disconnect button | Disconnect |
+| Disconnecting button | Disconnecting… |
+| Retry button | Retry |
+| Privacy policy link | Privacy policy |
+| Privacy summary | Open TouchDeck stores your refresh token in {keychain}, sends Spotify data only to Spotify, and keeps no listening history. |
+
+### Status and error messages
+
+| State | Copy |
+| --- | --- |
+| Unconfigured | Set up Spotify |
+| Waiting for browser approval | Waiting for Spotify… |
+| Connected | Connected |
+| Confirmed listener Premium restriction | Spotify Premium is required for playback controls. Use a Premium account, then reconnect. |
+| Ambiguous HTTP 403 | Spotify refused access. Check that the app owner has Premium and your account is listed in the Spotify Developer Dashboard, then retry. |
+| Refresh token invalid | Spotify needs you to sign in again. Reconnect Spotify. |
+| No active playback target | Open Spotify on a playback device, then retry. |
+| Rate limit | Spotify received too many requests. Retry in {time}. |
+| Shared quota | This Spotify developer account reached its request limit. Retry later. |
+| Callback timeout | Spotify sign-in timed out. Connect Spotify again. |
+| Credential Manager unavailable | Windows Credential Manager isn't available. Restart Open TouchDeck, then retry. |
+| Idle | Nothing playing |
+| Track saved | Added to Liked Songs |
+| Track removed | Removed from Liked Songs |
+
+### Tiles
+
+| Element | String |
+| --- | --- |
+| Section heading | Tiles |
+| Preset: Now playing | Now playing |
+| Preset: Up next | Up next |
+| Add preset button | Add to Layout |
+| Unavailable on physical Device | Spotify Tiles are available on this PC and the Virtual Device. |
+| Unavailable, Tile too small | Choose a larger Tile to fit the Spotify mark and track link. |
+| Unavailable, not connected | Connect Spotify to use this Tile. |
+
+### Playback preview
+
+| Element | String |
+| --- | --- |
+| Section heading | Playback preview |
+| Stale badge | Stale |
+| Full metadata disclosure | Full metadata |
+| Full metadata labels | Track, Artist, Album |
+| Spotify content link (app installed) | Listen on Spotify |
+| Spotify content link (app absent) | Get Spotify Free |
+| Playback controls (accessible names) | Previous track, Play, Pause, Next track, Shuffle, Repeat, Save to Liked Songs, Remove from Liked Songs |
+| Volume label and steppers | Volume, Decrease volume, Increase volume |
+| Playback device heading | Playback device |
+| Refresh targets button | Refresh |
+| Target states | Active, Restricted |
+| Transfer button | Switch (accessible name: Switch playback to {device}) |
+| Up next heading | Up next |
+| Playlist shortcuts heading | Playlist shortcuts |
+| Shortcut label field | Label |
+| Shortcut URI field | Playlist URI or link |
+| Add shortcut button | Add shortcut |
+| Start shortcut button | Play (accessible name: Play {label}) |
+| Remove shortcut button | Remove (accessible name: Remove {label}) |

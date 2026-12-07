@@ -298,6 +298,7 @@ mod integrations;
 mod layout_caps;
 mod settings;
 mod setup;
+mod spotify;
 mod virtual_add;
 mod virtual_page;
 

@@ -16,6 +16,7 @@ export global TileColours {
         return Theme.dark ? (
             key == "media" ? #d94b6a
             : key == "volume" ? #337fd1
+            : key == "spotify" ? #000000
             : key == "pc" ? (Theme.os == "linux" ? #fcc624 : Theme.os == "macos" ? #3a3a3c : #0078d4)
             : key == "cliproxy" ? #7a5bd4
             : key == "custom" ? #1f8a85
@@ -36,6 +37,7 @@ export global TileColours {
             : #5e6875)
             : (key == "media" ? #dc4565
             : key == "volume" ? #2b7bd4
+            : key == "spotify" ? #000000
             : key == "pc" ? (Theme.os == "linux" ? #fcc624 : Theme.os == "macos" ? #3a3a3c : #0078d4)
             : key == "cliproxy" ? #7654d6
             : key == "custom" ? #1a8782
@@ -60,6 +62,7 @@ export global TileColours {
         return Theme.dark ? (
             key == "media" ? #b83252
             : key == "volume" ? #2260ab
+            : key == "spotify" ? #000000
             : key == "pc" ? (Theme.os == "linux" ? #e8ae0c : Theme.os == "macos" ? #1c1c1e : #0067b8)
             : key == "cliproxy" ? #5b3db5
             : key == "custom" ? #146b67
@@ -80,6 +83,7 @@ export global TileColours {
             : #47505c)
             : (key == "media" ? #bd2c4d
             : key == "volume" ? #1c5ca8
+            : key == "spotify" ? #000000
             : key == "pc" ? (Theme.os == "linux" ? #e8ae0c : Theme.os == "macos" ? #1c1c1e : #0067b8)
             : key == "cliproxy" ? #5837b5
             : key == "custom" ? #116662
@@ -206,12 +210,23 @@ export component TileArt inherits Rectangle {
         border-color: Theme.dark ? #ffffff1f : #00000014;
     }
 
-    if root.mark != "pack" && root.mark != "cliproxy": Image {
+    if root.mark != "pack" && root.mark != "cliproxy" && root.mark != "spotify": Image {
         width: root.box * 0.5;
         height: root.box * 0.5;
         source: root.picture;
         image-fit: contain;
         colorize: root.ink;
+    }
+    // Official Spotify icon unmodified: green on solid black in standard themes, or white/black
+    // matching the contrast background. Drawn at half the box side so clear space on every side
+    // equals half the icon height (and >= 21 px at 56 px tile size).
+    if root.mark == "spotify": Image {
+        width: max(21px, root.box * 0.5);
+        height: self.width;
+        source: !Theme.high-contrast ? @image-url("marks/spotify-icon-green.svg")
+            : Theme.luminance(Theme.contrast.window) < 0.5 ? @image-url("marks/spotify-icon-white.svg")
+            : @image-url("marks/spotify-icon-black.svg");
+        image-fit: contain;
     }
     // CLIProxyAPI's icon is a full-colour picture: it fills the square in its own colours, in a
     // contrast theme too, inside the square's edge.

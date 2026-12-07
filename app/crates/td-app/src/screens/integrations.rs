@@ -12,9 +12,10 @@ use td_companion::integrations::session::{
     Busy, DetailView, FieldKind, FieldValue, IntegrationsSession, Load, NoticeKind, Outcome, Tone,
 };
 
-/// The pages in the Icons group. They have pages of their own, not the schema's.
+/// The pages with bespoke layouts instead of the generic schema detail page.
 pub(super) const ICON_PACKS: &str = "icon-packs";
 pub(super) const BRANDFETCH: &str = "brandfetch";
+pub(super) const SPOTIFY: &str = "spotify";
 
 /// Where this PC keeps secrets, as the secret's hint names it.
 pub(super) const KEYCHAIN: &str = if cfg!(windows) {
@@ -242,8 +243,11 @@ impl Screens {
             ui.global::<Integrations>()
                 .set_confirming_forget(SharedString::new());
         }
-        if id == ICON_PACKS || id == BRANDFETCH {
+        if id == ICON_PACKS || id == BRANDFETCH || id == SPOTIFY {
             self.integrations.close();
+            if id != SPOTIFY {
+                self.close_spotify();
+            }
             if id == ICON_PACKS {
                 self.load_icon_packs();
             }
@@ -253,9 +257,13 @@ impl Screens {
             if id == BRANDFETCH {
                 self.open_brandfetch();
             }
+            if id == SPOTIFY {
+                self.open_spotify();
+            }
             self.refresh();
             return;
         }
+        self.close_spotify();
         let session = self.integrations.clone();
         let id = id.to_owned();
         self.spawn(async move {
@@ -265,6 +273,7 @@ impl Screens {
 
     pub(super) fn close_integration(&self) {
         self.integrations.close();
+        self.close_spotify();
         self.replacing.borrow_mut().clear();
         if let Some(ui) = self.ui.upgrade() {
             let page = ui.global::<Integrations>();
@@ -334,7 +343,11 @@ impl Screens {
                 self.show_detail(&page, detail);
             }
             None => {
-                if shown != ICON_PACKS && shown != BRANDFETCH && !shown.is_empty() {
+                if shown != ICON_PACKS
+                    && shown != BRANDFETCH
+                    && shown != SPOTIFY
+                    && !shown.is_empty()
+                {
                     page.set_page_id(SharedString::new());
                     // The session closed the page itself: leave it on the trail too.
                     let moved = self.window.trail.borrow_mut().leave(|p| {

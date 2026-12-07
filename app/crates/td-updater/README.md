@@ -69,4 +69,4 @@ signature and 256 MiB per MSI.
 path and version; dropping it cleans up. Installation, verification immediately
 before launch, startup scheduling, native Settings UI and update presentation
 remain later M5 work. An abrupt process termination can leave
-temporary files until the next start removes them. See [privacy](../../../../docs/PRIVACY.md).
+temporary files until the next start removes them. See [privacy](../../../../docs/privacy.md).

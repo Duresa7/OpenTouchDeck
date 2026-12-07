@@ -22,6 +22,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("gif", "MIT OR Apache-2.0"),
     ("hkdf", "MIT OR Apache-2.0"),
     ("hmac", "MIT OR Apache-2.0"),
+    ("httparse", "MIT OR Apache-2.0"),
     ("image", "MIT OR Apache-2.0"),
     ("inventory", "MIT OR Apache-2.0"),
     ("keyring", "MIT OR Apache-2.0"),
@@ -72,7 +73,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
 const SLINT_LICENSE: &str = "GPL-3.0-only";
 
 /// Licences' Trademarks line. The marks it names are in `ui/marks` (see its README).
-pub const TRADEMARKS: &str = "These marks belong to their owners. Windows is a trademark of Microsoft. Apple and macOS are trademarks of Apple. Linux is a trademark of Linus Torvalds. CLIProxyAPI, Brandfetch and OpenAI belong to their owners, as do the logos in Icon packs. Showing them doesn't mean they endorse Open TouchDeck.";
+pub const TRADEMARKS: &str = "These marks belong to their owners. Windows is a trademark of Microsoft. Apple and macOS are trademarks of Apple. Linux is a trademark of Linus Torvalds. Spotify is a trademark of Spotify AB. CLIProxyAPI, Brandfetch and OpenAI belong to their owners, as do the logos in Icon packs. Showing them doesn't mean they endorse Open TouchDeck.";
 
 pub(crate) fn fill(ui: &AppWindow) {
     ui.set_version(VERSION.into());

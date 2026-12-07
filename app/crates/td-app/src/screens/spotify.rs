@@ -1,0 +1,1096 @@
+//! Thin Rust glue between `td_host::integrations::spotify::{SpotifyPageModel, SpotifyPageIntent}`
+//! and the Slint `Spotify` global (`ui/spotify.slint`).
+//!
+//! All OAuth, Web API and polling internals belong to the Spotify source implementation; this
+//! module only maps snapshots into Slint models, handles desktop-local affordances (clipboard,
+//! Dashboard/privacy links, full-metadata disclosure) and dispatches intents back to the source.
+use super::{Screens, integrations::KEYCHAIN, sync};
+use crate::{
+    AppWindow, Spotify, SpotifyPlaybackView, SpotifyPlaylistItem, SpotifyPresetItem,
+    SpotifyQueueItem, SpotifyTargetItem,
+};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use td_host::integrations::spotify::{
+    DASHBOARD_URL,
+    model::{
+        Artwork, BusyAction, ConnectionPhase, PlaybackControl, PlaybackIntent, PresetId, PresetRow,
+        RepeatMode, RowKey, SavedState, SpotifyError, SpotifyPageIntent, SpotifyPageModel,
+        UnavailableReason,
+    },
+    oauth::REDIRECT_URI,
+    source::{Demand, SpotifySource, Surface, device_eligibility},
+};
+
+/// Injectable clipboard writer so headless tests verify the copied string without touching the
+/// desktop clipboard.
+pub(crate) type ClipboardWriter = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+type CoverCache = Option<(Arc<[u8]>, Image)>;
+
+pub(super) struct State {
+    source: RefCell<Arc<dyn SpotifySource>>,
+    clipboard: RefCell<ClipboardWriter>,
+    copy_feedback: RefCell<String>,
+    cover_cache: RefCell<CoverCache>,
+    up_next: Rc<VecModel<SpotifyQueueItem>>,
+    targets: Rc<VecModel<SpotifyTargetItem>>,
+    playlists: Rc<VecModel<SpotifyPlaylistItem>>,
+    presets: Rc<VecModel<SpotifyPresetItem>>,
+    preview_open: RefCell<bool>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        let initial_source: Arc<dyn SpotifySource> = {
+            #[cfg(feature = "mock")]
+            {
+                if let Ok(name) = std::env::var("TOUCHDECK_SPOTIFY_FIXTURE")
+                    && let Some(model) = fixtures::by_name(&name)
+                {
+                    Arc::new(FixtureSource::new(model))
+                } else {
+                    Arc::new(PlaceholderSource::default())
+                }
+            }
+            #[cfg(not(feature = "mock"))]
+            {
+                Arc::new(PlaceholderSource::default())
+            }
+        };
+        Self {
+            source: RefCell::new(initial_source),
+            clipboard: RefCell::new(Arc::new(system_clipboard_write)),
+            copy_feedback: RefCell::default(),
+            cover_cache: RefCell::default(),
+            up_next: Rc::default(),
+            targets: Rc::default(),
+            playlists: Rc::default(),
+            presets: Rc::default(),
+            preview_open: RefCell::new(false),
+        }
+    }
+}
+
+/// Default placeholder source used while the Companion Spotify worker is not yet attached.
+struct PlaceholderSource {
+    model: parking_lot::Mutex<SpotifyPageModel>,
+}
+
+impl Default for PlaceholderSource {
+    fn default() -> Self {
+        let presets = default_presets(Surface::VirtualDevice, false);
+        Self {
+            model: parking_lot::Mutex::new(SpotifyPageModel {
+                loaded: true,
+                enabled: false,
+                switch_enabled: true,
+                phase: ConnectionPhase::Off,
+                redirect_uri: REDIRECT_URI,
+                presets,
+                ..SpotifyPageModel::default()
+            }),
+        }
+    }
+}
+
+impl SpotifySource for PlaceholderSource {
+    fn set_demand(&self, _demand: Demand) {}
+
+    fn page(&self) -> SpotifyPageModel {
+        self.model.lock().clone()
+    }
+
+    fn dispatch(&self, intent: SpotifyPageIntent) -> Result<(), SpotifyError> {
+        let mut model = self.model.lock();
+        match intent {
+            SpotifyPageIntent::SetEnabled(on) => {
+                model.enabled = on;
+                model.phase = if on {
+                    ConnectionPhase::Setup
+                } else {
+                    ConnectionPhase::Off
+                };
+                model.status = if on {
+                    "Set up Spotify".into()
+                } else {
+                    String::new()
+                };
+                model.can_connect = on && !model.client_id.trim().is_empty();
+            }
+            SpotifyPageIntent::EditClientId(id) => {
+                let trimmed = id.trim().to_owned();
+                model.client_id = trimmed;
+                model.client_id_error = None;
+                model.can_connect = !model.client_id.is_empty();
+            }
+            SpotifyPageIntent::CopyRedirectUri
+            | SpotifyPageIntent::OpenDashboard
+            | SpotifyPageIntent::OpenPrivacy
+            | SpotifyPageIntent::PreviewVisible(_)
+            | SpotifyPageIntent::ShowFullMetadata(_) => {}
+            _ => return Err(SpotifyError::Unavailable),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(test, feature = "mock"))]
+pub(crate) struct FixtureSource {
+    model: parking_lot::Mutex<SpotifyPageModel>,
+    intents: parking_lot::Mutex<Vec<SpotifyPageIntent>>,
+    demands: parking_lot::Mutex<Vec<Demand>>,
+}
+
+#[cfg(any(test, feature = "mock"))]
+impl FixtureSource {
+    pub(crate) fn new(model: SpotifyPageModel) -> Self {
+        Self {
+            model: parking_lot::Mutex::new(model),
+            intents: parking_lot::Mutex::new(Vec::new()),
+            demands: parking_lot::Mutex::new(Vec::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_model(&self, model: SpotifyPageModel) {
+        *self.model.lock() = model;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_intents(&self) -> Vec<SpotifyPageIntent> {
+        std::mem::take(&mut *self.intents.lock())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn demands(&self) -> Vec<Demand> {
+        self.demands.lock().clone()
+    }
+}
+
+#[cfg(any(test, feature = "mock"))]
+impl SpotifySource for FixtureSource {
+    fn set_demand(&self, demand: Demand) {
+        self.demands.lock().push(demand);
+    }
+
+    fn page(&self) -> SpotifyPageModel {
+        self.model.lock().clone()
+    }
+
+    fn dispatch(&self, intent: SpotifyPageIntent) -> Result<(), SpotifyError> {
+        self.intents.lock().push(intent);
+        Ok(())
+    }
+}
+
+pub(crate) fn default_presets(surface: Surface, connected: bool) -> Vec<PresetRow> {
+    let reason = match device_eligibility(surface) {
+        Err(r) => Some(r),
+        Ok(()) if !connected => Some(UnavailableReason::UntilConnected),
+        Ok(()) => None,
+    };
+    let eligible = reason.is_none();
+    vec![
+        PresetRow {
+            id: PresetId::NowPlaying,
+            label: "Now playing".into(),
+            eligible,
+            reason,
+            sizes: Vec::new(),
+        },
+        PresetRow {
+            id: PresetId::UpNext,
+            label: "Up next".into(),
+            eligible,
+            reason,
+            sizes: Vec::new(),
+        },
+    ]
+}
+
+fn phase_str(phase: ConnectionPhase) -> &'static str {
+    match phase {
+        ConnectionPhase::Off => "off",
+        ConnectionPhase::Setup => "setup",
+        ConnectionPhase::Authorizing => "authorizing",
+        ConnectionPhase::Connected => "connected",
+        ConnectionPhase::Reconnect => "reconnect",
+        ConnectionPhase::RateLimited => "rate-limited",
+        ConnectionPhase::Quota => "quota",
+        ConnectionPhase::Error => "error",
+    }
+}
+
+fn busy_str(busy: Option<BusyAction>) -> &'static str {
+    match busy {
+        Some(BusyAction::Connect) => "connect",
+        Some(BusyAction::Disconnect) => "disconnect",
+        Some(BusyAction::Playback) => "playback",
+        Some(BusyAction::Targets) => "targets",
+        Some(BusyAction::Transfer) => "transfer",
+        Some(BusyAction::SavedState) => "saved-state",
+        Some(BusyAction::Playlist) => "playlist",
+        None => "",
+    }
+}
+
+fn saved_str(saved: SavedState) -> &'static str {
+    match saved {
+        SavedState::Unknown => "unknown",
+        SavedState::Saved => "saved",
+        SavedState::Unsaved => "unsaved",
+    }
+}
+
+fn preset_id_str(id: PresetId) -> &'static str {
+    match id {
+        PresetId::NowPlaying => "now-playing",
+        PresetId::UpNext => "up-next",
+    }
+}
+
+fn parse_preset_id(id: &str) -> Option<PresetId> {
+    match id {
+        "now-playing" => Some(PresetId::NowPlaying),
+        "up-next" => Some(PresetId::UpNext),
+        _ => None,
+    }
+}
+
+pub(crate) fn encode_row_key(key: RowKey) -> String {
+    format!("{}:{}", key.generation, key.index)
+}
+
+pub(crate) fn decode_row_key(text: &str) -> Option<RowKey> {
+    let (generation, index) = text.split_once(':')?;
+    Some(RowKey {
+        generation: generation.parse().ok()?,
+        index: index.parse().ok()?,
+    })
+}
+
+fn parse_playback_intent(action: &str) -> Option<PlaybackIntent> {
+    match action {
+        "play" => Some(PlaybackIntent::Play),
+        "pause" => Some(PlaybackIntent::Pause),
+        "play-pause" => Some(PlaybackIntent::PlayPause),
+        "next" => Some(PlaybackIntent::Next),
+        "previous" => Some(PlaybackIntent::Previous),
+        "shuffle-on" => Some(PlaybackIntent::Shuffle(true)),
+        "shuffle-off" => Some(PlaybackIntent::Shuffle(false)),
+        "repeat-off" => Some(PlaybackIntent::Repeat(RepeatMode::Off)),
+        "repeat-context" => Some(PlaybackIntent::Repeat(RepeatMode::Context)),
+        "repeat-track" => Some(PlaybackIntent::Repeat(RepeatMode::Track)),
+        _ => None,
+    }
+}
+
+fn format_mm_ss(duration: Duration) -> String {
+    let total = duration.as_secs();
+    let minutes = total / 60;
+    let seconds = total % 60;
+    format!("{minutes}:{seconds:02}")
+}
+
+fn decode_cover(artwork: &Artwork, cache: &RefCell<CoverCache>) -> Option<Image> {
+    if let Some((cached_bytes, img)) = cache.borrow().as_ref()
+        && Arc::ptr_eq(cached_bytes, &artwork.bytes)
+    {
+        return Some(img.clone());
+    }
+    let decoded = image::load_from_memory(&artwork.bytes).ok()?.to_rgba8();
+    let (w, h) = decoded.dimensions();
+    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(decoded.as_raw(), w, h);
+    let image = Image::from_rgba8(buffer);
+    *cache.borrow_mut() = Some((Arc::clone(&artwork.bytes), image.clone()));
+    Some(image)
+}
+
+impl Screens {
+    pub(super) fn wire_spotify(self: &Rc<Self>, ui: &AppWindow) {
+        let page = ui.global::<Spotify>();
+        page.set_keychain(KEYCHAIN.into());
+        page.set_up_next(ModelRc::from(self.spotify.up_next.clone()));
+        page.set_targets(ModelRc::from(self.spotify.targets.clone()));
+        page.set_playlists(ModelRc::from(self.spotify.playlists.clone()));
+        page.set_presets(ModelRc::from(self.spotify.presets.clone()));
+
+        on!(self, page, on_set_enabled, |s, on: bool| {
+            s.dispatch_spotify(SpotifyPageIntent::SetEnabled(on));
+        });
+        on!(self, page, on_edit_client_id, |s, id: SharedString| {
+            s.dispatch_spotify(SpotifyPageIntent::EditClientId(id.into()));
+        });
+        on!(self, page, on_connect, |s| {
+            s.dispatch_spotify(SpotifyPageIntent::Connect);
+        });
+        on!(self, page, on_reconnect, |s| {
+            s.dispatch_spotify(SpotifyPageIntent::Reconnect);
+        });
+        on!(self, page, on_cancel_connect, |s| {
+            s.dispatch_spotify(SpotifyPageIntent::CancelConnect);
+        });
+        on!(self, page, on_disconnect, |s| {
+            s.dispatch_spotify(SpotifyPageIntent::Disconnect);
+        });
+        on!(self, page, on_retry, |s| {
+            s.dispatch_spotify(SpotifyPageIntent::Retry);
+        });
+        on!(self, page, on_copy_redirect_uri, |s| {
+            let uri = s.spotify.source.borrow().page().redirect_uri;
+            let result = (s.spotify.clipboard.borrow())(uri);
+            *s.spotify.copy_feedback.borrow_mut() = match result {
+                Ok(()) => "Copied".into(),
+                Err(_) => "Couldn't copy. Select the Redirect URI and press Ctrl+C.".into(),
+            };
+            s.dispatch_spotify(SpotifyPageIntent::CopyRedirectUri);
+        });
+        on!(self, page, on_open_dashboard, |s| {
+            s.dispatch_spotify(SpotifyPageIntent::OpenDashboard);
+            if let Some(ui) = s.ui.upgrade() {
+                ui.invoke_open_url(DASHBOARD_URL.into());
+            }
+        });
+        on!(self, page, on_open_privacy, |s| {
+            let url = s.spotify.source.borrow().page().privacy_url;
+            s.dispatch_spotify(SpotifyPageIntent::OpenPrivacy);
+            if let Some(ui) = s.ui.upgrade() {
+                ui.invoke_open_url(url.into());
+            }
+        });
+        on!(self, page, on_preview_visible, |s, visible: bool| {
+            *s.spotify.preview_open.borrow_mut() = visible;
+            s.spotify.source.borrow().set_demand(Demand {
+                pages: Vec::new(),
+                plugin_preview: visible,
+                queue_preview: visible,
+            });
+            s.dispatch_spotify(SpotifyPageIntent::PreviewVisible(visible));
+        });
+        on!(
+            self,
+            page,
+            on_playback_action,
+            |s, key: SharedString, action: SharedString| {
+                if let (Some(key), Some(action)) =
+                    (decode_row_key(&key), parse_playback_intent(&action))
+                {
+                    s.dispatch_spotify(SpotifyPageIntent::PlaybackAction { key, action });
+                }
+            }
+        );
+        on!(
+            self,
+            page,
+            on_set_volume,
+            |s, key: SharedString, percent: i32| {
+                if let Some(key) = decode_row_key(&key) {
+                    let percent = percent.clamp(0, 100) as u8;
+                    s.dispatch_spotify(SpotifyPageIntent::SetVolume { key, percent });
+                }
+            }
+        );
+        on!(self, page, on_refresh_targets, |s| {
+            s.dispatch_spotify(SpotifyPageIntent::RefreshTargets);
+        });
+        on!(self, page, on_transfer_playback, |s, key: SharedString| {
+            if let Some(key) = decode_row_key(&key) {
+                s.dispatch_spotify(SpotifyPageIntent::TransferPlayback(key));
+            }
+        });
+        on!(self, page, on_open_content, |s, key: SharedString| {
+            if let Some(key) = decode_row_key(&key) {
+                s.dispatch_spotify(SpotifyPageIntent::OpenContent(key));
+            }
+        });
+        on!(self, page, on_show_full_metadata, |s, key: SharedString| {
+            if let Some(parsed) = decode_row_key(&key) {
+                let model = s.spotify.source.borrow().page();
+                if let Some(ui) = s.ui.upgrade() {
+                    let g = ui.global::<Spotify>();
+                    if model.playback.key == Some(parsed) {
+                        g.set_full_metadata_title(model.playback.title.as_str().into());
+                        g.set_full_metadata_artist(model.playback.artist.as_str().into());
+                        g.set_full_metadata_album(model.playback.album.as_str().into());
+                        g.set_full_metadata_key(key.clone());
+                        g.set_full_metadata_can_open(model.playback.can_open);
+                        g.set_full_metadata_open(true);
+                    } else if let Some(row) = model.up_next.iter().find(|r| r.key == parsed) {
+                        g.set_full_metadata_title(row.title.as_str().into());
+                        g.set_full_metadata_artist(row.subtitle.as_str().into());
+                        g.set_full_metadata_album(SharedString::new());
+                        g.set_full_metadata_key(key.clone());
+                        g.set_full_metadata_can_open(row.can_open);
+                        g.set_full_metadata_open(true);
+                    }
+                }
+                s.dispatch_spotify(SpotifyPageIntent::ShowFullMetadata(parsed));
+            }
+        });
+        on!(
+            self,
+            page,
+            on_set_saved,
+            |s, key: SharedString, saved: bool| {
+                if let Some(key) = decode_row_key(&key) {
+                    s.dispatch_spotify(SpotifyPageIntent::SetSaved { key, saved });
+                }
+            }
+        );
+        on!(
+            self,
+            page,
+            on_set_playlist,
+            |s, label: SharedString, uri: SharedString| {
+                s.dispatch_spotify(SpotifyPageIntent::SetPlaylist {
+                    label: label.into(),
+                    uri: uri.into(),
+                });
+            }
+        );
+        on!(self, page, on_remove_playlist, |s, key: SharedString| {
+            if let Some(key) = decode_row_key(&key) {
+                s.dispatch_spotify(SpotifyPageIntent::RemovePlaylist(key));
+            }
+        });
+        on!(
+            self,
+            page,
+            on_start_playlist,
+            |s, shortcut: SharedString, target: SharedString| {
+                if let (Some(shortcut), Some(target)) =
+                    (decode_row_key(&shortcut), decode_row_key(&target))
+                {
+                    s.dispatch_spotify(SpotifyPageIntent::StartPlaylist { shortcut, target });
+                }
+            }
+        );
+        on!(self, page, on_add_preset, |s, id: SharedString| {
+            if let Some(id) = parse_preset_id(&id) {
+                s.dispatch_spotify(SpotifyPageIntent::AddPreset(id));
+            }
+        });
+    }
+
+    pub(super) fn open_spotify(&self) {
+        self.spotify.copy_feedback.borrow_mut().clear();
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<Spotify>().set_full_metadata_open(false);
+        }
+        *self.spotify.preview_open.borrow_mut() = true;
+        self.spotify.source.borrow().set_demand(Demand {
+            pages: Vec::new(),
+            plugin_preview: true,
+            queue_preview: true,
+        });
+        let _ = self
+            .spotify
+            .source
+            .borrow()
+            .dispatch(SpotifyPageIntent::PreviewVisible(true));
+        self.refresh();
+    }
+
+    pub(super) fn close_spotify(&self) {
+        if *self.spotify.preview_open.borrow() {
+            *self.spotify.preview_open.borrow_mut() = false;
+            self.spotify.source.borrow().set_demand(Demand::default());
+            let _ = self
+                .spotify
+                .source
+                .borrow()
+                .dispatch(SpotifyPageIntent::PreviewVisible(false));
+        }
+        self.spotify.copy_feedback.borrow_mut().clear();
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<Spotify>().set_full_metadata_open(false);
+        }
+    }
+
+    fn dispatch_spotify(&self, intent: SpotifyPageIntent) {
+        let _ = self.spotify.source.borrow().dispatch(intent);
+        self.refresh();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_spotify_source(&self, source: Arc<dyn SpotifySource>) {
+        *self.spotify.source.borrow_mut() = source;
+        *self.spotify.cover_cache.borrow_mut() = None;
+        self.spotify.copy_feedback.borrow_mut().clear();
+        self.refresh();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_spotify_clipboard(&self, writer: ClipboardWriter) {
+        *self.spotify.clipboard.borrow_mut() = writer;
+    }
+
+    pub(super) fn refresh_spotify(&self, ui: &AppWindow) {
+        let model = self.spotify.source.borrow().page();
+        let page = ui.global::<Spotify>();
+        page.set_loaded(model.loaded);
+        page.set_enabled(model.enabled);
+        page.set_switch_enabled(model.switch_enabled);
+        page.set_phase(phase_str(model.phase).into());
+        page.set_pending(model.pending);
+        page.set_status(model.status.as_str().into());
+        page.set_details(model.details.as_deref().unwrap_or_default().into());
+        page.set_client_id(model.client_id.as_str().into());
+        page.set_client_id_error(model.client_id_error.as_deref().unwrap_or_default().into());
+        page.set_redirect_uri(model.redirect_uri.into());
+        page.set_privacy_url(model.privacy_url.into());
+        page.set_can_connect(model.can_connect);
+        page.set_can_disconnect(model.can_disconnect);
+        page.set_can_retry(model.can_retry);
+        page.set_busy_action(busy_str(model.busy_action).into());
+        page.set_copy_feedback(self.spotify.copy_feedback.borrow().as_str().into());
+
+        match &model.notice {
+            Some(notice) => {
+                page.set_notice(notice.message.as_str().into());
+                page.set_notice_details(notice.details.as_deref().unwrap_or_default().into());
+                page.set_notice_action(busy_str(notice.action).into());
+            }
+            None => {
+                page.set_notice(SharedString::new());
+                page.set_notice_details(SharedString::new());
+                page.set_notice_action(SharedString::new());
+            }
+        }
+
+        let pb = &model.playback;
+        let cover = pb
+            .cover
+            .as_ref()
+            .and_then(|art| decode_cover(art, &self.spotify.cover_cache));
+        let progress_pct = match (pb.progress, pb.duration) {
+            (Some(pos), Some(dur)) if dur.as_millis() > 0 => {
+                ((pos.as_millis() * 100) / dur.as_millis()).min(100) as i32
+            }
+            _ => -1,
+        };
+        page.set_playback(SpotifyPlaybackView {
+            available: pb.available,
+            stale: pb.stale,
+            playing: pb.playing,
+            key: pb.key.map(encode_row_key).unwrap_or_default().into(),
+            title: pb.title.as_str().into(),
+            artist: pb.artist.as_str().into(),
+            album: pb.album.as_str().into(),
+            has_cover: cover.is_some(),
+            cover: cover.unwrap_or_default(),
+            progress_text: pb.progress.map(format_mm_ss).unwrap_or_default().into(),
+            duration_text: pb.duration.map(format_mm_ss).unwrap_or_default().into(),
+            progress_pct,
+            can_open: pb.can_open,
+            can_play: pb.allowed.contains(&PlaybackControl::Play),
+            can_pause: pb.allowed.contains(&PlaybackControl::Pause),
+            can_previous: pb.allowed.contains(&PlaybackControl::Previous),
+            can_next: pb.allowed.contains(&PlaybackControl::Next),
+            can_shuffle: pb.allowed.contains(&PlaybackControl::Shuffle),
+            shuffle: pb.shuffle.unwrap_or(false),
+            can_repeat: pb.allowed.contains(&PlaybackControl::Repeat),
+            repeat: pb.repeat.unwrap_or_default().as_str().into(),
+            has_volume: pb.has_volume,
+            can_volume: pb.allowed.contains(&PlaybackControl::Volume),
+            volume_percent: i32::from(pb.volume_percent.unwrap_or(0)),
+            saved: saved_str(pb.saved).into(),
+            can_save: pb.allowed.contains(&PlaybackControl::Save),
+            can_remove: pb.allowed.contains(&PlaybackControl::Remove),
+        });
+
+        sync(
+            &self.spotify.up_next,
+            model
+                .up_next
+                .iter()
+                .map(|row| SpotifyQueueItem {
+                    key: encode_row_key(row.key).into(),
+                    title: row.title.as_str().into(),
+                    subtitle: row.subtitle.as_str().into(),
+                    can_open: row.can_open,
+                })
+                .collect(),
+        );
+        sync(
+            &self.spotify.targets,
+            model
+                .targets
+                .iter()
+                .map(|row| SpotifyTargetItem {
+                    key: encode_row_key(row.key).into(),
+                    name: row.name.as_str().into(),
+                    active: row.active,
+                    restricted: row.restricted,
+                    supports_volume: row.supports_volume,
+                    can_transfer: row.can_transfer,
+                })
+                .collect(),
+        );
+        sync(
+            &self.spotify.playlists,
+            model
+                .playlists
+                .iter()
+                .map(|row| SpotifyPlaylistItem {
+                    key: encode_row_key(row.key).into(),
+                    label: row.label.as_str().into(),
+                    can_start: row.can_start,
+                })
+                .collect(),
+        );
+        sync(
+            &self.spotify.presets,
+            model
+                .presets
+                .iter()
+                .map(|row| SpotifyPresetItem {
+                    id: preset_id_str(row.id).into(),
+                    label: row.label.as_str().into(),
+                    eligible: row.eligible,
+                    reason: row
+                        .reason
+                        .map(UnavailableReason::message)
+                        .unwrap_or_default()
+                        .into(),
+                })
+                .collect(),
+        );
+    }
+}
+
+/// Copies `text` to the OS clipboard. On Windows uses the Win32 Unicode clipboard API without
+/// spawning any console process; on Unix tries `wl-copy` / `xclip` / `pbcopy`.
+#[cfg(windows)]
+fn system_clipboard_write(text: &str) -> Result<(), String> {
+    use std::ffi::c_void;
+
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, handle: *mut c_void) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(mem: *mut c_void) -> i32;
+        fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+    }
+
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+    // SAFETY: Standard Win32 clipboard sequence. Memory ownership transfers to the OS on
+    // successful `SetClipboardData`; on failure we free the allocation before returning.
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return Err("OpenClipboard failed".into());
+        }
+        let result = (|| -> Result<(), String> {
+            if EmptyClipboard() == 0 {
+                return Err("EmptyClipboard failed".into());
+            }
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+            if hmem.is_null() {
+                return Err("GlobalAlloc failed".into());
+            }
+            let ptr = GlobalLock(hmem);
+            if ptr.is_null() {
+                GlobalFree(hmem);
+                return Err("GlobalLock failed".into());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
+            GlobalUnlock(hmem);
+            if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                GlobalFree(hmem);
+                return Err("SetClipboardData failed".into());
+            }
+            Ok(())
+        })();
+        CloseClipboard();
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn system_clipboard_write(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("pbcopy", &[])]
+    } else {
+        &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ]
+    };
+    for (program, args) in candidates {
+        if let Ok(mut child) = Command::new(program)
+            .args(*args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            if child.wait().is_ok_and(|status| status.success()) {
+                return Ok(());
+            }
+        }
+    }
+    Err("clipboard tool unavailable".into())
+}
+
+/// Fixture `SpotifyPageModel` builders for headless tests and native snapshots (with synthetic
+/// JPEG cover artwork so no external images are fetched or committed).
+#[cfg(any(test, feature = "mock"))]
+pub(crate) mod fixtures {
+    use super::*;
+    use std::collections::BTreeSet;
+    use td_host::integrations::spotify::model::{
+        ConnectTargetRow, PageNotice, PlaylistRow, QueueRow, SpotifyPlaybackModel,
+    };
+
+    /// Generates a crisp 160x160 synthetic JPEG album cover (abstract geometric gradient + circle)
+    /// entirely in memory.
+    pub(crate) fn synthetic_artwork() -> Artwork {
+        let size = 160u32;
+        let mut rgb = Vec::with_capacity((size * size * 3) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let dx = x as f32 - 80.0;
+                let dy = y as f32 - 80.0;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let (r, g, b) = if dist < 44.0 {
+                    (240u8, 178u8, 72u8)
+                } else if dist < 50.0 {
+                    (26u8, 32u8, 46u8)
+                } else {
+                    let t = (x + y) as f32 / (2.0 * size as f32);
+                    (
+                        (24.0 + 36.0 * t) as u8,
+                        (44.0 + 92.0 * (1.0 - t)) as u8,
+                        (96.0 + 110.0 * t) as u8,
+                    )
+                };
+                rgb.extend_from_slice(&[r, g, b]);
+            }
+        }
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90);
+        encoder
+            .encode(&rgb, size, size, image::ExtendedColorType::Rgb8)
+            .expect("synthetic JPEG encodes");
+        Artwork {
+            content_type: "image/jpeg".into(),
+            bytes: Arc::from(bytes),
+        }
+    }
+
+    pub(crate) fn off() -> SpotifyPageModel {
+        SpotifyPageModel {
+            loaded: true,
+            enabled: false,
+            switch_enabled: true,
+            phase: ConnectionPhase::Off,
+            presets: default_presets(Surface::VirtualDevice, false),
+            ..SpotifyPageModel::default()
+        }
+    }
+
+    pub(crate) fn setup() -> SpotifyPageModel {
+        SpotifyPageModel {
+            loaded: true,
+            enabled: true,
+            switch_enabled: true,
+            phase: ConnectionPhase::Setup,
+            status: "Set up Spotify".into(),
+            client_id: "fixture-spotify-client-id-0001".into(),
+            can_connect: true,
+            presets: default_presets(Surface::VirtualDevice, false),
+            ..SpotifyPageModel::default()
+        }
+    }
+
+    pub(crate) fn authorizing() -> SpotifyPageModel {
+        SpotifyPageModel {
+            loaded: true,
+            enabled: true,
+            switch_enabled: false,
+            phase: ConnectionPhase::Authorizing,
+            pending: true,
+            status: "Waiting for Spotify…".into(),
+            client_id: "fixture-spotify-client-id-0001".into(),
+            busy_action: Some(BusyAction::Connect),
+            presets: default_presets(Surface::VirtualDevice, false),
+            ..SpotifyPageModel::default()
+        }
+    }
+
+    pub(crate) fn connected() -> SpotifyPageModel {
+        let mut allowed = BTreeSet::new();
+        for c in [
+            PlaybackControl::Play,
+            PlaybackControl::Pause,
+            PlaybackControl::Next,
+            PlaybackControl::Previous,
+            PlaybackControl::Shuffle,
+            PlaybackControl::Repeat,
+            PlaybackControl::Volume,
+            PlaybackControl::Transfer,
+            PlaybackControl::StartContext,
+            PlaybackControl::Save,
+            PlaybackControl::Remove,
+        ] {
+            allowed.insert(c);
+        }
+        SpotifyPageModel {
+            loaded: true,
+            enabled: true,
+            switch_enabled: true,
+            phase: ConnectionPhase::Connected,
+            status: "Connected".into(),
+            client_id: "fixture-spotify-client-id-0001".into(),
+            can_disconnect: true,
+            playback: SpotifyPlaybackModel {
+                available: true,
+                stale: false,
+                playing: true,
+                key: Some(RowKey {
+                    generation: 7,
+                    index: 0,
+                }),
+                title: "Night Drive".into(),
+                artist: "The Midnight Signals".into(),
+                album: "Harbour Lights (Deluxe)".into(),
+                cover: Some(synthetic_artwork()),
+                progress: Some(Duration::from_secs(94)),
+                duration: Some(Duration::from_secs(248)),
+                can_open: true,
+                allowed,
+                shuffle: Some(true),
+                repeat: Some(RepeatMode::Context),
+                has_volume: true,
+                volume_percent: Some(65),
+                saved: SavedState::Saved,
+            },
+            up_next: vec![
+                QueueRow {
+                    key: RowKey {
+                        generation: 7,
+                        index: 1,
+                    },
+                    title: "Signal Path".into(),
+                    subtitle: "Glass Observatory · Telemetry".into(),
+                    can_open: true,
+                },
+                QueueRow {
+                    key: RowKey {
+                        generation: 7,
+                        index: 2,
+                    },
+                    title: "Quiet Frequency".into(),
+                    subtitle: "Nora Lin · After Hours".into(),
+                    can_open: true,
+                },
+            ],
+            targets: vec![
+                ConnectTargetRow {
+                    key: RowKey {
+                        generation: 7,
+                        index: 10,
+                    },
+                    name: "Desk PC".into(),
+                    active: true,
+                    restricted: false,
+                    supports_volume: true,
+                    can_transfer: true,
+                },
+                ConnectTargetRow {
+                    key: RowKey {
+                        generation: 7,
+                        index: 11,
+                    },
+                    name: "Living Room Speaker".into(),
+                    active: false,
+                    restricted: false,
+                    supports_volume: true,
+                    can_transfer: true,
+                },
+                ConnectTargetRow {
+                    key: RowKey {
+                        generation: 7,
+                        index: 12,
+                    },
+                    name: "Car Stereo".into(),
+                    active: false,
+                    restricted: true,
+                    supports_volume: false,
+                    can_transfer: false,
+                },
+            ],
+            playlists: vec![
+                PlaylistRow {
+                    key: RowKey {
+                        generation: 7,
+                        index: 20,
+                    },
+                    label: "Deep Focus".into(),
+                    can_start: true,
+                },
+                PlaylistRow {
+                    key: RowKey {
+                        generation: 7,
+                        index: 21,
+                    },
+                    label: "Evening Synth".into(),
+                    can_start: true,
+                },
+            ],
+            presets: default_presets(Surface::VirtualDevice, true),
+            ..SpotifyPageModel::default()
+        }
+    }
+
+    pub(crate) fn long_metadata() -> SpotifyPageModel {
+        let mut model = connected();
+        model.playback.title = "Symphony No. 9 in D Minor, Op. 125 — IV. Presto / Allegro Assai (Live Remastered Studio Recording Edition)".into();
+        model.playback.artist = "The Metropolitan Chamber Philharmonic Orchestra, Clara Vance-Montgomery, and the Northern Conservatory Chorus".into();
+        model.playback.album = "Complete Late Orchestral Masterworks Anthology Volume IV (2026 Expanded Collector's Archive)".into();
+        model.up_next = vec![QueueRow {
+            key: RowKey {
+                generation: 8,
+                index: 1,
+            },
+            title: "An Unusually Long Instrumental Track Title That Continues Across Several Words to Verify Elision and Wrapping".into(),
+            subtitle: "Collaborative Acoustic Ensemble Featuring International Guest Musicians · Expanded Edition".into(),
+            can_open: true,
+        }];
+        model
+    }
+
+    pub(crate) fn reconnect() -> SpotifyPageModel {
+        SpotifyPageModel {
+            loaded: true,
+            enabled: true,
+            switch_enabled: true,
+            phase: ConnectionPhase::Reconnect,
+            status: "Spotify needs you to sign in again. Reconnect Spotify.".into(),
+            details: Some("OAuth token refresh returned invalid_grant.".into()),
+            client_id: "fixture-spotify-client-id-0001".into(),
+            can_connect: true,
+            can_disconnect: true,
+            presets: default_presets(Surface::VirtualDevice, false),
+            ..SpotifyPageModel::default()
+        }
+    }
+
+    pub(crate) fn rate_limited() -> SpotifyPageModel {
+        SpotifyPageModel {
+            loaded: true,
+            enabled: true,
+            switch_enabled: true,
+            phase: ConnectionPhase::RateLimited,
+            status: "Spotify received too many requests. Retry in 45 s.".into(),
+            details: Some("HTTP 429 Too Many Requests (Retry-After: 45).".into()),
+            client_id: "fixture-spotify-client-id-0001".into(),
+            can_disconnect: true,
+            can_retry: true,
+            presets: default_presets(Surface::VirtualDevice, true),
+            ..SpotifyPageModel::default()
+        }
+    }
+
+    pub(crate) fn quota() -> SpotifyPageModel {
+        SpotifyPageModel {
+            loaded: true,
+            enabled: true,
+            switch_enabled: true,
+            phase: ConnectionPhase::Quota,
+            status: "This Spotify developer account reached its request limit. Retry later.".into(),
+            details: Some("HTTP 429 QUOTA_EXCEEDED.".into()),
+            client_id: "fixture-spotify-client-id-0001".into(),
+            can_disconnect: true,
+            can_retry: true,
+            presets: default_presets(Surface::VirtualDevice, true),
+            ..SpotifyPageModel::default()
+        }
+    }
+
+    pub(crate) fn access_error() -> SpotifyPageModel {
+        SpotifyPageModel {
+            loaded: true,
+            enabled: true,
+            switch_enabled: true,
+            phase: ConnectionPhase::Error,
+            status: "Spotify refused access. Check that the app owner has Premium and your account is listed in the Spotify Developer Dashboard, then retry.".into(),
+            details: Some("HTTP 403 Forbidden from GET /v1/me/player.".into()),
+            client_id: "fixture-spotify-client-id-0001".into(),
+            can_disconnect: true,
+            can_retry: true,
+            presets: default_presets(Surface::VirtualDevice, false),
+            ..SpotifyPageModel::default()
+        }
+    }
+
+    pub(crate) fn premium_error() -> SpotifyPageModel {
+        SpotifyPageModel {
+            loaded: true,
+            enabled: true,
+            switch_enabled: true,
+            phase: ConnectionPhase::Error,
+            status: "Spotify Premium is required for playback controls. Use a Premium account, then reconnect.".into(),
+            details: Some("HTTP 403 PREMIUM_REQUIRED.".into()),
+            client_id: "fixture-spotify-client-id-0001".into(),
+            can_connect: true,
+            can_disconnect: true,
+            can_retry: false,
+            notice: Some(PageNotice {
+                generation: 9,
+                action: Some(BusyAction::Playback),
+                message: "Spotify Premium is required for playback controls. Use a Premium account, then reconnect.".into(),
+                details: None,
+            }),
+            presets: default_presets(Surface::VirtualDevice, true),
+            ..SpotifyPageModel::default()
+        }
+    }
+
+    pub(crate) fn esp32_unavailable() -> SpotifyPageModel {
+        let mut model = connected();
+        model.presets = default_presets(Surface::PhysicalDevice, true);
+        model
+    }
+
+    #[cfg(feature = "mock")]
+    pub(crate) fn by_name(name: &str) -> Option<SpotifyPageModel> {
+        match name {
+            "off" => Some(off()),
+            "setup" => Some(setup()),
+            "authorizing" | "waiting" => Some(authorizing()),
+            "connected" => Some(connected()),
+            "long-metadata" => Some(long_metadata()),
+            "reconnect" => Some(reconnect()),
+            "rate-limited" => Some(rate_limited()),
+            "quota" => Some(quota()),
+            "access-error" | "error" => Some(access_error()),
+            "premium-error" => Some(premium_error()),
+            "esp32" => Some(esp32_unavailable()),
+            _ => None,
+        }
+    }
+}
