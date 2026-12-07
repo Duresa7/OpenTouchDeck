@@ -215,7 +215,7 @@ export component EditorToolbar inherits Rectangle {
     pure function page-row(field: length) -> length { return 16px + field + 9px + root.btn(grid-word.preferred-width) + root.btn(max(landscape-word.preferred-width, portrait-word.preferred-width)) + root.btn(add-word.preferred-width) + root.icon-btn + 6 * 4px; }
     property <length> page-compact: 16px + root.field-least + 9px + root.btn(grid-word.preferred-width) + root.btn(add-word.preferred-width) + root.icon-btn + 5 * 4px;
     property <length> tail: (EditorTools.state.usage ? 0px : root.btn(add-word.preferred-width) + 4px) + root.icon-btn + (EditorTools.picker == "" ? 4px + max(32px, 24px + done-word.preferred-width) : 0px);
-    pure function tile-row(field: length) -> length { return 16px + field + 8px + 14px * Theme.icon-scale + 6px + min(action-word.preferred-width, 160px * Theme.text-scale) + 9px + root.btn(action-btn-word.preferred-width) + root.btn(icon-word.preferred-width) + root.btn(style-word.preferred-width) + 9px + root.btn(duplicate-word.preferred-width) + root.btn(remove-word.preferred-width) + root.tail + 9 * 4px; }
+    pure function tile-row(field: length) -> length { return 16px + field + 8px + 14px * Theme.icon-scale + 6px + min(action-word.preferred-width, 160px * Theme.text-scale) + 9px + root.btn(action-btn-word.preferred-width) + root.btn(icon-word.preferred-width) + root.btn(style-word.preferred-width) + 9px + root.btn(duplicate-word.preferred-width) + root.btn(remove-word.preferred-width) + root.tail + 10 * 4px; }
     property <length> tile-compact: 16px + root.field-least + 9px + root.btn(action-btn-word.preferred-width) + root.btn(style-word.preferred-width) + root.tail + 4 * 4px;
     // The width that shows every control for the current selection.
     out property <length> full-width: EditorTools.state.selected ? root.tile-row(root.field-w) : root.page-row(root.field-w);
@@ -279,12 +279,15 @@ export component EditorToolbar inherits Rectangle {
             // More at the end. Icons carry the words, as in the prototype.
             HorizontalLayout {
                 spacing: 4px;
+                // The name field gives way first when the row is short, so the action's name
+                // beside it keeps its words; it never grows past its width otherwise.
                 if !EditorTools.state.selected: ToolField {
                     label: "Page name";
                     value: EditorTools.state.page;
                     min-width: 60px;
                     preferred-width: 200px * min(1.6, Theme.text-scale);
-                    horizontal-stretch: root.tiny ? 1 : 0;
+                    max-width: root.tiny ? 100000px : self.preferred-width;
+                    horizontal-stretch: 1;
                     accepted(value) => { EditorTools.edit("page", value); }
                 }
                 if EditorTools.state.selected: ToolField {
@@ -292,7 +295,8 @@ export component EditorToolbar inherits Rectangle {
                     value: EditorTools.state.label;
                     min-width: 60px;
                     preferred-width: 200px * min(1.6, Theme.text-scale);
-                    horizontal-stretch: root.tiny ? 1 : 0;
+                    max-width: root.tiny ? 100000px : self.preferred-width;
+                    horizontal-stretch: 1;
                     invalid: EditorTools.state.problem != "";
                     description: EditorTools.state.problem;
                     // The Tile renames as you type; the canvas follows each edit.
@@ -316,7 +320,10 @@ export component EditorToolbar inherits Rectangle {
                         font-size: Theme.caption;
                         color: Theme.secondary-text;
                         vertical-alignment: center;
+                        // Whole up to its cap; the name field gives way before it does.
                         overflow: elide;
+                        horizontal-stretch: 0;
+                        min-width: min(self.preferred-width, 160px * Theme.text-scale);
                         max-width: 160px * Theme.text-scale;
                     }
                 }
