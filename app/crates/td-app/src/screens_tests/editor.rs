@@ -1676,6 +1676,18 @@ fn a_sideways_scroll_on_the_canvas_turns_one_page_a_gesture() {
         scroll(-12.0, 0.0);
     }
     rig.until("the next Page", |r| index(r) == start);
+    end_gesture();
+    // A long gesture, with a touchpad's inertia running on past the quiet time, still turns
+    // only one Page: each scroll restarts the wait for the gesture's end.
+    for _ in 0..12 {
+        scroll(12.0, 0.0);
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    }
+    settle(&rig.app);
+    rig.until("the previous Page", |r| index(r) == start - 1);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    settle(&rig.app);
+    assert_eq!(index(&rig), start - 1, "a 1.2 s gesture turns one Page");
 }
 
 /// After typing, a click on a Page is pointer use again, so the Pages list's keyboard outline

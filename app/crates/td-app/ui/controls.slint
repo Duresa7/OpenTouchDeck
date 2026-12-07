@@ -8,6 +8,8 @@ export { InfoTip, InfoTipOverlay, InfoTips }
 // The keyboard focus outline: 2px in the text colour, as Windows 11 draws it. Give it the
 // focused control's size plus 6px.
 component FocusRing inherits Rectangle {
+    // Only after a key press: a click never draws it.
+    visible: Theme.via-keyboard;
     in property <length> radius: 4px;
     // Kept for callers; every ring follows one rule now.
     in property <bool> on-fill;
@@ -28,6 +30,8 @@ component FocusRing inherits Rectangle {
 
 // The same outline for the 2.0 controls: 2 px, 2 px away from the control it is placed in.
 export component FocusOutline inherits Rectangle {
+    // Only after a key press: a click never draws it.
+    visible: Theme.via-keyboard;
     in property <length> radius: Theme.radius;
     // The control under it is filled with the highlight colour (a chosen tab in a contrast theme).
     in property <bool> on-fill;
@@ -2281,8 +2285,8 @@ export component SavedMark inherits Rectangle {
         if root.saved {
             root.displaced = false;
             root.on = true;
-            hold.running = false;
-            hold.running = true;
+            // Restart: setting running false then true in one handler changes nothing.
+            if hold.running { hold.restart(); } else { hold.running = true; }
         }
     }
     changed saved => {

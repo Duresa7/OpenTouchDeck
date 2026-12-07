@@ -261,8 +261,8 @@ export component InfoTipOverlay inherits Rectangle {
             self.span = max(min(d, 60ms), d * max(0.35, rem));
             self.began = animation-tick();
             self.anim-running = true;
-            tip-settle.running = false;
-            tip-settle.running = true;
+            // Restart: setting running false then true in one handler changes nothing.
+            if tip-settle.running { tip-settle.restart(); } else { tip-settle.running = true; }
         }
     }
     tip-settle := Timer {

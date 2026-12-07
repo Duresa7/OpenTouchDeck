@@ -489,8 +489,8 @@ component DeviceCanvas inherits Rectangle {
         if self.turn-span > 0ms {
             self.turn-began = animation-tick();
             self.turning = true;
-            turn-end.running = false;
-            turn-end.running = true;
+            // Restart: setting running false then true in one handler changes nothing.
+            if turn-end.running { turn-end.restart(); } else { turn-end.running = true; }
         }
     }
     turn-end := Timer {
@@ -609,8 +609,8 @@ component DeviceCanvas inherits Rectangle {
                 if abs(event.delta-x) <= abs(event.delta-y) {
                     return reject;
                 }
-                swipe-end.running = false;
-                swipe-end.running = true;
+                // Restart: setting running false then true in one handler changes nothing.
+                if swipe-end.running { swipe-end.restart(); } else { swipe-end.running = true; }
                 if !root.swiped {
                     root.swipe += event.delta-x;
                     if abs(root.swipe) >= 60px {
@@ -1130,8 +1130,8 @@ component SendButton inherits Rectangle {
             root.shown = phase;
         } else {
             root.fading-out = true;
-            swap.running = false;
-            swap.running = true;
+            // Restart: setting running false then true in one handler changes nothing.
+            if swap.running { swap.restart(); } else { swap.running = true; }
         }
     }
 
@@ -1142,8 +1142,8 @@ component SendButton inherits Rectangle {
             if root.shown == "sent" {
                 root.go("idle");
             }
-            slow.running = false;
-            slow.running = true;
+            // Restart: setting running false then true in one handler changes nothing.
+            if slow.running { slow.restart(); } else { slow.running = true; }
         } else {
             slow.running = false;
             if root.save-state != "Sent" {
@@ -1158,8 +1158,8 @@ component SendButton inherits Rectangle {
         if root.save-state == "Sent" && !root.sending && root.asked {
             root.asked = false;
             if root.shown == "sending" {
-                hold.running = false;
-                hold.running = true;
+                // Restart: setting running false then true in one handler changes nothing.
+                if hold.running { hold.restart(); } else { hold.running = true; }
             } else {
                 root.go("sent");
             }
@@ -1167,8 +1167,8 @@ component SendButton inherits Rectangle {
     }
     changed shown => {
         if root.shown == "sent" {
-            linger.running = false;
-            linger.running = true;
+            // Restart: setting running false then true in one handler changes nothing.
+            if linger.running { linger.restart(); } else { linger.running = true; }
         }
     }
 
@@ -1794,8 +1794,8 @@ export component EditorScreen inherits Rectangle {
                             self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                             self.began = animation-tick();
                             self.anim-running = true;
-                            dock-settle.running = false;
-                            dock-settle.running = true;
+                            // Restart: setting running false then true in one handler changes nothing.
+                            if dock-settle.running { dock-settle.restart(); } else { dock-settle.running = true; }
                         }
                     } else if EditorTools.picker != "" || !root.ready {
                         // Cover-picker took over on resize, or editor left ready: drop cleanly.
@@ -1822,8 +1822,8 @@ export component EditorScreen inherits Rectangle {
                             self.span = max(min(d, 60ms), d * max(0.35, now));
                             self.began = animation-tick();
                             self.anim-running = true;
-                            dock-exit.running = false;
-                            dock-exit.running = true;
+                            // Restart: setting running false then true in one handler changes nothing.
+                            if dock-exit.running { dock-exit.restart(); } else { dock-exit.running = true; }
                         }
                     }
                 }
@@ -1968,8 +1968,8 @@ export component EditorScreen inherits Rectangle {
                     self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                     self.began = animation-tick();
                     self.anim-running = true;
-                    pop-settle.running = false;
-                    pop-settle.running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if pop-settle.running { pop-settle.restart(); } else { pop-settle.running = true; }
                 }
             } else if !root.ready {
                 self.closing = false;
@@ -1994,8 +1994,8 @@ export component EditorScreen inherits Rectangle {
                     self.span = max(min(d, 60ms), d * max(0.35, now));
                     self.began = animation-tick();
                     self.anim-running = true;
-                    pop-exit.running = false;
-                    pop-exit.running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if pop-exit.running { pop-exit.restart(); } else { pop-exit.running = true; }
                 }
             }
         }
@@ -2076,8 +2076,8 @@ export component EditorScreen inherits Rectangle {
             }
             self.nudge-began = animation-tick();
             self.nudge-running = true;
-            cover-nudge.running = false;
-            cover-nudge.running = true;
+            // Restart: setting running false then true in one handler changes nothing.
+            if cover-nudge.running { cover-nudge.restart(); } else { cover-nudge.running = true; }
         }
         changed track-detail => { self.bridge-resize(); }
         changed track-source => { if EditorTools.picker-query == "" { self.bridge-resize(); } }
@@ -2106,8 +2106,8 @@ export component EditorScreen inherits Rectangle {
                     self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                     self.began = animation-tick();
                     self.anim-running = true;
-                    cover-settle.running = false;
-                    cover-settle.running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if cover-settle.running { cover-settle.restart(); } else { cover-settle.running = true; }
                 }
             } else if (root.ready && EditorTools.picker != "") || !root.ready {
                 // Dock took over on resize, or editor left ready: drop cleanly.
@@ -2138,8 +2138,8 @@ export component EditorScreen inherits Rectangle {
                     self.span = max(min(d, 60ms), d * max(0.35, now));
                     self.began = animation-tick();
                     self.anim-running = true;
-                    cover-exit.running = false;
-                    cover-exit.running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if cover-exit.running { cover-exit.restart(); } else { cover-exit.running = true; }
                 }
             }
         }
@@ -2187,7 +2187,8 @@ export component EditorScreen inherits Rectangle {
             // empty sheet. The top and Search stay put; only the foot moves. A page fills the room.
             property <length> room: root.height - header.height - 12px;
             property <length> live-height: self.shown-detail ? self.room : min(self.room, self.preferred-height);
-            property <length> last-height: self.live-height;
+            property <length> last-height;
+            init => { self.last-height = self.live-height; }
             changed live-height => { if !cover-sheet.closing { self.last-height = self.live-height; } }
             height: cover-sheet.closing ? self.last-height : self.live-height;
         }
@@ -2238,8 +2239,8 @@ export component EditorScreen inherits Rectangle {
                     self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                     self.began = animation-tick();
                     self.anim-running = true;
-                    dmenu-settle.running = false;
-                    dmenu-settle.running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if dmenu-settle.running { dmenu-settle.restart(); } else { dmenu-settle.running = true; }
                 }
             } else {
                 dmenu-settle.running = false;
@@ -2257,8 +2258,8 @@ export component EditorScreen inherits Rectangle {
                     self.span = max(min(d, 60ms), d * max(0.35, now));
                     self.began = animation-tick();
                     self.anim-running = true;
-                    dmenu-exit.running = false;
-                    dmenu-exit.running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if dmenu-exit.running { dmenu-exit.restart(); } else { dmenu-exit.running = true; }
                 }
             }
         }
@@ -2348,8 +2349,8 @@ export component EditorScreen inherits Rectangle {
                     self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                     self.began = animation-tick();
                     self.anim-running = true;
-                    lmenu-settle.running = false;
-                    lmenu-settle.running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if lmenu-settle.running { lmenu-settle.restart(); } else { lmenu-settle.running = true; }
                 }
             } else {
                 lmenu-settle.running = false;
@@ -2367,8 +2368,8 @@ export component EditorScreen inherits Rectangle {
                     self.span = max(min(d, 60ms), d * max(0.35, now));
                     self.began = animation-tick();
                     self.anim-running = true;
-                    lmenu-exit.running = false;
-                    lmenu-exit.running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if lmenu-exit.running { lmenu-exit.restart(); } else { lmenu-exit.running = true; }
                 }
             }
         }
@@ -2426,8 +2427,10 @@ export component EditorScreen inherits Rectangle {
         property <bool> open: root.editor.conflict;
         property <bool> closing;
         property <bool> alive: self.open || self.closing;
-        property <string> last-title: root.editor.conflict-title;
-        property <string> last-body: root.editor.conflict-body;
+        // Snapshots, so the dialog keeps its words while it closes.
+        property <string> last-title;
+        property <string> last-body;
+
         property <string> live-title: root.editor.conflict-title;
         property <string> live-body: root.editor.conflict-body;
         changed live-title => { if self.live-title != "" { self.last-title = self.live-title; } }
@@ -2443,6 +2446,8 @@ export component EditorScreen inherits Rectangle {
         property <float> progress: self.from-val + (self.to-val - self.from-val) * Theme.ease-out(self.raw-t);
 
         init => {
+            self.last-title = root.editor.conflict-title;
+            self.last-body = root.editor.conflict-body;
             if self.open {
                 self.from-val = 1;
                 self.to-val = 1;
@@ -2471,8 +2476,8 @@ export component EditorScreen inherits Rectangle {
                     self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                     self.began = animation-tick();
                     self.anim-running = true;
-                    conflict-settle.running = false;
-                    conflict-settle.running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if conflict-settle.running { conflict-settle.restart(); } else { conflict-settle.running = true; }
                 }
             } else {
                 conflict-settle.running = false;
@@ -2490,8 +2495,8 @@ export component EditorScreen inherits Rectangle {
                     self.span = max(min(d, 60ms), d * max(0.35, now));
                     self.began = animation-tick();
                     self.anim-running = true;
-                    conflict-exit.running = false;
-                    conflict-exit.running = true;
+                    // Restart: setting running false then true in one handler changes nothing.
+                    if conflict-exit.running { conflict-exit.restart(); } else { conflict-exit.running = true; }
                 }
             }
         }
