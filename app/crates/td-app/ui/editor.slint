@@ -1390,21 +1390,31 @@ export component SendButton inherits Rectangle {
         // The wipe and the scan band sit inside the border, so high contrast keeps its 2px edge.
         property <length> inner-w: self.width - 2 * self.border-width;
         property <length> inner-h: self.height - 2 * self.border-width;
+        // The inner corner, so the band and the wipe follow the rounded border.
+        property <length> inner-radius: max(0px, root.btn-radius - self.border-width);
 
         // Indeterminate scanning band behind the label when motion is enabled.
         if root.indet && !root.still: Rectangle {
-            property <float> t: mod(animation-tick() / 1050ms, 1);
-            width: sweep-box.inner-w * 0.38;
-            height: sweep-box.inner-h;
-            x: sweep-box.border-width + (self.t * 1.38 - 0.38) * sweep-box.inner-w;
+            x: sweep-box.border-width;
             y: sweep-box.border-width;
-            background: Theme.high-contrast ? transparent : Theme.accent.transparentize(0.76);
+            width: sweep-box.inner-w;
+            height: sweep-box.inner-h;
+            border-radius: sweep-box.inner-radius;
+            clip: true;
             Rectangle {
-                x: parent.width - 2px;
+                property <float> t: mod(animation-tick() / 1050ms, 1);
+                width: sweep-box.inner-w * 0.38;
+                height: sweep-box.inner-h;
+                x: (self.t * 1.38 - 0.38) * sweep-box.inner-w;
                 y: 0;
-                width: 2px;
-                height: parent.height;
-                background: Theme.accent;
+                background: Theme.high-contrast ? transparent : Theme.accent.transparentize(0.76);
+                Rectangle {
+                    x: parent.width - 2px;
+                    y: 0;
+                    width: 2px;
+                    height: parent.height;
+                    background: Theme.accent;
+                }
             }
         }
 
@@ -1435,8 +1445,15 @@ export component SendButton inherits Rectangle {
         // Clipped accent wipe layer, only while the size is known. With the size unknown and less
         // motion there is no fill: a fixed part-fill would read as part done.
         if !root.indet: Rectangle {
-            x: sweep-box.border-width + (sweep-box.sweep-frac - 1) * sweep-box.inner-w;
+            x: sweep-box.border-width;
             y: sweep-box.border-width;
+            width: sweep-box.inner-w;
+            height: sweep-box.inner-h;
+            border-radius: sweep-box.inner-radius;
+            clip: true;
+          Rectangle {
+            x: (sweep-box.sweep-frac - 1) * sweep-box.inner-w;
+            y: 0;
             width: sweep-box.inner-w;
             height: sweep-box.inner-h;
             background: Theme.accent;
@@ -1474,6 +1491,7 @@ export component SendButton inherits Rectangle {
                 height: parent.height;
                 background: FlavorTokens.sweep-edge;
             }
+          }
         }
     }
 
@@ -1501,13 +1519,15 @@ export component SendButton inherits Rectangle {
                         property <float> scan-wave: self.scan-phase < 0.4 ? self.scan-phase / 0.4 : (1 - self.scan-phase) / 0.6;
                         property <int> lit-count: root.indet ? 3 : max(1, round(root.done * 5));
                         property <bool> lit: idx < self.lit-count;
-                        property <float> level: root.indet && !root.still ? self.scan-wave : (self.lit ? 1.0 : 0.0);
+                        // With the size unknown and the draw still, all five LEDs glow alike: a part
+                        // lit would read as part done.
+                        property <float> level: root.indet ? (root.still ? 0.65 : self.scan-wave) : (self.lit ? 1.0 : 0.0);
                         width: 3px * min(1.5, Theme.icon-scale);
                         // A fixed height: the level shows in opacity, never in size.
                         height: 11px * min(1.8, Theme.icon-scale);
                         border-radius: 1.5px;
                         background: Theme.high-contrast
-                            ? ((root.indet && !root.still ? self.scan-wave > 0.5 : self.lit) ? Theme.accent-text : transparent)
+                            ? ((root.indet ? !root.still && self.scan-wave > 0.5 : self.lit) ? Theme.accent-text : transparent)
                             : Theme.accent-text;
                         border-width: Theme.high-contrast ? 1px : 0px;
                         border-color: Theme.accent-text;
@@ -1606,13 +1626,14 @@ export component SendButton inherits Rectangle {
                 background: Theme.accent-text;
             }
 
-            // The size is unknown and the draw holds still: a dim full rail, not a part-fill.
-            if root.indet && root.still: Rectangle {
+            // The size is unknown and the draw holds still: a dim full rail, not a part-fill. High
+            // contrast has no dim, so it keeps the empty rail rather than a full one.
+            if root.indet && root.still && !Theme.high-contrast: Rectangle {
                 y: Theme.high-contrast ? 1px : 0px;
                 width: parent.width;
                 height: parent.height - (Theme.high-contrast ? 1px : 0px);
                 background: Theme.accent-text;
-                opacity: Theme.high-contrast ? 1.0 : 0.35;
+                opacity: 0.35;
             }
 
             if root.indet && !root.still: Rectangle {
@@ -1721,13 +1742,14 @@ export component SendButton inherits Rectangle {
                 background: Theme.accent-text;
             }
 
-            // The size is unknown and the draw holds still: a dim full rail, not a part-fill.
-            if root.indet && root.still: Rectangle {
+            // The size is unknown and the draw holds still: a dim full rail, not a part-fill. High
+            // contrast has no dim, so it keeps the empty rail rather than a full one.
+            if root.indet && root.still && !Theme.high-contrast: Rectangle {
                 y: Theme.high-contrast ? 1px : 0px;
                 width: parent.width;
                 height: parent.height - (Theme.high-contrast ? 1px : 0px);
                 background: Theme.accent-text;
-                opacity: Theme.high-contrast ? 1.0 : 0.35;
+                opacity: 0.35;
             }
 
             if root.indet && !root.still: Rectangle {
