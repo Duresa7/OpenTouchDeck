@@ -1390,7 +1390,8 @@ export component SpotifyPage inherits VerticalLayout {
                         }
                         if target.active || target.restricted: SmallText {
                             text: target.active ? "Active" : "Restricted";
-                            color: target.active ? Theme.good : Theme.secondary-text;
+                            // No green beside a name (design.md, Status).
+                            color: Theme.secondary-text;
                         }
                     }
 

@@ -282,7 +282,9 @@ mod tests {
     /// still load, the stored grant survives and the file stays as it was until the user saves.
     #[test]
     fn a_damaged_spotify_file_keeps_the_other_plugins_and_the_grant() {
-        use spotify::tokens::{REFRESH_RECORD_VERSION, RefreshRecord, SecretTokenStore, TokenStore};
+        use spotify::tokens::{
+            REFRESH_RECORD_VERSION, RefreshRecord, SecretTokenStore, TokenStore,
+        };
         for damaged in [true, false] {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("spotify.json");

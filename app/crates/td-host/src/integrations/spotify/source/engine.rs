@@ -1127,7 +1127,9 @@ impl Engine {
                 .commands
                 .iter()
                 .position(|command| command.done.as_ref().is_some_and(|d| d.ticket == ticket));
-            queued.and_then(|index| state.commands.remove(index)).is_some()
+            queued
+                .and_then(|index| state.commands.remove(index))
+                .is_some()
         };
         if cancelled {
             self.poke();

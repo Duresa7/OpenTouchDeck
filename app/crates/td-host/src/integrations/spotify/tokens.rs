@@ -21,8 +21,10 @@ const REFRESH_FIELD: &str = "authorization";
 pub const REFRESH_RECORD_VERSION: u8 = 1;
 /// Refresh this long before the access token expires.
 pub const REFRESH_SKEW: Duration = Duration::from_secs(60);
-/// A refresh token lasts six months from authorization, and refreshing doesn't restart
-/// that clock. Spotify's `invalid_grant` covers a shorter six months.
+/// A refresh token lasts six months from the user's authorization, and refreshing doesn't
+/// restart that clock; Spotify suggests storing the authorization date because the token carries
+/// none. Source: https://developer.spotify.com/blog/2026-06-18-refresh-token-expiration
+/// 183 days covers the longest six months, and `invalid_grant` still ends a shorter one.
 pub const AUTHORIZATION_LIFETIME: Duration = Duration::from_secs(183 * 24 * 60 * 60);
 
 /// Monotonic time for deadlines and expiry, wall time for the authorization timestamp.
