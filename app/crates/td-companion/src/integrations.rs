@@ -285,6 +285,11 @@ impl Service {
             } else {
                 Arc::new(|| Box::new(td_host::sources::HttpFetch::new()))
             },
+            spotify: if mock {
+                td_host::integrations::spotify::source::SpotifyTransport::offline()
+            } else {
+                td_host::integrations::spotify::source::SpotifyTransport::production()
+            },
         });
         let controls = Arc::new(
             registry

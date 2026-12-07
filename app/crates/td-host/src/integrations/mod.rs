@@ -199,6 +199,7 @@ pub struct Environment {
     pub secrets: Arc<dyn secrets::SecretStore>,
     pub config_file: Option<PathBuf>,
     pub fetch: Arc<dyn Fn() -> Box<dyn crate::sources::Fetch> + Send + Sync>,
+    pub spotify: spotify::source::SpotifyTransport,
 }
 pub struct Registration(pub fn(&Environment) -> Result<Box<dyn Integration>, Error>);
 inventory::collect!(Registration);
@@ -269,6 +270,7 @@ mod tests {
             secrets: Arc::new(secrets::MemorySecrets::default()),
             config_file: None,
             fetch: Arc::new(|| Box::new(crate::sources::HttpFetch::new())),
+            spotify: spotify::source::SpotifyTransport::offline(),
         };
         let registration = inventory::iter::<Registration>.into_iter().next().unwrap();
         assert!(Registry::from_registrations(env, [registration, registration]).is_err());
@@ -285,6 +287,7 @@ mod tests {
             secrets: Arc::new(secrets::MemorySecrets::default()),
             config_file: None,
             fetch: Arc::new(|| Box::new(crate::sources::HttpFetch::new())),
+            spotify: spotify::source::SpotifyTransport::offline(),
         };
         let registry = Registry::new(env).unwrap();
         let mut presets = 0;
@@ -310,6 +313,7 @@ mod tests {
             secrets: Arc::new(secrets::MemorySecrets::default()),
             config_file: None,
             fetch: Arc::new(|| Box::new(crate::sources::HttpFetch::new())),
+            spotify: spotify::source::SpotifyTransport::offline(),
         };
         let registry = Registry::new(env).unwrap();
         assert!(!registry.0.is_empty());

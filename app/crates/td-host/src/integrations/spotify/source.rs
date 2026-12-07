@@ -2,12 +2,14 @@
 
 use super::{
     ID,
-    api::HttpSpotifyApi,
+    api::{HttpSpotifyApi, SpotifyApi},
     model::{
-        ConnectionPhase, SpotifyError, SpotifyPageIntent, SpotifyPageModel, UnavailableReason,
+        Artwork, ConnectDeviceId, ConnectTarget, ConnectionPhase, ItemUri, PlaybackQueue,
+        PlaybackSnapshot, PlaylistUri, RepeatMode, SpotifyError, SpotifyPageIntent,
+        SpotifyPageModel, UnavailableReason,
     },
-    oauth::{HttpTokenEndpoint, SystemBrowser},
-    tokens::{self, SecretTokenStore, SpotifyTokens, TokenDeps},
+    oauth::{Authorization, Browser, HttpTokenEndpoint, SystemBrowser, TokenEndpoint, TokenGrant},
+    tokens::{self, AccessToken, SecretTokenStore, SpotifyTokens, TokenDeps},
 };
 use crate::{
     integrations::{
@@ -434,6 +436,139 @@ impl Integration for Registered {
     }
 }
 
+/// Network transport for Spotify OAuth, Web API and browser sign-in.
+/// Production uses the fixed Spotify HTTPS origins; tests and mock mode use [`Self::offline`]
+/// so no test can contact real Spotify hosts or launch a browser.
+#[derive(Clone)]
+pub struct SpotifyTransport {
+    endpoint: Arc<dyn TokenEndpoint>,
+    api: Arc<dyn SpotifyApi>,
+    browser: Arc<dyn Browser>,
+}
+
+impl SpotifyTransport {
+    pub fn production() -> Self {
+        Self {
+            endpoint: Arc::new(HttpTokenEndpoint::new()),
+            api: Arc::new(HttpSpotifyApi::new()),
+            browser: Arc::new(SystemBrowser),
+        }
+    }
+
+    pub fn offline() -> Self {
+        Self {
+            endpoint: Arc::new(OfflineTokenEndpoint),
+            api: Arc::new(OfflineSpotifyApi),
+            browser: Arc::new(OfflineBrowser),
+        }
+    }
+
+    pub fn custom(
+        endpoint: Arc<dyn TokenEndpoint>,
+        api: Arc<dyn SpotifyApi>,
+        browser: Arc<dyn Browser>,
+    ) -> Self {
+        Self {
+            endpoint,
+            api,
+            browser,
+        }
+    }
+}
+
+struct OfflineTokenEndpoint;
+
+impl TokenEndpoint for OfflineTokenEndpoint {
+    fn exchange(&self, _: &str, _: &Authorization) -> Result<TokenGrant, SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+
+    fn refresh(&self, _: &str, _: &str) -> Result<TokenGrant, SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+}
+
+struct OfflineBrowser;
+
+impl Browser for OfflineBrowser {
+    fn open(&self, _: &url::Url) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Browser)
+    }
+}
+
+struct OfflineSpotifyApi;
+
+impl SpotifyApi for OfflineSpotifyApi {
+    fn playback(&self, _: &AccessToken) -> Result<PlaybackSnapshot, SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn queue(&self, _: &AccessToken) -> Result<PlaybackQueue, SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn devices(&self, _: &AccessToken) -> Result<Vec<ConnectTarget>, SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn transfer(&self, _: &AccessToken, _: &ConnectDeviceId) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn play(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn pause(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn next(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn previous(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn shuffle(
+        &self,
+        _: &AccessToken,
+        _: Option<&ConnectDeviceId>,
+        _: bool,
+    ) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn repeat(
+        &self,
+        _: &AccessToken,
+        _: Option<&ConnectDeviceId>,
+        _: RepeatMode,
+    ) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn volume(
+        &self,
+        _: &AccessToken,
+        _: Option<&ConnectDeviceId>,
+        _: u8,
+    ) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn start_context(
+        &self,
+        _: &AccessToken,
+        _: &ConnectDeviceId,
+        _: &PlaylistUri,
+    ) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn save(&self, _: &AccessToken, _: &ItemUri) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn remove(&self, _: &AccessToken, _: &ItemUri) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn contains(&self, _: &AccessToken, _: &ItemUri) -> Result<bool, SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+    fn artwork(&self, _: &url::Url) -> Result<Artwork, SpotifyError> {
+        Err(SpotifyError::Transport)
+    }
+}
+
 fn create(env: &Environment) -> Result<Box<dyn Integration>, Error> {
     let settings: Arc<dyn SettingsStore> = match &env.config_file {
         Some(file) => Arc::new(FileSettings(file.with_file_name("spotify.json"))),
@@ -442,15 +577,15 @@ fn create(env: &Environment) -> Result<Box<dyn Integration>, Error> {
     let loaded = settings.load().map_err(|_| Error::Storage)?;
     let tokens = Arc::new(SpotifyTokens::new(
         TokenDeps {
-            endpoint: Arc::new(HttpTokenEndpoint::new()),
+            endpoint: env.spotify.endpoint.clone(),
             store: Arc::new(SecretTokenStore(env.secrets.clone())),
-            browser: Arc::new(SystemBrowser),
+            browser: env.spotify.browser.clone(),
             clock: Arc::new(tokens::SystemClock),
         },
         loaded.enabled,
         (!loaded.client_id.is_empty()).then_some(loaded.client_id.as_str()),
     ));
-    let api = Arc::new(HttpSpotifyApi::new());
+    let api = env.spotify.api.clone();
     let spotify = Spotify::start(Deps {
         api,
         tokens,

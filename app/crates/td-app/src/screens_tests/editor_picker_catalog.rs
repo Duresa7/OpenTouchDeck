@@ -22,6 +22,7 @@ fn summaries() -> Vec<IntegrationSummary> {
         secrets: Arc::new(MemorySecrets::default()),
         config_file: None,
         fetch: Arc::new(|| Box::new(td_host::sources::HttpFetch::new())),
+        spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
     })
     .unwrap();
     let mut all = registry.list();

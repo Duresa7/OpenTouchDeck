@@ -25,6 +25,7 @@ fn registry(recorder: Recorder, file: Option<std::path::PathBuf>) -> Registry {
         secrets: Arc::new(MemorySecrets::default()),
         config_file: file,
         fetch: Arc::new(move || Box::new(recorder.clone())),
+        spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
     })
     .unwrap()
 }
@@ -62,6 +63,7 @@ fn a_legacy_enabled_proxy_polls_on_startup_with_its_saved_key() {
         secrets: store,
         config_file: Some(file),
         fetch: Arc::new(move || Box::new(fetch.clone())),
+        spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
     })
     .unwrap();
     let proxy = registry.get("cliproxyapi").unwrap();
@@ -178,6 +180,7 @@ fn saved_unknown_integration_config_and_credentials_do_not_block_registry_startu
             secrets: store.clone(),
             config_file: Some(file.clone()),
             fetch: Arc::new(move || Box::new(fetch.clone())),
+            spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
         })
         .unwrap();
         assert!(matches!(
@@ -539,6 +542,7 @@ fn registry_with(store: Arc<MemorySecrets>, file: std::path::PathBuf) -> Registr
         secrets: store,
         config_file: Some(file),
         fetch: Arc::new(|| Box::new(Recorder::default())),
+        spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
     })
     .unwrap()
 }
@@ -683,4 +687,54 @@ fn cliproxy_set_enabled_keeps_the_saved_url_as_written_and_its_key() {
             .value,
         "fixture-key"
     );
+}
+
+#[test]
+fn spotify_offline_transport_refuses_network_when_demand_is_set() {
+    use td_host::integrations::spotify::{
+        source::{Demand, SpotifySource},
+        tokens::{REFRESH_RECORD_VERSION, RefreshRecord, SecretTokenStore, TokenStore},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("sources.json");
+    let store = Arc::new(MemorySecrets::default());
+    let client_id = "0123456789abcdef0123456789abcdef";
+    let mut initial = registry_with(store.clone(), file.clone());
+    initial
+        .get("spotify")
+        .unwrap()
+        .configure(json!({"enabled": true, "client_id": client_id}))
+        .unwrap();
+    let token_store = SecretTokenStore(store.clone());
+    token_store
+        .save(&RefreshRecord {
+            version: REFRESH_RECORD_VERSION,
+            client_id: client_id.into(),
+            refresh_token: "fixture-spotify-refresh".into(),
+            authorized_at: std::time::SystemTime::now(),
+            granted_scopes: ["user-read-playback-state".to_owned()].into(),
+        })
+        .unwrap();
+    drop(initial);
+
+    let reloaded = registry_with(store, file);
+    let spotify = reloaded.spotify().expect("Spotify source registered");
+    spotify.set_demand(Demand {
+        pages: Vec::new(),
+        plugin_preview: true,
+        queue_preview: false,
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let page = spotify.page();
+        if page.details.as_deref() == Some("Transport") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "offline transport did not fail fast with Transport: {page:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }

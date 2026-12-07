@@ -398,6 +398,7 @@ mod poll_isolation_tests {
                     held: held.clone(),
                 })
             }),
+            spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
         })
         .unwrap();
         registry

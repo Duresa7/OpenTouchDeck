@@ -11,6 +11,7 @@ fn custom_is_available_with_disabled_empty_config() {
         secrets: Arc::new(MemorySecrets::default()),
         config_file: None,
         fetch: Arc::new(|| Box::new(td_host::sources::HttpFetch::new())),
+        spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
     })
     .unwrap();
     let custom = registry
@@ -46,6 +47,7 @@ fn configured(body: &'static str) -> Registry {
         secrets: Arc::new(MemorySecrets::default()),
         config_file: None,
         fetch: Arc::new(move || Box::new(Reply(body))),
+        spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
     })
     .unwrap();
     r.get("custom")
@@ -158,6 +160,7 @@ fn failures_have_safe_status_and_bounds_are_enforced() {
             secrets: Arc::new(MemorySecrets::default()),
             config_file: None,
             fetch: Arc::new(move || Box::new(Failed(error))),
+            spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
         })
         .unwrap();
         let i = r.get("custom").unwrap();
@@ -250,6 +253,7 @@ fn a_command_runs_only_when_its_exact_program_and_arguments_are_approved() {
             secrets: Arc::new(MemorySecrets::default()),
             config_file: None,
             fetch: Arc::new(|| Box::new(Reply("{}"))),
+            spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
         })
         .unwrap();
         let i = r.get("custom").unwrap();
@@ -281,6 +285,7 @@ fn shared_registry(secrets: Arc<MemorySecrets>) -> Registry {
         secrets,
         config_file: None,
         fetch: Arc::new(|| Box::new(td_host::sources::HttpFetch::new())),
+        spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
     })
     .unwrap()
 }
@@ -769,6 +774,7 @@ fn corrupt_or_unreadable_custom_json_recovers_without_blocking_other_integration
             secrets: Arc::new(MemorySecrets::default()),
             config_file: Some(sources_file),
             fetch: Arc::new(|| Box::new(Reply("{}"))),
+            spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
         })
         .expect("corrupt custom.json must not block Registry::new");
 
@@ -808,6 +814,7 @@ fn corrupt_or_unreadable_custom_json_recovers_without_blocking_other_integration
         secrets: Arc::new(MemorySecrets::default()),
         config_file: Some(sources_file),
         fetch: Arc::new(|| Box::new(Reply("{}"))),
+        spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
     })
     .expect("unreadable custom.json must not block Registry::new");
 
@@ -833,6 +840,7 @@ fn a_failed_save_that_deletes_a_secret_drops_the_poll_that_used_it() {
         secrets: Arc::new(MemorySecrets::default()),
         config_file: Some(dir.path().join("sources.json")),
         fetch: Arc::new(|| Box::new(Reply(r#"{"readings":[{"value":23.5}]}"#))),
+        spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
     })
     .unwrap();
     let i = r.get("custom").unwrap();
@@ -871,6 +879,7 @@ fn every_corrupt_custom_json_is_kept_under_its_own_name() {
             secrets: Arc::new(MemorySecrets::default()),
             config_file: Some(dir.path().join("sources.json")),
             fetch: Arc::new(|| Box::new(Reply("{}"))),
+            spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
         })
         .unwrap();
         let message = r
