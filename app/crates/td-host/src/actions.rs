@@ -69,7 +69,7 @@ impl Plan {
         let drawn = match tile.render? {
             TileRender::NowPlaying => ["previous", "play_pause", "next"].contains(&part),
             TileRender::Bar => part == "mute" && tile.streams.as_ref()?.contains_key("muted"),
-            TileRender::Gif | TileRender::Graph => false,
+            TileRender::Gif | TileRender::Graph | TileRender::Meter => false,
         };
         (drawn && !source.is_empty()).then(|| Plan::Integration {
             source: source.clone(),

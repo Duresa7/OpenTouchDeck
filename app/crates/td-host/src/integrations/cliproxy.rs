@@ -3,12 +3,24 @@ use crate::sources::{CliProxy, Config, Info, KeyStore, Source};
 use secrets::BoundKeys;
 use serde_json::json;
 use std::time::Instant;
-use td_core::live::LiveValue;
+use td_core::{
+    layout::{StreamType, TileRender},
+    live::LiveValue,
+};
 
 /// How long a reading stays valid: two poll intervals and a margin, so the next poll (which
 /// starts `interval_s` after the last one finished) lands before it runs out.
 fn live_ttl_ms(interval_s: u64) -> u64 {
     interval_s.saturating_mul(2_000).saturating_add(30_000)
+}
+
+/// The reset stream paired with a CLIProxyAPI limit percentage.
+pub fn limit_reset_stream(field: &str) -> Option<&'static str> {
+    match field {
+        "five_hour_pct" => Some("five_hour_reset"),
+        "seven_day_pct" => Some("seven_day_reset"),
+        _ => None,
+    }
 }
 
 /// A Device keeps a live value for at most a minute (`live::TTL_MAX_MS`), and the router sends
@@ -18,7 +30,7 @@ const KEEPALIVE_MS: u64 = 30_000;
 /// `td_link::live::TTL_MAX_MS`: the longest a Device keeps one live value.
 const WIRE_TTL_MAX_MS: u64 = 60_000;
 
-fn graph_sample(
+fn numeric_sample(
     reading: &crate::sources::Reading,
     now_ms: u64,
     interval_s: u64,
@@ -44,6 +56,32 @@ fn graph_sample(
 
 pub(super) const ID: &str = "cliproxyapi";
 pub(super) const MANAGEMENT_KEY: &str = "management_key";
+
+// An all-accounts meter shows the highest use, so its caption uses that window's reset.
+fn reset_sample(
+    percent: &LiveSample,
+    accounts: &[crate::sources::cliproxy::Account],
+    now_ms: u64,
+) -> Option<LiveSample> {
+    let stream = limit_reset_stream(&percent.stream)?;
+    let window = accounts
+        .iter()
+        .filter(|account| percent.account.is_empty() || percent.account == account.key)
+        .filter_map(|account| match stream {
+            "five_hour_reset" => account.five_hour.as_ref(),
+            _ => account.seven_day.as_ref(),
+        })
+        .max_by(|a, b| a.pct.total_cmp(&b.pct))?;
+    let seconds = window
+        .resets_at?
+        .saturating_sub((now_ms / 1000) as i64)
+        .max(0);
+    Some(LiveSample {
+        stream: stream.into(),
+        value: LiveValue::Number(seconds as f64),
+        ..percent.clone()
+    })
+}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -206,8 +244,8 @@ impl Integration for CliProxyIntegration {
             ("recent_10m", "numeric", Some("requests")),
             ("five_hour_pct", "numeric", Some("%")),
             ("seven_day_pct", "numeric", Some("%")),
-            ("five_hour_reset", "text", None),
-            ("seven_day_reset", "text", None),
+            ("five_hour_reset", "numeric", Some("s")),
+            ("seven_day_reset", "numeric", Some("s")),
             ("plan", "text", None),
         ]
         .into_iter()
@@ -230,17 +268,23 @@ impl Integration for CliProxyIntegration {
             ("plan", "Plan"),
         ]
         .into_iter()
-        .map(|(id, name)| PresetTile {
-            id: id.into(),
-            name: name.into(),
-            action: json!({"type":"widget","source":"cliproxyapi","field":id,"account":""}),
-            render: None,
-            streams: None,
-            warn: match id {
-                "five_hour_pct" | "seven_day_pct" => td_core::layout::GraphWarning::new(80.0),
-                _ => None,
-            },
-            input: false,
+        .map(|(id, name)| {
+            let meter = limit_reset_stream(id).is_some();
+            PresetTile {
+                id: id.into(),
+                name: name.into(),
+                action: json!({"type":"widget","source":"cliproxyapi","field":id,"account":""}),
+                render: meter.then_some(TileRender::Meter),
+                streams: meter.then(|| {
+                    BTreeMap::from([
+                        ("value".into(), StreamType::Number),
+                        ("caption".into(), StreamType::Number),
+                    ])
+                }),
+                warn: None,
+                style: meter.then(|| "bar".into()),
+                input: false,
+            }
         })
         .collect();
         IntegrationSummary {
@@ -386,7 +430,11 @@ impl Integration for CliProxyIntegration {
         let now_ms = crate::sources::unix_ms(std::time::SystemTime::now());
         self.readings
             .iter()
-            .filter_map(|reading| graph_sample(reading, now_ms, self.settings.interval_s))
+            .filter_map(|reading| numeric_sample(reading, now_ms, self.settings.interval_s))
+            .flat_map(|sample| {
+                let reset = reset_sample(&sample, self.source.accounts(), now_ms);
+                std::iter::once(sample).chain(reset)
+            })
             .collect()
     }
     fn delivered(&mut self, delivery: Delivery) {
@@ -400,7 +448,49 @@ mod tests {
     use crate::sources::Reading;
 
     #[test]
-    fn limit_graphs_get_percent_samples_that_expire_with_the_reading() {
+    fn limit_captions_use_the_selected_or_highest_usage_accounts_reset() {
+        use crate::sources::cliproxy::{Account, Window};
+        let account = |key: &str, pct, resets_at| Account {
+            key: key.into(),
+            provider: String::new(),
+            email: String::new(),
+            status: String::new(),
+            success: 0,
+            failed: 0,
+            recent_10m: 0,
+            plan: None,
+            five_hour: Some(Window {
+                pct,
+                resets_at: Some(resets_at),
+                reset_in: None,
+            }),
+            seven_day: None,
+            usage_error: None,
+            insecure_http: false,
+        };
+        let accounts = [account("first", 40.0, 1200), account("second", 80.0, 3600)];
+        let mut percent = LiveSample {
+            account: String::new(),
+            stream: "five_hour_pct".into(),
+            sample: 1000,
+            ttl_ms: 59_000,
+            value: LiveValue::Number(80.0),
+        };
+
+        let all_accounts = reset_sample(&percent, &accounts, 1000).unwrap();
+        assert_eq!(all_accounts.stream, "five_hour_reset");
+        assert_eq!(all_accounts.value, LiveValue::Number(3599.0));
+        assert_eq!(all_accounts.ttl_ms, percent.ttl_ms);
+        assert_eq!(all_accounts.sample, percent.sample);
+
+        percent.account = "first".into();
+        let selected = reset_sample(&percent, &accounts, 1000).unwrap();
+        assert_eq!(selected.account, "first");
+        assert_eq!(selected.value, LiveValue::Number(1199.0));
+    }
+
+    #[test]
+    fn limits_get_percent_samples_that_expire_with_the_reading() {
         let mut reading = Reading::new(
             "cliproxyapi",
             "",
@@ -410,23 +500,25 @@ mod tests {
             1_000,
             false,
         );
-        let sample = graph_sample(&reading, 2_000, 60).unwrap();
+        let sample = numeric_sample(&reading, 2_000, 60).unwrap();
         assert_eq!(sample.value, LiveValue::Number(42.0));
         // The wire caps a live value at a minute; the sample id moves on every 30 s so the
         // router sends it again before that minute runs out.
         assert_eq!(sample.ttl_ms, 60_000);
         assert_eq!(sample.sample, 1_000);
-        let later = graph_sample(&reading, 1_000 + 45_000, 60).unwrap();
+        let later = numeric_sample(&reading, 1_000 + 45_000, 60).unwrap();
         assert_eq!(later.sample, 31_000);
         assert_eq!(later.value, sample.value);
         // The next poll starts an interval after the last one finished, so a reading must
         // outlive one interval plus the poll's own time, at any interval.
         for interval_s in [60, 300] {
             let next_poll = 1_000 + interval_s * 1_000 + 20_000;
-            assert!(graph_sample(&reading, next_poll, interval_s).is_some());
-            assert!(graph_sample(&reading, 1_000 + live_ttl_ms(interval_s), interval_s).is_none());
+            assert!(numeric_sample(&reading, next_poll, interval_s).is_some());
+            assert!(
+                numeric_sample(&reading, 1_000 + live_ttl_ms(interval_s), interval_s).is_none()
+            );
         }
         reading.stale = true;
-        assert!(graph_sample(&reading, 2_000, 60).is_none());
+        assert!(numeric_sample(&reading, 2_000, 60).is_none());
     }
 }

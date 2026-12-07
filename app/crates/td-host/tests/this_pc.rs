@@ -67,6 +67,22 @@ fn counter_values_have_units_and_rates_start_with_the_second_sample() {
     assert_eq!(pc.readings()[9].value, "200.0 bytes/s");
 }
 #[test]
+fn cpu_and_memory_presets_are_split_meters() {
+    use td_core::layout::TileRender;
+    let (pc, _) = pc(true);
+    for preset in pc.summary().presets {
+        if matches!(preset.id.as_str(), "cpu_pct" | "ram_pct") {
+            assert_eq!(preset.render, Some(TileRender::Meter));
+            assert_eq!(preset.style.as_deref(), Some("split"));
+            assert!(preset.warn.is_none());
+        } else {
+            assert_eq!(preset.render, Some(TileRender::Graph));
+            assert!(preset.style.is_none());
+        }
+    }
+}
+
+#[test]
 fn missing_gpu_does_not_suppress_other_streams() {
     let (mut pc, _) = pc(false);
     pc.sample_at(Instant::now());
@@ -121,7 +137,12 @@ fn presets_follow_copy_order_and_layout_action_contract() {
         ]
     );
     for preset in summary.presets {
-        assert_eq!(preset.render, Some(td_core::layout::TileRender::Graph));
+        let expected = if matches!(preset.id.as_str(), "cpu_pct" | "ram_pct") {
+            td_core::layout::TileRender::Meter
+        } else {
+            td_core::layout::TileRender::Graph
+        };
+        assert_eq!(preset.render, Some(expected), "{}", preset.id);
         let action: td_core::layout::Action = serde_json::from_value(preset.action).unwrap();
         assert!(
             matches!(action, td_core::layout::Action::Widget { source, field, account } if source == "this_pc" && field == preset.id && account.is_empty())

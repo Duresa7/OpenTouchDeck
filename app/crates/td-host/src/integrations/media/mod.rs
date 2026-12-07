@@ -409,6 +409,7 @@ impl Integration for Media {
                     ("state".into(), StreamType::Number),
                 ])),
                 warn: None,
+                style: None,
                 input: false,
             }],
         }
