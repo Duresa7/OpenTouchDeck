@@ -31,4 +31,8 @@ On 2026-11-13, [#393 through #400](https://github.com/Duresa7/OpenTouchDeck/issu
 | [#399](https://github.com/Duresa7/OpenTouchDeck/issues/399) | Bluetooth keyboard session and controls. | #393 and #387; sequence with #398. |
 | [#400](https://github.com/Duresa7/OpenTouchDeck/issues/400) | Windows screenshot evidence. | #395 through #399. |
 
-Related: [2.0 plan](native-app-plan.md), [overlapping branches](parallel-edit-conflicts.md), [Bluetooth keyboard privacy](ble-keyboard-privacy.md).
+## Outcome
+
+On 2026-12-07, the GitHub record showed every M4 ticket closed. [#393](https://github.com/Duresa7/OpenTouchDeck/issues/393), [#394](https://github.com/Duresa7/OpenTouchDeck/issues/394), [#395](https://github.com/Duresa7/OpenTouchDeck/issues/395) and [#398](https://github.com/Duresa7/OpenTouchDeck/issues/398) closed on 2026-11-13 through PRs [#408](https://github.com/Duresa7/OpenTouchDeck/pull/408), [#402](https://github.com/Duresa7/OpenTouchDeck/pull/402), [#417](https://github.com/Duresa7/OpenTouchDeck/pull/417) and [#420](https://github.com/Duresa7/OpenTouchDeck/pull/420). [#396](https://github.com/Duresa7/OpenTouchDeck/issues/396), [#397](https://github.com/Duresa7/OpenTouchDeck/issues/397), [#399](https://github.com/Duresa7/OpenTouchDeck/issues/399) and [#400](https://github.com/Duresa7/OpenTouchDeck/issues/400) closed on 2026-12-06 through the v2.0.0 MVP, [PR #446](https://github.com/Duresa7/OpenTouchDeck/pull/446), merged as [27fc91e](https://github.com/Duresa7/OpenTouchDeck/commit/27fc91e94aca3996ac08a880c24d5a3de62db134). The milestone issue [#356](https://github.com/Duresa7/OpenTouchDeck/issues/356) was still open on 2026-12-07. This supersedes the 2026-11-13 framing of M4 as only a plan.
+
+Related: [2.0 plan](native-app-plan.md), [overlapping branches](parallel-edit-conflicts.md), [Bluetooth keyboard privacy](ble-keyboard-privacy.md), [Firmware pause](firmware-pause.md).

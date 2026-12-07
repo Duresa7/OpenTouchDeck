@@ -6,4 +6,6 @@ On 2026-11-13, [PR #390 at OpenTouchDeck commit e4a4559](https://github.com/Dure
 
 On 2026-11-13, [#401](https://github.com/Duresa7/OpenTouchDeck/issues/401) also separated the address blocker from follow-up hardening: advertising fields, readable Device name, rotation timing, random-number requirements, replay handling, recognition during pairing mode and MAC-buffer clearing. Its acceptance criteria covered every BLE role, not only discovery service data.
 
-Related: [M4's keyboard controls](m4-design.md), [test crypto alerts](test-crypto-alerts.md), [review triage](review-and-merge.md).
+Superseded 2026-12-07: the "no completed fix PR" claim above is out of date. [PR #412](https://github.com/Duresa7/OpenTouchDeck/pull/412) merged on 2026-11-15 as [6e3e741](https://github.com/Duresa7/OpenTouchDeck/commit/6e3e74193342646437f2130a6e60cd2722e136c1) and closed [#401](https://github.com/Duresa7/OpenTouchDeck/issues/401). The keyboard role now selects a resolvable private address for pairing and both reconnect phases, and the GAP Device Name is generic. [#284](https://github.com/Duresa7/OpenTouchDeck/issues/284) stays open and is one of the issues held by the [Firmware pause](firmware-pause.md).
+
+Related: [M4's keyboard controls](m4-design.md), [test crypto alerts](test-crypto-alerts.md), [review triage](review-and-merge.md), [Firmware pause](firmware-pause.md).

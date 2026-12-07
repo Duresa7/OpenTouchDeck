@@ -6,4 +6,6 @@ On 2026-11-13, [fix commit af304d7 in PR #387](https://github.com/Duresa7/OpenTo
 
 On 2026-11-13, the same [fix commit's session tests](https://github.com/Duresa7/OpenTouchDeck/blob/af304d777f80b07943a2b93a37933b93cd538822/app/crates/td-companion/src/devices/sessions_tests.rs) added `setup_stays_on_orientation_through_the_same_failure_twice`. It exercised two identical failures, checked that setup stayed on Orientation and then retried successfully.
 
+Superseded 2026-12-07: [PR #387](https://github.com/Duresa7/OpenTouchDeck/pull/387) itself merged on 2026-11-13, and M2's issue [#354](https://github.com/Duresa7/OpenTouchDeck/issues/354) closed on 2026-12-05. See the [2.0 plan](native-app-plan.md) for later milestone status.
+
 Related: [coding standards](../../CODING_STANDARDS.md#operation-results-and-concurrency), [2.0 plan](native-app-plan.md).
