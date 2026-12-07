@@ -21,6 +21,9 @@ use axum::{
 pub use error::{ApiError, CommonError, ErrorBody};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) use socket::Listener;
+pub(crate) use socket::WebEvents;
 pub use socket::{Event, Topic};
 use std::{collections::HashMap, future::Future, sync::Arc};
 use ts_rs::TS;
@@ -29,7 +32,7 @@ use ts_rs::TS;
 #[derive(Clone)]
 pub struct Ctx {
     companion: crate::companion::Handle,
-    pub(crate) web_events: socket::WebEvents,
+    pub(crate) web_events: WebEvents,
     pub(crate) uploads: crate::features::uploads::Uploads,
     auth: Arc<Mutex<Auth>>,
     pub(crate) port: u16,
@@ -63,7 +66,7 @@ impl Ctx {
             lease_auth.lock().active(id, lease_clock.now())
         }));
         Self {
-            web_events: socket::WebEvents::new(&companion.events),
+            web_events: WebEvents::new(&companion.events),
             companion,
             auth,
             port,
