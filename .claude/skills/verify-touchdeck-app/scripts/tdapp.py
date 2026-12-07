@@ -164,10 +164,10 @@ def park_pointer():
 
 
 TABS = {"devices", "layout", "plugins", "settings", "about", "licences"}
-PLUGINS = {"pc", "media", "volume", "cliproxy", "custom", "brandfetch"}
+PLUGINS = {"pc", "media", "volume", "spotify", "cliproxy", "custom", "brandfetch"}
 # 1.x-era names the app still accepts.
 OLD = {"home", "setup", "integrations", "icon-packs", "brandfetch"}
-OLD_INTEGRATIONS = {"cliproxyapi", "this_pc", "media", "volume", "custom", "icon-packs", "brandfetch"}
+OLD_INTEGRATIONS = {"cliproxyapi", "this_pc", "media", "volume", "spotify", "custom", "icon-packs", "brandfetch"}
 
 
 def page_ok(page):

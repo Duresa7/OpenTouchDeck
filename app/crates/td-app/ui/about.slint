@@ -203,6 +203,7 @@ export component AboutPage inherits ScrollingPage {
     in property <string> update-page;
     in property <bool> auto-updates: true;
     in property <bool> auto-updates-enabled: true;
+    in property <string> privacy-url;
     callback install-update();
     callback open-url(string);
     callback go-back();
@@ -612,6 +613,83 @@ export component AboutPage inherits ScrollingPage {
                     radius: Theme.radius;
                 }
             }
+
+            LocalDivider { }
+
+            // Privacy policy row (links to docs/privacy.md).
+            priv-row := Rectangle {
+                accessible-role: button;
+                accessible-label: "Privacy policy";
+                accessible-description: root.privacy-url;
+                accessible-action-default => {
+                    root.open-url(root.privacy-url);
+                }
+                forward-focus: priv-keys;
+                min-height: Theme.row-height;
+                border-radius: Theme.radius;
+                background: priv-touch.has-hover ? Theme.hover : transparent;
+                border-width: Theme.high-contrast && priv-touch.has-hover ? 2px : 0;
+                border-color: Theme.contrast.window-text;
+
+                HorizontalLayout {
+                    padding-top: Theme.space-2;
+                    padding-bottom: Theme.space-2;
+                    spacing: Theme.space-3;
+
+                    Text {
+                        accessible-role: none;
+                        text: "Privacy policy";
+                        font-size: Theme.body;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Path {
+                            width: 14px * Theme.icon-scale;
+                            height: 14px * Theme.icon-scale;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: Theme.secondary-text;
+                            stroke-width: 2px;
+                            stroke-line-cap: round;
+                            stroke-line-join: round;
+                            commands: "M 15 3 L 21 3 L 21 9 M 10 14 L 21 3 M 18 13 L 18 19 A 2 2 0 0 1 16 21 L 5 21 A 2 2 0 0 1 3 19 L 3 8 A 2 2 0 0 1 5 6 L 11 6";
+                        }
+                    }
+                }
+
+                priv-keys := FocusScope {
+                    focus-on-click: false;
+                    key-pressed(event) => {
+                        if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                            root.open-url(root.privacy-url);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    changed has-focus => {
+                        if self.has-focus {
+                            Focus.show(priv-row.absolute-position.y, priv-row.height);
+                        }
+                    }
+                }
+
+                priv-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        Theme.pointer();
+                        root.open-url(root.privacy-url);
+                    }
+                }
+
+                if priv-keys.has-focus && Theme.via-keyboard: FocusOutline {
+                    radius: Theme.radius;
+                }
+            }
         }
     }
 }
@@ -717,6 +795,7 @@ export component LicencesPage inherits ScrollingPage {
         { name: "Linux (Tux)", license: "Linus Torvalds trademark · Simple Icons, CC0-1.0" },
         { name: "Brandfetch logo", license: "Brandfetch trademark · Simple Icons, CC0-1.0" },
         { name: "CLIProxyAPI icon", license: "Router-For.ME · EasyCLIProxyAPI, MIT · shows OpenAI's mark" },
+        { name: "Spotify logo, icon and Like icon", license: "Spotify AB trademark · official Spotify brand assets" },
         { name: "Media, Volume and Custom icons", license: "Lucide · ISC" },
     ];
     callback go-back();

@@ -9,6 +9,7 @@ import { CardTitle, LocalBareSwitch, PluginBack, PluginCard, PluginRowBlock, Plu
 import { IconPackItem, IconPackMeta, IconPacks, PackPage } from "icon-packs.slint";
 import { PluginTile, ShowAll, TileArt, TileNav } from "plugin-tiles.slint";
 import { Brandfetch, BrandfetchPage } from "brandfetch.slint";
+import { Spotify, SpotifyPage } from "spotify.slint";
 import { ActionGlyph } from "action-glyphs.slint";
 
 // One Integration in the list.
@@ -182,7 +183,8 @@ global Catalogue {
     }
     // A tile's state in words, for its accessible name and its tooltip.
     public pure function state-of(row: IntegrationRow) -> string {
-        return row.tone == "bad" ? "Problem: needs attention" : row.tone == "wait" ? "Waiting" : !row.checked ? "Off" : row.id == "cliproxyapi" ? "Connected" : "On";
+        return row.id == "spotify" ? Spotify.tile-state()
+            : row.tone == "bad" ? "Problem: needs attention" : row.tone == "wait" ? "Waiting" : !row.checked ? "Off" : row.id == "cliproxyapi" ? "Connected" : "On";
     }
     public pure function pack-state(pack: IconPackItem) -> string {
         return pack.installing ? "Installing" : pack.installed ? "Installed" : "Not installed";
@@ -656,9 +658,9 @@ component PluginSection inherits VerticalLayout {
                     mark: Catalogue.nav-of(row.id);
                     name: Catalogue.name-of(row);
                     state: Catalogue.state-of(row);
-                    detail: row.tone == "bad" || row.tone == "wait" ? row.line : "";
-                    badge: row.tone == "bad" ? "bad" : row.tone == "wait" ? "wait" : row.checked ? "good" : "idle";
-                    attention: row.tone == "bad";
+                    detail: row.id == "spotify" ? (Spotify.phase == "error" || Spotify.phase == "quota" || Spotify.phase == "reconnect" || Spotify.phase == "rate-limited" || Spotify.phase == "authorizing" ? Spotify.status : "") : (row.tone == "bad" || row.tone == "wait" ? row.line : "");
+                    badge: row.id == "spotify" ? Spotify.tile-badge() : (row.tone == "bad" ? "bad" : row.tone == "wait" ? "wait" : row.checked ? "good" : "idle");
+                    attention: row.id == "spotify" ? (Spotify.phase == "error" || Spotify.phase == "quota") : (row.tone == "bad");
                     section: root.section;
                     slot: parent.slot;
                     waving: root.waving;
@@ -2043,8 +2045,24 @@ export component IntegrationsPage inherits ScrollingPage {
             }
         }
 
+        if root.view == "plugin:spotify": HorizontalLayout {
+            SpotifyPage {
+                max-width: Theme.column;
+                horizontal-stretch: 1;
+                avail: root.column;
+                back-label: root.back-label;
+                back => {
+                    root.leave();
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 0;
+            }
+        }
+
         for row in Integrations.rows: HorizontalLayout {
-            if root.view == "plugin:" + Catalogue.nav-of(row.id): Detail {
+            if row.id != "spotify" && root.view == "plugin:" + Catalogue.nav-of(row.id): Detail {
                 max-width: Theme.column;
                 horizontal-stretch: 1;
                 plugin: row;
