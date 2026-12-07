@@ -353,6 +353,16 @@ impl Engine {
         *self.worker.lock().unwrap() = Some(wake);
     }
 
+    pub(super) fn observe_sign_in(self: &Arc<Self>) {
+        let engine = Arc::downgrade(self);
+        self.deps.tokens.set_sign_in_listener(Arc::new(move || {
+            if let Some(engine) = engine.upgrade() {
+                engine.poke();
+                engine.changed();
+            }
+        }));
+    }
+
     /// Called whenever the page model or a Live tile value may have changed.
     pub fn subscribe(&self, listener: Listener) {
         self.listeners.lock().unwrap().push(listener);
@@ -1563,27 +1573,29 @@ impl Engine {
 
     pub fn page(&self) -> SpotifyPageModel {
         let phase = self.deps.tokens.phase();
+        let connection_error = self.deps.tokens.connection_error();
         let scopes = self.deps.tokens.granted_scopes();
         let now = self.deps.clock.now();
         let state = self.state.lock().unwrap();
         let shown = Self::shown_phase(&state, phase, now);
         let connected = shown == ConnectionPhase::Connected;
         let stale = !Self::fresh(&state, phase, now);
-        let (status, details) = match shown {
-            ConnectionPhase::Off => (String::new(), None),
-            ConnectionPhase::Setup => (copy::SETUP.to_owned(), None),
-            ConnectionPhase::Authorizing => (copy::AUTHORIZING.to_owned(), None),
-            ConnectionPhase::Connected => match state.error {
-                Some(error) => (copy::error(error), Some(format!("{error:?}"))),
-                None => (copy::CONNECTED.to_owned(), None),
-            },
-            ConnectionPhase::Reconnect => (copy::RECONNECT.to_owned(), None),
-            ConnectionPhase::RateLimited => (
+        let (status, details) = match (shown, connection_error) {
+            (ConnectionPhase::Off, _) => (String::new(), None),
+            (ConnectionPhase::Authorizing, _) => (copy::AUTHORIZING.to_owned(), None),
+            (ConnectionPhase::RateLimited, _) => (
                 copy::rate_limited(state.cooling(now).unwrap_or_default()),
                 None,
             ),
-            ConnectionPhase::Quota => (copy::quota_exceeded(state.cooling(now)), None),
-            ConnectionPhase::Error => {
+            (ConnectionPhase::Quota, _) => (copy::quota_exceeded(state.cooling(now)), None),
+            (_, Some(error)) => (copy::error(error), Some(format!("{error:?}"))),
+            (ConnectionPhase::Setup, _) => (copy::SETUP.to_owned(), None),
+            (ConnectionPhase::Connected, _) => match state.error {
+                Some(error) => (copy::error(error), Some(format!("{error:?}"))),
+                None => (copy::CONNECTED.to_owned(), None),
+            },
+            (ConnectionPhase::Reconnect, _) => (copy::RECONNECT.to_owned(), None),
+            (ConnectionPhase::Error, _) => {
                 let error = state
                     .halted
                     .or(state.error)

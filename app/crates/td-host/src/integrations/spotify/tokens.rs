@@ -140,6 +140,11 @@ pub trait TokenSource: Send + Sync {
     fn on_unauthorized(&self, rejected: &AccessToken) -> Result<AccessToken, SpotifyError>;
     /// Start a cancellable attempt for the saved Client ID, returning before consent.
     fn connect(&self, client_id: &str) -> Result<(), SpotifyError>;
+    /// Notify the source after the browser attempt has finished and its result is available.
+    fn set_sign_in_listener(&self, _listener: Arc<dyn Fn() + Send + Sync>) {}
+    fn connection_error(&self) -> Option<SpotifyError> {
+        None
+    }
     fn cancel(&self);
     /// Block requests, cancel pending work and clear the stored grant.
     fn disconnect(&self) -> Result<(), SpotifyError>;
@@ -207,10 +212,12 @@ struct State {
     refreshes: u64,
     refresh_outcome: Option<SpotifyError>,
     last_error: Option<SpotifyError>,
+    sign_in_listener: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl State {
     fn cancel_attempt(&mut self) {
+        self.last_error = None;
         if let Some(attempt) = self.attempt.take() {
             attempt.cancel.store(true, Ordering::SeqCst);
         }
@@ -460,22 +467,29 @@ impl Inner {
             }
             self.deps.endpoint.exchange(client_id, &authorization)
         });
-        let mut state = self.lock();
-        if state.attempt.as_ref().map(|attempt| attempt.id) != Some(id) {
-            return;
-        }
-        state.attempt = None;
-        let grant = match result {
-            Ok(grant) => grant,
-            Err(error) => {
-                state.last_error = Some(error);
+        let listener = {
+            let mut state = self.lock();
+            if state.attempt.as_ref().map(|attempt| attempt.id) != Some(id) {
                 return;
             }
+            state.attempt = None;
+            state.last_error = result
+                .and_then(|grant| self.save_grant(&mut state, client_id, grant))
+                .err();
+            state.sign_in_listener.clone()
         };
-        let Some(refresh_token) = grant.refresh_token else {
-            state.last_error = Some(SpotifyError::InvalidResponse);
-            return;
-        };
+        if let Some(listener) = listener {
+            listener();
+        }
+    }
+
+    fn save_grant(
+        &self,
+        state: &mut State,
+        client_id: &str,
+        grant: TokenGrant,
+    ) -> Result<(), SpotifyError> {
+        let refresh_token = grant.refresh_token.ok_or(SpotifyError::InvalidResponse)?;
         let record = RefreshRecord {
             version: REFRESH_RECORD_VERSION,
             client_id: client_id.to_owned(),
@@ -485,10 +499,10 @@ impl Inner {
                 .granted_scopes
                 .unwrap_or_else(|| SCOPES.iter().map(|&scope| scope.to_owned()).collect()),
         };
-        if self.deps.store.save(&record).is_err() {
-            state.last_error = Some(SpotifyError::Credentials);
-            return;
-        }
+        self.deps
+            .store
+            .save(&record)
+            .map_err(|_| SpotifyError::Credentials)?;
         // Refreshes of the replaced grant are now stale.
         state.generation += 1;
         state.record = Some(record);
@@ -497,6 +511,7 @@ impl Inner {
             token: grant.access_token,
             expires: self.deps.clock.now() + grant.expires_in,
         });
+        Ok(())
     }
 }
 
@@ -544,6 +559,18 @@ impl TokenSource for SpotifyTokens {
             return Err(SpotifyError::SignIn);
         }
         Ok(())
+    }
+
+    fn set_sign_in_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        self.0.lock().sign_in_listener = Some(listener);
+    }
+
+    fn connection_error(&self) -> Option<SpotifyError> {
+        let state = self.0.lock();
+        state
+            .blocked
+            .then_some(SpotifyError::Credentials)
+            .or(state.last_error)
     }
 
     fn cancel(&self) {

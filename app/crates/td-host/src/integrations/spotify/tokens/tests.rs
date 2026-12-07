@@ -1,6 +1,10 @@
 //! Token lifecycle tests with a fake clock, browser and endpoint and a memory secret store.
 
 use super::*;
+use crate::integrations::spotify::{
+    model::{PlaybackState, SpotifyPageIntent},
+    source::{Spotify, SpotifySource, SystemClock, copy, fake::Rig},
+};
 use crate::integrations::{
     secrets::MemorySecrets,
     spotify::oauth::{
@@ -156,7 +160,7 @@ impl SecretStore for Secrets {
 }
 
 struct Harness {
-    tokens: SpotifyTokens,
+    tokens: Arc<SpotifyTokens>,
     endpoint: Arc<FakeEndpoint>,
     secrets: Arc<Secrets>,
     clock: Arc<FakeClock>,
@@ -186,12 +190,19 @@ impl Harness {
             client,
         );
         Self {
-            tokens,
+            tokens: Arc::new(tokens),
             endpoint,
             secrets,
             clock,
             urls,
         }
+    }
+
+    fn start_source(&self, rig: &Rig) -> Spotify {
+        let mut deps = rig.deps();
+        deps.tokens = self.tokens.clone();
+        deps.clock = Arc::new(SystemClock);
+        Spotify::start(deps)
     }
 
     /// A saved grant authorized at the fake clock's start.
@@ -308,6 +319,81 @@ fn denied_or_incomplete_sign_in_leaves_setup() {
     wait_for(|| h.tokens.phase() == ConnectionPhase::Setup);
     assert_eq!(h.tokens.last_error(), Some(SpotifyError::InvalidResponse));
     assert!(h.stored().is_none());
+}
+
+#[test]
+fn rejected_browser_sign_in_publishes_the_error_on_the_plugin_page() {
+    let h = Harness::new(None);
+    let rig = Rig::default();
+    let spotify = Arc::new(h.start_source(&rig));
+    let (send, notices) = std::sync::mpsc::channel();
+    let source = Arc::downgrade(&spotify);
+    spotify.engine().subscribe(Arc::new(move || {
+        if let Some(source) = source.upgrade() {
+            let page = source.page();
+            let _ = send.send((page.pending, page.status));
+        }
+    }));
+
+    spotify.dispatch(SpotifyPageIntent::Connect).unwrap();
+    let url = h.urls.recv_timeout(WAIT).expect("browser opened");
+    assert_eq!(
+        notices.recv_timeout(WAIT).unwrap(),
+        (true, copy::AUTHORIZING.into())
+    );
+    let denied = format!(
+        "error=access_denied&state={}",
+        query(&url, "state").unwrap()
+    );
+    assert!(ok(&send_callback(&url, &denied)));
+    assert_eq!(
+        notices
+            .recv_timeout(WAIT)
+            .expect("sign-in completion published"),
+        (false, copy::DENIED.into())
+    );
+    assert!(spotify.page().can_connect);
+}
+
+#[test]
+fn approved_browser_sign_in_starts_playback_for_existing_preview_demand() {
+    let h = Harness::new(None);
+    h.endpoint
+        .exchange_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(grant("fixture-token-1", Some("fixture-refresh"), None)));
+    let rig = Rig::default();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    let spotify = h.start_source(&rig);
+    spotify
+        .dispatch(SpotifyPageIntent::PreviewVisible(true))
+        .unwrap();
+    spotify.dispatch(SpotifyPageIntent::Connect).unwrap();
+    let url = h.urls.recv_timeout(WAIT).expect("browser opened");
+    assert!(ok(&h.approve(&url)));
+    wait_for(|| spotify.page().playback.title == "Track A");
+    assert_eq!(spotify.page().phase, ConnectionPhase::Connected);
+}
+
+#[test]
+fn the_plugin_page_explains_which_keychain_needs_attention() {
+    let h = Harness::new(None);
+    h.secrets.fail_delete.store(true, Ordering::SeqCst);
+    assert_eq!(h.tokens.disconnect(), Err(SpotifyError::Credentials));
+
+    let rig = Rig::default();
+    let spotify = h.start_source(&rig);
+    let page = spotify.page();
+    assert_eq!(page.phase, ConnectionPhase::Error);
+    assert_eq!(page.details.as_deref(), Some("Credentials"));
+    #[cfg(windows)]
+    assert!(page.status.contains("Windows Credential Manager"));
+    #[cfg(target_os = "linux")]
+    assert!(page.status.contains("GNOME Keyring or KWallet"));
+    #[cfg(not(any(windows, target_os = "linux")))]
+    assert!(page.status.contains("system keychain"));
 }
 
 #[test]

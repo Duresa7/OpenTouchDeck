@@ -176,6 +176,7 @@ impl Spotify {
                 signal.wake.notify_one();
             }
         }));
+        engine.observe_sign_in();
         let weak = Arc::downgrade(&engine);
         let worker = signal.clone();
         std::thread::Builder::new()
