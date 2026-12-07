@@ -86,7 +86,7 @@ fn spotify_appears_in_audio_category_and_manages_preview_demand() {
         .set_accessible_value("");
     rig.until("search cleared", |r| has_tile(r, "Media"));
 
-    // Opening the page sets preview demand and emits PreviewVisible(true).
+    // Opening the page emits PreviewVisible(true) and leaves Live's demand alone.
     source.take_intents();
     press_tile(&rig, "Spotify");
     rig.until("Spotify page open", |r| {
@@ -97,14 +97,9 @@ fn spotify_appears_in_audio_category_and_manages_preview_demand() {
             .take_intents()
             .contains(&SpotifyPageIntent::PreviewVisible(true))
     );
-    assert!(
-        source
-            .demands()
-            .last()
-            .is_some_and(|d| d.plugin_preview && d.queue_preview)
-    );
+    assert!(source.demands().is_empty());
 
-    // Going back clears preview demand and emits PreviewVisible(false).
+    // Going back emits PreviewVisible(false).
     rig.press("Back to Plugins");
     rig.until("back on Plugins list", |r| {
         r.app.ui.get_sub().is_empty() && has_tile(r, "Spotify")
@@ -114,12 +109,7 @@ fn spotify_appears_in_audio_category_and_manages_preview_demand() {
             .take_intents()
             .contains(&SpotifyPageIntent::PreviewVisible(false))
     );
-    assert!(
-        source
-            .demands()
-            .last()
-            .is_some_and(|d| !d.plugin_preview && !d.queue_preview)
-    );
+    assert!(source.demands().is_empty());
 }
 
 #[test]
@@ -1665,5 +1655,66 @@ fn retry_follows_the_sources_rate_limit_cooldown() {
         rig.one("Retry Spotify", AccessibleRole::Button)
             .accessible_enabled(),
         Some(true)
+    );
+}
+
+/// The page's preview never overwrites the Pages Live reports, so opening and closing it adds
+/// no playback poll on top of the 15 s cadence.
+#[test]
+fn opening_and_closing_the_page_adds_no_playback_poll() {
+    use std::time::Duration;
+    use td_host::integrations::spotify::{
+        model::PlaybackState,
+        source::{Demand, Spotify as SpotifySourceImpl, SpotifySource, Surface, VisiblePage, fake},
+    };
+    let rig = Rig::start(960.0);
+    let fakes = fake::Rig::default();
+    let source = Arc::new(SpotifySourceImpl::manual(fakes.deps()));
+    rig.screens.set_spotify_source(source.clone());
+    fakes
+        .api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    // What Live's round sets each time: a Virtual Device showing Now playing.
+    let live = || {
+        source.set_demand(Demand {
+            pages: vec![VisiblePage {
+                device_id: "virtual".into(),
+                session: 1,
+                page_id: "p".into(),
+                surface: Surface::VirtualDevice,
+                now_playing: true,
+                up_next: false,
+            }],
+            plugin_preview: false,
+            queue_preview: false,
+        })
+    };
+    let run = |seconds: u64| {
+        for _ in 0..seconds {
+            source.engine().step();
+            fakes.clock.advance(Duration::from_secs(1));
+        }
+        source.engine().step();
+    };
+    live();
+    run(2);
+    assert_eq!(fakes.api.count("playback"), 1);
+    fakes.api.take_calls();
+
+    open_spotify(&rig);
+    run(1);
+    live();
+    rig.press("Back to Plugins");
+    rig.until("back on the Plugins list", |r| {
+        r.app.ui.get_sub().is_empty() && has_tile(r, "Spotify")
+    });
+    run(1);
+    live();
+    run(6);
+    assert_eq!(
+        fakes.api.count("playback"),
+        0,
+        "no playback poll before the 15 s cadence: {:?}",
+        fakes.api.calls()
     );
 }

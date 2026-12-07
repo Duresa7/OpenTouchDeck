@@ -651,11 +651,7 @@ impl Screens {
             g.set_draft_playlist_uri(SharedString::new());
         }
         *self.spotify.preview_open.borrow_mut() = true;
-        self.spotify.source.borrow().set_demand(Demand {
-            pages: Vec::new(),
-            plugin_preview: true,
-            queue_preview: true,
-        });
+        // Only PreviewVisible: the Pages in the source's demand belong to Live's round.
         let _ = self
             .spotify
             .source
@@ -667,7 +663,6 @@ impl Screens {
     pub(super) fn close_spotify(&self) {
         if *self.spotify.preview_open.borrow() {
             *self.spotify.preview_open.borrow_mut() = false;
-            self.spotify.source.borrow().set_demand(Demand::default());
             let _ = self
                 .spotify
                 .source
