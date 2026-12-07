@@ -2,11 +2,11 @@ name: release
 
 # The Open TouchDeck 2.0 release: an MSI for the current user, built with WiX. docs/packaging.md describes it.
 #
-#   firmware -> build -> sign hook (programs) -> package -> sign hook (installer) -> updater signature -> verify -> publish
+#   firmware -> firmware signature -> build -> sign hooks and package -> updater signature -> verify -> publish
 #
 # A v2 tag on main runs every stage and ends with a draft release. A run from the Actions tab, or a pull request
-# that touches these files, is a dry run: it builds, packages and verifies the same way, signs the update with a
-# throwaway key, and never publishes.
+# that touches these files, is a dry run. It checks Firmware and updater signatures with throwaway keys and
+# never publishes.
 #
 # Every job runs on a GitHub-hosted runner and none restores a cache.
 # The MSI ships the native app, including the Companion in-process with the normal Firmware bundle embedded.
@@ -54,6 +54,7 @@ jobs:
     outputs:
       revision: ${{ steps.bundle.outputs.revision }}
       sha256: ${{ steps.bundle.outputs.sha256 }}
+      version: ${{ steps.bundle.outputs.version }}
     env:
       # Relative to the workspace and git-ignored (build/): container jobs see a different absolute path.
       NORMAL_BUILD: build/firmware
@@ -95,7 +96,10 @@ jobs:
           shopt -s nullglob
           bundles=("$NORMAL_BUNDLES"/*.tdfw)
           [ "${#bundles[@]}" -eq 1 ]
-          python -B firmware/tools/make_bundle.py --check "${bundles[0]}"
+          checked=$(python -B firmware/tools/make_bundle.py --check "${bundles[0]}")
+          version=$(python -c 'import json, sys; print(json.load(sys.stdin)["version"])' <<< "$checked")
+          LC_ALL=C
+          [[ "$version" =~ ^[[:graph:]]{1,64}$ ]]
           bundle="$NORMAL_BUNDLES/touchdeck.tdfw"
           [ "${bundles[0]}" = "$bundle" ] || mv "${bundles[0]}" "$bundle"
           sha256=$(sha256sum "$bundle" | cut -d' ' -f1)
@@ -104,6 +108,7 @@ jobs:
           {
             echo "sha256=$sha256"
             echo "revision=$revision"
+            echo "version=$version"
           } >> "$GITHUB_OUTPUT"
           echo "touchdeck.tdfw sha256 $sha256"
 
@@ -120,8 +125,85 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'push' && 90 || 3 }}
 
-  build:
+  firmware-signature:
+    name: firmware signature
     needs: firmware
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: ${{ github.event_name == 'push' && 'release' || '' }}
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.bundle.outputs.sha256 }}
+    env:
+      RAW_SHA256: ${{ needs.firmware.outputs.sha256 }}
+      FIRMWARE_VERSION: ${{ needs.firmware.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.firmware.outputs.revision }}
+          fetch-depth: ${{ github.event_name != 'push' && 1 || 0 }}
+          persist-credentials: false
+          sparse-checkout: .github/release-signer
+          filter: blob:none
+      - name: Check the tagged revision before signing
+        if: github.event_name == 'push'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [ "$(git cat-file -t "refs/tags/$RELEASE_TAG")" = tag ]
+          [ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)" ]
+          git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: firmware-bundle
+          path: raw-firmware
+      - name: Check the Firmware from the build job
+        run: |
+          set -euo pipefail
+          echo "$RAW_SHA256  raw-firmware/touchdeck.tdfw" | sha256sum --strict -c -
+          mkdir firmware-for-app
+      - name: Sign the Firmware with the release key
+        if: github.event_name == 'push'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          node .github/release-signer/cli.mjs sign-firmware --firmware-version "$FIRMWARE_VERSION" \
+            raw-firmware/touchdeck.tdfw firmware-for-app/touchdeck.tdfw
+      - name: Sign and verify the Firmware with a throwaway key
+        if: github.event_name != 'push'
+        run: |
+          set -euo pipefail
+          temp=$(mktemp -d "$RUNNER_TEMP/dry-run-firmware.XXXXXX")
+          trap 'rm -rf "$temp"' EXIT
+          key="$temp/firmware.key"
+          signed="$temp/touchdeck.tdfw"
+          node .github/release-signer/cli.mjs generate --write-keys "$key" >/dev/null
+          node .github/release-signer/cli.mjs sign-firmware --firmware-version "$FIRMWARE_VERSION" \
+            --private-key-path "$key" raw-firmware/touchdeck.tdfw "$signed" >/dev/null
+          node .github/release-signer/cli.mjs verify-firmware --firmware-version "$FIRMWARE_VERSION" \
+            "$signed" "$key.pub"
+          cp raw-firmware/touchdeck.tdfw firmware-for-app/touchdeck.tdfw
+      - name: Record the Firmware digest for the app and release
+        id: bundle
+        run: |
+          set -euo pipefail
+          sha256=$(sha256sum firmware-for-app/touchdeck.tdfw | cut -d' ' -f1)
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware-for-app
+          path: firmware-for-app/touchdeck.tdfw
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'push' && 90 || 3 }}
+
+  build:
+    needs: [firmware, firmware-signature]
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
@@ -194,14 +276,15 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: firmware-bundle
+          name: firmware-for-app
           path: firmware-bundle
 
       - name: Build the release program
         working-directory: app
         env:
           TOUCHDECK_FIRMWARE_BUNDLE: ${{ github.workspace }}\firmware-bundle\touchdeck.tdfw
-          TOUCHDECK_FIRMWARE_BUNDLE_SHA256: ${{ needs.firmware.outputs.sha256 }}
+          TOUCHDECK_FIRMWARE_BUNDLE_SHA256: ${{ needs.firmware-signature.outputs.sha256 }}
+          TOUCHDECK_REQUIRE_SIGNED_FIRMWARE: ${{ github.event_name == 'push' && '1' || '0' }}
         run: cargo build --release --locked --package td-app
 
       - name: Check the program's version resource and subsystem
@@ -553,7 +636,7 @@ jobs:
 
   publish:
     name: publish a draft release
-    needs: [rust, build, package, updater-signature, verify-signature, verify-install, verify-old-windows]
+    needs: [rust, build, package, firmware-signature, updater-signature, verify-signature, verify-install, verify-old-windows]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -569,6 +652,7 @@ jobs:
       TAGGED_SHA: ${{ needs.build.outputs.revision }}
       MSI: ${{ needs.package.outputs.msi }}
       SIGNED_SHA256: ${{ needs.updater-signature.outputs.installer-sha256 }}
+      FIRMWARE_SHA256: ${{ needs.firmware-signature.outputs.sha256 }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -578,11 +662,16 @@ jobs:
         with:
           name: updater-signature
           path: signature
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: firmware-for-app
+          path: release-assets
 
       - name: Check the assets belong to this tag and collect them
         run: |
           set -euo pipefail
           echo "$SIGNED_SHA256  release-assets/$MSI" | sha256sum --strict -c -
+          echo "$FIRMWARE_SHA256  release-assets/touchdeck.tdfw" | sha256sum --strict -c -
           tag=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG")
           [ "$(jq -r .object.type <<< "$tag")" = tag ]
           annotation=$(gh api "repos/$GH_REPO/git/tags/$(jq -r .object.sha <<< "$tag")")

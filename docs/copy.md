@@ -481,6 +481,11 @@ A Device's page in Settings, under **Devices**. The pencil beside the Device's n
 | Firmware declined, or consent not answered in 5 min | Declined on this PC. {device} still runs {version}. |
 | Firmware update cancelled | Update stopped. {device} still runs {version}. |
 | Firmware file expired | That file expired. Choose it again, then retry. |
+| Firmware file could not be verified | Couldn't verify this Firmware file. Download it from an Open TouchDeck release. |
+| Firmware file confirmation | It will replace this Device's Firmware. |
+| Unsigned Firmware file dialog title | Install your own Firmware? |
+| Unsigned Firmware file warning | It isn't signed by Open TouchDeck. Only install Firmware you built or trust. |
+| Unsigned Firmware file buttons (default Cancel) | Install, Cancel |
 | Firmware file, a file dialog is already open | A file dialog is already open on this PC. Close it, then retry. |
 | Restart button | Restart |
 | Restart progress | Restarting… |
@@ -808,6 +813,7 @@ Opens from Settings, and from Get more icons in the icon picker.
 | No imported packs | Import an Iconify JSON file to search its icons here. Its license is yours to check. |
 | Imported license | Custom (you provided it) |
 | Import clash | A pack with the same prefix as “{file}” is already installed or offered above. |
+| Windows reserves the imported prefix | This isn't a usable Iconify JSON pack: Windows reserves this prefix. Change the prefix in the JSON file and import it again. |
 | Import too large | “{file}” is larger than 32 MB. |
 | Import invalid | “{file}” isn't an Iconify JSON pack. Choose an Iconify JSON file, such as icons.json. |
 | Too many imports | You can import up to 20 packs. Remove one, then import “{file}” again. |

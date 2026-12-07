@@ -16,6 +16,8 @@ const PKCS8_SEED = Buffer.from('302e020100300506032b657004220420', 'hex');
 const SPKI_KEY = Buffer.from('302a300506032b6570032100', 'hex');
 const SIGNATURE_COMMENT = 'signature from tauri secret key';
 const SINGLE_LINE = /[\t\r\n]/;
+const FIRMWARE_HEADER = Buffer.from('TD-FIRMWARE-SIGNED-1\n');
+const MAX_FIRMWARE_SIZE = 5 * 1024 * 1024;
 
 const MASK = (1n << 64n) - 1n;
 const IV = [0x6a09e667f3bcc908n, 0xbb67ae8584caa73bn, 0x3c6ef372fe94f82bn, 0xa54ff53a5f1d36f1n,
@@ -158,14 +160,67 @@ export async function signFile(path, key, version, { timestamp = Math.floor(Date
   if (!Number.isSafeInteger(timestamp) || timestamp < 0) throw new Error('Invalid timestamp');
   const hash = createHash('blake2b512');
   for await (const chunk of createReadStream(path)) hash.update(chunk);
-  const digest = hash.digest();
-  const signature = sign(null, digest, key.privateKey);
   const comment = `timestamp:${timestamp}\tfile:${name}\tversion:${version}`;
+  return wrap(signatureText(hash.digest(), key, comment));
+}
+
+/** A signed .tdfw contains a header, the length of the raw minisign text and the original ZIP. */
+export function signFirmware(bundle, key, version) {
+  if (!version || version.length > 64 || /[^\x21-\x7e]/.test(version)) {
+    throw new Error('The Firmware version must be 1 to 64 printable ASCII characters');
+  }
+  if (bundle.readUInt32LE(0) !== 0x04034b50) throw new Error('Expected an unsigned Firmware ZIP');
+  const digest = createHash('blake2b512').update(bundle).digest();
+  const signature = Buffer.from(signatureText(digest, key, `kind:firmware\tversion:${version}`), 'utf8');
+  const length = Buffer.alloc(2);
+  length.writeUInt16LE(signature.length);
+  const signed = Buffer.concat([FIRMWARE_HEADER, length, signature, bundle]);
+  if (signed.length > MAX_FIRMWARE_SIZE) throw new Error('The signed Firmware exceeds 5 MiB');
+  return signed;
+}
+
+/** Checks the serialized Firmware bundle against the public key and version. */
+export function verifyFirmware(bundle, wrappedKey, version) {
+  const start = FIRMWARE_HEADER.length + 2;
+  if (bundle.length < start || !bundle.subarray(0, FIRMWARE_HEADER.length).equals(FIRMWARE_HEADER)) {
+    throw new Error('Missing Firmware signature');
+  }
+  const end = start + bundle.readUInt16LE(FIRMWARE_HEADER.length);
+  const payload = bundle.subarray(end);
+  if (bundle.length > MAX_FIRMWARE_SIZE || payload.length < 4 || payload.readUInt32LE(0) !== 0x04034b50) {
+    throw new Error('Invalid signed Firmware ZIP');
+  }
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bundle.subarray(start, end));
+  const [untrusted, body, comment, global] = text.split('\n');
+  const trusted = `kind:firmware\tversion:${version}`;
+  if (!untrusted.startsWith('untrusted comment: ') || comment !== `trusted comment: ${trusted}`) {
+    throw new Error('Firmware signature comment does not match the version');
+  }
+  const keyText = decodeBase64(wrappedKey, 'The public key').toString('utf8');
+  const key = decodeBase64(keyText.split('\n')[1] ?? '', 'The public key');
+  const packet = decodeBase64(body ?? '', 'The Firmware signature');
+  const commentSignature = decodeBase64(global ?? '', 'The Firmware comment signature');
+  if (key.length !== 42 || !key.subarray(0, 2).equals(ALG) ||
+      packet.length !== 74 || !packet.subarray(0, 2).equals(ALG_PREHASHED) ||
+      !packet.subarray(2, 10).equals(key.subarray(2, 10)) || commentSignature.length !== 64) {
+    throw new Error('Invalid Firmware signature or public key');
+  }
+  const publicKey = createPublicKey({ key: Buffer.concat([SPKI_KEY, key.subarray(10)]), format: 'der', type: 'spki' });
+  const signature = packet.subarray(10);
+  const digest = createHash('blake2b512').update(payload).digest();
+  if (!verify(null, digest, publicKey, signature) ||
+      !verify(null, Buffer.concat([signature, Buffer.from(trusted)]), publicKey, commentSignature)) {
+    throw new Error('Firmware signature does not verify');
+  }
+}
+
+function signatureText(digest, key, comment) {
+  const signature = sign(null, digest, key.privateKey);
   const signed = Buffer.concat([signature, Buffer.from(comment, 'utf8')]);
   const global = sign(null, signed, key.privateKey);
   if (!verify(null, digest, key.publicKey, signature) || !verify(null, signed, key.publicKey, global)) {
     throw new Error('The new signature did not verify');
   }
   const packet = Buffer.concat([ALG_PREHASHED, key.keyId, signature]);
-  return wrap(`untrusted comment: ${SIGNATURE_COMMENT}\n${packet.toString('base64')}\ntrusted comment: ${comment}\n${global.toString('base64')}\n`);
+  return `untrusted comment: ${SIGNATURE_COMMENT}\n${packet.toString('base64')}\ntrusted comment: ${comment}\n${global.toString('base64')}\n`;
 }

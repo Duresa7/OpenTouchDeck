@@ -140,3 +140,52 @@ test('the CLI reads the key from a path or from TAURI_SIGNING_PRIVATE_KEY like t
   await assert.rejects(cli(['sign', file], { TAURI_SIGNING_PRIVATE_KEY_PATH: keyPath }), /--app-version is required/);
   await assert.rejects(cli(['sign', '--app-version', '1.0.0', file], { TAURI_SIGNING_PRIVATE_KEY_PATH: keyPath, TAURI_SIGNING_PRIVATE_KEY: secret }), /not both/);
 });
+
+test('the CLI embeds a firmware-only signature over the unchanged bundle', async t => {
+  const dir = await folder(t);
+  const file = join(dir, 'input.tdfw');
+  const output = join(dir, 'touchdeck.tdfw');
+  const keyPath = join(dir, 'disposable.key');
+  const bundle = await readFile(new URL('../../app/crates/td-link/tests/fixtures/touchdeck-test.tdfw', import.meta.url));
+  await writeFile(file, bundle);
+  await writeFile(keyPath, tauri.privateKey);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('TAURI_')));
+  await run(process.execPath, [CLI, 'sign-firmware', '--firmware-version', 'test-only', '--private-key-path', keyPath, file, output], {
+    env: { ...env, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: tauri.password },
+  });
+  const signed = await readFile(output);
+  const header = Buffer.from('TD-FIRMWARE-SIGNED-1\n');
+  assert.deepEqual(signed.subarray(0, header.length), header);
+  const start = header.length + 2;
+  const end = start + signed.readUInt16LE(header.length);
+  assert.deepEqual(signed.subarray(end), bundle);
+  assert.deepEqual(await readFile(file), bundle);
+  const signature = signed.subarray(start, end).toString('base64');
+  assert.equal(await verifyInstaller(file, signature, tauri.publicKey), 'kind:firmware\tversion:test-only');
+  assert.deepEqual(signed, await readFile(new URL('../../app/crates/td-companion/tests/fixtures/signed-normal.tdfw', import.meta.url)));
+  bundle[10] ^= 1;
+  await writeFile(file, bundle);
+  await assert.rejects(verifyInstaller(file, signature, tauri.publicKey), /Invalid installer signature/);
+});
+
+test('the CLI verifies a firmware signature made with a fresh key', async t => {
+  const dir = await folder(t);
+  const input = fileURLToPath(new URL('../../app/crates/td-link/tests/fixtures/touchdeck-test.tdfw', import.meta.url));
+  const output = join(dir, 'signed.tdfw');
+  const key = join(dir, 'disposable.key');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('TAURI_')));
+  const cli = args => run(process.execPath, [CLI, ...args], { env });
+  const verify = (version, publicKey = `${key}.pub`) => cli(['verify-firmware', '--firmware-version', version, output, publicKey]);
+  await cli(['generate', '--write-keys', key]);
+  await cli(['sign-firmware', '--firmware-version', 'test-only', '--private-key-path', key, input, output]);
+  await verify('test-only');
+  await assert.rejects(verify('other'), /signature comment does not match the version/);
+  const otherKey = join(dir, 'other.pub');
+  await writeFile(otherKey, tauri.publicKey);
+  await assert.rejects(verify('test-only', otherKey), /Invalid Firmware signature or public key/);
+
+  const signed = await readFile(output);
+  signed[signed.length - 1] ^= 1;
+  await writeFile(output, signed);
+  await assert.rejects(verify('test-only'), /Firmware signature does not verify/);
+});

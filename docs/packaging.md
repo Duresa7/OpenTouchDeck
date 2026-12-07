@@ -36,20 +36,21 @@ The MSI ships `td-app.exe`, which runs the Companion in-process; there is no sep
 ### Stages
 
 ```text
-firmware -> build -> sign hook (programs) -> package -> sign hook (installer) -> updater signature -> verify -> publish
+firmware -> firmware signature -> build -> sign hooks and package -> updater signature -> verify -> publish
 ```
 
 | Stage | Job | What it does |
 |---|---|---|
 | 1. Firmware | `firmware`, ubuntu-24.04 (`espressif/idf:v6.1`) | Builds the normal ESP32-S3 Firmware with no cache, checks it is radio-free (`firmware/tools/radio_guard.py normal` and `firmware/tools/test_radio_guard.py`), packs and checks `touchdeck.tdfw` (`firmware/tools/make_bundle.py`), and uploads it as `firmware-bundle` with its SHA-256 |
-| 2. Build | `build`, windows-latest | For a tag: checks that the tag is annotated, is `v` plus the version of `td-app`, and that its commit is on `main`. Downloads `firmware-bundle`, installs the Rust toolchain `app/rust-toolchain.toml` pins, runs `cargo build --release --locked -p td-app` with `TOUCHDECK_FIRMWARE_BUNDLE` and `TOUCHDECK_FIRMWARE_BUNDLE_SHA256` set so `td-companion` embeds that exact normal bundle (the radio bundle stays unset), and checks the program's version resource and that it is a Windows GUI program (`app/scripts/check_exe.ps1`) |
+| Firmware signature | `firmware-signature`, ubuntu-24.04 | Checks the bundle's recorded digest. For an annotated tag on `main`, signs it in the `release` environment with the updater key. Dry runs sign and verify a copy with a throwaway key. Uploads the bundle for the app as `firmware-for-app` and records its SHA-256. |
+| 2. Build | `build`, windows-latest | For a tag, checks that the tag is annotated, is `v` plus the version of `td-app` and that its commit is on `main`. Downloads `firmware-for-app` and builds with the pinned Rust toolchain. `TOUCHDECK_FIRMWARE_BUNDLE` and `TOUCHDECK_FIRMWARE_BUNDLE_SHA256` pin the exact bundle, and `TOUCHDECK_REQUIRE_SIGNED_FIRMWARE=1` requires the release signature on a tag. The job checks the program's version resource and Windows GUI subsystem with `app/scripts/check_exe.ps1`. |
 | 3. Upload | same job | Uploads the unsigned program as the workflow artifact `unsigned-binaries` |
 | 4. Sign the programs | `sign hook (programs)` | Has the selected provider sign every program, or passes them through. Uploads `binaries` |
 | 5. Package | `package`, windows-latest | Builds `OpenTouchDeck-X.Y.Z-windows-x64.msi` with WiX from `app/installer/OpenTouchDeck.wxs` and the programs in `binaries`. Uploads `unsigned-installer` |
 | 6. Sign the installer | `sign hook (installer)` | The same hook for the MSI. Uploads `installer` |
 | 7. Update signature | `updater signature`, ubuntu-24.04 | Signs the MSI with the updater key ([ADR 0005](adr/0005-updater-keeps-the-signing-key.md)) through `.github/release-signer` |
 | 8. Verify | three jobs | See [What verify proves](#what-verify-proves) |
-| 9. Publish | `publish a draft release`, ubuntu-24.04 | For a tag only: uploads the MSI, its `.sig` and `SHA256SUMS` to a **draft** release with the tag's message as its notes, then checks the uploaded names and sizes. It never publishes the draft |
+| 9. Publish | `publish a draft release`, ubuntu-24.04 | For a tag only: uploads the MSI, its `.sig`, signed `touchdeck.tdfw` and `SHA256SUMS` to a **draft** release with the tag's message as its notes, then checks the uploaded names and sizes. It never publishes the draft |
 
 Rules every job keeps, so a signing service can trust the result:
 
@@ -57,7 +58,7 @@ Rules every job keeps, so a signing service can trust the result:
 - **No caches.** A release job restores no Rust or tool cache, so nothing from an earlier run reaches a release. The pull request checks use caches; the release doesn't call them with caches on.
 - **Releases come only from tags on `main`.** `build` refuses any other tag.
 - **Third-party actions are pinned to a full commit SHA**, with the version in a comment. `firmware` and `build` use none besides GitHub's own checkout and artifact actions.
-- **Each job has the least permissions it needs.** Only `publish` may write to the repository. Only the update signature job, and a sign hook with a provider selected, enter the `release` environment, which holds the secrets, allows only `main` and `v*` tags, and waits for the maintainer's approval.
+- **Each job has the least permissions it needs.** Only `publish` may write to the repository. The Firmware and updater signature jobs and any sign hook with a provider selected enter the protected `release` environment on a release. It holds the secrets, allows only `main` and `v*` tags and waits for the maintainer's approval.
 
 ### A release and a dry run
 
@@ -70,7 +71,9 @@ git tag -a v2.0.0 -m "<notes>"
 git push origin v2.0.0
 ```
 
-Approve the `release` environment when the run asks, then review the draft on the Releases page. If the source needs a fix, ship the next version instead of moving the tag.
+The tagged release asks for `release` environment approval twice for minisign. Approve the Firmware signature before the app builds, then approve the updater signature after the MSI is packaged. Review the draft on the Releases page. If the source needs a fix, ship the next version instead of moving the tag.
+
+The tagged app bundles signed Firmware. **Install from a file** also accepts custom unsigned Firmware ZIPs after a warning, with **Cancel** selected by default. The app refuses picked files with invalid signatures before asking for consent. [ADR 0016](adr/0016-sign-firmware-bundles.md).
 
 A **pre-release** is the same, with a tag such as `v2.0.0-preview.1` after `python app/scripts/release_version.py bump 2.0.0-preview.1` has merged. When you publish its draft, tick **Set as a pre-release** and untick **Set as the latest release**. The 1.x updater reads `releases/latest/download/latest.json`, and GitHub's latest release never points at a pre-release; a 2.0 release has no `latest.json` anyway. The 2.0 updater skips pre-releases, so nobody is moved onto one, while a copy running a pre-release is offered the final: `2.0.0` is newer than `2.0.0-preview.1`.
 
@@ -80,7 +83,7 @@ A **dry run** runs the same jobs and never publishes. Start one from the Actions
 gh workflow run release.yml --ref <branch>
 ```
 
-A pull request that changes the pipeline's own files (the two workflows, `app/installer/`, `.github/release-signer/` and the two check scripts) starts a dry run too. A dry run differs from a release in three ways: it never signs with Authenticode, it makes the update signature with a throwaway key that is deleted in the same step, and it has no publish job. It needs no secret and no approval, and its artifacts expire after three days.
+A pull request that changes the pipeline's own files (the two workflows, `app/installer/`, `.github/release-signer/` and the two check scripts) starts a dry run too. A dry run signs and verifies a Firmware copy with a throwaway key and embeds the build's SHA-256-pinned unsigned Firmware. The MSI updater signature uses its own throwaway key. The Authenticode hooks pass files through and the publish job is skipped. The run needs no secret or approval, and its artifacts expire after three days.
 
 ### Sign hooks
 
@@ -134,5 +137,5 @@ The public half of the updater key is committed at `.github/release-signer/updat
 
 - **The 1.x to 2.0 move.** A 2.0 release has no `latest.json`. Installed 1.x copies read that file and run what it names as the 1.x installer, so publishing one for an MSI would break their updates. The maintainer replaces 1.x by hand as described above.
 - **Update UI.** The native host checks after startup and about daily on Windows, with status in the Companion snapshot. `updates().install_now(&handle)` reverifies the staged MSI, launches Windows Installer and requests the normal bounded shutdown. The update UI is separate work.
-- **Firmware assets and the radio build.** `release.yml` builds the normal Firmware bundle and embeds it in `td-app.exe` (verified by SHA-256). Wiring the opt-in radio bundle and uploading standalone `.tdfw` files to the draft release are not in `release.yml` yet.
+- **The radio build.** The draft release ships the same signed normal `touchdeck.tdfw` that `td-app.exe` embeds. Wiring the opt-in radio bundle is separate work.
 - **A signing provider.** Apply to one, then set `CODE_SIGNING_PROVIDER`. Once files are signed, remove the draft notice from the [code signing policy](code-signing.md) and link the policy from the release notes.
