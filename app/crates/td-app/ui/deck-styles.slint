@@ -721,9 +721,19 @@ component MeterHero inherits Rectangle {
             y: root.height - root.strip;
             width: root.width;
             height: root.strip;
-            background: root.strip-color;
-            opacity: root.content-opacity;
+            clip: true;
             accessible-role: none;
+
+            Rectangle {
+                x: 0px;
+                y: -(root.height - root.strip);
+                width: root.width;
+                height: root.height;
+                border-radius: DeckTheme.tile-radius * root.unit;
+                background: root.strip-color;
+                opacity: root.content-opacity;
+                accessible-role: none;
+            }
         }
     }
 
@@ -736,9 +746,19 @@ component MeterHero inherits Rectangle {
             y: 0px;
             width: root.strip;
             height: root.height;
-            background: root.strip-color;
-            opacity: root.content-opacity;
+            clip: true;
             accessible-role: none;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                border-radius: DeckTheme.tile-radius * root.unit;
+                background: root.strip-color;
+                opacity: root.content-opacity;
+                accessible-role: none;
+            }
         }
 
         StyleText {
@@ -976,29 +996,36 @@ component MeterArc inherits Rectangle {
     private property <bool> tall: root.height >= 210 * root.unit;
     private property <bool> compact: root.width < 180 * root.unit || root.height < 120 * root.unit;
     private property <length> pad-x: (root.compact ? 12 : 18) * root.unit;
-    private property <length> pad-y: (root.compact ? 10 : root.tall ? 20 : 12) * root.unit;
+    private property <length> pad-y: (root.compact ? 8 : root.tall ? 20 : 12) * root.unit;
     private property <float> content-opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
     private property <bool> show-fill: !root.is-no-data && root.fraction > 0;
     private property <angle> sweep: clamp(root.fraction, 0.001, 1) * 180deg;
-    private property <string> fill-commands: "M8 50 A42 42 0 0 1 "
-        + (50 - 42 * cos(root.sweep)) + " "
-        + (50 - 42 * sin(root.sweep));
+    // Viewbox 0..100 x 0..52 matches the semicircle closely; Path insets by stroke-width / 2 itself.
+    private property <string> fill-commands: "M2 50 A48 48 0 0 1 "
+        + (50 - 48 * cos(root.sweep)) + " "
+        + (50 - 48 * sin(root.sweep));
 
     // 1x1 layout: label at top, half-circle arch in centre with nested headline, optional bottom cue/caption.
     if !root.wide && !root.tall: arc-small := Rectangle {
         private property <bool> has-bottom: root.has-cue || root.caption != "";
-        private property <length> arc-w: min(
-            max(0px, root.width - 2 * root.pad-x),
-            (self.has-bottom ? 126 : 148) * root.unit
-        );
-        private property <length> arc-h: self.arc-w * 0.58;
+        private property <length> label-h: (root.compact ? 20 : 24) * root.unit;
+        private property <length> bottom-h: (root.compact ? 18 : 20) * root.unit;
+        private property <length> arc-top: root.pad-y + self.label-h + 2 * root.unit;
+        private property <length> arc-bottom: root.pad-y + (self.has-bottom ? self.bottom-h + 4 * root.unit : 0px);
+        private property <length> avail-h: max(0px, root.height - self.arc-top - self.arc-bottom);
         private property <length> stroke-w: max(2px, (root.compact ? 8 : 10) * root.unit);
+        private property <length> max-w-from-h: max(0px, (self.avail-h - self.stroke-w) / 0.52) + self.stroke-w;
+        private property <length> arc-w: min(
+            min(max(0px, root.width - 2 * root.pad-x), self.max-w-from-h),
+            (self.has-bottom ? 132 : 156) * root.unit
+        );
+        private property <length> arc-h: max(self.stroke-w, (self.arc-w - self.stroke-w) * 0.52 + self.stroke-w);
 
         StyleText {
             x: root.pad-x;
             y: root.pad-y;
             width: max(0px, root.width - 2 * root.pad-x);
-            height: 24 * root.unit;
+            height: arc-small.label-h;
             text: root.label;
             color: DeckTheme.ink-2;
             font-size: (root.compact ? 15 : 20) * root.unit;
@@ -1007,9 +1034,7 @@ component MeterArc inherits Rectangle {
 
         Rectangle {
             x: (root.width - arc-small.arc-w) / 2;
-            y: arc-small.has-bottom
-                ? root.pad-y + 26 * root.unit
-                : root.pad-y + 30 * root.unit + max(0px, (root.height - 2 * root.pad-y - 30 * root.unit - arc-small.arc-h) / 2);
+            y: arc-small.arc-top + max(0px, (arc-small.avail-h - arc-small.arc-h) / 2);
             width: arc-small.arc-w;
             height: arc-small.arc-h;
             opacity: root.content-opacity;
@@ -1021,8 +1046,9 @@ component MeterArc inherits Rectangle {
                 viewbox-x: 0;
                 viewbox-y: 0;
                 viewbox-width: 100;
-                viewbox-height: 58;
-                commands: "M8 50 A42 42 0 0 1 92 50";
+                viewbox-height: 52;
+                fit: contain;
+                commands: "M2 50 A48 48 0 0 1 98 50";
                 fill: transparent;
                 stroke: DeckTheme.track;
                 stroke-width: arc-small.stroke-w;
@@ -1036,7 +1062,8 @@ component MeterArc inherits Rectangle {
                 viewbox-x: 0;
                 viewbox-y: 0;
                 viewbox-width: 100;
-                viewbox-height: 58;
+                viewbox-height: 52;
+                fit: contain;
                 commands: root.fill-commands;
                 fill: transparent;
                 stroke: root.meter-color;
@@ -1047,14 +1074,14 @@ component MeterArc inherits Rectangle {
 
             StyleText {
                 x: parent.width * 0.16;
-                y: parent.height * 0.42;
+                y: parent.height * 0.36;
                 width: parent.width * 0.68;
-                height: parent.height * 0.56;
+                height: parent.height * 0.64;
                 text: root.headline;
                 color: root.headline-color;
                 font-family: DeckTheme.value-font;
                 font-weight: StyleTheme.weight-semibold;
-                font-size: (root.compact ? 20 : arc-small.has-bottom ? 24 : 28) * root.unit;
+                font-size: min(28 * root.unit, arc-small.arc-h * 0.36);
                 horizontal-alignment: center;
                 vertical-alignment: bottom;
             }
@@ -1062,9 +1089,9 @@ component MeterArc inherits Rectangle {
 
         if root.has-cue: StatusCue {
             x: root.pad-x;
-            y: root.height - root.pad-y - 20 * root.unit;
+            y: root.height - root.pad-y - arc-small.bottom-h;
             width: max(0px, root.width - 2 * root.pad-x);
-            height: 20 * root.unit;
+            height: arc-small.bottom-h;
             text: root.cue-text;
             light-color: root.cue-light;
             text-color: root.cue-ink;
@@ -1076,9 +1103,9 @@ component MeterArc inherits Rectangle {
 
         if !root.has-cue && root.caption != "": StyleText {
             x: root.pad-x;
-            y: root.height - root.pad-y - 20 * root.unit;
+            y: root.height - root.pad-y - arc-small.bottom-h;
             width: max(0px, root.width - 2 * root.pad-x);
-            height: 20 * root.unit;
+            height: arc-small.bottom-h;
             text: root.caption;
             color: DeckTheme.ink-2;
             font-size: (root.compact ? 13 : 16) * root.unit;
@@ -1089,9 +1116,14 @@ component MeterArc inherits Rectangle {
 
     // 2x1 layout: large half-circle arc on left, label + caption + cue on right.
     if root.wide && !root.tall: arc-wide := Rectangle {
-        private property <length> arc-w: 176 * root.unit;
-        private property <length> arc-h: self.arc-w * 0.58;
-        private property <length> stroke-w: max(2.5px, 12 * root.unit);
+        private property <length> stroke-w: max(2.5px, (root.compact ? 10 : 12) * root.unit);
+        private property <length> avail-h: max(0px, root.height - 2 * root.pad-y);
+        private property <length> max-w-from-h: max(0px, (self.avail-h - self.stroke-w) / 0.52) + self.stroke-w;
+        private property <length> arc-w: min(
+            min(max(0px, root.width * 0.45), self.max-w-from-h),
+            176 * root.unit
+        );
+        private property <length> arc-h: max(self.stroke-w, (self.arc-w - self.stroke-w) * 0.52 + self.stroke-w);
         private property <length> text-x: root.pad-x + self.arc-w + 24 * root.unit;
 
         Rectangle {
@@ -1108,8 +1140,9 @@ component MeterArc inherits Rectangle {
                 viewbox-x: 0;
                 viewbox-y: 0;
                 viewbox-width: 100;
-                viewbox-height: 58;
-                commands: "M8 50 A42 42 0 0 1 92 50";
+                viewbox-height: 52;
+                fit: contain;
+                commands: "M2 50 A48 48 0 0 1 98 50";
                 fill: transparent;
                 stroke: DeckTheme.track;
                 stroke-width: arc-wide.stroke-w;
@@ -1123,7 +1156,8 @@ component MeterArc inherits Rectangle {
                 viewbox-x: 0;
                 viewbox-y: 0;
                 viewbox-width: 100;
-                viewbox-height: 58;
+                viewbox-height: 52;
+                fit: contain;
                 commands: root.fill-commands;
                 fill: transparent;
                 stroke: root.meter-color;
@@ -1134,14 +1168,14 @@ component MeterArc inherits Rectangle {
 
             StyleText {
                 x: parent.width * 0.16;
-                y: parent.height * 0.44;
+                y: parent.height * 0.36;
                 width: parent.width * 0.68;
-                height: parent.height * 0.54;
+                height: parent.height * 0.64;
                 text: root.headline;
                 color: root.headline-color;
                 font-family: DeckTheme.value-font;
                 font-weight: StyleTheme.weight-semibold;
-                font-size: 30 * root.unit;
+                font-size: min(30 * root.unit, arc-wide.arc-h * 0.36);
                 horizontal-alignment: center;
                 vertical-alignment: bottom;
             }
@@ -1186,9 +1220,16 @@ component MeterArc inherits Rectangle {
 
     // 2x2 / tall layout: header at top, wide cockpit arc in centre, caption below.
     if root.tall: arc-tall := Rectangle {
-        private property <length> arc-w: min(root.width - 2 * root.pad-x, 300 * root.unit);
-        private property <length> arc-h: self.arc-w * 0.58;
         private property <length> stroke-w: max(3px, 16 * root.unit);
+        private property <length> arc-top: root.pad-y + 38 * root.unit;
+        private property <length> arc-bottom: root.pad-y + (root.caption != "" ? 36 * root.unit : 0px);
+        private property <length> avail-h: max(0px, root.height - self.arc-top - self.arc-bottom);
+        private property <length> max-w-from-h: max(0px, (self.avail-h - self.stroke-w) / 0.52) + self.stroke-w;
+        private property <length> arc-w: min(
+            min(max(0px, root.width - 2 * root.pad-x), self.max-w-from-h),
+            300 * root.unit
+        );
+        private property <length> arc-h: max(self.stroke-w, (self.arc-w - self.stroke-w) * 0.52 + self.stroke-w);
 
         HorizontalLayout {
             x: root.pad-x;
@@ -1220,7 +1261,7 @@ component MeterArc inherits Rectangle {
 
         Rectangle {
             x: (root.width - arc-tall.arc-w) / 2;
-            y: root.pad-y + 42 * root.unit + max(0px, (root.height - 2 * root.pad-y - 84 * root.unit - arc-tall.arc-h) / 2);
+            y: arc-tall.arc-top + max(0px, (arc-tall.avail-h - arc-tall.arc-h) / 2);
             width: arc-tall.arc-w;
             height: arc-tall.arc-h;
             opacity: root.content-opacity;
@@ -1232,8 +1273,9 @@ component MeterArc inherits Rectangle {
                 viewbox-x: 0;
                 viewbox-y: 0;
                 viewbox-width: 100;
-                viewbox-height: 58;
-                commands: "M8 50 A42 42 0 0 1 92 50";
+                viewbox-height: 52;
+                fit: contain;
+                commands: "M2 50 A48 48 0 0 1 98 50";
                 fill: transparent;
                 stroke: DeckTheme.track;
                 stroke-width: arc-tall.stroke-w;
@@ -1247,7 +1289,8 @@ component MeterArc inherits Rectangle {
                 viewbox-x: 0;
                 viewbox-y: 0;
                 viewbox-width: 100;
-                viewbox-height: 58;
+                viewbox-height: 52;
+                fit: contain;
                 commands: root.fill-commands;
                 fill: transparent;
                 stroke: root.meter-color;
@@ -1258,14 +1301,14 @@ component MeterArc inherits Rectangle {
 
             StyleText {
                 x: parent.width * 0.16;
-                y: parent.height * 0.44;
+                y: parent.height * 0.36;
                 width: parent.width * 0.68;
-                height: parent.height * 0.54;
+                height: parent.height * 0.64;
                 text: root.headline;
                 color: root.headline-color;
                 font-family: DeckTheme.value-font;
                 font-weight: StyleTheme.weight-semibold;
-                font-size: 52 * root.unit;
+                font-size: min(52 * root.unit, arc-tall.arc-h * 0.36);
                 horizontal-alignment: center;
                 vertical-alignment: bottom;
             }
@@ -1311,26 +1354,48 @@ component MeterLevel inherits Rectangle {
     private property <bool> show-fill: !root.is-no-data && root.fraction > 0;
     private property <length> line-h: max(2px, 3 * root.unit);
     private property <length> fill-h: root.height * root.fraction;
+    private property <length> line-y: clamp(root.height - root.fill-h, 0px, max(0px, root.height - root.line-h));
 
-    // Flat reservoir fill and crisp waterline behind text.
+    // Flat reservoir fill and crisp waterline behind text, clipped to a full-tile rounded shape
+    // so the software renderer (which clips to plain rects) never leaks past the Tile corners.
     if root.show-fill: Rectangle {
         x: 0px;
         y: root.height - root.fill-h;
         width: root.width;
         height: root.fill-h;
-        background: root.reservoir-color;
-        opacity: root.content-opacity;
+        clip: true;
         accessible-role: none;
+
+        Rectangle {
+            x: 0px;
+            y: -(root.height - root.fill-h);
+            width: root.width;
+            height: root.height;
+            border-radius: DeckTheme.tile-radius * root.unit;
+            background: root.reservoir-color;
+            opacity: root.content-opacity;
+            accessible-role: none;
+        }
     }
 
     if root.show-fill: Rectangle {
         x: 0px;
-        y: clamp(root.height - root.fill-h, 0px, max(0px, root.height - root.line-h));
+        y: root.line-y;
         width: root.width;
         height: root.line-h;
-        background: root.meter-color;
-        opacity: root.content-opacity;
+        clip: true;
         accessible-role: none;
+
+        Rectangle {
+            x: 0px;
+            y: -root.line-y;
+            width: root.width;
+            height: root.height;
+            border-radius: DeckTheme.tile-radius * root.unit;
+            background: root.meter-color;
+            opacity: root.content-opacity;
+            accessible-role: none;
+        }
     }
 
     // 1x1 and 2x2: vertical stack over reservoir.
@@ -2170,8 +2235,9 @@ export component VolumeTile inherits Rectangle {
     private property <float> clamped-level: clamp(root.level, 0, 1);
     private property <length> pad: StyleTheme.bar-pad * root.unit;
     private property <length> glyph-size: StyleTheme.font-glyph * root.unit;
-    private property <length> gap: StyleTheme.bar-gap * root.unit;
-    private property <length> value-width: StyleTheme.bar-value-w * root.unit;
+    private property <length> header-gap: (root.wide ? StyleTheme.bar-gap : 8) * root.unit;
+    private property <length> header-w: max(0px, root.width - 2 * root.pad - root.glyph-size - root.header-gap);
+    private property <bool> show-label: root.label != "" && root.header-w >= 112 * root.unit;
     private property <length> track-x: root.pad;
     private property <length> track-y: root.height - StyleTheme.bar-track-bottom * root.unit;
     private property <length> track-w: max(0px, root.width - 2 * root.pad);
@@ -2211,31 +2277,39 @@ export component VolumeTile inherits Rectangle {
         }
     }
 
-    // Label between mute glyph and numeric value.
-    StyleText {
-        x: root.pad + root.glyph-size + root.gap;
+    // Label and numeric value to the right of the mute part. At 1x1 the value shrinks so
+    // "Volume" fits without truncating; on very narrow Tiles the label drops altogether.
+    HorizontalLayout {
+        x: root.pad + root.glyph-size + root.header-gap;
         y: root.pad;
-        width: max(0px, root.width - root.pad - root.value-width - root.gap - self.x);
+        width: root.header-w;
         height: StyleTheme.bar-line-h * root.unit;
-        text: root.label;
-        color: DeckTheme.ink-2;
-        font-size: StyleTheme.font-label * root.unit;
-        opacity: root.part-opacity;
-    }
+        spacing: (root.wide ? StyleTheme.bar-gap : 6) * root.unit;
 
-    // Numeric value at top right.
-    StyleText {
-        x: root.width - root.pad - root.value-width;
-        y: root.pad;
-        width: root.value-width;
-        height: StyleTheme.bar-line-h * root.unit;
-        text: root.available && !root.stale ? round(root.clamped-level * 100) : "--";
-        color: DeckTheme.ink;
-        font-size: StyleTheme.font-value * root.unit;
-        font-family: DeckTheme.value-font;
-        font-weight: StyleTheme.weight-semibold;
-        horizontal-alignment: right;
-        opacity: root.part-opacity;
+        if root.show-label: StyleText {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.label;
+            color: DeckTheme.ink-2;
+            font-size: (root.wide ? StyleTheme.font-label : 20) * root.unit;
+            opacity: root.part-opacity;
+        }
+
+        if !root.show-label: Rectangle {
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+
+        StyleText {
+            horizontal-stretch: 0;
+            text: root.available && !root.stale ? round(root.clamped-level * 100) : "--";
+            color: DeckTheme.ink;
+            font-size: (root.wide ? StyleTheme.font-value : 26) * root.unit;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            horizontal-alignment: right;
+            opacity: root.part-opacity;
+        }
     }
 
     // Style A: Chunky pill fill with inner thumb grip.
@@ -2384,6 +2458,7 @@ export component VolumeTile inherits Rectangle {
                 y: 0px;
                 width: vol-fader.cap-x + vol-fader.cap-w / 2;
                 height: parent.height;
+                border-radius: self.height / 2;
                 background: root.fill-color;
                 accessible-role: none;
             }
@@ -2490,6 +2565,7 @@ component NowPlayingSplit inherits Rectangle {
     private property <length> title-y: max(0px, !root.show-controls ? (root.height - root.block) / 2
         : root.top + root.block <= root.row-y ? root.top : (20 * root.unit + root.row-y - root.block) / 2);
 
+    border-radius: DeckTheme.tile-radius * root.unit;
     background: !root.show-controls && root.pressed-part == "play_pause" ? DeckTheme.tile-raised : transparent;
 
     if root.art-size > 0: Rectangle {
@@ -2579,6 +2655,7 @@ component NowPlayingPoster inherits Rectangle {
 
     private property <bool> named: root.state > 0;
     private property <bool> show-controls: root.named && root.controls;
+    private property <bool> compact: root.height < 120 * root.unit;
     private property <bool> tall-controls: root.show-controls && root.height >= 200 * root.unit;
     private property <bool> short-controls: root.show-controls && root.height < 200 * root.unit;
     private property <bool> has-cover: root.cover.width > 0 && root.state != 0;
@@ -2592,7 +2669,9 @@ component NowPlayingPoster inherits Rectangle {
         y: 0px;
         width: root.width;
         height: root.height;
+        border-radius: DeckTheme.tile-radius * root.unit;
         background: root.has-cover ? DeckTheme.bg : DeckTheme.tile;
+        clip: true;
         accessible-role: none;
 
         if root.has-cover: Image {
@@ -2605,14 +2684,23 @@ component NowPlayingPoster inherits Rectangle {
     }
 
     // Mode 1: no separate transport parts (1x1 or 2x1 without controls) — bottom opaque scrim + corner badge.
-    if !root.show-controls: Rectangle {
-        private property <length> scrim-h: min(root.height * 0.52, (root.named ? 68 : 54) * root.unit);
+    if !root.show-controls: poster-small := Rectangle {
+        private property <length> scrim-h: min(
+            root.height * 0.58,
+            (root.named ? (root.compact ? 56 : 68) : 50) * root.unit
+        );
+        private property <length> title-h: (root.compact ? 24 : 28) * root.unit;
+        private property <length> artist-h: (root.compact ? 18 : 22) * root.unit;
+        private property <bool> show-artist: root.named && root.artist != "" && self.scrim-h >= 48 * root.unit;
+        private property <length> text-block-h: self.title-h + (self.show-artist ? self.artist-h : 0px);
+        private property <length> badge-s: (root.compact ? 28 : 34) * root.unit;
+        private property <length> badge-pad: (root.compact ? 8 : 12) * root.unit;
 
         if root.named: Rectangle {
-            x: root.width - 12 * root.unit - self.width;
-            y: 12 * root.unit;
-            width: 34 * root.unit;
-            height: 34 * root.unit;
+            x: root.width - poster-small.badge-pad - self.width;
+            y: poster-small.badge-pad;
+            width: poster-small.badge-s;
+            height: poster-small.badge-s;
             border-radius: self.width / 2;
             background: root.pressed-part == "play_pause" ? DeckTheme.accent : DeckTheme.bg;
             border-width: max(1px, 1.5 * root.unit);
@@ -2622,7 +2710,7 @@ component NowPlayingPoster inherits Rectangle {
             StyleGlyph {
                 width: parent.width;
                 height: parent.height;
-                font-size: 16 * root.unit;
+                font-size: (root.compact ? 14 : 16) * root.unit;
                 color: root.pressed-part == "play_pause" ? DeckTheme.bg : DeckTheme.ink;
                 text: root.state == 1 ? "\u{F04B}" : "\u{F04C}";
             }
@@ -2631,9 +2719,11 @@ component NowPlayingPoster inherits Rectangle {
         // Opaque flat scrim (DeckTheme.bg #081018 -> 16.88:1 ink, 6.65:1 ink-2).
         Rectangle {
             x: 0px;
-            y: root.height - parent.scrim-h;
+            y: root.height - poster-small.scrim-h;
             width: root.width;
-            height: parent.scrim-h;
+            height: poster-small.scrim-h;
+            border-bottom-left-radius: DeckTheme.tile-radius * root.unit;
+            border-bottom-right-radius: DeckTheme.tile-radius * root.unit;
             background: root.pressed-part == "play_pause" ? DeckTheme.tile-raised : DeckTheme.bg;
             accessible-role: none;
 
@@ -2648,24 +2738,24 @@ component NowPlayingPoster inherits Rectangle {
 
             StyleText {
                 x: root.pad;
-                y: root.named ? 10 * root.unit : (parent.height - self.height) / 2;
+                y: (parent.height - poster-small.text-block-h) / 2;
                 width: max(0px, parent.width - 2 * root.pad);
-                height: 28 * root.unit;
+                height: poster-small.title-h;
                 text: root.title;
                 color: root.state == 0 ? DeckTheme.ink-2 : DeckTheme.ink;
                 font-family: DeckTheme.value-font;
                 font-weight: StyleTheme.weight-semibold;
-                font-size: 22 * root.unit;
+                font-size: (root.compact ? 19 : 22) * root.unit;
             }
 
-            if root.named: StyleText {
+            if poster-small.show-artist: StyleText {
                 x: root.pad;
-                y: 38 * root.unit;
+                y: (parent.height - poster-small.text-block-h) / 2 + poster-small.title-h;
                 width: max(0px, parent.width - 2 * root.pad);
-                height: 22 * root.unit;
+                height: poster-small.artist-h;
                 text: root.artist;
                 color: DeckTheme.ink-2;
-                font-size: 17 * root.unit;
+                font-size: (root.compact ? 15 : 17) * root.unit;
             }
         }
     }
@@ -2682,6 +2772,8 @@ component NowPlayingPoster inherits Rectangle {
             y: poster-tall.scrim-y;
             width: root.width;
             height: max(0px, root.height - poster-tall.scrim-y);
+            border-bottom-left-radius: DeckTheme.tile-radius * root.unit;
+            border-bottom-right-radius: DeckTheme.tile-radius * root.unit;
             background: DeckTheme.bg;
             accessible-role: none;
 
@@ -2749,6 +2841,8 @@ component NowPlayingPoster inherits Rectangle {
             y: 0px;
             width: max(0px, root.width - parent.panel-x);
             height: root.height;
+            border-top-right-radius: DeckTheme.tile-radius * root.unit;
+            border-bottom-right-radius: DeckTheme.tile-radius * root.unit;
             background: DeckTheme.bg;
             accessible-role: none;
 
@@ -2890,7 +2984,7 @@ component NowPlayingPads inherits Rectangle {
             font-size: (root.wide ? 26 : 22) * root.unit;
         }
 
-        if root.named: StyleText {
+        if root.named && root.height - 16 * root.unit - self.pad-h >= 64 * root.unit: StyleText {
             x: parent.header-x;
             y: 42 * root.unit;
             width: max(0px, root.width - self.x - root.pad);
@@ -3031,19 +3125,34 @@ component NowPlayingText inherits Rectangle {
     private property <bool> show-controls: root.named && root.controls;
     private property <bool> wide: root.width >= 340 * root.unit;
     private property <bool> tall: root.height >= 210 * root.unit;
+    private property <bool> compact: root.height < 120 * root.unit;
     private property <length> pad-x: 20 * root.unit;
-    private property <length> pad-y: 16 * root.unit;
+    private property <length> pad-y: (root.compact ? 10 : 16) * root.unit;
+    private property <length> status-h: (root.compact ? 18 : 22) * root.unit;
+    private property <length> title-h: (root.tall ? 48 : root.compact ? 28 : root.wide ? 40 : 34) * root.unit;
+    private property <length> artist-h: (root.tall ? 30 : root.compact ? 20 : 26) * root.unit;
+    private property <length> content-top: root.pad-y + root.status-h + (root.compact ? 4 : 8) * root.unit;
+    private property <length> avail-h: max(0px, root.height - root.content-top - root.pad-y);
+    private property <bool> show-artist: root.named && root.artist != ""
+        && (root.show-controls || root.title-h + root.artist-h <= root.avail-h);
+    private property <length> text-block-h: root.title-h + (root.show-artist ? root.artist-h : 0px);
+    private property <length> title-y: root.show-controls
+        ? max(root.pad-y + 28 * root.unit, (root.pad-y + 28 * root.unit + root.row-y - root.text-block-h) / 2)
+        : root.named
+            ? root.content-top + max(0px, (root.avail-h - root.text-block-h) / 2)
+            : (root.height - root.title-h) / 2;
     private property <length> row-y: root.controls-y * root.unit;
     private property <length> part-width: floor(root.text-width / 3) * root.unit;
 
+    border-radius: DeckTheme.tile-radius * root.unit;
     background: !root.show-controls && root.pressed-part == "play_pause" ? DeckTheme.tile-raised : transparent;
 
-    // Subtle left edge strip when playing or paused.
+    // Subtle left edge strip when playing or paused, kept inside the straight vertical edge.
     if root.named: Rectangle {
         x: 0px;
-        y: 14 * root.unit;
+        y: DeckTheme.tile-radius * root.unit;
         width: max(2px, 4 * root.unit);
-        height: max(0px, root.height - 28 * root.unit);
+        height: max(0px, root.height - 2 * DeckTheme.tile-radius * root.unit);
         border-radius: self.width / 2;
         background: root.playing ? DeckTheme.accent : DeckTheme.track;
         accessible-role: none;
@@ -3054,7 +3163,7 @@ component NowPlayingText inherits Rectangle {
         x: root.pad-x;
         y: root.pad-y;
         width: max(0px, root.width - 2 * root.pad-x);
-        height: 22 * root.unit;
+        height: root.status-h;
         spacing: 8 * root.unit;
         alignment: start;
 
@@ -3065,9 +3174,9 @@ component NowPlayingText inherits Rectangle {
             accessible-role: none;
 
             for h[i] in [
-                root.playing ? 8 : 4,
-                root.playing ? 15 : 4,
-                root.playing ? 11 : 4
+                root.playing ? (root.compact ? 6 : 8) : 4,
+                root.playing ? (root.compact ? 12 : 15) : 4,
+                root.playing ? (root.compact ? 9 : 11) : 4
             ]: Rectangle {
                 x: i * 5 * root.unit;
                 y: parent.height - 3 * root.unit - h * root.unit;
@@ -3084,37 +3193,31 @@ component NowPlayingText inherits Rectangle {
             horizontal-stretch: 1;
             text: root.playing ? "Playing" : "Paused";
             color: root.playing ? DeckTheme.accent : DeckTheme.ink-2;
-            font-size: (root.tall ? 20 : 17) * root.unit;
+            font-size: (root.tall ? 20 : root.compact ? 15 : 17) * root.unit;
         }
     }
 
     // Track title & artist using full tile width (no artwork column).
     StyleText {
         x: root.pad-x;
-        y: root.show-controls
-            ? max(root.pad-y + 28 * root.unit, (root.pad-y + 28 * root.unit + root.row-y - 78 * root.unit) / 2)
-            : root.named
-                ? root.pad-y + 38 * root.unit
-                : (root.height - self.height) / 2;
+        y: root.title-y;
         width: max(0px, root.width - 2 * root.pad-x);
-        height: (root.tall ? 48 : root.wide ? 42 : 34) * root.unit;
+        height: root.title-h;
         text: root.title;
         color: root.state == 0 ? DeckTheme.ink-2 : DeckTheme.ink;
         font-family: DeckTheme.value-font;
         font-weight: StyleTheme.weight-semibold;
-        font-size: (root.tall ? 40 : root.wide ? 34 : 26) * root.unit;
+        font-size: (root.tall ? 40 : root.compact ? 22 : root.wide ? 32 : 26) * root.unit;
     }
 
-    if root.named: StyleText {
+    if root.show-artist: StyleText {
         x: root.pad-x;
-        y: root.show-controls
-            ? max(root.pad-y + 28 * root.unit, (root.pad-y + 28 * root.unit + root.row-y - 78 * root.unit) / 2) + (root.tall ? 50 : 42) * root.unit
-            : root.pad-y + (root.wide ? 82 : 74) * root.unit;
+        y: root.title-y + root.title-h;
         width: max(0px, root.width - 2 * root.pad-x);
-        height: (root.tall ? 30 : 26) * root.unit;
+        height: root.artist-h;
         text: root.artist;
         color: DeckTheme.ink-2;
-        font-size: (root.tall ? 24 : root.wide ? 22 : 19) * root.unit;
+        font-size: (root.tall ? 24 : root.compact ? 16 : root.wide ? 21 : 19) * root.unit;
     }
 
     // Hairline divider and 3 transport parts at exact NowPlayingTile coordinates when controls == true.
