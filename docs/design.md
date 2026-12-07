@@ -419,7 +419,7 @@ Popovers and dialogs follow one rule. Opened from the keyboard, focus lands on t
 
 ### Looks
 
-Six spots in the app each come in several looks, chosen under **Settings › Appearance › Look**. A choice applies at once, with no restart, and is saved in `window.json` beside the theme. **Reset to defaults** restores the defaults marked ★.
+Six spots in the app each come in several looks, chosen under **Settings › General › Look**. A choice applies at once, with no restart, and is saved in `window.json` beside the theme. **Reset to defaults** restores the defaults marked ★.
 
 | Spot | Looks |
 | --- | --- |

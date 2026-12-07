@@ -785,7 +785,7 @@ export component SwitchFace inherits Rectangle {
             : Theme.high-contrast ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text)
             : root.has-hover ? Theme.text : Theme.secondary-text;
         background: root.checked
-            ? (root.enabled ? (root.pressed ? Theme.accent.darker(0.15) : root.has-hover ? Theme.accent.darker(0.08) : Theme.accent) : Theme.disabled-fill)
+            ? (root.enabled ? (Theme.high-contrast ? Theme.accent : root.pressed ? Theme.accent.darker(0.15) : root.has-hover ? Theme.accent.darker(0.08) : Theme.accent) : Theme.disabled-fill)
             : Theme.high-contrast ? Theme.contrast.window
             : (root.has-hover && root.enabled ? Theme.subtle-hover : transparent);
         animate background, border-color { duration: Theme.fade(150ms); }

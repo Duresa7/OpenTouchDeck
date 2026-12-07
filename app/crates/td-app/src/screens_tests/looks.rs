@@ -344,6 +344,33 @@ fn send_keeps_its_size_and_the_toolbar_idle_and_sending_in_every_look() {
         rig.app.ui.set_editor(idle.clone());
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(2000));
         settle(&rig.app);
+
+        // Sent lasts 1.5 s, shorter than a pass through every look, so each look sends once.
+        for id in Spot::Send.looks() {
+            Spot::Send.set(&rig.app.ui, id);
+            // Back to unsent, so the next send changes the save state again.
+            rig.app.ui.set_editor(idle.clone());
+            settle(&rig.app);
+            rig.press("Send to Device");
+            rig.until(&format!("Send to say Sent in {id} at {scale}x"), |r| {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+                r.one("Send to Device", AccessibleRole::Button)
+                    .accessible_description()
+                    .as_deref()
+                    == Some("Sent to Mock Device mock0001")
+            });
+            let sent = Shot::take(&rig, &["SendButton", "ActionButton"]);
+            assert_eq!(
+                sent.get(SEND),
+                rest,
+                "Send keeps its box when sent in {id} at {scale}x"
+            );
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(2000));
+            settle(&rig.app);
+        }
+        Spot::Send.set(&rig.app.ui, Spot::Send.default_look());
+        rig.app.ui.set_editor(idle.clone());
+        settle(&rig.app);
     }
 }
 
