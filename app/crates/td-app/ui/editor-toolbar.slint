@@ -819,17 +819,20 @@ component RailItem inherits Rectangle {
     // The source id, for its icon: "all" or a source of the picker.
     in property <string> source;
     in property <bool> selected;
+    // The panel is closing: the source neither answers nor speaks.
+    in property <bool> inert;
     callback chosen();
     callback move(int);
     height: max(32px, Theme.control-height);
     accessible-role: tab;
-    accessible-label: self.text;
+    accessible-label: self.inert ? "" : self.text;
     accessible-item-selected: self.selected;
-    accessible-action-default => { root.chosen(); }
+    accessible-action-default => { if !root.inert { root.chosen(); } }
     border-radius: Theme.radius;
     background: self.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.fade(100ms); }
     keys := FocusScope {
+        enabled: !root.inert;
         key-pressed(event) => {
             // Up and Down in the rail, Left and Right when it runs along the top.
             if event.text == Key.DownArrow || event.text == Key.RightArrow { Theme.keyboard(); root.move(1); return accept; }
@@ -841,6 +844,7 @@ component RailItem inherits Rectangle {
     }
     // Above the focus scope, so the first click picks the source instead of only taking focus.
     touch := TouchArea {
+        enabled: !root.inert;
         clicked => { Theme.pointer(); root.chosen(); }
     }
     changed selected => { if self.selected && Theme.via-keyboard { keys.focus(); } }
@@ -1161,6 +1165,7 @@ export component TilePicker inherits Rectangle {
                     accessible-role: tab-list;
                     accessible-label: root.closing ? "" : "Source";
                     for source[i] in EditorTools.picker-sources: RailItem {
+                        inert: root.closing;
                         horizontal-stretch: 0;
                         text: source.name;
                         source: source.id;
@@ -1181,6 +1186,7 @@ export component TilePicker inherits Rectangle {
                     accessible-role: tab-list;
                     accessible-label: root.closing ? "" : "Source";
                     for source[i] in EditorTools.picker-sources: RailItem {
+                        inert: root.closing;
                         x: mod(i, sources.cols) * (sources.cell-w + 4px);
                         y: floor(i / sources.cols) * (sources.row-h + 4px);
                         width: min(sources.cell-w, sources.width);
@@ -1222,6 +1228,7 @@ export component TilePicker inherits Rectangle {
                         accessible-role: tab-list;
                         accessible-label: root.closing ? "" : "Source";
                         for source[i] in EditorTools.picker-sources: RailItem {
+                        inert: root.closing;
                             text: source.name;
                             source: source.id;
                             selected: !root.searching && EditorTools.picker-source == source.id;

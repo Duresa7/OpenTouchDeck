@@ -258,7 +258,7 @@ export component InfoTipOverlay inherits Rectangle {
             self.from-val = now;
             self.to-val = self.open ? 1 : 0;
             let rem = self.open ? (1 - now) : now;
-            self.span = max(1ms, d * max(0.35, rem));
+            self.span = max(min(d, 60ms), d * max(0.35, rem));
             self.began = animation-tick();
             self.anim-running = true;
             tip-settle.running = false;

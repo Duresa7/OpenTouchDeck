@@ -478,6 +478,29 @@ component DeviceCanvas inherits Rectangle {
     // A sideways scroll so far in this gesture, and whether it already turned the Page.
     property <length> swipe;
     property <bool> swiped;
+    // A new Page fades in on the screen (180 ms, ease-out) so the change reads as a turn, not a
+    // flash; none after a key press. The screen's size and place never change.
+    property <int> page-index: root.editor.page-index;
+    property <duration> turn-began;
+    property <bool> turning;
+    property <duration> turn-span: Theme.fade(180ms);
+    property <float> turn-t: self.turning ? clamp((animation-tick() - self.turn-began) / max(1ms, self.turn-span), 0, 1) : 1;
+    changed page-index => {
+        if self.turn-span > 0ms {
+            self.turn-began = animation-tick();
+            self.turning = true;
+            turn-end.running = false;
+            turn-end.running = true;
+        }
+    }
+    turn-end := Timer {
+        interval: root.turn-span + 20ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.turning = false;
+        }
+    }
     // The keyboard's cell while nothing is selected.
     property <int> focus-row;
     property <int> focus-col;
@@ -625,6 +648,7 @@ component DeviceCanvas inherits Rectangle {
                 height: root.sh;
                 background: Device.screen;
                 clip: true;
+                opacity: root.turning ? 0.4 + 0.6 * Theme.ease-out(root.turn-t) : 1;
 
                 if root.editor.title-h > 0: Text {
                     accessible-role: none;
@@ -1767,7 +1791,7 @@ export component EditorScreen inherits Rectangle {
                         } else {
                             self.from-val = now;
                             self.to-val = 1;
-                            self.span = max(1ms, d * max(0.35, 1 - now));
+                            self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                             self.began = animation-tick();
                             self.anim-running = true;
                             dock-settle.running = false;
@@ -1795,7 +1819,7 @@ export component EditorScreen inherits Rectangle {
                             self.closing = true;
                             self.from-val = now;
                             self.to-val = 0;
-                            self.span = max(1ms, d * max(0.35, now));
+                            self.span = max(min(d, 60ms), d * max(0.35, now));
                             self.began = animation-tick();
                             self.anim-running = true;
                             dock-exit.running = false;
@@ -1941,7 +1965,7 @@ export component EditorScreen inherits Rectangle {
                 } else {
                     self.from-val = now;
                     self.to-val = 1;
-                    self.span = max(1ms, d * max(0.35, 1 - now));
+                    self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                     self.began = animation-tick();
                     self.anim-running = true;
                     pop-settle.running = false;
@@ -1967,7 +1991,7 @@ export component EditorScreen inherits Rectangle {
                     self.closing = true;
                     self.from-val = now;
                     self.to-val = 0;
-                    self.span = max(1ms, d * max(0.35, now));
+                    self.span = max(min(d, 60ms), d * max(0.35, now));
                     self.began = animation-tick();
                     self.anim-running = true;
                     pop-exit.running = false;
@@ -2079,7 +2103,7 @@ export component EditorScreen inherits Rectangle {
                 } else {
                     self.from-val = now;
                     self.to-val = 1;
-                    self.span = max(1ms, d * max(0.35, 1 - now));
+                    self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                     self.began = animation-tick();
                     self.anim-running = true;
                     cover-settle.running = false;
@@ -2111,7 +2135,7 @@ export component EditorScreen inherits Rectangle {
                     self.closing = true;
                     self.from-val = now;
                     self.to-val = 0;
-                    self.span = max(1ms, d * max(0.35, now));
+                    self.span = max(min(d, 60ms), d * max(0.35, now));
                     self.began = animation-tick();
                     self.anim-running = true;
                     cover-exit.running = false;
@@ -2211,7 +2235,7 @@ export component EditorScreen inherits Rectangle {
                 } else {
                     self.from-val = now;
                     self.to-val = 1;
-                    self.span = max(1ms, d * max(0.35, 1 - now));
+                    self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                     self.began = animation-tick();
                     self.anim-running = true;
                     dmenu-settle.running = false;
@@ -2230,7 +2254,7 @@ export component EditorScreen inherits Rectangle {
                     self.closing = true;
                     self.from-val = now;
                     self.to-val = 0;
-                    self.span = max(1ms, d * max(0.35, now));
+                    self.span = max(min(d, 60ms), d * max(0.35, now));
                     self.began = animation-tick();
                     self.anim-running = true;
                     dmenu-exit.running = false;
@@ -2321,7 +2345,7 @@ export component EditorScreen inherits Rectangle {
                 } else {
                     self.from-val = now;
                     self.to-val = 1;
-                    self.span = max(1ms, d * max(0.35, 1 - now));
+                    self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                     self.began = animation-tick();
                     self.anim-running = true;
                     lmenu-settle.running = false;
@@ -2340,7 +2364,7 @@ export component EditorScreen inherits Rectangle {
                     self.closing = true;
                     self.from-val = now;
                     self.to-val = 0;
-                    self.span = max(1ms, d * max(0.35, now));
+                    self.span = max(min(d, 60ms), d * max(0.35, now));
                     self.began = animation-tick();
                     self.anim-running = true;
                     lmenu-exit.running = false;
@@ -2444,7 +2468,7 @@ export component EditorScreen inherits Rectangle {
                 } else {
                     self.from-val = now;
                     self.to-val = 1;
-                    self.span = max(1ms, d * max(0.35, 1 - now));
+                    self.span = max(min(d, 60ms), d * max(0.35, 1 - now));
                     self.began = animation-tick();
                     self.anim-running = true;
                     conflict-settle.running = false;
@@ -2463,7 +2487,7 @@ export component EditorScreen inherits Rectangle {
                     self.closing = true;
                     self.from-val = now;
                     self.to-val = 0;
-                    self.span = max(1ms, d * max(0.35, now));
+                    self.span = max(min(d, 60ms), d * max(0.35, now));
                     self.began = animation-tick();
                     self.anim-running = true;
                     conflict-exit.running = false;
