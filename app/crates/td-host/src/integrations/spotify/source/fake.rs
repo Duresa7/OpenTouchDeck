@@ -171,6 +171,8 @@ pub struct FakeApi {
     pub saved: Mutex<bool>,
     calls: Mutex<Vec<String>>,
     failures: Mutex<VecDeque<SpotifyError>>,
+    /// Failures for the next requests of one name, such as `contains`, left for other requests.
+    failures_for: Mutex<VecDeque<(String, SpotifyError)>>,
 }
 
 impl FakeApi {
@@ -183,6 +185,7 @@ impl FakeApi {
             saved: Mutex::new(false),
             calls: Mutex::default(),
             failures: Mutex::default(),
+            failures_for: Mutex::default(),
         }
     }
 
@@ -207,6 +210,15 @@ impl FakeApi {
         self.failures.lock().unwrap().push_back(error);
     }
 
+    /// Answers the next request named `name`, such as `playback` or `contains`, with `error`.
+    /// Requests of other names go through.
+    pub fn fail_next(&self, name: &str, error: SpotifyError) {
+        self.failures_for
+            .lock()
+            .unwrap()
+            .push_back((name.into(), error));
+    }
+
     pub fn play(&self, uri: &str, title: &str, state: PlaybackState) {
         *self.playback.lock().unwrap() = Some(snapshot(uri, title, state, self.clock.now()));
     }
@@ -225,7 +237,14 @@ impl FakeApi {
     }
 
     fn request(&self, call: String) -> Result<(), SpotifyError> {
+        let name = call.split(' ').next().unwrap_or_default().to_owned();
         self.calls.lock().unwrap().push(call);
+        let mut targeted = self.failures_for.lock().unwrap();
+        if let Some(index) = targeted.iter().position(|(failing, _)| *failing == name) {
+            let (_, error) = targeted.remove(index).expect("the position is in range");
+            return Err(error);
+        }
+        drop(targeted);
         match self.failures.lock().unwrap().pop_front() {
             Some(error) => Err(error),
             None => Ok(()),

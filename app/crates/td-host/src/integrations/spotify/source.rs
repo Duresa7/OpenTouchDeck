@@ -40,9 +40,9 @@ mod tests;
 pub use engine::{
     BACKOFF_MAX, BACKOFF_MIN, CACHE_TTL, Clock, Deps, Done, Engine, FileSettings, HEARTBEAT,
     IDLE_INTERVAL, LIVE_TTL_MS, MemorySettings, PAUSED_INTERVAL, PLAYBACK_FLOOR, PLAYING_INTERVAL,
-    POLL_JITTER, QUEUE_FLOOR, RATE_LIMIT_CAP, RATE_LIMIT_DEFAULT, RECONCILE_DELAY, REQUEST_SPACING,
-    RETRY_AFTER_JITTER, SettingsStore, SystemClock, TARGETS_FLOOR, extrapolate, normalize_playlist,
-    valid_client_id,
+    POLL_JITTER, QUEUE_FLOOR, RATE_LIMIT_CAP, RATE_LIMIT_DEFAULT, READ_RETRY, RECONCILE_DELAY,
+    REQUEST_SPACING, RETRY_AFTER_JITTER, STALE_INTERVALS, SettingsStore, SystemClock, TARGETS_FLOOR,
+    TRACE_ENV, extrapolate, normalize_playlist, valid_client_id,
 };
 
 /// One switch for physical Device delivery and controls. Enable only after the

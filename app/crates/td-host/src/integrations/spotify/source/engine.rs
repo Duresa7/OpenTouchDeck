@@ -50,6 +50,15 @@ pub const RATE_LIMIT_CAP: Duration = Duration::from_secs(600);
 pub const RETRY_AFTER_JITTER: Duration = Duration::from_secs(1);
 pub const BACKOFF_MIN: Duration = Duration::from_secs(5);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(120);
+/// A read that fails with a network error or a Spotify server error goes again this long after
+/// it, once and quietly. Only a second failure in a row shows an error.
+pub const READ_RETRY: Duration = Duration::from_secs(2);
+/// Shown playback turns stale only once this many poll intervals pass without a good read.
+pub const STALE_INTERVALS: u32 = 2;
+/// How often the opt-in request counter writes its line.
+pub const METER_WINDOW: Duration = Duration::from_secs(60);
+/// Set this environment variable to write the Web API requests per minute to stderr.
+pub const TRACE_ENV: &str = "TOUCHDECK_TRACE_SPOTIFY";
 /// How long data stays after its last Tile or preview goes away.
 pub const CACHE_TTL: Duration = Duration::from_secs(30);
 /// Fresh data is sent again this often, so a Live tile's TTL never runs out between idle polls.
@@ -198,6 +207,79 @@ struct Cover {
 
 type Identity = Option<(Option<ItemUri>, Option<String>)>;
 
+/// One Live stream as last published.
+struct Published {
+    stream: &'static str,
+    value: LiveValue,
+    sample: u64,
+    /// The heartbeat it went out in.
+    beat: u64,
+    /// The progress mark it went out with. Only `progress` uses it.
+    mark: u64,
+}
+
+impl Published {
+    /// Still current: sent since the last heartbeat, and its value is the same or, for
+    /// progress, hasn't jumped.
+    fn holds(&self, value: &LiveValue, beat: u64, mark: u64) -> bool {
+        self.beat == beat
+            && if self.stream == "progress" {
+                self.mark == mark
+            } else {
+                self.value == *value
+            }
+    }
+}
+
+/// What the opt-in request counter counts. It names the kind of request only, never what was
+/// asked for or answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestKind {
+    Playback,
+    Queue,
+    Liked,
+    Targets,
+    Command,
+    /// Cover art from Spotify's image hosts. It isn't a Web API request.
+    Artwork,
+}
+
+/// Requests per minute, for the debug line [`TRACE_ENV`] turns on.
+#[derive(Debug, Default)]
+pub struct RequestMeter {
+    since: Option<Instant>,
+    counts: [u32; 6],
+}
+
+impl RequestMeter {
+    /// Counts one request. Once [`METER_WINDOW`] has passed since the window began, returns the
+    /// line for that window and starts the next one with this request.
+    pub fn record(&mut self, kind: RequestKind, now: Instant) -> Option<String> {
+        let since = *self.since.get_or_insert(now);
+        let line = (now >= since + METER_WINDOW).then(|| {
+            let line = self.line(now - since);
+            self.counts = [0; 6];
+            self.since = Some(now);
+            line
+        });
+        self.counts[kind as usize] += 1;
+        line
+    }
+
+    /// Counts and timing only: no token, URI, title or Spotify answer ever reaches it.
+    fn line(&self, over: Duration) -> String {
+        let [playback, queue, liked, targets, commands, artwork] = self.counts;
+        let api = playback + queue + liked + targets + commands;
+        let per_minute = f64::from(api) * 60.0 / over.as_secs_f64().max(1.0);
+        format!(
+            "td-spotify Web API requests/min {per_minute:.1} ({api} in {} s): playback \
+             {playback}, up next {queue}, liked {liked}, devices {targets}, commands \
+             {commands}; artwork {artwork}",
+            over.as_secs()
+        )
+    }
+}
+
 #[derive(Default)]
 struct State {
     settings: SpotifySettings,
@@ -235,23 +317,45 @@ struct State {
     last_playback: Option<Instant>,
     next_queue: Option<Instant>,
     last_queue: Option<Instant>,
+    /// A queue read failed once and goes again at `next_queue`. A second failure waits its floor.
+    queue_retried: bool,
     targets_wanted: bool,
     last_targets: Option<Instant>,
+    /// A targets read that failed once goes again at this time, without its floor.
+    targets_retry: Option<Instant>,
+    targets_retried: bool,
     saved_wanted: bool,
+    /// The Liked Songs read waits until then after it failed once for this track.
+    saved_due: Option<Instant>,
+    saved_retried: bool,
+    /// When the last playback read succeeded, nothing playing included.
+    last_good: Option<Instant>,
     last_request: Option<Instant>,
     cooldown: Option<Instant>,
     rate_strikes: u32,
     quota: bool,
     halted: Option<SpotifyError>,
     backoff: Option<Instant>,
+    /// Playback reads that failed in a row.
     failures: u32,
     error: Option<SpotifyError>,
     commands: VecDeque<Command>,
     running: Option<BusyAction>,
     pending_volume: Option<u8>,
     notice: Option<PageNotice>,
+    /// Rises with every change listeners should see. Live samples number each stream apart.
     sample: u64,
+    /// The page last saw its playback as stale.
+    stale: bool,
     heartbeat: Option<Instant>,
+    /// Rises with each heartbeat, so every Live value goes again before its TTL runs out.
+    beat: u64,
+    /// Rises when progress jumps where a Tile can't tick it: new item, play, pause, seek or drift.
+    progress_mark: u64,
+    /// The Live values as last published, so a stream gets a new sample only when it changes.
+    published: Vec<Published>,
+    /// Live sample numbers handed out so far.
+    minted: u64,
     /// The last housekeeping found Spotify on and connected.
     in_session: bool,
 }
@@ -298,6 +402,29 @@ impl State {
             .map(|(_, liked)| *liked)
     }
 
+    /// The sample number and value `stream` goes out with: the last ones while its value holds,
+    /// new ones when it changes or the heartbeat sends every value again. Progress keeps its
+    /// value and number until it jumps, because a Tile ticks it forward between samples.
+    fn publish(&mut self, stream: &'static str, value: LiveValue) -> (u64, LiveValue) {
+        let (beat, mark) = (self.beat, self.progress_mark);
+        if let Some(known) = self.published.iter().find(|known| known.stream == stream)
+            && known.holds(&value, beat, mark)
+        {
+            return (known.sample, known.value.clone());
+        }
+        self.minted += 1;
+        let sample = self.minted;
+        self.published.retain(|known| known.stream != stream);
+        self.published.push(Published {
+            stream,
+            value: value.clone(),
+            sample,
+            beat,
+            mark,
+        });
+        (sample, value)
+    }
+
     fn cooling(&self, now: Instant) -> Option<Duration> {
         self.cooldown
             .filter(|until| *until > now)
@@ -335,8 +462,14 @@ impl State {
         self.follow_up = None;
         self.skip_check = None;
         self.next_queue = None;
+        self.queue_retried = false;
         self.targets_wanted = false;
+        self.targets_retry = None;
+        self.targets_retried = false;
         self.saved_wanted = false;
+        self.saved_due = None;
+        self.saved_retried = false;
+        self.last_good = None;
         self.pending_volume = None;
         self.heartbeat = None;
         self.demanded = false;
@@ -397,6 +530,9 @@ pub struct Engine {
     state: Mutex<State>,
     worker: Mutex<Option<Listener>>,
     listeners: Mutex<Vec<Listener>>,
+    meter: Mutex<RequestMeter>,
+    /// [`TRACE_ENV`] is set: write the request counter's line each minute.
+    trace: bool,
 }
 
 impl Engine {
@@ -418,6 +554,8 @@ impl Engine {
             state: Mutex::new(state),
             worker: Mutex::default(),
             listeners: Mutex::default(),
+            meter: Mutex::default(),
+            trace: std::env::var_os(TRACE_ENV).is_some(),
         }
     }
 
@@ -565,19 +703,40 @@ impl Engine {
         if !needs || !state.has_data() {
             state.heartbeat = None;
         } else if Self::fresh(state, phase, now) && state.heartbeat.is_some_and(|at| at <= now) {
+            state.beat += 1;
             state.sample += 1;
             state.heartbeat = Some(now + HEARTBEAT);
+        }
+        // Playback can turn stale with no request landing, so the page hears of it.
+        let stale = !Self::fresh(state, phase, now);
+        if stale != state.stale {
+            state.stale = stale;
+            state.sample += 1;
         }
         state.sample != before
     }
 
+    /// Shown values are current. A rate limit, the quota or a halt makes them stale at once.
+    /// Failed playback reads do only once [`STALE_INTERVALS`] pass without a good one, so a
+    /// blip that the next read recovers from never shows.
     fn fresh(state: &State, phase: ConnectionPhase, now: Instant) -> bool {
         Self::connected(state, phase)
             && state.cooling(now).is_none()
             && !state.quota
             && state.halted.is_none()
-            && state.backoff.is_none_or(|until| until <= now)
-            && state.failures == 0
+            && Self::stale_at(state).is_none_or(|at| now < at)
+    }
+
+    /// When playback turns stale while its reads keep failing, or `None` while they succeed.
+    fn stale_at(state: &State) -> Option<Instant> {
+        if state.failures == 0 {
+            return None;
+        }
+        match state.last_good {
+            Some(good) => Some(good + Self::interval(state) * STALE_INTERVALS + POLL_JITTER),
+            // With no good read yet there is nothing current to show.
+            None => state.last_request,
+        }
     }
 
     fn take_job(
@@ -639,12 +798,9 @@ impl Engine {
         {
             return None;
         }
-        if state.targets_wanted
-            && state
-                .last_targets
-                .is_none_or(|last| last + TARGETS_FLOOR <= now)
-        {
+        if state.targets_wanted && Self::targets_due(state, now) <= now {
             state.targets_wanted = false;
+            state.targets_retry = None;
             return Some(Job::Targets);
         }
         if !state.demanded {
@@ -666,8 +822,12 @@ impl Engine {
         if state.queue_demanded && state.next_queue.is_some_and(|due| due <= now) {
             return Some(Job::Queue);
         }
-        if state.saved_wanted && state.wants_saved() {
+        if state.saved_wanted
+            && state.wants_saved()
+            && state.saved_due.is_none_or(|due| due <= now)
+        {
             state.saved_wanted = false;
+            state.saved_due = None;
             let uri = state.playback.as_ref().and_then(library_item).cloned();
             if let Some(uri) = uri
                 && tokens.granted_scopes().contains(READ_LIBRARY)
@@ -676,6 +836,15 @@ impl Engine {
             }
         }
         None
+    }
+
+    /// When the wanted targets read may go: its quiet retry, else its floor after the last one.
+    fn targets_due(state: &State, now: Instant) -> Instant {
+        match (state.targets_retry, state.last_targets) {
+            (Some(retry), _) => retry,
+            (None, Some(last)) => (last + TARGETS_FLOOR).max(now),
+            (None, None) => now,
+        }
     }
 
     fn wanted_cover(state: &State) -> Option<Url> {
@@ -697,6 +866,8 @@ impl Engine {
         wakes.extend(state.data_expires);
         if Self::fresh(state, phase, now) {
             wakes.extend(state.heartbeat);
+            // Wake as playback turns stale, so the page and Tiles show it then.
+            wakes.extend(Self::stale_at(state));
         }
         if let Some(wait) = state.cooling(now) {
             wakes.push(now + wait);
@@ -716,7 +887,7 @@ impl Engine {
             .unwrap_or(now);
             let mut due = Vec::new();
             if state.targets_wanted {
-                due.push(state.last_targets.map_or(now, |last| last + TARGETS_FLOOR));
+                due.push(Self::targets_due(state, now));
             }
             if state.demanded {
                 due.extend(state.next_playback);
@@ -726,9 +897,11 @@ impl Engine {
                 }
                 if Self::wanted_cover(state)
                     .is_some_and(|url| state.cover_tried.as_ref() != Some(&url))
-                    || (state.saved_wanted && state.wants_saved())
                 {
                     due.push(now);
+                }
+                if state.saved_wanted && state.wants_saved() {
+                    due.push(state.saved_due.unwrap_or(now));
                 }
             }
             wakes.extend(due.into_iter().map(|at| at.max(gate)));
@@ -738,9 +911,22 @@ impl Engine {
 
     fn call<T>(
         &self,
+        kind: RequestKind,
         request: impl Fn(&AccessToken) -> Result<T, SpotifyError>,
     ) -> Result<T, SpotifyError> {
-        super::super::api::authorized(&*self.deps.tokens, request)
+        super::super::api::authorized(&*self.deps.tokens, |token| {
+            self.count(kind);
+            request(token)
+        })
+    }
+
+    /// Counts one request for the opt-in debug line.
+    fn count(&self, kind: RequestKind) {
+        let now = self.deps.clock.now();
+        let line = self.meter.lock().unwrap().record(kind, now);
+        if let Some(line) = line.filter(|_| self.trace) {
+            eprintln!("{line}");
+        }
     }
 
     fn run(&self, job: Job, auth: u64) {
@@ -757,7 +943,7 @@ impl Engine {
                 Self::after_command(&mut state, &*self.deps.clock, command, result, now);
             }
             Job::Playback => {
-                let result = self.call(|token| api.playback(token));
+                let result = self.call(RequestKind::Playback, |token| api.playback(token));
                 let now = self.deps.clock.now();
                 let mut state = self.state.lock().unwrap();
                 if state.auth != auth {
@@ -769,11 +955,13 @@ impl Engine {
                 match result {
                     Ok(snapshot) => {
                         Self::succeeded(&mut state);
+                        state.last_good = Some(now);
                         Self::apply_playback(&mut state, &*self.deps.clock, snapshot, now);
                         Self::after_read(&mut state, now);
                     }
                     Err(SpotifyError::Idle | SpotifyError::NoActiveTarget) => {
                         Self::succeeded(&mut state);
+                        state.last_good = Some(now);
                         let idle = PlaybackSnapshot {
                             sampled_at: now,
                             state: PlaybackState::Idle,
@@ -792,14 +980,14 @@ impl Engine {
                         Self::after_read(&mut state, now);
                     }
                     Err(error) => {
-                        // The cooldown or backoff decides when the one retry goes out.
+                        // The retry delay, cooldown or backoff decides when the next read goes out.
                         Self::failed(&mut state, &*self.deps.clock, error, now);
                         state.next_playback = Some(now);
                     }
                 }
             }
             Job::Queue => {
-                let result = self.call(|token| api.queue(token));
+                let result = self.call(RequestKind::Queue, |token| api.queue(token));
                 let now = self.deps.clock.now();
                 let mut state = self.state.lock().unwrap();
                 if state.auth != auth {
@@ -810,7 +998,8 @@ impl Engine {
                 state.next_queue = Some(now + QUEUE_FLOOR + self.deps.clock.jitter(POLL_JITTER));
                 match result {
                     Ok(queue) => {
-                        Self::succeeded(&mut state);
+                        Self::side_succeeded(&mut state);
+                        state.queue_retried = false;
                         if state.queue.as_ref() != Some(&queue) {
                             state.queue_gen = state.next_generation();
                             state.queue = Some(queue);
@@ -818,17 +1007,24 @@ impl Engine {
                         }
                     }
                     Err(SpotifyError::Idle | SpotifyError::NoActiveTarget) => {
-                        Self::succeeded(&mut state);
+                        Self::side_succeeded(&mut state);
+                        state.queue_retried = false;
                         if state.queue.take().is_some() {
                             state.queue_gen = state.next_generation();
                             state.sample += 1;
                         }
                     }
-                    Err(error) => Self::failed(&mut state, &*self.deps.clock, error, now),
+                    Err(error) => {
+                        if Self::side_failed(&mut state, &*self.deps.clock, error, now)
+                            && !std::mem::replace(&mut state.queue_retried, true)
+                        {
+                            state.next_queue = Some(now + READ_RETRY);
+                        }
+                    }
                 }
             }
             Job::Targets => {
-                let result = self.call(|token| api.devices(token));
+                let result = self.call(RequestKind::Targets, |token| api.devices(token));
                 let now = self.deps.clock.now();
                 let mut state = self.state.lock().unwrap();
                 if state.auth != auth {
@@ -838,20 +1034,27 @@ impl Engine {
                 state.last_targets = Some(now);
                 match result {
                     Ok(targets) => {
-                        Self::succeeded(&mut state);
+                        Self::side_succeeded(&mut state);
+                        state.targets_retried = false;
                         if state.targets != targets {
                             state.targets_gen = state.next_generation();
                             state.targets = targets;
                         }
                     }
                     Err(error) => {
-                        Self::failed(&mut state, &*self.deps.clock, error, now);
-                        state.fail_notice(Some(BusyAction::Targets), error);
+                        if Self::side_failed(&mut state, &*self.deps.clock, error, now)
+                            && !std::mem::replace(&mut state.targets_retried, true)
+                        {
+                            state.targets_wanted = true;
+                            state.targets_retry = Some(now + READ_RETRY);
+                        } else {
+                            state.fail_notice(Some(BusyAction::Targets), error);
+                        }
                     }
                 }
             }
             Job::Saved(uri) => {
-                let result = self.call(|token| api.contains(token, &uri));
+                let result = self.call(RequestKind::Liked, |token| api.contains(token, &uri));
                 let now = self.deps.clock.now();
                 let mut state = self.state.lock().unwrap();
                 if state.auth != auth {
@@ -861,7 +1064,7 @@ impl Engine {
                 let current = state.playback.as_ref().and_then(library_item) == Some(&uri);
                 match result {
                     Ok(liked) => {
-                        Self::succeeded(&mut state);
+                        Self::side_succeeded(&mut state);
                         state.remember_liked(&uri, liked);
                         let saved = saved_state(liked);
                         if current && state.saved != saved {
@@ -869,10 +1072,20 @@ impl Engine {
                             state.sample += 1;
                         }
                     }
-                    Err(error) => Self::failed(&mut state, &*self.deps.clock, error, now),
+                    Err(error) => {
+                        // Like stays unknown for this track after the one retry.
+                        if Self::side_failed(&mut state, &*self.deps.clock, error, now)
+                            && current
+                            && !std::mem::replace(&mut state.saved_retried, true)
+                        {
+                            state.saved_wanted = true;
+                            state.saved_due = Some(now + READ_RETRY);
+                        }
+                    }
                 }
             }
             Job::Artwork(url) => {
+                self.count(RequestKind::Artwork);
                 let result = api.artwork(&url);
                 let now = self.deps.clock.now();
                 let mut state = self.state.lock().unwrap();
@@ -901,30 +1114,28 @@ impl Engine {
 
     fn execute(&self, action: &SpotifyAction) -> Result<(), SpotifyError> {
         let api = &self.deps.api;
-        match action {
-            SpotifyAction::Play { target } => self.call(|t| api.play(t, target.as_ref())),
-            SpotifyAction::Pause { target } => self.call(|t| api.pause(t, target.as_ref())),
-            SpotifyAction::Next { target } => self.call(|t| api.next(t, target.as_ref())),
-            SpotifyAction::Previous { target } => self.call(|t| api.previous(t, target.as_ref())),
+        self.call(RequestKind::Command, |bearer| match action {
+            SpotifyAction::Play { target } => api.play(bearer, target.as_ref()),
+            SpotifyAction::Pause { target } => api.pause(bearer, target.as_ref()),
+            SpotifyAction::Next { target } => api.next(bearer, target.as_ref()),
+            SpotifyAction::Previous { target } => api.previous(bearer, target.as_ref()),
             SpotifyAction::Shuffle { target, enabled } => {
-                self.call(|t| api.shuffle(t, target.as_ref(), *enabled))
+                api.shuffle(bearer, target.as_ref(), *enabled)
             }
-            SpotifyAction::Repeat { target, mode } => {
-                self.call(|t| api.repeat(t, target.as_ref(), *mode))
-            }
+            SpotifyAction::Repeat { target, mode } => api.repeat(bearer, target.as_ref(), *mode),
             SpotifyAction::Volume { target, percent } => {
-                self.call(|t| api.volume(t, target.as_ref(), *percent))
+                api.volume(bearer, target.as_ref(), *percent)
             }
             SpotifyAction::Seek { target, position } => {
-                self.call(|t| api.seek(t, target.as_ref(), *position))
+                api.seek(bearer, target.as_ref(), *position)
             }
-            SpotifyAction::Transfer { target } => self.call(|t| api.transfer(t, target)),
-            SpotifyAction::Save { item } => self.call(|t| api.save(t, item)),
-            SpotifyAction::Remove { item } => self.call(|t| api.remove(t, item)),
+            SpotifyAction::Transfer { target } => api.transfer(bearer, target),
+            SpotifyAction::Save { item } => api.save(bearer, item),
+            SpotifyAction::Remove { item } => api.remove(bearer, item),
             SpotifyAction::StartContext { target, playlist } => {
-                self.call(|t| api.start_context(t, target, playlist))
+                api.start_context(bearer, target, playlist)
             }
-        }
+        })
     }
 
     fn succeeded(state: &mut State) {
@@ -970,16 +1181,50 @@ impl Engine {
             | SpotifyError::Busy
             | SpotifyError::Unavailable => {
                 state.failures += 1;
-                let doublings = (state.failures - 1).min(16);
-                let wait = (BACKOFF_MIN * 2u32.pow(doublings)).min(BACKOFF_MAX);
+                let wait = if state.failures == 1 {
+                    // A network blip or a Spotify 5xx: read once more, quietly.
+                    READ_RETRY
+                } else {
+                    state.error = Some(error);
+                    let doublings = (state.failures - 2).min(16);
+                    (BACKOFF_MIN * 2u32.pow(doublings)).min(BACKOFF_MAX)
+                };
                 state.backoff = Some(now + wait);
-                state.error = Some(error);
             }
             SpotifyError::Idle | SpotifyError::NoActiveTarget | SpotifyError::Stale => {}
             _ => {
                 state.halted = Some(error);
                 state.error = Some(error);
             }
+        }
+    }
+
+    /// A queue, Liked Songs or targets read went through. It says nothing about playback reads,
+    /// so their failures and error stand.
+    fn side_succeeded(state: &mut State) {
+        state.rate_strikes = 0;
+    }
+
+    /// A queue, Liked Songs or targets read failed. A rate limit, the quota or a lost grant acts
+    /// on the whole source, as for any request. Anything else stays with that read: playback,
+    /// the page status and the Tiles carry on. Returns whether the read may go once more.
+    fn side_failed(
+        state: &mut State,
+        clock: &dyn Clock,
+        error: SpotifyError,
+        now: Instant,
+    ) -> bool {
+        match error {
+            SpotifyError::RateLimited { .. }
+            | SpotifyError::QuotaExceeded { .. }
+            | SpotifyError::Unauthorized
+            | SpotifyError::Reconnect
+            | SpotifyError::InvalidGrant => {
+                Self::failed(state, clock, error, now);
+                false
+            }
+            SpotifyError::Transport | SpotifyError::InvalidResponse | SpotifyError::Busy => true,
+            _ => false,
         }
     }
 
@@ -1016,6 +1261,8 @@ impl Engine {
             state.identity = identity;
             state.saved = snapshot.saved;
             state.saved_wanted = snapshot.item.is_some();
+            state.saved_due = None;
+            state.saved_retried = false;
             if state.queue_demanded {
                 let floor = state.last_queue.map(|last| last + QUEUE_FLOOR);
                 state.next_queue = Some(floor.map_or(now, |floor| floor.max(now)));
@@ -1042,15 +1289,23 @@ impl Engine {
             state.cover = None;
             state.cover_tried = None;
         }
-        let changed = state.playback.as_ref().is_none_or(|old| {
+        // Progress a Tile can't tick forward to from its last sample.
+        let jumped = state.playback.as_ref().is_none_or(|old| {
             old.state != snapshot.state
                 || old.item != snapshot.item
-                || old.shuffle != snapshot.shuffle
-                || old.repeat != snapshot.repeat
-                || old.volume_percent != snapshot.volume_percent
                 || old.duration != snapshot.duration
                 || drifted(old, &snapshot)
-        }) || state.saved != saved_before;
+        });
+        if jumped {
+            state.progress_mark += 1;
+        }
+        let changed = jumped
+            || state.playback.as_ref().is_some_and(|old| {
+                old.shuffle != snapshot.shuffle
+                    || old.repeat != snapshot.repeat
+                    || old.volume_percent != snapshot.volume_percent
+            })
+            || state.saved != saved_before;
         state.pending_volume = None;
         state.playback = Some(snapshot);
         let mut wait = Self::interval(state) + clock.jitter(POLL_JITTER);
@@ -1115,6 +1370,7 @@ impl Engine {
                     }
                     SpotifyAction::Play { .. } | SpotifyAction::Pause { .. } => {
                         let playing = matches!(command.action, SpotifyAction::Play { .. });
+                        state.progress_mark += 1;
                         if let Some(playback) = state.playback.as_mut() {
                             playback.progress = extrapolate(playback, now);
                             playback.sampled_at = now;
@@ -1141,6 +1397,7 @@ impl Engine {
                         }
                     }
                     SpotifyAction::Seek { position, .. } => {
+                        state.progress_mark += 1;
                         if let Some(playback) = state.playback.as_mut() {
                             playback.progress = Some(*position);
                             playback.sampled_at = now;
@@ -1533,6 +1790,7 @@ impl Engine {
             SpotifyPageIntent::RefreshTargets => {
                 let mut state = self.guard()?;
                 state.targets_wanted = true;
+                state.targets_retried = false;
                 Ok(())
             }
             SpotifyPageIntent::TransferPlayback(key) => {
@@ -2046,11 +2304,9 @@ impl Engine {
             targets,
             playlists,
             presets,
+            // A quiet retry is already on its way after a single failed read.
             can_retry: state.cooling(now).is_none()
-                && (state.quota
-                    || state.halted.is_some()
-                    || state.failures > 0
-                    || state.error.is_some()),
+                && (state.quota || state.halted.is_some() || state.error.is_some()),
             notice: state.notice.clone(),
             busy_action: state.running,
             like_needs_reconnect,
@@ -2060,12 +2316,17 @@ impl Engine {
 
     /// Live tile values: Now playing's streams and Up next. Off sends nothing, so Tiles show stale.
     /// `shuffle`, `repeat`, `volume`, `progress`, `duration` and `liked` are sent only while known.
+    /// Each stream keeps its sample number until its value changes, so a Device gets only what
+    /// changed. Progress gets a new one only when it jumps, and every stream gets one each
+    /// [`HEARTBEAT`] so its TTL never runs out.
     pub fn live(&self) -> Vec<LiveSample> {
         let phase = self.deps.tokens.phase();
         let scopes = self.deps.tokens.granted_scopes();
         let now = self.deps.clock.now();
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         if !state.settings.enabled {
+            // Turned on again, every value goes out under a new sample number.
+            state.published.clear();
             return Vec::new();
         }
         let item = state
@@ -2142,14 +2403,21 @@ impl Engine {
                     .filter_map(|(stream, value)| Some((stream, LiveValue::Number(value?)))),
             );
         }
+        // A stream that stops reporting starts afresh when it comes back.
+        state
+            .published
+            .retain(|known| values.iter().any(|(stream, _)| *stream == known.stream));
         values
             .into_iter()
-            .map(|(stream, value)| LiveSample {
-                account: String::new(),
-                stream: stream.into(),
-                sample: state.sample,
-                ttl_ms: LIVE_TTL_MS,
-                value,
+            .map(|(stream, value)| {
+                let (sample, value) = state.publish(stream, value);
+                LiveSample {
+                    account: String::new(),
+                    stream: stream.into(),
+                    sample,
+                    ttl_ms: LIVE_TTL_MS,
+                    value,
+                }
             })
             .collect()
     }
