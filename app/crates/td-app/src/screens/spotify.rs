@@ -710,7 +710,14 @@ impl Screens {
 
         let local_notice = self.spotify.dispatch_notice.borrow();
         match (&model.notice, local_notice.as_ref()) {
-            (Some(notice), _) => {
+            // A failed action of this page outranks the model's last message, or it would go unseen.
+            (_, Some(local)) => {
+                page.set_notice(local.message.as_str().into());
+                page.set_notice_details(SharedString::new());
+                page.set_notice_action(SharedString::new());
+                page.set_notice_severity(if local.is_error { "error" } else { "info" }.into());
+            }
+            (Some(notice), None) => {
                 let is_info = matches!(
                     notice.message.as_str(),
                     "Added to Liked Songs" | "Removed from Liked Songs"
@@ -722,18 +729,11 @@ impl Screens {
                             | ConnectionPhase::Quota
                             | ConnectionPhase::RateLimited
                             | ConnectionPhase::Reconnect
-                    ) || notice.details.is_some()
-                        || local_notice.as_ref().is_some_and(|n| n.is_error));
+                    ) || notice.details.is_some());
                 page.set_notice(notice.message.as_str().into());
                 page.set_notice_details(notice.details.as_deref().unwrap_or_default().into());
                 page.set_notice_action(busy_str(notice.action).into());
                 page.set_notice_severity(if is_error { "error" } else { "info" }.into());
-            }
-            (None, Some(local)) => {
-                page.set_notice(local.message.as_str().into());
-                page.set_notice_details(SharedString::new());
-                page.set_notice_action(SharedString::new());
-                page.set_notice_severity(if local.is_error { "error" } else { "info" }.into());
             }
             (None, None) => {
                 page.set_notice(SharedString::new());

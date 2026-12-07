@@ -1400,3 +1400,24 @@ fn spotify_ui_snapshots() {
     app.ui.hide().unwrap();
     runtime.block_on(companion.shutdown());
 }
+
+#[test]
+fn a_failed_action_shows_over_the_last_message() {
+    let rig = Rig::start(960.0);
+    let mut model = fixtures::connected();
+    model.notice = Some(td_host::integrations::spotify::model::PageNotice {
+        generation: 3,
+        action: None,
+        message: "Added to Liked Songs".into(),
+        details: None,
+    });
+    let source = install_fixture(&rig, model);
+    open_spotify(&rig);
+    assert!(rig.text_containing("Added to Liked Songs"));
+    source.set_next_error(Some(td_host::integrations::spotify::SpotifyError::Busy));
+    rig.press("Next track");
+    rig.until("the Busy error shown", |r| {
+        r.text_containing("Another Spotify action is already running.")
+    });
+    assert_eq!(spotify(&rig).get_notice_severity(), "error");
+}
