@@ -9,7 +9,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Flavor } from "flavor.slint";
 import { EmptyArt } from "empty-art.slint";
-import { ActionButton, BackButton, Body, Details, InfoBar, ProgressBar, SectionTitle, Severity } from "controls.slint";
+import { ActionButton, BackButton, Body, Details, FlavorTokens, InfoBar, ProgressBar, SectionTitle, Severity } from "controls.slint";
 import { Icons } from "action-glyphs.slint";
 
 // One Page in the filmstrip.
@@ -1122,6 +1122,8 @@ export component SendButton inherits Rectangle {
 
     // Progress fraction (0.06..1) and indeterminate flag (`progress < 0`). With less motion it jumps.
     property <bool> indet: root.phase == "sending" && (root.sending || root.preview-phase == "sending") && root.progress < 0;
+    // Draws hold still with less motion, and always in a Settings preview, which is a picture.
+    property <bool> still: Theme.reduce-motion || root.decorative;
     property <int> pct: clamp(root.progress, 0, 100);
     property <float> done: (root.sending || root.preview-phase == "sending") ? (root.progress >= 0 ? max(0.06, root.pct / 100) : 0) : root.phase == "sending" ? 1 : 0;
     animate done {
@@ -1130,7 +1132,7 @@ export component SendButton inherits Rectangle {
     }
     // When a non-ring look draws its own sending/sent face (or plane return), hide ActionButton's
     // own text/icon while keeping its exact size, focus ring, hit area and accessible semantics.
-    property <bool> custom-face: root.effective-look != "ring" && (root.phase == "sending" || root.phase == "sent" || (root.effective-look == "plane" && root.phase == "idle" && root.plane-returning));
+    property <bool> custom-face: root.effective-look != "ring" && (root.phase == "sending" || root.phase == "sent" || (root.effective-look == "plane" && root.phase == "idle" && root.plane-returning && !Theme.reduce-motion));
 
     horizontal-stretch: 0;
     vertical-stretch: 0;
@@ -1384,15 +1386,18 @@ export component SendButton inherits Rectangle {
         border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
         clip: true;
 
-        property <float> sweep-frac: root.indet ? 0.5 : root.done;
+        property <float> sweep-frac: root.done;
+        // The wipe and the scan band sit inside the border, so high contrast keeps its 2px edge.
+        property <length> inner-w: self.width - 2 * self.border-width;
+        property <length> inner-h: self.height - 2 * self.border-width;
 
         // Indeterminate scanning band behind the label when motion is enabled.
-        if root.indet && !Theme.reduce-motion: Rectangle {
+        if root.indet && !root.still: Rectangle {
             property <float> t: mod(animation-tick() / 1050ms, 1);
-            width: parent.width * 0.38;
-            height: parent.height;
-            x: (self.t * 1.38 - 0.38) * parent.width;
-            y: 0;
+            width: sweep-box.inner-w * 0.38;
+            height: sweep-box.inner-h;
+            x: sweep-box.border-width + (self.t * 1.38 - 0.38) * sweep-box.inner-w;
+            y: sweep-box.border-width;
             background: Theme.high-contrast ? transparent : Theme.accent.transparentize(0.76);
             Rectangle {
                 x: parent.width - 2px;
@@ -1427,20 +1432,21 @@ export component SendButton inherits Rectangle {
             }
         }
 
-        // Clipped accent wipe layer (determinate, or static 50% under reduced motion when indet).
-        if !root.indet || Theme.reduce-motion: Rectangle {
-            x: (sweep-box.sweep-frac - 1) * parent.width;
-            y: 0;
-            width: parent.width;
-            height: parent.height;
+        // Clipped accent wipe layer, only while the size is known. With the size unknown and less
+        // motion there is no fill: a fixed part-fill would read as part done.
+        if !root.indet: Rectangle {
+            x: sweep-box.border-width + (sweep-box.sweep-frac - 1) * sweep-box.inner-w;
+            y: sweep-box.border-width;
+            width: sweep-box.inner-w;
+            height: sweep-box.inner-h;
             background: Theme.accent;
             clip: true;
 
             HorizontalLayout {
-                x: (1 - sweep-box.sweep-frac) * parent.width;
+                x: (1 - sweep-box.sweep-frac) * sweep-box.inner-w;
                 y: 0;
-                width: parent.width;
-                height: parent.height;
+                width: sweep-box.inner-w;
+                height: sweep-box.inner-h;
                 alignment: center;
                 spacing: 5px;
                 opacity: root.ink;
@@ -1466,7 +1472,7 @@ export component SendButton inherits Rectangle {
                 y: 0;
                 width: 2px;
                 height: parent.height;
-                background: Theme.high-contrast ? Theme.contrast.highlight-text : #ffffffb8;
+                background: FlavorTokens.sweep-edge;
             }
         }
     }
@@ -1495,11 +1501,14 @@ export component SendButton inherits Rectangle {
                         property <float> scan-wave: self.scan-phase < 0.4 ? self.scan-phase / 0.4 : (1 - self.scan-phase) / 0.6;
                         property <int> lit-count: root.indet ? 3 : max(1, round(root.done * 5));
                         property <bool> lit: idx < self.lit-count;
-                        property <float> level: root.indet && !Theme.reduce-motion ? self.scan-wave : (self.lit ? 1.0 : 0.0);
+                        property <float> level: root.indet && !root.still ? self.scan-wave : (self.lit ? 1.0 : 0.0);
                         width: 3px * min(1.5, Theme.icon-scale);
-                        height: (7.5px + 3.5px * self.level) * min(1.8, Theme.icon-scale);
+                        // A fixed height: the level shows in opacity, never in size.
+                        height: 11px * min(1.8, Theme.icon-scale);
                         border-radius: 1.5px;
-                        background: Theme.high-contrast && !self.lit && !(root.indet && !Theme.reduce-motion) ? transparent : Theme.accent-text;
+                        background: Theme.high-contrast
+                            ? ((root.indet && !root.still ? self.scan-wave > 0.5 : self.lit) ? Theme.accent-text : transparent)
+                            : Theme.accent-text;
                         border-width: Theme.high-contrast ? 1px : 0px;
                         border-color: Theme.accent-text;
                         opacity: Theme.high-contrast ? 1.0 : (0.25 + 0.75 * self.level);
@@ -1535,7 +1544,7 @@ export component SendButton inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 spinner := Rectangle {
-                    property <int> step: Theme.reduce-motion ? 0 : floor(mod(animation-tick() / 900ms, 1) * 8);
+                    property <int> step: root.still ? 0 : floor(mod(animation-tick() / 900ms, 1) * 8);
                     width: 16px * Theme.icon-scale;
                     height: self.width;
                     for idx in 8: Path {
@@ -1578,7 +1587,7 @@ export component SendButton inherits Rectangle {
             y: parent.height - self.height;
             width: parent.width;
             height: Theme.high-contrast ? 4px : 3px;
-            background: Theme.high-contrast ? Theme.accent : #00000038;
+            background: FlavorTokens.rail-track;
             clip: true;
 
             if Theme.high-contrast: Rectangle {
@@ -1589,16 +1598,24 @@ export component SendButton inherits Rectangle {
                 background: Theme.accent-text;
             }
 
-            if !root.indet || Theme.reduce-motion: Rectangle {
-                property <float> frac: root.indet ? 0.5 : root.done;
-                x: (self.frac - 1) * parent.width;
+            if !root.indet: Rectangle {
+                x: (root.done - 1) * parent.width;
                 y: Theme.high-contrast ? 1px : 0px;
                 width: parent.width;
                 height: parent.height - (Theme.high-contrast ? 1px : 0px);
                 background: Theme.accent-text;
             }
 
-            if root.indet && !Theme.reduce-motion: Rectangle {
+            // The size is unknown and the draw holds still: a dim full rail, not a part-fill.
+            if root.indet && root.still: Rectangle {
+                y: Theme.high-contrast ? 1px : 0px;
+                width: parent.width;
+                height: parent.height - (Theme.high-contrast ? 1px : 0px);
+                background: Theme.accent-text;
+                opacity: Theme.high-contrast ? 1.0 : 0.35;
+            }
+
+            if root.indet && !root.still: Rectangle {
                 property <float> t: mod(animation-tick() / 1000ms, 1);
                 width: parent.width * 0.36;
                 x: (self.t * 1.36 - 0.36) * parent.width;
@@ -1617,7 +1634,7 @@ export component SendButton inherits Rectangle {
         clip: true;
 
         // Clipped plane launch ghost on transition into sending (motion enabled only).
-        if root.plane-launching && !Theme.reduce-motion: Path {
+        if root.plane-launching && !root.still: Path {
             width: 16px * Theme.icon-scale;
             height: self.width;
             x: 16px + root.plane-launch-t * 24px;
@@ -1660,9 +1677,9 @@ export component SendButton inherits Rectangle {
                             height: parent.width;
                             border-radius: self.width / 2;
                             x: 0;
-                            y: Theme.reduce-motion ? 2px : 2px - parent.pulse * 2px;
+                            y: root.still ? 2px : 2px - parent.pulse * 2px;
                             background: Theme.accent-text;
-                            opacity: Theme.reduce-motion
+                            opacity: root.still
                                 ? (root.indet ? 0.85 : parent.static-lit ? 1.0 : 0.3)
                                 : (0.3 + 0.7 * parent.pulse);
                         }
@@ -1685,7 +1702,7 @@ export component SendButton inherits Rectangle {
             y: parent.height - self.height;
             width: parent.width;
             height: Theme.high-contrast ? 4px : 3px;
-            background: Theme.high-contrast ? Theme.accent : #00000038;
+            background: FlavorTokens.rail-track;
             clip: true;
 
             if Theme.high-contrast: Rectangle {
@@ -1696,16 +1713,24 @@ export component SendButton inherits Rectangle {
                 background: Theme.accent-text;
             }
 
-            if !root.indet || Theme.reduce-motion: Rectangle {
-                property <float> frac: root.indet ? 0.5 : root.done;
-                x: (self.frac - 1) * parent.width;
+            if !root.indet: Rectangle {
+                x: (root.done - 1) * parent.width;
                 y: Theme.high-contrast ? 1px : 0px;
                 width: parent.width;
                 height: parent.height - (Theme.high-contrast ? 1px : 0px);
                 background: Theme.accent-text;
             }
 
-            if root.indet && !Theme.reduce-motion: Rectangle {
+            // The size is unknown and the draw holds still: a dim full rail, not a part-fill.
+            if root.indet && root.still: Rectangle {
+                y: Theme.high-contrast ? 1px : 0px;
+                width: parent.width;
+                height: parent.height - (Theme.high-contrast ? 1px : 0px);
+                background: Theme.accent-text;
+                opacity: Theme.high-contrast ? 1.0 : 0.35;
+            }
+
+            if root.indet && !root.still: Rectangle {
                 property <float> t: mod(animation-tick() / 1000ms, 1);
                 width: parent.width * 0.36;
                 x: (self.t * 1.36 - 0.36) * parent.width;
@@ -1717,7 +1742,7 @@ export component SendButton inherits Rectangle {
     }
 
     // Look D (`plane`) return glide when returning from Sent back to Idle.
-    if root.effective-look == "plane" && root.phase == "idle" && root.plane-returning && !Theme.reduce-motion: Rectangle {
+    if root.effective-look == "plane" && root.phase == "idle" && root.plane-returning && !root.still: Rectangle {
         width: root.width;
         height: root.height;
         border-radius: root.btn-radius;
@@ -2421,7 +2446,7 @@ export component EditorScreen inherits Rectangle {
             padding-right: max(Theme.page-margin, self.width - Theme.page-margin - Theme.column);
             spacing: 12px;
             alignment: start;
-            if Flavor.empty != "plain": EmptyArt {
+            EmptyArt {
                 kind: root.editor.state == "no-device" ? "no-devices" : "no-layout";
                 max-width: 440px;
             }

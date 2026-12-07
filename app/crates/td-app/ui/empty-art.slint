@@ -1,7 +1,7 @@
 // Empty-state artwork for Home ("Plug in your Device") and the Layout editor ("No Layout yet").
 // Draws all five looks (`plain`, `halo`, `device`, `brackets`, `quiet`) from `Flavor.empty`,
 // with an overridable `look` property for Settings previews. Unknown ids fall back to `device`.
-// Within a host, every non-plain look uses the same height so switching looks never shifts layout.
+// Within a host, every look, Plain too, keeps the same height, so switching looks never shifts layout.
 import { Theme } from "theme.slint";
 import { Flavor } from "flavor.slint";
 
@@ -9,7 +9,9 @@ global EmptyArtTokens {
     // Hardware silhouette tokens matching home.slint's LocalDeviceArt and docs/design.md.
     out property <brush> bezel: Theme.high-contrast ? Theme.contrast.window : #15171a;
     out property <brush> bezel-edge: Theme.high-contrast ? Theme.contrast.window-text : #2a2e33;
-    out property <brush> screen: #081018;
+    // In high contrast the screen takes the window colour, so the window-text tile strokes show
+    // in light and dark contrast themes alike.
+    out property <brush> screen: Theme.high-contrast ? Theme.contrast.window : #081018;
     out property <brush> unlit-tile-bg: Theme.high-contrast ? transparent : #18203073;
     out property <brush> unlit-tile-stroke: Theme.high-contrast ? Theme.contrast.window-text : #9aa6c061;
     out property <brush> usb-stub: Theme.high-contrast ? Theme.contrast.window-text : Theme.tertiary-text;
@@ -137,13 +139,16 @@ export component EmptyArt inherits Rectangle {
     in property <string> look: Flavor.empty;
     // "no-devices" (Home) or "no-layout" (Editor).
     in property <string> kind: "no-devices";
+    // A Settings preview: Plain then shows two faint text lines, so "words only" reads.
+    in property <bool> preview: false;
 
     property <string> effective-look:
         root.look == "plain" || root.look == "halo" || root.look == "device" || root.look == "brackets" || root.look == "quiet"
         ? root.look : "device";
     property <bool> is-no-devices: root.kind != "no-layout";
-    // Same height for every non-plain look; scales gently so no look clips at 2.25x text.
-    property <length> art-height: self.effective-look == "plain" ? 0px : max(96px, 64px * min(1.5, Theme.text-scale) + 12px);
+    // The same height for every look, Plain too (it leaves the space empty); scales gently so no
+    // look clips at 2.25x text.
+    property <length> art-height: max(96px, 64px * min(1.5, Theme.text-scale) + 12px);
     property <bool> compact: self.width < 160px || self.height < 72px;
 
     accessible-role: none;
@@ -375,6 +380,33 @@ export component EmptyArt inherits Rectangle {
     }
 
     // Option D: Quiet minimal surface with bare monochrome line glyph (Kumo Empty, MIT).
+    // Plain (today's look) is words only, so the art's space stays empty. A preview shows two
+    // faint text lines.
+    if root.effective-look == "plain" && root.preview: VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        padding-left: root.width * 0.2;
+        padding-right: root.width * 0.2;
+        Rectangle {
+            height: 3px;
+            border-radius: 1.5px;
+            background: Theme.high-contrast ? Theme.contrast.window-text : Theme.secondary-text;
+            opacity: Theme.high-contrast ? 1.0 : 0.45;
+        }
+        HorizontalLayout {
+            Rectangle {
+                height: 3px;
+                horizontal-stretch: 6;
+                border-radius: 1.5px;
+                background: Theme.high-contrast ? Theme.contrast.window-text : Theme.secondary-text;
+                opacity: Theme.high-contrast ? 1.0 : 0.3;
+            }
+            Rectangle {
+                horizontal-stretch: 4;
+            }
+        }
+    }
+
     if root.effective-look == "quiet": Rectangle {
         width: root.width;
         height: root.height;

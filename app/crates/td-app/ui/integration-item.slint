@@ -1,7 +1,7 @@
 // The pieces every Integrations page shares: one row with its switch, the status words with their
 // coloured box, and the way back to the list.
 import { Theme } from "theme.slint";
-import { ActionButton, BackButton, FocusOutline, InfoTip, Link, SwitchFace, ToggleSwitch } from "controls.slint";
+import { ActionButton, BackButton, Card, FocusOutline, InfoTip, Link, SwitchFace, ToggleSwitch } from "controls.slint";
 import { Focus } from "page.slint";
 
 // The status words with a box in front: green works, red doesn't, amber is on its way or waits
@@ -327,12 +327,10 @@ export component PluginInfoTip inherits InfoTip {
     label: self.about;
 }
 
-// A card of the design: 8 px corners, 12 by 16 px inside.
-export component PluginCard inherits Rectangle {
-    border-radius: Theme.radius-card;
-    border-width: 1px;
-    border-color: Theme.stroke;
-    background: Theme.surface;
+// A card of the design, 12 by 16 px inside. It draws the chosen card look (Flavor.cards) through
+// Card; in Flat it keeps its own edge.
+export component PluginCard inherits Card {
+    flat-stroke: Theme.stroke;
     min-height: inside.min-height;
     preferred-height: inside.preferred-height;
     inside := VerticalLayout {

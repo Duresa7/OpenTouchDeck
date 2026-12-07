@@ -409,6 +409,7 @@ component LookOption inherits Rectangle {
 
                 if root.spot == "empty": EmptyArt {
                     look: root.look-id;
+                    preview: true;
                     kind: "no-devices";
                     width: parent.width - 8px;
                     height: parent.height - 8px;
@@ -480,6 +481,9 @@ component LookOption inherits Rectangle {
         clicked => {
             Theme.pointer();
             root.chosen();
+            // A clicked radio takes focus, as on Windows, so the arrow keys go on from it. The
+            // ring stays hidden until the keyboard is used.
+            keys.focus();
         }
     }
 
@@ -610,6 +614,11 @@ component LookGroup inherits VerticalLayout {
                 preview-phase: "sending";
                 progress: 60;
             }
+            // The "Saved" confirmation, so the Cards previews are wide enough for it.
+            saved-measure := SavedMark {
+                accessible-role: none;
+                preview: true;
+            }
         }
     }
 
@@ -716,6 +725,7 @@ component LookGroup inherits VerticalLayout {
             spot: "cards";
             label: "Cards";
             current: root.current-cards;
+            min-preview-w: saved-measure.width + 16px;
             preview-h: max(52px, 28px * Theme.text-scale + 24px);
             options: [
                 { id: "flat", name: "Flat" },

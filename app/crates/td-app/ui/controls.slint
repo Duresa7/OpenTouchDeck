@@ -8,7 +8,10 @@ export { InfoTip, InfoTipOverlay, InfoTips }
 
 // Semantic surface, edge and live-LED tokens for the selectable app looks. Every token adapts
 // to dark, light and high-contrast themes (zero raw colours inside face components).
-global FlavorTokens {
+export global FlavorTokens {
+    // The light edge on the Send Sweep wipe, and the track under the Ticks and Plane rails.
+    out property <brush> sweep-edge: Theme.high-contrast ? Theme.contrast.highlight-text : #ffffffb8;
+    out property <brush> rail-track: Theme.high-contrast ? Theme.accent : #00000038;
     // Recessed inset surface for switch tracks, recessed card bays and chips.
     out property <brush> surface-inset: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #1b1e24 : #ebedf1;
     // Two-layer Kumo card surfaces: quiet outer meta shell and elevated inner panel.
@@ -198,6 +201,9 @@ export component ButtonFace inherits Rectangle {
         ? (Theme.high-contrast ? Theme.control : self.pressed && self.enabled ? Theme.control-pressed : self.has-hover && self.enabled ? Theme.control-hover : transparent)
         : !self.enabled
         ? (self.primary && !Theme.high-contrast ? Theme.disabled-fill : Theme.control)
+        // High contrast keeps the system colours steady on hover and press, as Bevel does.
+        : Theme.high-contrast
+        ? (self.primary ? Theme.accent : Theme.control)
         : self.primary
         ? (self.pressed ? Theme.accent.darker(0.15) : self.has-hover ? Theme.accent.darker(0.08) : Theme.accent)
         : (self.pressed ? Theme.control-pressed : self.has-hover ? Theme.control-hover : Theme.control);
@@ -368,6 +374,7 @@ export component ActionButton inherits Rectangle {
     // Visual look id; defaults to Flavor.buttons, overridable for Settings previews.
     in property <string> look: Flavor.buttons;
     // Decorative preview (Settings Look group): hides from screen readers, Tab order and pointer.
+    // Slint needs a constant accessible-role, so a caller sets `accessible-role: none` too.
     in property <bool> decorative: false;
     out property <bool> has-focus: keys.has-focus;
     callback clicked();
@@ -669,12 +676,15 @@ export component Body inherits Text {
 // Draws flat (today), sheen (default), bay and layered without changing outer or child geometry.
 export component Card inherits Rectangle {
     in property <string> look: Flavor.cards;
+    // The Flat look's edge, so a card that had its own edge (PluginCard) keeps it in Flat.
+    in property <brush> flat-stroke: Theme.card-stroke;
     property <string> face-look: self.look == "flat" || self.look == "bay" || self.look == "layered" ? self.look : "sheen";
 
     background: self.face-look == "layered" ? FlavorTokens.layer-outer : Theme.card;
     border-width: 1px;
     border-color: Theme.high-contrast ? Theme.contrast.window-text
         : (self.face-look == "sheen" || self.face-look == "bay") ? Theme.stroke-strong
+        : self.face-look == "flat" ? self.flat-stroke
         : Theme.card-stroke;
     border-radius: (self.face-look == "sheen" || self.face-look == "layered") ? 10px : 8px;
 
@@ -2206,6 +2216,7 @@ export component TopTabs inherits Rectangle {
     in property <string> label: "Sections";
     in property <string> look: Flavor.tabs;
     // Decorative preview (Settings Look group): hides from screen readers, Tab order and pointer.
+    // Slint needs a constant accessible-role, so a caller sets `accessible-role: none` too.
     in property <bool> decorative: false;
     callback selected(int);
 
@@ -2385,8 +2396,10 @@ export component TopTabs inherits Rectangle {
             height: 1px;
             background: TabLookTokens.plate-sheen;
         }
-        // Mask the bottom 1px border so the active cap merges cleanly into the sheet seam.
-        Rectangle {
+        // Mask the bottom 1px border so the active cap merges into the sheet seam. Only when the
+        // cap sits on the seam: on a wrapped first row it keeps its bottom edge, so no open side
+        // floats above the second row.
+        if root.mark-y + root.mark-height >= root.height - 1px: Rectangle {
             x: 1px;
             y: parent.height - 1px;
             width: max(0px, parent.width - 2px);
@@ -3077,7 +3090,8 @@ export component FluentCard inherits Rectangle {
     // Layered (Kumo LayerCard): outer shell frames the title strip, elevated inner panel holds rows.
     if root.face-look == "layered": Rectangle {
         x: 3px;
-        y: root.title != "" && !root.flush ? 12px + head.height : 3px;
+        // Below the title strip whenever there is a title, flush or not.
+        y: root.title != "" ? (root.flush ? 0px : 12px) + head.height : 3px;
         width: max(0px, parent.width - 6px);
         height: max(0px, parent.height - self.y - 3px);
         border-radius: 7px;
@@ -3272,8 +3286,9 @@ export component SavedMark inherits Rectangle {
             }
         }
 
-        // Decay hairline: slides x inside a clipped track (no width animation; hidden under reduce-motion).
-        if !Theme.reduce-motion: Rectangle {
+        // Decay hairline: slides x inside a clipped track (no width animation; hidden under reduce-motion
+        // and after keyboard input).
+        if !Theme.reduce-motion && !Theme.via-keyboard: Rectangle {
             x: 10px;
             y: parent.height - 3px;
             width: max(0px, parent.width - 20px);
