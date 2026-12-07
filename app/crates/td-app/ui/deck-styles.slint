@@ -1,7 +1,8 @@
 // Live Tile style variants for Open TouchDeck (schema 4).
 // All dimensions are design pixels of the 1024 x 600 Device screen, scaled by `unit`
 // (1x1 = 230x145, 2x1 = 476x145, 2x2 = 476x306). Colours and fonts come from DeckTheme;
-// StyleTheme adds only flat RGB565 reservoir tints for the liquid-level meter style.
+// StyleTheme adds flat RGB565 reservoir tints for the liquid-level meter style, and
+// SpotifyTheme holds the light, dark and High contrast tokens for the Spotify variant.
 import { DeckTheme } from "deck-theme.slint";
 import { Theme } from "theme.slint";
 
@@ -42,6 +43,38 @@ export global StyleTheme {
     out property <color> reservoir-normal: #203048;
     out property <color> reservoir-warn: #302c20;
     out property <color> reservoir-critical: #302028;
+}
+
+export global SpotifyTheme {
+    // Theme-aware tokens for the Spotify Now playing variant (light, dark and High contrast).
+    // Pure #000000 in dark and #ffffff in light keep the unmodified official Spotify mark
+    // compliant. Primary play/pause and playing cues use neutral ink so green stays reserved
+    // for connection status (docs/design.md) and the official Spotify mark.
+    out property <bool> high-contrast: Theme.high-contrast;
+    out property <bool> dark: Theme.dark;
+    out property <bool> high-contrast-light: Theme.high-contrast && Theme.luminance(Theme.contrast.window) >= 0.5;
+
+    out property <color> bg: high-contrast ? Theme.contrast.window : dark ? #000000 : #ffffff;
+    out property <color> panel-bg: high-contrast ? Theme.contrast.button-face : dark ? #191414 : #f3f4f6;
+    out property <color> pad-bg: high-contrast ? Theme.contrast.button-face : dark ? #202020 : #eef0f3;
+    out property <color> tile-border: high-contrast ? Theme.contrast.window-text : dark ? #3c3c3c : #d4d8df;
+    out property <color> hairline: high-contrast ? Theme.contrast.window-text : dark ? #2c2c2c : #e2e5ea;
+    // Clears 3:1 non-text contrast against bg and panel-bg in dark (#666666) and light (#7d838c).
+    out property <color> control-border: high-contrast ? Theme.contrast.button-text : dark ? #666666 : #7d838c;
+    out property <color> ink: high-contrast ? Theme.contrast.window-text : dark ? #ffffff : #121212;
+    out property <color> ink-2: high-contrast ? Theme.contrast.window-text : dark ? #b3b3b3 : #535353;
+    out property <color> primary-bg: high-contrast ? Theme.contrast.highlight : dark ? #ffffff : #121212;
+    out property <color> primary-fg: high-contrast ? Theme.contrast.highlight-text : dark ? #000000 : #ffffff;
+    out property <color> indicator: high-contrast ? Theme.contrast.highlight : dark ? #ffffff : #121212;
+    out property <color> pressed-bg: high-contrast ? Theme.contrast.highlight : dark ? #303030 : #dfe3e8;
+    out property <color> pressed-fg: high-contrast ? Theme.contrast.highlight-text : dark ? #ffffff : #121212;
+    out property <color> pressed-border: high-contrast ? Theme.contrast.highlight : dark ? #ffffff : #121212;
+    out property <color> link-fg: high-contrast ? Theme.contrast.hotlight : dark ? #ffffff : #121212;
+    out property <color> link-border: high-contrast ? Theme.contrast.hotlight : dark ? #666666 : #7d838c;
+    out property <color> meta-fg: high-contrast ? Theme.contrast.button-text : dark ? #ffffff : #121212;
+    out property <color> button-bg: high-contrast ? Theme.contrast.button-face : transparent;
+    out property <color> button-fg: high-contrast ? Theme.contrast.button-text : dark ? #ffffff : #121212;
+    out property <color> button-border-primary: high-contrast ? Theme.contrast.highlight : dark ? #ffffff : #121212;
 }
 
 component StyleText inherits Text {
@@ -2769,7 +2802,7 @@ component NowPlayingPoster inherits Rectangle {
     private property <bool> compact: root.height < 120 * root.unit;
     private property <bool> tall-controls: root.show-controls && root.height >= 200 * root.unit;
     private property <bool> short-controls: root.show-controls && root.height < 200 * root.unit;
-    private property <bool> has-cover: root.cover.width > 0 && root.state > 0;
+    private property <bool> has-cover: root.cover.width > 0 && root.state != 0;
     private property <length> pad: 16 * root.unit;
     private property <length> row-y: root.controls-y * root.unit;
     private property <length> part-width: floor(root.text-width / 3) * root.unit;
@@ -2785,7 +2818,7 @@ component NowPlayingPoster inherits Rectangle {
         clip: true;
         accessible-role: none;
 
-        if root.has-cover: Image {
+        if root.has-cover: poster-cover := Image {
             width: parent.width;
             height: parent.height;
             source: root.cover;
@@ -3452,7 +3485,6 @@ component NowPlayingText inherits Rectangle {
 
 component SpotifyMark inherits Rectangle {
     in property <bool> full-logo: true;
-    in property <bool> hc-light: false;
 
     background: transparent;
     accessible-role: none;
@@ -3466,11 +3498,11 @@ component SpotifyMark inherits Rectangle {
         image-fit: ImageFit.contain;
         image-rendering: smooth;
         accessible-role: none;
-        source: Theme.high-contrast
-            ? (root.hc-light
+        source: SpotifyTheme.high-contrast
+            ? (SpotifyTheme.high-contrast-light
                 ? (root.full-logo ? @image-url("marks/spotify-full-black.svg") : @image-url("marks/spotify-icon-black.svg"))
                 : (root.full-logo ? @image-url("marks/spotify-full-white.svg") : @image-url("marks/spotify-icon-white.svg")))
-            : Theme.dark
+            : SpotifyTheme.dark
                 ? (root.full-logo ? @image-url("marks/spotify-full-green.svg") : @image-url("marks/spotify-icon-green.svg"))
                 : (root.full-logo ? @image-url("marks/spotify-full-black.svg") : @image-url("marks/spotify-icon-black.svg"));
     }
@@ -3480,14 +3512,16 @@ component SpotifyArt inherits Rectangle {
     in property <image> cover;
     in property <int> state;
     in property <length> corner-radius;
+    in property <color> corner-bg;
     in property <color> placeholder-bg;
     in property <color> placeholder-border;
     in property <color> placeholder-ink;
     in property <length> unit;
 
     private property <bool> has-cover: root.cover.width > 0 && root.state > 0;
+    private property <length> r: min(root.corner-radius, min(root.width, root.height) / 2);
 
-    border-radius: root.corner-radius;
+    border-radius: root.r;
     background: root.has-cover ? transparent : root.placeholder-bg;
     border-width: root.has-cover ? 0px : max(1px, 1 * root.unit);
     border-color: root.placeholder-border;
@@ -3500,6 +3534,68 @@ component SpotifyArt inherits Rectangle {
         source: root.cover;
         image-fit: ImageFit.contain;
         image-rendering: smooth;
+        accessible-role: none;
+    }
+
+    // Slint's software renderer clips children to a plain rectangle, ignoring border-radius.
+    // Four corner spandrels in the Tile's solid surface colour keep Spotify's required 4 px / 8 px
+    // rounded artwork corners visible on both software and GPU renderers. Each one runs half a
+    // radius past the art's outer edges, which `clip` trims, so its anti-aliased edge never lets
+    // the artwork show through along the art's border.
+    if root.has-cover && root.r > 0px: Path {
+        x: -root.r / 2;
+        y: -root.r / 2;
+        width: root.r * 1.5;
+        height: root.r * 1.5;
+        viewbox-x: -50;
+        viewbox-y: -50;
+        viewbox-width: 150;
+        viewbox-height: 150;
+        commands: "M -50 -50 L 100 -50 L 100 0 A 100 100 0 0 0 0 100 L -50 100 Z";
+        fill: root.corner-bg;
+        stroke-width: 0px;
+        accessible-role: none;
+    }
+    if root.has-cover && root.r > 0px: Path {
+        x: parent.width - root.r;
+        y: -root.r / 2;
+        width: root.r * 1.5;
+        height: root.r * 1.5;
+        viewbox-x: 0;
+        viewbox-y: -50;
+        viewbox-width: 150;
+        viewbox-height: 150;
+        commands: "M 150 -50 L 150 100 L 100 100 A 100 100 0 0 0 0 0 L 0 -50 Z";
+        fill: root.corner-bg;
+        stroke-width: 0px;
+        accessible-role: none;
+    }
+    if root.has-cover && root.r > 0px: Path {
+        x: parent.width - root.r;
+        y: parent.height - root.r;
+        width: root.r * 1.5;
+        height: root.r * 1.5;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 150;
+        viewbox-height: 150;
+        commands: "M 150 150 L 0 150 L 0 100 A 100 100 0 0 0 100 0 L 150 0 Z";
+        fill: root.corner-bg;
+        stroke-width: 0px;
+        accessible-role: none;
+    }
+    if root.has-cover && root.r > 0px: Path {
+        x: -root.r / 2;
+        y: parent.height - root.r;
+        width: root.r * 1.5;
+        height: root.r * 1.5;
+        viewbox-x: -50;
+        viewbox-y: 0;
+        viewbox-width: 150;
+        viewbox-height: 150;
+        commands: "M -50 150 L -50 0 L 0 0 A 100 100 0 0 0 100 100 L 100 150 Z";
+        fill: root.corner-bg;
+        stroke-width: 0px;
         accessible-role: none;
     }
 
@@ -3547,51 +3643,67 @@ component NowPlayingSpotify inherits Rectangle {
     in property <string> pressed-part;
     in property <length> unit;
 
-    private property <bool> hc: Theme.high-contrast;
-    private property <bool> dark: Theme.dark;
-    private property <bool> hc-light: root.hc && Theme.luminance(Theme.contrast.window) >= 0.5;
+    private property <bool> hc: SpotifyTheme.high-contrast;
     private property <bool> named: root.state > 0;
     private property <bool> playing: root.state == 2;
     private property <bool> large: root.width >= 400 * root.unit && root.height >= 240 * root.unit;
+    private property <bool> too-small: root.mark-width <= 0 && root.text-width <= 0;
     private property <length> resolved-art-radius: (root.art-radius > 0 ? root.art-radius : (root.large ? 8 : 4)) * root.unit;
-
-    // Theme-aware Spotify palette (light, dark and High contrast).
-    // Pure #000000 in dark and #ffffff in light keep the Spotify mark strictly compliant.
-    private property <color> bg: root.hc ? Theme.contrast.window : root.dark ? #000000 : #ffffff;
-    private property <color> panel-bg: root.hc ? Theme.contrast.button-face : root.dark ? #191414 : #f3f4f6;
-    private property <color> pad-bg: root.hc ? Theme.contrast.button-face : root.dark ? #202020 : #eef0f3;
-    private property <color> border-col: root.hc ? Theme.contrast.window-text : root.dark ? #2c2c2c : #d4d8df;
-    private property <color> hairline-col: root.hc ? Theme.contrast.window-text : root.dark ? #282828 : #e2e5ea;
-    private property <color> ink: root.hc ? Theme.contrast.window-text : root.dark ? #ffffff : #121212;
-    private property <color> ink-2: root.hc ? Theme.contrast.window-text : root.dark ? #b3b3b3 : #535353;
-    private property <color> primary-bg: root.hc ? Theme.contrast.highlight : root.dark ? #1ed760 : #121212;
-    private property <color> primary-fg: root.hc ? Theme.contrast.highlight-text : root.dark ? #000000 : #ffffff;
-    private property <color> indicator-col: root.hc ? Theme.contrast.highlight : root.dark ? #1ed760 : #117a37;
-    private property <color> pressed-bg: root.hc ? Theme.contrast.highlight : root.dark ? #303030 : #dfe3e8;
-    private property <color> pressed-fg: root.hc ? Theme.contrast.highlight-text : root.ink;
-    private property <color> pressed-border: root.hc ? Theme.contrast.highlight : root.dark ? #1ed760 : #121212;
-    private property <color> link-fg: root.hc ? Theme.contrast.hotlight : root.ink;
-    private property <color> link-border: root.hc ? Theme.contrast.hotlight : root.dark ? #3a3a3a : #c9cfd8;
 
     private property <bool> is-poster: root.style == "poster";
     private property <bool> is-pads: root.style == "pads";
     private property <bool> is-text: root.style == "text";
-    private property <bool> poster-vertical: root.is-poster && root.height >= 220 * root.unit;
-    private property <bool> poster-horizontal: root.is-poster && root.height < 220 * root.unit;
+    private property <bool> poster-vertical: !root.too-small && root.is-poster && root.height >= 220 * root.unit;
+    private property <bool> poster-horizontal: !root.too-small && root.is-poster && root.height < 220 * root.unit;
     private property <length> poster-dock-y: root.width >= 380 * root.unit
         ? root.height - 72 * root.unit
         : root.height - (root.height >= 260 * root.unit ? 112 : 104) * root.unit;
 
-    private property <bool> has-controls-box: root.named && root.controls-width > 0 && root.controls-height > 0;
+    private property <bool> has-controls-box: !root.too-small && root.named && root.controls-width > 0 && root.controls-height > 0;
     private property <length> part-w: floor(root.controls-width / 3) * root.unit;
     private property <length> tile-bw: root.hc ? max(2px, 2 * root.unit) : max(1px, 1 * root.unit);
 
     // Solid Tile surface matching light, dark and High contrast.
-    background: root.bg;
+    background: SpotifyTheme.bg;
     border-width: root.tile-bw;
-    border-color: root.border-col;
+    border-color: SpotifyTheme.tile-border;
     border-radius: DeckTheme.tile-radius * root.unit;
     clip: true;
+
+    // Fallback when the Tile (e.g. 1x1) is too small to fit the Spotify look: official unmodified
+    // icon with required half-icon-height clear space on all four sides plus copy from docs/copy.md.
+    if root.too-small: too-small-box := Rectangle {
+        private property <length> mark-s: max(21 * root.unit, min(28 * root.unit, root.height * 0.2));
+        private property <length> clear-s: self.mark-s * 0.55;
+        private property <length> text-h: 40 * root.unit;
+        private property <length> stack-h: self.mark-s + self.clear-s + self.text-h;
+        private property <length> mark-y: max(self.clear-s, (parent.height - self.stack-h) / 2);
+
+        width: parent.width;
+        height: parent.height;
+        accessible-role: none;
+
+        too-small-mark := SpotifyMark {
+            x: (parent.width - self.width) / 2;
+            y: too-small-box.mark-y;
+            width: too-small-box.mark-s;
+            height: too-small-box.mark-s;
+            full-logo: false;
+        }
+
+        too-small-reason := StyleText {
+            x: 14 * root.unit;
+            y: too-small-box.mark-y + too-small-box.mark-s + too-small-box.clear-s;
+            width: max(0px, parent.width - 28 * root.unit);
+            height: max(0px, parent.height - self.y - 10 * root.unit);
+            text: "Make this Tile larger";
+            color: SpotifyTheme.ink-2;
+            font-size: 16 * root.unit;
+            horizontal-alignment: center;
+            vertical-alignment: top;
+            wrap: word-wrap;
+        }
+    }
 
     // Look B (Poster): separated bottom dock below the uncropped art stage (never overlaps art).
     if root.poster-vertical: Rectangle {
@@ -3603,7 +3715,7 @@ component NowPlayingSpotify inherits Rectangle {
         height: max(0px, root.height - root.poster-dock-y - root.tile-bw);
         border-bottom-left-radius: self.inner-radius;
         border-bottom-right-radius: self.inner-radius;
-        background: root.panel-bg;
+        background: SpotifyTheme.panel-bg;
         accessible-role: none;
 
         Rectangle {
@@ -3611,7 +3723,7 @@ component NowPlayingSpotify inherits Rectangle {
             y: 0px;
             width: parent.width;
             height: max(1px, (root.hc ? 2 : 1) * root.unit);
-            background: root.hairline-col;
+            background: SpotifyTheme.hairline;
             accessible-role: none;
         }
     }
@@ -3622,33 +3734,33 @@ component NowPlayingSpotify inherits Rectangle {
         y: 12 * root.unit;
         width: max(1px, (root.hc ? 2 : 1) * root.unit);
         height: max(0px, root.height - 24 * root.unit);
-        background: root.hairline-col;
+        background: SpotifyTheme.hairline;
         accessible-role: none;
     }
 
     // Look D (Text): subtle left vertical accent bar (never overlaps art).
-    if root.is-text && root.named: Rectangle {
+    if !root.too-small && root.is-text && root.named: Rectangle {
         x: (root.hc ? 5 : 4) * root.unit;
         y: DeckTheme.tile-radius * root.unit;
         width: max(3px, 4 * root.unit);
         height: max(0px, root.height - 2 * DeckTheme.tile-radius * root.unit);
         border-radius: self.width / 2;
-        background: root.playing ? root.indicator-col : root.hairline-col;
+        background: root.playing ? SpotifyTheme.indicator : SpotifyTheme.hairline;
         accessible-role: none;
     }
 
     // Look D (Text, tall): hairline divider above bottom controls.
-    if root.is-text && root.has-controls-box && root.height >= 210 * root.unit: Rectangle {
+    if !root.too-small && root.is-text && root.has-controls-box && root.height >= 210 * root.unit: Rectangle {
         x: root.controls-x * root.unit;
         y: (root.controls-y - 8) * root.unit;
         width: root.controls-width * root.unit;
         height: max(1px, (root.hc ? 2 : 1) * root.unit);
-        background: root.hairline-col;
+        background: SpotifyTheme.hairline;
         accessible-role: none;
     }
 
     // Uncropped album art (omitted only in space-limited `text` look). Zero overlays or controls.
-    if root.art-size > 0: SpotifyArt {
+    if !root.too-small && root.art-size > 0: SpotifyArt {
         x: root.art-x * root.unit;
         y: root.art-y * root.unit;
         width: root.art-size * root.unit;
@@ -3656,24 +3768,24 @@ component NowPlayingSpotify inherits Rectangle {
         cover: root.cover;
         state: root.state;
         corner-radius: root.resolved-art-radius;
-        placeholder-bg: root.panel-bg;
-        placeholder-border: root.border-col;
-        placeholder-ink: root.ink-2;
+        corner-bg: SpotifyTheme.bg;
+        placeholder-bg: SpotifyTheme.panel-bg;
+        placeholder-border: SpotifyTheme.control-border;
+        placeholder-ink: SpotifyTheme.ink-2;
         unit: root.unit;
     }
 
     // Official Spotify attribution mark at exact Rust coordinates (with full clear space around it).
-    if root.mark-width > 0 && root.mark-height > 0: SpotifyMark {
+    if !root.too-small && root.mark-width > 0 && root.mark-height > 0: SpotifyMark {
         x: root.mark-x * root.unit;
         y: root.mark-y * root.unit;
         width: root.mark-width * root.unit;
         height: root.mark-height * root.unit;
         full-logo: root.mark-full;
-        hc-light: root.hc-light;
     }
 
     // Track link hit region ("open_spotify"): opens the active track in Spotify.
-    if root.named && root.link-width > 0 && root.link-height > 0: link-btn := Rectangle {
+    if !root.too-small && root.named && root.link-width > 0 && root.link-height > 0: link-btn := Rectangle {
         private property <bool> is-pressed: root.pressed-part == "open_spotify";
 
         x: root.link-x * root.unit;
@@ -3681,9 +3793,9 @@ component NowPlayingSpotify inherits Rectangle {
         width: root.link-width * root.unit;
         height: root.link-height * root.unit;
         border-radius: self.height / 2;
-        background: self.is-pressed ? root.pressed-bg : root.panel-bg;
+        background: self.is-pressed ? SpotifyTheme.pressed-bg : SpotifyTheme.panel-bg;
         border-width: max(1px, (root.hc || self.is-pressed ? 1.5 : 1) * root.unit);
-        border-color: self.is-pressed ? root.pressed-border : root.link-border;
+        border-color: self.is-pressed ? SpotifyTheme.pressed-border : SpotifyTheme.link-border;
         accessible-role: none;
 
         HorizontalLayout {
@@ -3696,7 +3808,7 @@ component NowPlayingSpotify inherits Rectangle {
                 min-width: 0px;
                 horizontal-stretch: 1;
                 text: "Open Spotify";
-                color: link-btn.is-pressed ? root.pressed-fg : root.link-fg;
+                color: link-btn.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.link-fg;
                 font-size: (root.large ? 13.5 : 12.5) * root.unit;
                 font-weight: StyleTheme.weight-semibold;
                 horizontal-alignment: center;
@@ -3713,7 +3825,7 @@ component NowPlayingSpotify inherits Rectangle {
                 viewbox-height: 16;
                 commands: "M5 3 H13 V11 M13 3 L3 13";
                 fill: transparent;
-                stroke: link-btn.is-pressed ? root.pressed-fg : root.link-fg;
+                stroke: link-btn.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.link-fg;
                 stroke-width: max(1.5px, 1.8 * root.unit);
                 stroke-line-cap: round;
                 stroke-line-join: round;
@@ -3723,7 +3835,7 @@ component NowPlayingSpotify inherits Rectangle {
     }
 
     // Full-metadata trigger ("metadata"): reaches untruncated track/artist/album info.
-    if root.named && root.meta-width > 0 && root.meta-height > 0: meta-btn := Rectangle {
+    if !root.too-small && root.named && root.meta-width > 0 && root.meta-height > 0: meta-btn := Rectangle {
         private property <bool> is-pressed: root.pressed-part == "metadata";
 
         x: root.meta-x * root.unit;
@@ -3731,9 +3843,9 @@ component NowPlayingSpotify inherits Rectangle {
         width: root.meta-width * root.unit;
         height: root.meta-height * root.unit;
         border-radius: self.height / 2;
-        background: self.is-pressed ? root.pressed-bg : root.panel-bg;
+        background: self.is-pressed ? SpotifyTheme.pressed-bg : SpotifyTheme.panel-bg;
         border-width: max(1px, (root.hc || self.is-pressed ? 1.5 : 1) * root.unit);
-        border-color: self.is-pressed ? root.pressed-border : (root.hc ? Theme.contrast.button-text : root.link-border);
+        border-color: self.is-pressed ? SpotifyTheme.pressed-border : SpotifyTheme.control-border;
         accessible-role: none;
 
         // Crisp info (i) glyph drawn as vector paths so it never depends on symbol fonts.
@@ -3748,7 +3860,7 @@ component NowPlayingSpotify inherits Rectangle {
             viewbox-height: 24;
             commands: "M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 M12 11 V16 M12 8 L12 8.01";
             fill: transparent;
-            stroke: meta-btn.is-pressed ? root.pressed-fg : (root.hc ? Theme.contrast.button-text : root.ink);
+            stroke: meta-btn.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.meta-fg;
             stroke-width: max(1.5px, 2 * root.unit);
             stroke-line-cap: round;
             stroke-line-join: round;
@@ -3757,7 +3869,7 @@ component NowPlayingSpotify inherits Rectangle {
     }
 
     // Track metadata block (title + artist, plus 3-bar status cue in the `text` look).
-    if root.text-width > 0 && root.text-height > 0: text-box := Rectangle {
+    if !root.too-small && root.text-width > 0 && root.text-height > 0: text-box := Rectangle {
         private property <bool> show-eq: root.is-text && root.named && root.text-height >= 72;
         private property <bool> roomy: root.text-height >= 92;
         private property <length> eq-h: self.show-eq ? 20 * root.unit : 0px;
@@ -3804,7 +3916,7 @@ component NowPlayingSpotify inherits Rectangle {
                     width: max(2px, 3 * root.unit);
                     height: max(2px, bar-h * root.unit);
                     border-radius: max(1px, 1.5 * root.unit);
-                    background: root.playing ? root.indicator-col : root.ink-2;
+                    background: root.playing ? SpotifyTheme.indicator : SpotifyTheme.ink-2;
                     accessible-role: none;
                 }
             }
@@ -3813,7 +3925,7 @@ component NowPlayingSpotify inherits Rectangle {
                 min-width: 0px;
                 horizontal-stretch: 1;
                 text: root.playing ? "Playing" : "Paused";
-                color: root.playing ? root.indicator-col : root.ink-2;
+                color: root.playing ? SpotifyTheme.indicator : SpotifyTheme.ink-2;
                 font-size: 15 * root.unit;
                 font-weight: StyleTheme.weight-semibold;
             }
@@ -3825,7 +3937,7 @@ component NowPlayingSpotify inherits Rectangle {
             width: parent.width;
             height: text-box.title-h;
             text: root.title;
-            color: root.named ? root.ink : root.ink-2;
+            color: root.named ? SpotifyTheme.ink : SpotifyTheme.ink-2;
             font-family: DeckTheme.value-font;
             font-weight: StyleTheme.weight-semibold;
             font-size: text-box.title-size;
@@ -3837,7 +3949,7 @@ component NowPlayingSpotify inherits Rectangle {
             width: parent.width;
             height: text-box.artist-h;
             text: root.artist;
-            color: root.ink-2;
+            color: SpotifyTheme.ink-2;
             font-size: text-box.artist-size;
         }
     }
@@ -3868,22 +3980,22 @@ component NowPlayingSpotify inherits Rectangle {
             height: max(0px, parent.height - (root.is-poster ? 4 : 0) * root.unit);
             border-radius: (root.is-pads ? 10 : root.is-poster ? 12 : 10) * root.unit;
             background: self.is-pressed
-                ? root.pressed-bg
+                ? SpotifyTheme.pressed-bg
                 : self.accented-primary
-                    ? root.primary-bg
+                    ? SpotifyTheme.primary-bg
                     : self.filled-pad
-                        ? root.pad-bg
-                        : (root.hc ? Theme.contrast.button-face : transparent);
+                        ? SpotifyTheme.pad-bg
+                        : SpotifyTheme.button-bg;
             border-width: self.is-pressed
                 ? max(1.5px, 1.5 * root.unit)
                 : root.hc
                     ? max(1.5px, 1.5 * root.unit)
                     : (self.filled-pad && !self.accented-primary ? max(1px, 1 * root.unit) : 0px);
             border-color: self.is-pressed
-                ? root.pressed-border
-                : root.hc
-                    ? (self.accented-primary ? Theme.contrast.highlight : Theme.contrast.button-text)
-                    : root.border-col;
+                ? SpotifyTheme.pressed-border
+                : self.accented-primary
+                    ? SpotifyTheme.button-border-primary
+                    : SpotifyTheme.control-border;
             accessible-role: none;
 
             StyleGlyph {
@@ -3893,10 +4005,10 @@ component NowPlayingSpotify inherits Rectangle {
                 height: self.width;
                 font-size: self.width;
                 color: parent.is-pressed
-                    ? root.pressed-fg
+                    ? SpotifyTheme.pressed-fg
                     : parent.accented-primary
-                        ? root.primary-fg
-                        : (root.hc ? Theme.contrast.button-text : root.ink);
+                        ? SpotifyTheme.primary-fg
+                        : SpotifyTheme.button-fg;
                 text: glyph;
             }
         }
@@ -3913,16 +4025,14 @@ component NowPlayingSpotify inherits Rectangle {
         height: root.controls-height * root.unit;
         border-radius: (root.is-pads ? 10 : 12) * root.unit;
         background: self.is-pressed
-            ? root.pressed-bg
+            ? SpotifyTheme.pressed-bg
             : self.accented
-                ? root.primary-bg
-                : root.pad-bg;
+                ? SpotifyTheme.primary-bg
+                : SpotifyTheme.pad-bg;
         border-width: max(1px, (root.hc || self.is-pressed ? 1.5 : 1) * root.unit);
         border-color: self.is-pressed
-            ? root.pressed-border
-            : root.hc
-                ? Theme.contrast.button-text
-                : (self.accented ? root.primary-bg : root.border-col);
+            ? SpotifyTheme.pressed-border
+            : (self.accented && !root.hc ? SpotifyTheme.primary-bg : SpotifyTheme.control-border);
         accessible-role: none;
 
         StyleGlyph {
@@ -3932,10 +4042,10 @@ component NowPlayingSpotify inherits Rectangle {
             height: self.width;
             font-size: self.width;
             color: single-play.is-pressed
-                ? root.pressed-fg
+                ? SpotifyTheme.pressed-fg
                 : single-play.accented
-                    ? root.primary-fg
-                    : (root.hc ? Theme.contrast.button-text : root.ink);
+                    ? SpotifyTheme.primary-fg
+                    : SpotifyTheme.button-fg;
             text: root.state == 1 ? "\u{F04B}" : "\u{F04C}";
         }
     }

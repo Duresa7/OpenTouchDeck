@@ -161,8 +161,14 @@ pub(super) fn apply_now_playing_layout(data: &mut DeckLiveData, layout: &NowPlay
         data.controls_y = controls.y as f32;
         data.controls_width = f32::from(controls.w);
         data.controls_height = f32::from(controls.h);
-    } else if let Some((_, first)) = layout.parts.first() {
-        data.controls_y = first.y as f32;
+    } else {
+        data.controls_x = 0.0;
+        data.controls_y = layout
+            .parts
+            .first()
+            .map_or(0.0, |(_, first)| first.y as f32);
+        data.controls_width = 0.0;
+        data.controls_height = 0.0;
     }
     if let Some(mark) = layout.mark {
         data.mark_x = mark.x as f32;
@@ -170,18 +176,34 @@ pub(super) fn apply_now_playing_layout(data: &mut DeckLiveData, layout: &NowPlay
         data.mark_width = f32::from(mark.w);
         data.mark_height = f32::from(mark.h);
         data.mark_full = matches!(layout.mark_kind, Some(SpotifyMarkKind::FullLogo));
+    } else {
+        data.mark_x = 0.0;
+        data.mark_y = 0.0;
+        data.mark_width = 0.0;
+        data.mark_height = 0.0;
+        data.mark_full = false;
     }
     if let Some(link) = layout.link {
         data.link_x = link.x as f32;
         data.link_y = link.y as f32;
         data.link_width = f32::from(link.w);
         data.link_height = f32::from(link.h);
+    } else {
+        data.link_x = 0.0;
+        data.link_y = 0.0;
+        data.link_width = 0.0;
+        data.link_height = 0.0;
     }
     if let Some(meta) = layout.metadata {
         data.meta_x = meta.x as f32;
         data.meta_y = meta.y as f32;
         data.meta_width = f32::from(meta.w);
         data.meta_height = f32::from(meta.h);
+    } else {
+        data.meta_x = 0.0;
+        data.meta_y = 0.0;
+        data.meta_width = 0.0;
+        data.meta_height = 0.0;
     }
 }
 
@@ -621,5 +643,127 @@ mod tests {
         assert!(data.meta_width > 0.0 && data.meta_height > 0.0);
         assert!(data.controls);
         assert!(data.controls_width > 0.0 && data.controls_height > 0.0);
+
+        // Applying a too-small (1x1) layout zeroes every stale Spotify rect.
+        let small = now_playing_layout_for(230, 145, "poster", "spotify");
+        apply_now_playing_layout(&mut data, &small);
+        assert_eq!(data.art_size, 0.0);
+        assert_eq!(data.mark_width, 0.0);
+        assert_eq!(data.mark_height, 0.0);
+        assert!(!data.mark_full);
+        assert_eq!(data.link_width, 0.0);
+        assert_eq!(data.meta_width, 0.0);
+        assert_eq!(data.controls_width, 0.0);
+    }
+
+    #[test]
+    fn too_small_spotify_tile_draws_mark_and_copy_and_never_blank() {
+        use crate::{DeckTile, VirtualWindow};
+        use i_slint_backend_testing::ElementHandle;
+        use slint::{ComponentHandle, LogicalSize, ModelRc, VecModel};
+
+        crate::ui_tests::init();
+        let ui = VirtualWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1024.0, 600.0));
+        ui.set_screen_w(1024.0);
+        ui.set_screen_h(600.0);
+
+        let layout = now_playing_layout_for(230, 145, "split", "spotify");
+        let mut live = DeckLiveData {
+            kind: DeckLiveKind::NowPlaying,
+            style: "split".into(),
+            variant: "spotify".into(),
+            state: 2,
+            ..DeckLiveData::default()
+        };
+        apply_now_playing_layout(&mut live, &layout);
+        ui.set_tiles(ModelRc::new(VecModel::from(vec![DeckTile {
+            left: 0.05,
+            top: 0.15,
+            width: 230.0 / 1024.0,
+            height: 145.0 / 600.0,
+            name: "Spotify".into(),
+            label: "Spotify".into(),
+            live,
+            ..DeckTile::default()
+        }])));
+        ui.show().unwrap();
+
+        let marks: Vec<_> =
+            ElementHandle::find_by_element_id(&ui, "NowPlayingSpotify::too-small-mark").collect();
+        let reasons: Vec<_> =
+            ElementHandle::find_by_element_id(&ui, "NowPlayingSpotify::too-small-reason").collect();
+        assert_eq!(
+            marks.len(),
+            1,
+            "1x1 Spotify tile must draw the Spotify mark"
+        );
+        assert_eq!(
+            reasons.len(),
+            1,
+            "1x1 Spotify tile must draw the resize reason"
+        );
+        assert!(marks[0].size().width >= 21.0 && marks[0].size().height >= 21.0);
+        assert!(reasons[0].size().width > 0.0 && reasons[0].size().height > 0.0);
+    }
+
+    #[test]
+    fn plain_poster_keeps_cached_cover_when_state_stream_is_missing() {
+        use crate::{DeckTile, VirtualWindow};
+        use i_slint_backend_testing::ElementHandle;
+        use slint::{
+            ComponentHandle, Image, LogicalSize, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel,
+        };
+
+        crate::ui_tests::init();
+        let ui = VirtualWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1024.0, 600.0));
+        ui.set_screen_w(1024.0);
+        ui.set_screen_h(600.0);
+
+        let cover = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(32, 32));
+        let layout = now_playing_layout_for(476, 306, "poster", "");
+        let mut live = DeckLiveData {
+            kind: DeckLiveKind::NowPlaying,
+            style: "poster".into(),
+            variant: "".into(),
+            state: -1,
+            cover: cover.clone(),
+            ..DeckLiveData::default()
+        };
+        apply_now_playing_layout(&mut live, &layout);
+        ui.set_tiles(ModelRc::new(VecModel::from(vec![DeckTile {
+            left: 0.05,
+            top: 0.15,
+            width: 476.0 / 1024.0,
+            height: 306.0 / 600.0,
+            name: "Poster".into(),
+            label: "Poster".into(),
+            live: live.clone(),
+            ..DeckTile::default()
+        }])));
+        ui.show().unwrap();
+        assert_eq!(
+            ElementHandle::find_by_element_id(&ui, "NowPlayingPoster::poster-cover").count(),
+            1,
+            "plain Poster must keep cached cover when state is -1"
+        );
+
+        live.state = 0;
+        ui.set_tiles(ModelRc::new(VecModel::from(vec![DeckTile {
+            left: 0.05,
+            top: 0.15,
+            width: 476.0 / 1024.0,
+            height: 306.0 / 600.0,
+            name: "Poster".into(),
+            label: "Poster".into(),
+            live,
+            ..DeckTile::default()
+        }])));
+        assert_eq!(
+            ElementHandle::find_by_element_id(&ui, "NowPlayingPoster::poster-cover").count(),
+            0,
+            "plain Poster hides cover when stopped (state == 0)"
+        );
     }
 }

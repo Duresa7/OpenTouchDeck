@@ -230,6 +230,8 @@ fn spotify_tile_look_snapshots() {
         } else {
             specs.push(([1, 2, 1, 2], 1, "open_spotify"));
         }
+        // Small 1x1 (230x145): too small for the Spotify look; shows icon + "Make this Tile larger".
+        specs.push(([2, 3, 1, 1], 2, ""));
 
         let tiles: Vec<DeckTile> = specs
             .into_iter()

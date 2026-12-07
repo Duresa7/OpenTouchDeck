@@ -286,6 +286,7 @@ reconnection. The editor never offers approve or deny buttons.
 | CPU and memory looks | Arc, Level, Split, Dots, Graph |
 | Volume looks | Pill, Rail, Fader, Steps |
 | Now playing looks | Classic, Poster, Pads, Text |
+| Spotify Tile too small for its look | Make this Tile larger |
 | Look choice accessible name | `Look: {name}`, for example `Look: Bar` |
 
 ## Patterns
