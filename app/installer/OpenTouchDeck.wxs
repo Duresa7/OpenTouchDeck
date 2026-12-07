@@ -82,6 +82,10 @@
                   Execute="rollback" Impersonate="yes" />
     <CustomAction Id="ForgetStartup" BinaryRef="StartupBridge" Return="ignore"
                   ExeCommand='forget "[TempFolder]OpenTouchDeck-[ProductCode].startup"' />
+    <?ifdef TestUpgradeRollback ?>
+    <CustomAction Id="FailUpgrade" Directory="SystemFolder" Execute="deferred" Impersonate="yes" Return="check"
+                  ExeCommand='"[SystemFolder]cmd.exe" /d /c exit /b 77' />
+    <?endif?>
 
     <!-- These values are app-owned. RemoveRegistryValue only runs on install; use
          impersonated uninstall actions to delete exactly these two values. Missing values
@@ -99,10 +103,13 @@
               Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
       <Custom Action="RollbackStartup" After="RemoveExistingProducts"
               Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
-      <Custom Action="RestoreStartup" After="RollbackStartup"
+      <Custom Action="RestoreStartup" Before="InstallFinalize"
               Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
       <Custom Action="ForgetStartup" After="InstallFinalize"
               Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
+      <?ifdef TestUpgradeRollback ?>
+      <Custom Action="FailUpgrade" Before="RestoreStartup" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
+      <?endif?>
       <Custom Action="UninstallCleanup" Before="RemoveAppRun"
               Condition='Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND TD_INSTALLED_EXE' />
       <Custom Action="RemoveAppRun" Before="RemoveFiles" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />

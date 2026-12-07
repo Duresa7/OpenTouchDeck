@@ -4,7 +4,7 @@ Proves the Open TouchDeck MSI on a GitHub-hosted Windows runner: either that it 
 uninstalls cleanly, or that an older Windows refuses it.
 
 .DESCRIPTION
--Expect install            Checks installation, upgrade from the released MSI and full uninstall of a running app.
+-Expect install            Checks installation, upgrades, upgrade rollback and full uninstall of a running app.
 -Expect refuse-old-windows Runs on a Windows older than Windows 11 (build 22000) and checks the install is refused
                            with the message that names Windows 11, and that nothing was installed.
 
@@ -23,7 +23,9 @@ param(
     # Released MSI with the startup deletion bug. Needed for -Expect install.
     [string]$PreviousMsi,
     # This build again with a higher patch version, never released: upgrades from this build onward. Needed for -Expect install.
-    [string]$NextMsi
+    [string]$NextMsi,
+    # The next-version MSI with a deferred failure for the upgrade rollback check. Needed for -Expect install.
+    [string]$RollbackMsi
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -503,8 +505,8 @@ if ($Expect -eq 'refuse-old-windows') {
     $summary.refusedMessage = ([regex]::Match($result.Log, 'Open TouchDeck needs Windows 11[^\r\n]*')).Value
 }
 else {
-    if (-not $Version -or $ExeSha256 -notmatch '^[a-f0-9]{64}$' -or -not $PreviousMsi -or -not $NextMsi) {
-        throw '-Expect install needs -Version, -ExeSha256, -PreviousMsi and -NextMsi.'
+    if (-not $Version -or $ExeSha256 -notmatch '^[a-f0-9]{64}$' -or -not $PreviousMsi -or -not $NextMsi -or -not $RollbackMsi) {
+        throw '-Expect install needs -Version, -ExeSha256, -PreviousMsi, -NextMsi and -RollbackMsi.'
     }
     $previousPath = (Resolve-Path -LiteralPath $PreviousMsi).Path
     $previous = Read-Package $previousPath
@@ -535,6 +537,7 @@ else {
     Assert-That ($package.Properties['ARPHELPLINK'] -ceq 'https://github.com/Duresa7/OpenTouchDeck/issues') 'Installed apps links to the project issue tracker.'
     Assert-That ($package.Properties['ARPNOREPAIR'] -ceq '1') 'Installed apps hides Repair.'
     $sequence = $package.Sequence
+    Assert-That (-not $package.Actions.ContainsKey('FailUpgrade')) 'The release MSI has no injected failure action.'
     $fullRemove = 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE'
     Assert-That ($sequence.RemoveAppRun.Text -ceq $fullRemove -and $sequence.RemoveAppStartupApproved.Text -ceq $fullRemove) 'Outgoing startup actions run only on a full uninstall.'
     $cleanup = $sequence.UninstallCleanup
@@ -546,8 +549,8 @@ else {
         $sequence.SnapshotStartup.Number -lt $sequence.InstallInitialize.Number -and
         $sequence.InstallInitialize.Number -lt $sequence.RemoveExistingProducts.Number -and
         $sequence.RemoveExistingProducts.Number -lt $sequence.RollbackStartup.Number -and
-        $sequence.RollbackStartup.Number -lt $sequence.RestoreStartup.Number -and
-        $sequence.RestoreStartup.Number -lt $sequence.InstallFiles.Number -and
+        $sequence.RollbackStartup.Number -lt $sequence.InstallFiles.Number -and
+        $sequence.InstallFiles.Number -lt $sequence.RestoreStartup.Number -and
         $sequence.RestoreStartup.Number -lt $sequence.InstallFinalize.Number -and
         $sequence.InstallFinalize.Number -lt $sequence.ForgetStartup.Number -and
         $sequence.ForgetStartup.Number -lt $sequence.RestartUpdatedApp.Number -and
@@ -714,8 +717,21 @@ else {
     # From this build onward the outgoing product runs this package's own conditions. Upgrade
     # to the same binaries packaged with a higher patch version: nothing may be cleaned up.
     $nextPath = (Resolve-Path -LiteralPath $NextMsi).Path
-    $nextCode = (Read-Package $nextPath).Properties['ProductCode']
+    $nextPackage = Read-Package $nextPath
+    $nextCode = $nextPackage.Properties['ProductCode']
     Assert-That ($nextCode -ine $productCode) 'The next-version fixture is a related product with its own ProductCode.'
+    $rollbackPath = (Resolve-Path -LiteralPath $RollbackMsi).Path
+    $rollbackPackage = Read-Package $rollbackPath
+    $rollbackCode = $rollbackPackage.Properties['ProductCode']
+    $rollbackSequence = $rollbackPackage.Sequence
+    Assert-That ($rollbackCode -ine $nextCode -and $rollbackCode -ine $productCode -and
+        $rollbackCode -ine $previousCode -and $rollbackPackage.Properties['UpgradeCode'] -ieq $upgradeCode -and
+        $rollbackPackage.Properties['ProductVersion'] -eq $nextPackage.Properties['ProductVersion']) 'The rollback fixture is a next-version upgrade with its own ProductCode.'
+    Assert-That ($rollbackPackage.Actions.FailUpgrade.Number -eq (0x400 + 34) -and
+        $rollbackSequence.FailUpgrade.Text -ceq 'WIX_UPGRADE_DETECTED AND NOT Installed' -and
+        $rollbackSequence.RemoveExistingProducts.Number -lt $rollbackSequence.PublishProduct.Number -and
+        $rollbackSequence.PublishProduct.Number -lt $rollbackSequence.FailUpgrade.Number -and
+        $rollbackSequence.FailUpgrade.Number -lt $rollbackSequence.RestoreStartup.Number) 'The rollback fixture fails after old-product removal and new-product registration, before forward startup restore.'
     $result = Invoke-Msiexec 'install-current-before-next' @('/i', ('"{0}"' -f $msiPath))
     Assert-That ($result.ExitCode -eq 0) 'The current MSI installs before the upgrade to the next version.'
     $app = Start-InstalledApp 'current-before-next'
@@ -753,6 +769,41 @@ else {
         $files = Write-DataFixtures
         foreach ($target in $newTarget, $legacyTarget) {
             [MsiFixtures]::WriteCredential($target, $credentialBytes)
+        }
+        if ($state -eq 'enabled') {
+            # The released package deletes startup values during removal. Use it as the rollback
+            # target so the rollback has to restore those values as well as a different executable.
+            $previousExeHash = (Get-FileHash -LiteralPath $installedExe).Hash
+            Assert-That ($previousExeHash -ine $ExeSha256 -and $beforeRun -and $beforeApproved) 'The rollback starts with the released executable and both startup values.'
+            $failed = Invoke-Msiexec 'upgrade-rollback' @('/i', ('"{0}"' -f $rollbackPath))
+            $summary.rollbackExitCode = $failed.ExitCode
+            Assert-That ($failed.ExitCode -eq 1603) "The rollback fixture fails the upgrade with exit code 1603 (got $($failed.ExitCode))."
+            $removed = [regex]::Match($failed.Log, '(?m)^Action ended .*: RemoveExistingProducts\. Return value 1\.')
+            $injected = [regex]::Match($failed.Log, 'CustomAction FailUpgrade returned actual error code 77\b')
+            Assert-That ($removed.Success -and $injected.Success -and $removed.Index -lt $injected.Index) 'Old-product removal succeeded before the injected failure.'
+            Assert-That ($failed.Log -match 'CustomActionSchedule\(Action=RemoveAppRun,' -and
+                $failed.Log -match 'CustomActionSchedule\(Action=RemoveAppStartupApproved,') 'The old product ran both startup deletions.'
+            Assert-That ($failed.Log -match 'CustomActionSchedule\(Action=RollbackStartup,') 'Windows Installer ran the startup rollback action.'
+            $old = Get-Registration $previousCode
+            $rejected = Get-Registration $rollbackCode
+            Assert-That ($old.State -eq 5 -and $old.Info['AssignmentType'] -eq '0' -and
+                $old.Info['VersionString'] -ceq $previous.Properties['ProductVersion'] -and $rejected.State -eq -1 -and
+                -not $rejected.UninstallKeys -and -not $rejected.PublishedForUser -and -not $rejected.PublishedForPc) 'Rollback restored the old per-user product registration and removed the failed product registration.'
+            Assert-That ((Get-FileHash -LiteralPath $installedExe).Hash -ceq $previousExeHash) 'Rollback restored the old executable byte for byte.'
+            Assert-That (Test-Path -LiteralPath $shortcut) 'Rollback restored the Start menu shortcut.'
+            $restoredLink = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+            $restoredItem = $shell.Namespace((Split-Path $shortcut)).ParseName((Split-Path -Leaf $shortcut))
+            Assert-That ($restoredLink.TargetPath -ieq $installedExe -and $restoredLink.Arguments -ceq '--packaged' -and
+                $restoredItem.ExtendedProperty('System.AppUserModel.ID') -ceq $appId) 'The restored shortcut targets the old executable with its packaged argument and AUMID.'
+            Assert-That ([MsiFixtures]::ReadStartupValue($runKey) -ceq $beforeRun -and
+                [MsiFixtures]::ReadStartupValue($approvedKey) -ceq $beforeApproved) 'Rollback restored both startup values byte for byte.'
+            foreach ($file in $files.GetEnumerator()) {
+                Assert-That ((Test-Path -LiteralPath $file.Key) -and
+                    (Get-FileHash -LiteralPath $file.Key).Hash -ceq $file.Value) 'Rollback preserved a seeded app data file byte for byte.'
+            }
+            foreach ($target in $newTarget, $legacyTarget) {
+                Assert-That ([MsiFixtures]::ReadCredential($target) -ceq $expectedCredential) 'Rollback preserved the exact seeded credential bytes.'
+            }
         }
         $result = Invoke-Msiexec "upgrade-$state" @('/i', ('"{0}"' -f $msiPath))
         Assert-That ($result.ExitCode -eq 0) "The $state upgrade succeeds."

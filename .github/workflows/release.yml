@@ -395,7 +395,7 @@ jobs:
 
       # The same binaries with the patch version + 1. verify-install upgrades this build to it, so an
       # upgrade from this release onward is tested with this package's own conditions. Never released.
-      - name: Build the next-version MSI for the upgrade check
+      - name: Build the upgrade and rollback test MSIs
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -403,13 +403,15 @@ jobs:
           $parts[2] = [string]([int]$parts[2] + 1)
           $next = $parts -join '.'
           $out = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/upgrade-fixture"
-          & "$env:RUNNER_TEMP/wix/wix.exe" build -acceptEula wix7 -arch x64 `
-            -d "AppIcon=$(Resolve-Path app/icons/app/open-touchdeck.ico)" -d "Version=$next" -d "AppExe=$(Resolve-Path binaries/td-app.exe)" `
-            -d "StartupBridge=$(Resolve-Path binaries/td-msi-startup.exe)" `
-            -o "$out/next.msi" app/installer/OpenTouchDeck.wxs
+          $wixArgs = @('build', '-acceptEula', 'wix7', '-arch', 'x64',
+            '-d', "AppIcon=$(Resolve-Path app/icons/app/open-touchdeck.ico)", '-d', "Version=$next",
+            '-d', "AppExe=$(Resolve-Path binaries/td-app.exe)", '-d', "StartupBridge=$(Resolve-Path binaries/td-msi-startup.exe)")
+          & "$env:RUNNER_TEMP/wix/wix.exe" @wixArgs -o "$out/next.msi" app/installer/OpenTouchDeck.wxs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Get-ChildItem -LiteralPath $out -Exclude next.msi | Remove-Item -Force
-          "next.msi is version $next"
+          & "$env:RUNNER_TEMP/wix/wix.exe" @wixArgs -d 'TestUpgradeRollback=1' -o "$out/rollback.msi" app/installer/OpenTouchDeck.wxs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem -LiteralPath $out -Exclude next.msi, rollback.msi | Remove-Item -Force
+          "Upgrade and rollback fixtures are version $next"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -643,6 +645,7 @@ jobs:
         run: |
           ./app/scripts/msi_check.ps1 -Msi "release-assets/$env:MSI" -Expect install -Version $env:VERSION `
             -PreviousMsi 'previous-release/OpenTouchDeck-2.0.1-windows-x64.msi' -NextMsi 'upgrade-fixture/next.msi' `
+            -RollbackMsi 'upgrade-fixture/rollback.msi' `
             -ExeSha256 $env:PACKAGED_EXE_SHA256 -ArtifactDir "$env:RUNNER_TEMP/msi-check"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
