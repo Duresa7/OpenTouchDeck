@@ -1,6 +1,7 @@
 //! The layout format of `schema/layout.schema.json`, read with the rules of
 //! `schema/README.md`. Every failure carries the README's rule key.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
@@ -56,6 +57,7 @@ rules! {
     TileOverlap => "tile.overlap",
     TileStreams => "tile.streams",
     TileInput => "tile.input",
+    TileUnit => "tile.unit",
     IconFormat => "icon.format",
     ActionSink => "action.sink",
     ActionType => "action.type",
@@ -249,10 +251,44 @@ pub struct Tile {
     pub render: Option<TileRender>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streams: Option<BTreeMap<String, StreamType>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn: Option<GraphWarning>,
     /// A `bar` Tile the finger can drag to set its `value` stream. Written only when true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub input: bool,
     pub action: Action,
+}
+
+/// A finite warning threshold in the graph's native units.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GraphWarning(f64);
+
+impl Eq for GraphWarning {}
+
+impl GraphWarning {
+    pub const fn new(value: f64) -> Option<Self> {
+        if value.is_finite() {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for GraphWarning {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = f64::deserialize(deserializer)?;
+        Self::new(value).ok_or_else(|| serde::de::Error::custom("graph warning must be finite"))
+    }
+}
+
+impl From<GraphWarning> for f64 {
+    fn from(warning: GraphWarning) -> Self {
+        warning.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,6 +377,52 @@ impl Layout {
     /// The canonical compact form every sender uploads.
     pub fn to_canonical_json(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("layouts serialize")
+    }
+
+    /// The minimum schema that represents every Tile as authored.
+    pub(crate) fn required_schema(&self) -> u8 {
+        self.pages
+            .iter()
+            .filter_map(|page| match page {
+                Page::Grid { tiles, .. } => Some(tiles),
+                Page::Dashboard { .. } => None,
+            })
+            .flatten()
+            .map(|tile| {
+                if tile.unit.is_some() || tile.warn.is_some() {
+                    3
+                } else if tile.asset.is_some()
+                    || tile.render.is_some()
+                    || tile.streams.is_some()
+                    || tile.input
+                {
+                    2
+                } else {
+                    1
+                }
+            })
+            .max()
+            .unwrap_or(1)
+    }
+
+    /// Adapts a schema 3 Layout for Firmware that lacks schema 3: the same Layout as schema 2,
+    /// without the graph `unit` and `warn`. A Device without schema 2 still refuses it, as it
+    /// refuses any schema 2 Layout, so images and live Tiles are never dropped without a word.
+    pub fn for_schemas(&self, supported: &[u32]) -> Cow<'_, Self> {
+        if self.schema != 3 || supported.contains(&3) {
+            return Cow::Borrowed(self);
+        }
+        let mut layout = self.clone();
+        layout.schema = 2;
+        for page in &mut layout.pages {
+            if let Page::Grid { tiles, .. } = page {
+                for tile in tiles {
+                    tile.unit = None;
+                    tile.warn = None;
+                }
+            }
+        }
+        Cow::Owned(layout)
     }
 
     fn semantic_errors(&self) -> Vec<LayoutError> {
@@ -805,7 +887,7 @@ const MODIFIERS: [&str; 4] = ["ctrl", "shift", "alt", "win"];
 
 #[derive(Default)]
 struct Check {
-    v2: bool,
+    schema: u8,
     errors: Vec<LayoutError>,
 }
 
@@ -842,7 +924,7 @@ impl Check {
 
     fn source_rules(&mut self, value: &Json, pointer: &str) {
         match value {
-            Json::Number { integer_form: false, value } => {
+            Json::Number { integer_form: false, value } if !pointer.ends_with("/warn") => {
                 self.fail(Rule::IntegerForm, pointer, format!("is written as {value} with a fraction or exponent; numbers must be JSON integers"))
             }
             Json::Array(items) => {
@@ -1064,16 +1146,14 @@ impl Check {
         ) else {
             return;
         };
-        if let Some(schema) = obj.get("schema")
-            && !matches!(schema, Json::Number { value, .. } if *value == 1.0 || *value == 2.0)
-        {
-            self.fail(
-                Rule::SchemaVersion,
-                "/schema",
-                "must be equal to constant (const)",
-            );
+        if let Some(schema) = obj.get("schema") {
+            match schema {
+                Json::Number { value, .. } if matches!(value, 1.0 | 2.0 | 3.0) => {
+                    self.schema = *value as u8;
+                }
+                _ => self.fail(Rule::SchemaVersion, "/schema", "must be 1, 2 or 3 (enum)"),
+            }
         }
-        self.v2 = matches!(obj.get("schema"), Some(Json::Number { value, .. }) if *value == 2.0);
         if let Some(name) = obj.get("name") {
             self.bounded(name, "/name", &NAME);
         }
@@ -1172,10 +1252,10 @@ impl Check {
             value,
             pointer,
             &fields,
-            if self.v2 {
-                &["asset", "render", "streams", "input"]
-            } else {
-                &[]
+            match self.schema {
+                3 => &["asset", "render", "streams", "input", "unit", "warn"],
+                2 => &["asset", "render", "streams", "input"],
+                _ => &[],
             },
         ) else {
             return;
@@ -1210,7 +1290,7 @@ impl Check {
         }
         let render = self
             .field(obj, pointer, "render")
-            .filter(|_| self.v2)
+            .filter(|_| self.schema >= 2)
             .map(|(render, at)| {
                 let kind = match render {
                     Json::Str(s) => TileRender::ALL.into_iter().find(|r| r.name() == s.text),
@@ -1234,7 +1314,26 @@ impl Check {
                 );
             }
         }
-        if let Some((input, at)) = self.field(obj, pointer, "input").filter(|_| self.v2) {
+        if self.schema == 3 {
+            let graph = matches!(&render, Some((Some(TileRender::Graph), _)));
+            for name in ["unit", "warn"] {
+                if let Some((value, at)) = self.field(obj, pointer, name) {
+                    if !graph {
+                        self.fail(Rule::UnknownField, &at, "is only allowed on a graph Tile");
+                    } else if name == "unit" {
+                        if self.string(value, &at).is_some_and(|unit| unit.len() > 8) {
+                            self.fail(Rule::TileUnit, &at, "must be at most 8 UTF-8 bytes");
+                        }
+                    } else if !matches!(value, Json::Number { value, .. } if value.is_finite()) {
+                        self.wrong_type(&at, "finite number");
+                    }
+                }
+            }
+        }
+        if let Some((input, at)) = self
+            .field(obj, pointer, "input")
+            .filter(|_| self.schema >= 2)
+        {
             let bar = matches!(render, Some((Some(TileRender::Bar), _)));
             let widget = matches!(obj.get("action"), Some(Json::Object(action)) if matches!(Obj(action).get("type"), Some(Json::Str(kind)) if kind.text == "widget"));
             if !matches!(input, Json::Bool(true)) || !bar || !widget {
@@ -1482,6 +1581,65 @@ mod tests {
         );
         let text = String::from_utf8(layout.to_canonical_json()).unwrap();
         assert!(text.contains(r#""render":"graph","streams":{"value":"number"}"#));
+        assert_eq!(tiles[0].unit.as_deref(), Some("%"));
+        assert_eq!(tiles[0].warn.map(f64::from), Some(80.5));
+        assert_eq!(Layout::parse(text.as_bytes()).unwrap(), layout);
+    }
+
+    #[test]
+    fn graph_fields_require_a_schema_three_graph_and_a_finite_threshold() {
+        let bytes = std::fs::read(schema_dir().join("examples/graph.json")).unwrap();
+        let example = String::from_utf8(bytes).unwrap();
+        for (source, expected) in [
+            (
+                example.replace("\"schema\": 3", "\"schema\": 2"),
+                Rule::UnknownField,
+            ),
+            (
+                example.replace("\"render\": \"graph\"", "\"render\": \"bar\""),
+                Rule::UnknownField,
+            ),
+            (example.replace("80.5", "1e400"), Rule::ShapeType),
+            (
+                example.replace("\"row\": 0", "\"row\": 0.0"),
+                Rule::IntegerForm,
+            ),
+        ] {
+            let errors = Layout::parse(source.as_bytes()).unwrap_err();
+            assert!(
+                errors.iter().all(|error| error.rule == expected),
+                "{errors:?}"
+            );
+        }
+        let escaped = example.replace("\"warn\": 80.5", "\"\\u0077arn\": 8.05e1");
+        assert_eq!(
+            Layout::parse(escaped.as_bytes()),
+            Layout::parse(example.as_bytes())
+        );
+    }
+
+    #[test]
+    fn schema_three_downgrades_to_the_renderers_the_device_supports() {
+        let bytes = std::fs::read(schema_dir().join("examples/graph.json")).unwrap();
+        let original = Layout::parse(&bytes).unwrap();
+        assert!(matches!(original.for_schemas(&[1, 2, 3]), Cow::Borrowed(_)));
+
+        let v2 = original.for_schemas(&[1, 2]);
+        assert_eq!(v2.schema, 2);
+        let Page::Grid { tiles, .. } = &v2.pages[0] else {
+            panic!("grid page")
+        };
+        assert_eq!(tiles[0].render, Some(TileRender::Graph));
+        assert!(
+            tiles
+                .iter()
+                .all(|tile| tile.unit.is_none() && tile.warn.is_none())
+        );
+        assert_eq!(Layout::parse(&v2.to_canonical_json()).unwrap(), *v2);
+        assert!(matches!(v2.for_schemas(&[1, 2]), Cow::Borrowed(_)));
+
+        assert_eq!(original.for_schemas(&[1]).as_ref(), v2.as_ref());
+        assert_eq!(original, Layout::parse(&bytes).unwrap());
     }
 
     #[test]

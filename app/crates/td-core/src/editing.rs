@@ -1,7 +1,9 @@
 //! Validated Layout editing for native adapters. Admission uses the file parser; edits either
 //! produce a valid Document or leave the original untouched. Compatibility stays separate so
 //! offline drafts remain editable.
-use crate::layout::{Action, ActionSink, Layout, LayoutError, Page, StreamType, Tile, TileRender};
+use crate::layout::{
+    Action, ActionSink, GraphWarning, Layout, LayoutError, Page, StreamType, Tile, TileRender,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -53,6 +55,10 @@ pub enum Appearance {
     Live {
         render: TileRender,
         streams: BTreeMap<String, StreamType>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warn: Option<GraphWarning>,
         input: bool,
         action: Action,
     },
@@ -315,6 +321,8 @@ impl Document {
                 tile.asset = None;
                 tile.render = None;
                 tile.streams = None;
+                tile.unit = None;
+                tile.warn = None;
                 tile.input = false;
                 match appearance {
                     Appearance::Plain {
@@ -338,6 +346,8 @@ impl Document {
                     Appearance::Live {
                         render,
                         streams,
+                        unit,
+                        warn,
                         input,
                         action,
                     } => {
@@ -346,6 +356,8 @@ impl Document {
                         }
                         tile.render = Some(*render);
                         tile.streams = Some(streams.clone());
+                        tile.unit = unit.clone();
+                        tile.warn = *warn;
                         tile.input = *input;
                         tile.action = action.clone();
                     }
@@ -379,8 +391,7 @@ impl Document {
                 | Edit::RemovePage { .. }
                 | Edit::ReplaceAssets { .. }
         ) {
-            next.schema = if next.pages.iter().any(|page| matches!(page, Page::Grid { tiles, .. }
-                if tiles.iter().any(|tile| tile.asset.is_some() || tile.render.is_some() || tile.streams.is_some() || tile.input))) { 2 } else { 1 };
+            next.schema = next.required_schema();
         }
         Ok(Change {
             document: Self::admit(next)?,
