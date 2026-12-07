@@ -275,96 +275,11 @@ component DisclosureToggle inherits HorizontalLayout {
     }
 }
 
-// Official Spotify Like button using the unmodified Spotify Like SVG assets (`+` / green check).
-component SpotifyLikeButton inherits Rectangle {
-    in property <bool> saved;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    accessible-role: button;
-    accessible-label: self.saved ? "Remove from Liked Songs" : "Save to Liked Songs";
-    accessible-enabled: self.enabled;
-    accessible-action-default => {
-        if self.enabled {
-            self.clicked();
-        }
-    }
-    forward-focus: keys;
-    horizontal-stretch: 0;
-    width: max(36px, 32px * Theme.icon-scale);
-    height: max(32px, 32px * Theme.icon-scale);
-    border-radius: Theme.radius;
-    border-width: 1px;
-    border-color: Theme.high-contrast ? (self.enabled ? Theme.contrast.button-text : Theme.contrast.gray-text) : Theme.control-stroke;
-    background: !self.enabled ? Theme.control
-        : touch.pressed ? Theme.control-pressed
-        : touch.has-hover ? Theme.control-hover
-        : Theme.control;
-    animate background { duration: Theme.fade(120ms); }
-
-    if !root.saved: Image {
-        width: 18px * Theme.icon-scale;
-        height: self.width;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        source: @image-url("marks/spotify-like.svg");
-        image-fit: contain;
-        colorize: !root.enabled ? Theme.disabled-text : Theme.control-text;
-    }
-
-    if root.saved && !Theme.high-contrast: Image {
-        width: 18px * Theme.icon-scale;
-        height: self.width;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        source: @image-url("marks/spotify-liked.svg");
-        image-fit: contain;
-        opacity: root.enabled ? 1 : 0.45;
-    }
-
-    if root.saved && Theme.high-contrast: Image {
-        width: 18px * Theme.icon-scale;
-        height: self.width;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        source: @image-url("marks/spotify-liked.svg");
-        image-fit: contain;
-        colorize: !root.enabled ? Theme.contrast.gray-text : Theme.contrast.highlight;
-    }
-
-    keys := FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Return || event.text == " ") && root.enabled && !event.repeat {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-        changed has-focus => {
-            if self.has-focus {
-                Focus.show(root.absolute-position.y, root.height);
-            }
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => {
-            Theme.pointer();
-            root.clicked();
-        }
-    }
-
-    if keys.has-focus && Theme.via-keyboard: FocusOutline {
-        radius: Theme.radius;
-    }
-}
-
 // An icon button for playback: a Lucide stroke from MediaGlyphs, named for screen readers and in
 // a tooltip with its state ("Shuffle on"). An "on" state draws the icon in the app's accent with a
 // dot under it, so it never rests on colour alone, and never in Spotify green. A click acts without
-// taking focus, as ActionButton does.
+// taking focus, as ActionButton does. With no glyph, its children draw the icon instead (the Like
+// mark), inside the same box, focus ring, hover and pressed states.
 component MediaButton inherits Rectangle {
     in property <string> glyph;
     in property <string> label;
@@ -413,7 +328,7 @@ component MediaButton inherits Rectangle {
         : Theme.control;
     animate background { duration: Theme.fade(120ms); }
 
-    Path {
+    if root.glyph != "": Path {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: (root.major ? 20px : 16px) * Theme.icon-scale;
@@ -439,6 +354,8 @@ component MediaButton inherits Rectangle {
         border-radius: self.width / 2;
         background: root.ink;
     }
+
+    @children
 
     keys := FocusScope {
         focus-on-click: false;
@@ -495,6 +412,44 @@ component MediaButton inherits Rectangle {
 
     if keys.has-focus && Theme.via-keyboard: FocusOutline {
         radius: Theme.radius;
+    }
+}
+
+// The Like button: the official Spotify Like mark (`+`, or the green check once saved), unmodified
+// per ui/marks/README.md, in a MediaButton's box so it matches the playback icons beside it.
+component SpotifyLikeButton inherits MediaButton {
+    in property <bool> saved;
+
+    label: self.saved ? "Remove from Liked Songs" : "Save to Liked Songs";
+
+    if !root.saved: Image {
+        width: 18px * Theme.icon-scale;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: @image-url("marks/spotify-like.svg");
+        image-fit: contain;
+        colorize: !root.enabled ? Theme.disabled-text : Theme.control-text;
+    }
+
+    if root.saved && !Theme.high-contrast: Image {
+        width: 18px * Theme.icon-scale;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: @image-url("marks/spotify-liked.svg");
+        image-fit: contain;
+        opacity: root.enabled ? 1 : 0.45;
+    }
+
+    if root.saved && Theme.high-contrast: Image {
+        width: 18px * Theme.icon-scale;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: @image-url("marks/spotify-liked.svg");
+        image-fit: contain;
+        colorize: !root.enabled ? Theme.contrast.gray-text : Theme.contrast.highlight;
     }
 }
 

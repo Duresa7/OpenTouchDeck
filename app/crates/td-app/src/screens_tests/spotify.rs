@@ -2094,6 +2094,54 @@ fn the_volume_number_follows_a_drag_before_it_is_let_go() {
     assert!(source.take_intents().is_empty(), "one request for the drag");
 }
 
+/// The Like button was shorter than the playback icons beside it. It shares their box now.
+#[test]
+fn the_like_button_is_the_size_of_the_other_playback_buttons() {
+    // The one Button carrying any of these labels (a toggle's label follows its state).
+    let button = |rig: &Rig, labels: &[&str]| {
+        let found: Vec<_> = labels
+            .iter()
+            .flat_map(|label| rig.labelled(label))
+            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .collect();
+        assert_eq!(found.len(), 1, "one Button labelled one of {labels:?}");
+        found.into_iter().next().unwrap()
+    };
+    let check = |rig: &Rig, scale: &str| {
+        let like = button(rig, &["Remove from Liked Songs", "Save to Liked Songs"]);
+        let like = like.size();
+        let others: [&[&str]; 4] = [
+            &["Previous"],
+            &["Shuffle on", "Shuffle off"],
+            &["Repeat off", "Repeat all", "Repeat one"],
+            &["Volume down"],
+        ];
+        for labels in others {
+            let size = button(rig, labels).size();
+            assert_eq!(
+                (like.width, like.height),
+                (size.width, size.height),
+                "Like matches {labels:?} at {scale}"
+            );
+        }
+        assert_eq!(like.width, like.height, "Like is square at {scale}");
+    };
+
+    let rig = Rig::start(960.0);
+    open_connected(&rig);
+    check(&rig, "1x");
+
+    look::apply(
+        &rig.app.ui,
+        &look::Look {
+            text_scale: 2.25,
+            ..Default::default()
+        },
+    );
+    settle(&rig.app);
+    check(&rig, "2.25x");
+}
+
 #[test]
 fn volume_keys_step_one_and_ten_percent_and_send_once_they_rest() {
     let rig = Rig::start(960.0);
