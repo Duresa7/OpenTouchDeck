@@ -1761,6 +1761,39 @@ fn the_now_playing_preset_binds_the_tile_numbers() {
     assert_eq!(settable, ["volume", "progress"]);
 }
 
+#[test]
+fn an_old_now_playing_tile_gains_the_preset_numbers_once() {
+    let preset = Registered {
+        spotify: std::sync::Arc::new(rig().1),
+        delivery: Default::default(),
+    }
+    .summary()
+    .presets
+    .remove(0)
+    .streams
+    .unwrap();
+    let old = super::fake::old_now_playing_layout();
+    let tile = |layout: &td_core::Layout, id: &str| {
+        let td_core::layout::Page::Grid { tiles, .. } = &layout.pages[0] else {
+            panic!("a grid page");
+        };
+        tiles.iter().find(|tile| tile.id == id).unwrap().clone()
+    };
+    assert_eq!(tile(&old, "np").streams.unwrap().len(), 4);
+    let mut layout = old.clone();
+    assert!(upgrade_now_playing(&mut layout));
+    assert_eq!(tile(&layout, "np").streams, Some(preset));
+    // The Media Now playing Tile is left as it was, as is everything else of the Spotify one.
+    assert_eq!(tile(&layout, "media"), tile(&old, "media"));
+    let mut streams_only = tile(&layout, "np");
+    streams_only.streams = tile(&old, "np").streams;
+    assert_eq!(streams_only, tile(&old, "np"));
+    // Again, it changes nothing.
+    let upgraded = layout.clone();
+    assert!(!upgrade_now_playing(&mut layout));
+    assert_eq!(layout, upgraded);
+}
+
 // ---- Request budget -------------------------------------------------------------------------------
 
 #[test]

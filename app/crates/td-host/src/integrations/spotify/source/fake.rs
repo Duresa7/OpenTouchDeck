@@ -16,6 +16,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use td_core::Layout;
 use url::Url;
 
 pub const TARGET: &str = "fixture-target";
@@ -555,4 +556,25 @@ impl Rig {
             settings: self.settings.clone(),
         }
     }
+}
+
+/// A Layout saved before the Spotify Now playing preset gained its numbers: a Spotify Now playing
+/// Tile that declares only title, artist, cover and state, beside a Media Now playing Tile.
+pub fn old_now_playing_layout() -> Layout {
+    let tile = |id: &str, row: u8, col_span: u8, source: &str| {
+        serde_json::json!({
+            "id": id, "label": id, "row": row, "col": 0, "rowSpan": 1, "colSpan": col_span,
+            "icon": null, "render": "now-playing",
+            "streams": {"title": "text", "artist": "text", "cover": "image", "state": "number"},
+            "action": {"type": "widget", "source": source, "account": "", "field": "title"}
+        })
+    };
+    let value = serde_json::json!({
+        "schema": 2, "name": "Spotify", "orientation": "landscape",
+        "pages": [{
+            "kind": "grid", "id": "main", "title": "Spotify", "rows": 2, "cols": 2,
+            "tiles": [tile("np", 0, 2, "spotify"), tile("media", 1, 1, "media")]
+        }]
+    });
+    Layout::parse(&serde_json::to_vec(&value).expect("JSON")).expect("a valid Layout")
 }

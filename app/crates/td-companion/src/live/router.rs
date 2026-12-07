@@ -2711,4 +2711,44 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].source, key("spotify", "cover"));
     }
+
+    /// A Spotify Now playing Tile saved with only title, artist, cover and state, before and
+    /// after the Companion upgrades it to the preset's streams.
+    #[test]
+    fn an_upgraded_spotify_tile_receives_shuffle_and_volume() {
+        use td_host::integrations::spotify::source::{
+            fake::old_now_playing_layout,
+            upgrade_now_playing,
+        };
+        let caps = LiveCaps {
+            surface: Surface::VirtualDevice,
+            live_total_hz: 64,
+            ..MEDIA_CAPS
+        };
+        let samples = HashMap::from([
+            (key("spotify", "shuffle"), sample(1, LiveValue::Number(1.0))),
+            (key("spotify", "volume"), sample(2, LiveValue::Number(40.0))),
+        ]);
+        let deliver = |layout: &Layout| {
+            let deck = MockDeck::v2();
+            deck.set_media_capabilities(true);
+            let session = open(&deck);
+            show(&session, layout);
+            let mut router = Router::default();
+            let now = Instant::now();
+            router.deliver("d", 1, &session, caps, &samples, now);
+            ["shuffle", "volume"].map(|stream| {
+                deck.live("main", "np", stream)
+                    .and_then(|live| live.value.as_f64())
+            })
+        };
+        let mut layout = old_now_playing_layout();
+        assert_eq!(
+            deliver(&layout),
+            [None, None],
+            "the old Tile has no such streams"
+        );
+        assert!(upgrade_now_playing(&mut layout));
+        assert_eq!(deliver(&layout), [Some(1.0), Some(40.0)]);
+    }
 }

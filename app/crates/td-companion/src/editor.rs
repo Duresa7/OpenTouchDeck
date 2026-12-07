@@ -394,8 +394,27 @@ impl Editor {
         if let Some(draft) = slot {
             draft.unconfirmed = false;
         }
+        // The Companion brought the Device's Spotify Now playing Tiles up to the preset's
+        // streams. That is no change of the user's: the draft gains the same streams and keeps
+        // its edits, and no conflict shows.
+        let migrated = slot.as_mut().is_some_and(|draft| {
+            let expected = draft
+                .known
+                .as_ref()
+                .and_then(|known| upgraded(&known.document));
+            if expected.as_ref() != Some(&remote.document) {
+                return false;
+            }
+            if let Some(document) = upgraded(&draft.document) {
+                draft.document = document;
+            }
+            true
+        });
         match slot {
-            Some(draft) if !remote.matches_draft(&draft.document) || !draft.rejected.is_empty() => {
+            Some(draft)
+                if (!migrated && !remote.matches_draft(&draft.document))
+                    || !draft.rejected.is_empty() =>
+            {
                 draft.conflict = Some(remote)
             }
             Some(draft) => {
@@ -603,6 +622,16 @@ fn remember(rejected: &mut Vec<Rejected>, next: Rejected) {
     rejected.retain(|old| field(&old.edit) != field(&next.edit));
     rejected.push(next);
 }
+/// `document` with its Spotify Now playing Tiles brought up to the preset's streams, or `None`
+/// when it has none to bring up.
+fn upgraded(document: &Document) -> Option<Document> {
+    let mut layout = document.layout().clone();
+    if !td_host::integrations::spotify::source::upgrade_now_playing(&mut layout) {
+        return None;
+    }
+    Document::admit(layout).ok()
+}
+
 fn has_tile(layout: &Layout, id: &str) -> bool {
     layout.pages.iter().any(
         |page| matches!(page, Page::Grid { tiles, .. } if tiles.iter().any(|tile| tile.id == id)),
@@ -724,5 +753,57 @@ mod downgrade_tests {
         editor.start(graph).unwrap();
         editor.receive(older, "again".into()).unwrap();
         assert!(!editor.draft(orientation).unwrap().is_sent());
+    }
+}
+
+#[cfg(test)]
+mod spotify_upgrade_tests {
+    use super::*;
+    use td_host::integrations::spotify::source::fake::old_now_playing_layout;
+    use td_host::integrations::spotify::source::upgrade_now_playing;
+
+    fn upgraded_layout() -> Layout {
+        let mut layout = old_now_playing_layout();
+        assert!(upgrade_now_playing(&mut layout));
+        layout
+    }
+
+    #[test]
+    fn a_device_copy_with_upgraded_spotify_tiles_is_no_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().into(), "virtual1").unwrap();
+        let old = old_now_playing_layout();
+        let orientation = old.orientation;
+        editor.receive(old, "before".into()).unwrap();
+        editor.receive(upgraded_layout(), "after".into()).unwrap();
+        let draft = editor.draft(orientation).unwrap();
+        assert!(draft.conflict().is_none());
+        assert!(draft.is_sent());
+        let expected = Document::admit(upgraded_layout()).unwrap();
+        assert_eq!(draft.layout(), expected.layout());
+    }
+
+    #[test]
+    fn an_upgraded_device_copy_keeps_the_drafts_own_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().into(), "virtual1").unwrap();
+        let old = old_now_playing_layout();
+        let orientation = old.orientation;
+        editor.receive(old, "before".into()).unwrap();
+        let label = Edit::Label {
+            tile: "np".into(),
+            label: "Kitchen".into(),
+        };
+        editor.edit(orientation, label.clone()).unwrap();
+        editor.receive(upgraded_layout(), "after".into()).unwrap();
+        let draft = editor.draft(orientation).unwrap();
+        assert!(draft.conflict().is_none());
+        assert!(!draft.is_sent());
+        let expected = Document::admit(upgraded_layout())
+            .unwrap()
+            .apply(&label)
+            .unwrap()
+            .document;
+        assert_eq!(draft.layout(), expected.layout());
     }
 }
