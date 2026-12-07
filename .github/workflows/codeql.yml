@@ -4,11 +4,14 @@ name: codeql
 # request by path. A pull request that changes only docs, images or agent skills has no code to analyse, so it
 # starts no run. paths-ignore skips a run only when every changed path matches it, and a new code folder is
 # analysed without a change here.
+# A draft pull request is not analysed: marking it ready for review starts a run, and later pushes to it start one
+# each.
 # Every push to main, a weekly run and a run from the Actions tab analyse the whole tree.
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - "**/*.md"
       - docs/**
@@ -37,6 +40,7 @@ concurrency:
 jobs:
   analyze:
     name: ${{ matrix.language }}
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

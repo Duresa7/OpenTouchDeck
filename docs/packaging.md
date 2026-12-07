@@ -87,7 +87,7 @@ A **dry run** runs the same jobs and never publishes. Start one from the Actions
 gh workflow run release.yml --ref <branch>
 ```
 
-A pull request that changes the pipeline's own files (the two workflows, `app/installer/`, `.github/release-signer/` and the two check scripts) starts a dry run too. A dry run signs and verifies a Firmware copy with a throwaway key and embeds the build's SHA-256-pinned unsigned Firmware. The MSI updater signature uses its own throwaway key. The Authenticode hooks pass files through and the publish job is skipped. The run needs no secret or approval, and its artifacts expire after three days.
+A pull request that changes the pipeline's own files (the two workflows, `app/installer/`, `.github/release-signer/` and the two check scripts) starts a dry run too, once it is ready for review. A draft pull request starts none: marking it ready for review starts one, and each later push starts another. A dry run signs and verifies a Firmware copy with a throwaway key and embeds the build's SHA-256-pinned unsigned Firmware. The MSI updater signature uses its own throwaway key. The Authenticode hooks pass files through and the publish job is skipped. The run needs no secret or approval, and its artifacts expire after three days.
 
 ### Sign hooks
 

@@ -31,4 +31,8 @@ On 2026-12-05, the decision kept these commitments, as the [pause comment on #26
 
 On 2026-12-05, the operator weighed new Firmware features against a Virtual Device. Each new kind of board feature costs Firmware work on a small memory budget, and both earlier radio attempts had stopped: Wi-Fi was postponed because too little internal RAM was left, and the Bluetooth keyboard build was scrapped after crashes on the development PC ([#265](https://github.com/Duresa7/OpenTouchDeck/issues/265)). A Virtual Device reuses the Device link and the Companion's existing code, and it works on a touchscreen monitor people already own ([#429](https://github.com/Duresa7/OpenTouchDeck/issues/429)).
 
-Related: [2.0 plan](native-app-plan.md), [Bluetooth keyboard privacy](ble-keyboard-privacy.md).
+## Later changes
+
+Superseded 2026-12-07: Firmware signing is no longer paused. [PR #460](https://github.com/Duresa7/OpenTouchDeck/pull/460) merged on 2026-12-07 as [a174332](https://github.com/Duresa7/OpenTouchDeck/commit/a174332f3099dcd35b4d3dd89bfbcbe2027962b2), closed [#422](https://github.com/Duresa7/OpenTouchDeck/issues/422) and recorded [ADR 0016](../adr/0016-sign-firmware-bundles.md): releases sign the normal Firmware with the release key, and the consent dialog warns before installing an unsigned file. Signed Firmware shipped in [v2.0.2](https://github.com/Duresa7/OpenTouchDeck/releases/tag/v2.0.2) on 2026-12-07. The other issues in the table above were still open on 2026-12-07.
+
+Related: [2.0 plan](native-app-plan.md), [Bluetooth keyboard privacy](ble-keyboard-privacy.md), [M4 design](m4-design.md).
