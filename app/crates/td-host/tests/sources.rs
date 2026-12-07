@@ -407,6 +407,40 @@ fn a_hub_with_unsupported_claude_and_codex_rows_reads_every_supported_account() 
     assert_eq!(claude.seven_day.as_ref().unwrap().pct, 61.0);
 }
 
+#[test]
+fn a_usage_reply_with_no_windows_is_an_error_on_its_account() {
+    let fetch = FakeFetch::default();
+    fetch.script(vec![Ok(r#"{"files":[
+        {"provider":"codex","name":"empty.json","auth_index":"x1","recent_requests":[{"success":null,"failed":2}]},
+        {"provider":"claude","name":"nulls.json","auth_index":"c1"},
+        {"provider":"codex","name":"good.json","auth_index":"x2"}
+    ]}"#.to_owned())]);
+    fetch.usage.lock().unwrap().extend([
+        ("x1".to_owned(), api_reply(r#"{"plan_type":"plus","rate_limit":null}"#)),
+        (
+            "c1".to_owned(),
+            api_reply(r#"{"five_hour":null,"seven_day":null,"limits":[{"kind":"weekly_scoped","percent":9}]}"#),
+        ),
+        ("x2".to_owned(), api_reply(&fixture("usage-codex.json"))),
+    ]);
+    let mut proxy = proxy_for_fake_hub(&fetch);
+    proxy.poll_at(UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    let info = proxy_info(&proxy);
+    assert_eq!(info.ok, Some(true));
+    assert_eq!(info.accounts.len(), 3);
+    assert_eq!(info.accounts[0].recent_10m, 2);
+    for account in &info.accounts[..2] {
+        assert_eq!(
+            account.usage_error.as_deref(),
+            Some("no usage limits in the reply"),
+            "{}",
+            account.key
+        );
+    }
+    assert_eq!(info.accounts[2].usage_error, None);
+    assert!(info.accounts[2].five_hour.is_some());
+}
+
 fn proxy_for_fake_hub(fetch: &FakeFetch) -> CliProxy {
     let keys = Arc::new(MemoryKeys::default());
     keys.set("fixture-key").unwrap();
@@ -609,7 +643,12 @@ fn claude_null_windows_and_unsupported_providers_do_not_invent_usage() {
     assert_eq!(by_field(&readings)["seven_day_pct"].value, "100%");
     let info = proxy_info(&proxy);
     assert_eq!(info.accounts[0].plan.as_deref(), Some("plus"));
-    assert!(info.accounts[..2].iter().all(|a| a.usage_error.is_none()));
+    // A reply with no windows at all is an error on its account, not a blank row.
+    assert_eq!(
+        info.accounts[0].usage_error.as_deref(),
+        Some("no usage limits in the reply")
+    );
+    assert_eq!(info.accounts[1].usage_error, None);
 }
 
 #[test]

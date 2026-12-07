@@ -52,7 +52,9 @@ pub struct Account {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Bucket {
+    #[serde(deserialize_with = "null_default")]
     success: u64,
+    #[serde(deserialize_with = "null_default")]
     failed: u64,
 }
 
@@ -391,6 +393,10 @@ fn apply_usage(account: &mut Account, body: &str, now: i64) -> Result<(), &'stat
             }
         }
         _ => unreachable!("only allowlisted providers have usage"),
+    }
+    // A reply with every window empty would show no usage and no error.
+    if account.five_hour.is_none() && account.seven_day.is_none() {
+        return Err("no usage limits in the reply");
     }
     Ok(())
 }
