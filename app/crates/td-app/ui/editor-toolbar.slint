@@ -926,21 +926,73 @@ export component TilePicker inherits Rectangle {
                 }
             }
             // Along the top when the picker covers the canvas: each source as wide as its name, and
-            // Plugins at the end.
-            if !EditorTools.picker-detail && root.cover: HorizontalLayout {
-                spacing: 4px;
-                accessible-role: tab-list;
-                accessible-label: "Source";
-                for source[i] in EditorTools.picker-sources: RailItem {
-                    horizontal-stretch: 0;
-                    text: source.name;
-                    source: source.id;
-                    selected: !root.searching && EditorTools.picker-source == source.id;
-                    chosen => { root.pick-source(source.id); }
-                    move(step) => { root.pick-source(EditorTools.picker-sources[mod(i + step + EditorTools.picker-sources.length, EditorTools.picker-sources.length)].id); }
+            // Plugins at the end. Short of room the sources wrap into rows of equal cells as wide as
+            // the longest name, and Plugins takes its own row, so no name is cut short.
+            if !EditorTools.picker-detail && root.cover: sources := Rectangle {
+                property <int> count: EditorTools.picker-sources.length;
+                property <length> row-h: max(32px, Theme.control-height);
+                property <length> chrome: 24px + 16px * Theme.icon-scale + 8px;
+                property <length> cell-w: self.chrome + src-widest.preferred-width;
+                property <length> plugins-w: 24px + plugins-word.preferred-width;
+                property <length> one-line-w: src-all.preferred-width + self.count * self.chrome + max(0, self.count - 1) * 4px + 8px + self.plugins-w;
+                property <bool> one-line: self.one-line-w <= self.width;
+                property <int> cols: max(1, floor((self.width + 4px) / (self.cell-w + 4px)));
+                property <int> rows: ceil(self.count / self.cols);
+                height: self.one-line ? self.row-h : self.rows * (self.row-h + 4px) + self.row-h;
+                Rectangle {
+                    visible: false;
+                    width: 0;
+                    height: 0;
+                    // A layout's preferred width is its widest child's (vertical) or the sum
+                    // (horizontal), so these measure the names without drawing them.
+                    src-widest := VerticalLayout {
+                        for source in EditorTools.picker-sources: Text { accessible-role: none; text: source.name; font-size: Theme.body; }
+                    }
+                    src-all := HorizontalLayout {
+                        for source in EditorTools.picker-sources: Text { accessible-role: none; text: source.name; font-size: Theme.body; }
+                    }
+                    plugins-word := Text { accessible-role: none; text: "Plugins ›"; font-size: Theme.body; }
                 }
-                Rectangle { horizontal-stretch: 1; }
-                ToolButton {
+                if sources.one-line: HorizontalLayout {
+                    width: sources.width;
+                    height: sources.row-h;
+                    spacing: 4px;
+                    accessible-role: tab-list;
+                    accessible-label: "Source";
+                    for source[i] in EditorTools.picker-sources: RailItem {
+                        horizontal-stretch: 0;
+                        text: source.name;
+                        source: source.id;
+                        selected: !root.searching && EditorTools.picker-source == source.id;
+                        chosen => { root.pick-source(source.id); }
+                        move(step) => { root.pick-source(EditorTools.picker-sources[mod(i + step + EditorTools.picker-sources.length, EditorTools.picker-sources.length)].id); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    ToolButton {
+                        text: "Plugins ›";
+                        label: "Plugins";
+                        clicked => { EditorTools.close-picker(); EditorTools.open-plugins(); }
+                    }
+                }
+                if !sources.one-line: Rectangle {
+                    accessible-role: tab-list;
+                    accessible-label: "Source";
+                    for source[i] in EditorTools.picker-sources: RailItem {
+                        x: mod(i, sources.cols) * (sources.cell-w + 4px);
+                        y: floor(i / sources.cols) * (sources.row-h + 4px);
+                        width: min(sources.cell-w, sources.width);
+                        text: source.name;
+                        source: source.id;
+                        selected: !root.searching && EditorTools.picker-source == source.id;
+                        chosen => { root.pick-source(source.id); }
+                        move(step) => { root.pick-source(EditorTools.picker-sources[mod(i + step + EditorTools.picker-sources.length, EditorTools.picker-sources.length)].id); }
+                    }
+                }
+                if !sources.one-line: ToolButton {
+                    x: 0;
+                    y: sources.rows * (sources.row-h + 4px);
+                    width: min(sources.plugins-w, sources.width);
+                    height: sources.row-h;
                     text: "Plugins ›";
                     label: "Plugins";
                     clicked => { EditorTools.close-picker(); EditorTools.open-plugins(); }

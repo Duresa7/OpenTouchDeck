@@ -1340,9 +1340,10 @@ export component EditorScreen inherits Rectangle {
                 property <length> pick-fit: min(pick.preferred-width, max(self.pick-min, min(self.width * 0.4, self.pick-room)));
                 property <length> fit-side: (self.width - self.pick-fit) / 2 - self.gap;
                 property <bool> one-line: self.tier < 4 && self.left-steady <= self.fit-side && self.right-steady <= self.fit-side;
-                // On two lines (a narrow window) the name goes back to its 40 % share, so the
-                // Layout menu beside it keeps its word whole.
-                property <length> pick-w: self.one-line ? self.pick-fit : min(pick.preferred-width, self.width * 0.4);
+                // On two lines (a narrow window) the name takes what the Layout menu and save
+                // state leave on the first line, and at least its 40 % share (the Layout menu
+                // beside it still keeps its word whole).
+                property <length> pick-w: self.one-line ? self.pick-fit : min(pick.preferred-width, max(self.width * 0.4, self.width - self.left-steady - self.gap));
                 property <length> side: (self.width - self.pick-w) / 2 - self.gap;
                 // On two lines, a caution that won't fit beside the Device gets its own line under
                 // the actions, where it wraps instead of being cut short.
@@ -1518,6 +1519,9 @@ export component EditorScreen inherits Rectangle {
                     spacing: 8px;
 
                     ActionButton {
+                        // Exactly the width the bar budgets for it.
+                        min-width: bar.pages-compact ? bar.icon-w : bar.full-pages-w;
+                        preferred-width: self.min-width;
                         text: bar.pages-compact ? "" : "Pages";
                         label: root.folded ? "Show Pages" : "Hide Pages";
                         glyph: Icons.layers;
@@ -1801,7 +1805,10 @@ export component EditorScreen inherits Rectangle {
         width: min(root.work-width - 32px, 440px * Theme.text-scale);
         x: root.edge + (root.work-width - self.width) / 2;
         y: header.height;
-        height: root.height - header.height - 12px;
+        // As tall as its results, up to the room: a short category or no match doesn't leave an
+        // empty sheet. The top and Search stay put; only the foot moves. A page fills the room.
+        property <length> room: root.height - header.height - 12px;
+        height: EditorTools.picker-detail ? self.room : min(self.room, self.preferred-height);
     }
 
     if root.device-menu || root.layout-menu: TouchArea {
