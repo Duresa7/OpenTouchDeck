@@ -822,9 +822,7 @@ impl Engine {
         if state.queue_demanded && state.next_queue.is_some_and(|due| due <= now) {
             return Some(Job::Queue);
         }
-        if state.saved_wanted
-            && state.wants_saved()
-            && state.saved_due.is_none_or(|due| due <= now)
+        if state.saved_wanted && state.wants_saved() && state.saved_due.is_none_or(|due| due <= now)
         {
             state.saved_wanted = false;
             state.saved_due = None;

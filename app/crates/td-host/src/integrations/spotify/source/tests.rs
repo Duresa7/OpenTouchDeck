@@ -1925,11 +1925,7 @@ fn ten_minutes_of_normal_playback_stay_within_the_request_budget() {
     assert!(count(&all, "playback") <= polls + bursts, "{all:?}");
     assert_eq!(count(&all, "contains"), tracks);
     assert_eq!(count(&all, "artwork"), tracks);
-    assert!(
-        web_api(&all) <= WEB_API_IN_TEN_MINUTES,
-        "{}",
-        web_api(&all)
-    );
+    assert!(web_api(&all) <= WEB_API_IN_TEN_MINUTES, "{}", web_api(&all));
 }
 
 // ---- Account lifecycle ----------------------------------------------------------------------------

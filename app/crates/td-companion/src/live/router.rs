@@ -2717,8 +2717,7 @@ mod tests {
     #[test]
     fn an_upgraded_spotify_tile_receives_shuffle_and_volume() {
         use td_host::integrations::spotify::source::{
-            fake::old_now_playing_layout,
-            upgrade_now_playing,
+            fake::old_now_playing_layout, upgrade_now_playing,
         };
         let caps = LiveCaps {
             surface: Surface::VirtualDevice,

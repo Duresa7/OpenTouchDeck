@@ -735,7 +735,8 @@ fn spotify_offline_transport_refuses_network_when_demand_is_set() {
         plugin_preview: true,
         queue_preview: false,
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    // The first failed read retries quietly after 2 s, so the error shows on the second.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
     loop {
         let page = spotify.page();
         if page.details.as_deref() == Some("Transport") {

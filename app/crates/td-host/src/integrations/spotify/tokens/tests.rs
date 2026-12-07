@@ -367,12 +367,21 @@ fn rejected_browser_sign_in_publishes_the_error_on_the_plugin_page() {
         query(&url, "state").unwrap()
     );
     assert!(ok(&send_callback(&url, &denied)));
-    assert_eq!(
-        notices
+    // Updates that still say "Waiting" may come first; the one that ends sign-in names the refusal.
+    let finished = loop {
+        let notice = notices
             .recv_timeout(WAIT)
-            .expect("sign-in completion published"),
-        (false, copy::DENIED.into())
-    );
+            .expect("sign-in completion published");
+        if !notice.0 {
+            break notice;
+        }
+        assert_eq!(
+            notice.1,
+            copy::AUTHORIZING,
+            "only waiting updates come first"
+        );
+    };
+    assert_eq!(finished, (false, copy::DENIED.into()));
     assert!(spotify.page().can_connect);
 }
 
