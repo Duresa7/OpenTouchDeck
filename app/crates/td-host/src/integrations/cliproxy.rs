@@ -5,18 +5,26 @@ use serde_json::json;
 use std::time::Instant;
 use td_core::live::LiveValue;
 
-/// How long a reading stays fresh: two poll intervals and a margin, so the next poll (which
-/// starts `interval_s` after the last one finished) lands before it expires.
+/// How long a reading stays valid: two poll intervals and a margin, so the next poll (which
+/// starts `interval_s` after the last one finished) lands before it runs out.
 fn live_ttl_ms(interval_s: u64) -> u64 {
     interval_s.saturating_mul(2_000).saturating_add(30_000)
 }
+
+/// A Device keeps a live value for at most a minute (`live::TTL_MAX_MS`), and the router sends
+/// a sample again only when its id changes. While a reading stays valid its sample id moves on
+/// this often, so the router refreshes it before the Device lets it go stale.
+const KEEPALIVE_MS: u64 = 30_000;
+/// `td_link::live::TTL_MAX_MS`: the longest a Device keeps one live value.
+const WIRE_TTL_MAX_MS: u64 = 60_000;
 
 fn graph_sample(
     reading: &crate::sources::Reading,
     now_ms: u64,
     interval_s: u64,
 ) -> Option<LiveSample> {
-    let remaining = live_ttl_ms(interval_s).saturating_sub(now_ms.saturating_sub(reading.updated));
+    let age = now_ms.saturating_sub(reading.updated);
+    let remaining = live_ttl_ms(interval_s).saturating_sub(age);
     if reading.stale || remaining == 0 {
         return None;
     }
@@ -28,8 +36,8 @@ fn graph_sample(
     Some(LiveSample {
         account: reading.account.clone(),
         stream: reading.field.clone(),
-        sample: reading.updated,
-        ttl_ms: remaining.max(1_000) as u32,
+        sample: reading.updated + age / KEEPALIVE_MS * KEEPALIVE_MS,
+        ttl_ms: remaining.clamp(1_000, WIRE_TTL_MAX_MS) as u32,
         value: LiveValue::Number(value),
     })
 }
@@ -401,8 +409,13 @@ mod tests {
         );
         let sample = graph_sample(&reading, 2_000, 60).unwrap();
         assert_eq!(sample.value, LiveValue::Number(42.0));
-        assert_eq!(sample.ttl_ms, 149_000);
+        // The wire caps a live value at a minute; the sample id moves on every 30 s so the
+        // router sends it again before that minute runs out.
+        assert_eq!(sample.ttl_ms, 60_000);
         assert_eq!(sample.sample, 1_000);
+        let later = graph_sample(&reading, 1_000 + 45_000, 60).unwrap();
+        assert_eq!(later.sample, 31_000);
+        assert_eq!(later.value, sample.value);
         // The next poll starts an interval after the last one finished, so a reading must
         // outlive one interval plus the poll's own time, at any interval.
         for interval_s in [60, 300] {
