@@ -265,19 +265,13 @@ fn installed_copy(pid: u32, exe: &Path, sid: &str) -> io::Result<Option<Running>
     }
 }
 
-/// Asks the app to quit through its quit event, as tray Quit does. Returns whether it was asked.
-fn ask_to_quit(pid: u32) -> io::Result<bool> {
+/// Asks the app to quit through its quit event, as tray Quit does. A copy still starting up
+/// hasn't registered its event yet, so OpenEventW fails with ERROR_FILE_NOT_FOUND.
+fn ask_to_quit(pid: u32) -> io::Result<()> {
     let name = event_name(pid);
     // SAFETY: the name is NUL-terminated; the handle is closed when dropped.
-    match handle(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) }) {
-        Ok(event) => {
-            last_error_unless(unsafe { SetEvent(event.as_raw_handle()) })?;
-            Ok(true)
-        }
-        // A copy still starting up hasn't registered its event yet.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
+    let event = handle(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) })?;
+    last_error_unless(unsafe { SetEvent(event.as_raw_handle()) })
 }
 
 fn running_copies(exe: &Path, sid: &str) -> io::Result<Vec<Running>> {
@@ -325,8 +319,11 @@ pub fn stop_installed(trace: &mut dyn FnMut(String)) -> io::Result<()> {
     let running = running_copies(&exe, &sid)?;
     trace(format!("{} running copies", running.len()));
     for copy in &running {
-        let asked = ask_to_quit(copy.pid)?;
-        trace(format!("pid {}: asked to quit: {asked}", copy.pid));
+        // A copy that can't be asked is ended after the wait, so the error is only traced.
+        match ask_to_quit(copy.pid) {
+            Ok(()) => trace(format!("pid {}: asked to quit", copy.pid)),
+            Err(error) => trace(format!("pid {}: couldn't ask to quit: {error}", copy.pid)),
+        }
     }
     let deadline = Instant::now() + STOP_TIMEOUT;
     for copy in &running {
