@@ -2,8 +2,11 @@
 // stacking to full width at 2.25x. Also re-exports DeviceSettingsPage and its structs so
 // app.slint and Rust bindings keep working seamlessly.
 import { Theme } from "theme.slint";
-import { ActionButton, BackButton, Choice, FluentCard, FocusOutline, Glyph, Hint, Link, PageTitle, Segmented, SettingRow } from "controls.slint";
+import { Flavor } from "flavor.slint";
+import { ActionButton, BackButton, Card, Choice, FluentCard, FocusOutline, Glyph, Hint, Link, PageTitle, SavedMark, Segmented, SettingRow, SwitchFace, TopTabs } from "controls.slint";
 import { ScrollingPage, Focus } from "page.slint";
+import { SendButton } from "editor.slint";
+import { EmptyArt } from "empty-art.slint";
 import { AddVirtualDevice, VirtualAdd, VirtualForm } from "virtual-add.slint";
 import { ClockSettings } from "clock.slint";
 import { BluetoothKeyboard, BluetoothKeyboardView, DevicePage, DeviceSettingsContent, DeviceSettingsPage, KeyboardHost, PairedApp } from "device-page.slint";
@@ -68,8 +71,6 @@ component SettingsSwitch inherits Rectangle {
 
     property <length> w: 40px * Theme.icon-scale;
     property <length> h: 20px * Theme.icon-scale;
-    property <length> knob-d: 12px * Theme.icon-scale;
-    property <length> inset: 3px * Theme.icon-scale;
 
     accessible-role: switch;
     accessible-label: self.label;
@@ -88,41 +89,16 @@ component SettingsSwitch inherits Rectangle {
     width: self.w;
     height: max(Theme.control-height, self.h);
 
-    track := Rectangle {
+    track := SwitchFace {
         x: 0;
         y: (parent.height - self.height) / 2;
         width: root.w;
         height: root.h;
-        border-radius: self.height / 2;
-        border-width: root.checked && !Theme.high-contrast ? 0px : 1px;
-        border-color: !root.enabled
-            ? Theme.disabled-text
-            : Theme.high-contrast
-            ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text)
-            : Theme.tertiary-text;
-        background: root.checked
-            ? (root.enabled ? Theme.accent : Theme.disabled-fill)
-            : Theme.high-contrast
-            ? Theme.contrast.window
-            : transparent;
-        animate background, border-color { duration: Theme.fade(150ms); }
-
-        knob := Rectangle {
-            width: root.knob-d;
-            height: root.knob-d;
-            border-radius: self.height / 2;
-            y: (parent.height - self.height) / 2;
-            x: root.checked ? parent.width - self.width - root.inset - 1px : root.inset + 1px;
-            background: root.checked
-                ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text)
-                : !root.enabled
-                ? Theme.disabled-text
-                : Theme.secondary-text;
-            animate x {
-                duration: Theme.move(150ms);
-                easing: cubic-bezier(0.23, 1, 0.32, 1);
-            }
-        }
+        checked: root.checked;
+        enabled: root.enabled;
+        has-hover: touch.has-hover;
+        pressed: touch.pressed;
+        has-focus: keys.has-focus;
     }
 
     keys := FocusScope {
@@ -149,14 +125,6 @@ component SettingsSwitch inherits Rectangle {
             Theme.pointer();
             root.toggled(!root.checked);
         }
-    }
-
-    if keys.has-focus: FocusOutline {
-        x: -3px;
-        y: track.y - 3px;
-        width: root.w + 6px;
-        height: root.h + 6px;
-        radius: root.h / 2;
     }
 }
 
@@ -317,12 +285,475 @@ component SettingsNavRow inherits Rectangle {
     }
 }
 
-// The General card (Start at sign-in, Theme, About).
+// One selectable look option in Settings › Appearance › Look.
+struct LookChoice {
+    id: string,
+    name: string,
+}
+
+// One live-preview radio tile for a Look row: draws the real face with `look` overridden inside a
+// fixed-size clipped preview box, marks selection with an ink ring (highlight in HC), and uses
+// roving tabindex so each row is one Tab stop with arrow-key movement.
+component LookOption inherits Rectangle {
+    in property <string> spot;
+    in property <string> row-label;
+    in property <string> look-id;
+    in property <string> name;
+    in property <bool> selected;
+    in property <length> preview-w: 84px;
+    in property <length> preview-h: 48px;
+    in-out property <bool> moving;
+    callback chosen();
+    callback move(int);
+
+    changed selected => {
+        if self.selected && self.moving {
+            self.moving = false;
+            keys.focus();
+        }
+    }
+
+    accessible-role: radio-button;
+    accessible-label: self.row-label + ": " + self.name;
+    accessible-checkable: true;
+    accessible-checked: self.selected;
+    accessible-enabled: true;
+    accessible-action-default => {
+        self.chosen();
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+
+    col := VerticalLayout {
+        spacing: Theme.space-1;
+        alignment: start;
+
+        // Selection ring + fixed preview well (neutral ink ring in dark/light, highlight in HC).
+        Rectangle {
+            width: root.preview-w + 4px;
+            height: root.preview-h + 4px;
+            border-radius: Theme.radius + 2px;
+            border-width: root.selected ? 2px : touch.has-hover ? 1px : 0px;
+            border-color: root.selected ? (Theme.high-contrast ? Theme.contrast.highlight : Theme.text) : Theme.stroke-strong;
+            animate border-color { duration: Theme.fade(120ms); }
+            transform-scale: touch.pressed && !Theme.reduce-motion ? 0.97 : 1;
+            animate transform-scale {
+                duration: Theme.move(120ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+
+            Rectangle {
+                x: 2px;
+                y: 2px;
+                width: root.preview-w;
+                height: root.preview-h;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.high-contrast ? Theme.contrast.window-text : root.selected ? Theme.stroke-strong : Theme.stroke;
+                background: Theme.high-contrast ? Theme.contrast.window : root.selected ? Theme.selected : touch.has-hover ? Theme.hover : Theme.panel;
+                animate background { duration: Theme.fade(120ms); }
+                clip: true;
+
+                if root.spot == "switches": SwitchFace {
+                    property <float> sw-s: min(1.5, Theme.icon-scale);
+                    width: 40px * self.sw-s;
+                    height: 20px * self.sw-s;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    look: root.look-id;
+                    checked: true;
+                    enabled: true;
+                    draw-focus: false;
+                }
+
+                if root.spot == "buttons": ActionButton {
+                    accessible-role: none;
+                    decorative: true;
+                    text: "Send";
+                    primary: true;
+                    compact: true;
+                    one-line: true;
+                    look: root.look-id;
+                    width: min(self.preferred-width, parent.width - 8px);
+                    height: min(self.min-height, parent.height - 8px);
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                if root.spot == "send": SendButton {
+                    decorative: true;
+                    look: root.look-id;
+                    preview-phase: "sending";
+                    progress: 60;
+                    device-name: "Device";
+                    // Drawn at its real size: the Send row widens its wells to fit it (LookRow
+                    // min-preview-w), so its words never clip at any text size.
+                    width: self.preferred-width;
+                    height: self.min-height;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                if root.spot == "tabs": TopTabs {
+                    accessible-role: none;
+                    decorative: true;
+                    labels: ["A", "B"];
+                    current: 0;
+                    look: root.look-id;
+                    width: min(self.preferred-width, parent.width - 6px);
+                    height: min(self.min-height, parent.height - 8px);
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                if root.spot == "empty": EmptyArt {
+                    look: root.look-id;
+                    kind: "no-devices";
+                    width: parent.width - 8px;
+                    height: parent.height - 8px;
+                    x: 4px;
+                    y: 4px;
+                }
+
+                if root.spot == "cards": Card {
+                    look: root.look-id;
+                    width: parent.width - 4px;
+                    height: parent.height - 8px;
+                    x: 2px;
+                    y: 4px;
+                    clip: true;
+
+                    SavedMark {
+                        accessible-role: none;
+                        look: root.look-id;
+                        preview: true;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+        }
+
+        Text {
+            accessible-role: none;
+            width: root.preview-w + 4px;
+            text: root.name;
+            font-size: Theme.caption;
+            color: root.selected ? Theme.text : touch.has-hover ? Theme.text : Theme.secondary-text;
+            animate color { duration: Theme.fade(120ms); }
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: root.selected;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                Theme.keyboard();
+                root.chosen();
+                return accept;
+            }
+            if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                Theme.keyboard();
+                root.move(1);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.UpArrow {
+                Theme.keyboard();
+                root.move(-1);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Theme.pointer();
+            root.chosen();
+        }
+    }
+
+    if keys.has-focus && Theme.via-keyboard: FocusOutline {
+        radius: Theme.radius + 2px;
+    }
+}
+
+// One row of the Look group: label above a wrapping radio group of live-preview tiles.
+component LookRow inherits VerticalLayout {
+    in property <string> spot;
+    in property <string> label;
+    in property <[LookChoice]> options;
+    in property <string> current;
+    in property <length> preview-h: 48px;
+    // The narrowest well that shows this row's face whole, such as the Send button's own width.
+    in property <length> min-preview-w: 0px;
+    callback select(string);
+
+    property <bool> moving;
+    property <length> preview-w: max(root.min-preview-w, Theme.stack-rows ? 140px : 84px);
+    property <length> tile-w: self.preview-w + 4px;
+    property <length> gap: Theme.space-2;
+    property <length> tile-h: self.preview-h + 4px + Theme.space-1 + max(label-measure.preferred-height, Theme.caption * 1.35);
+
+    spacing: Theme.space-2;
+
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        label-measure := Text {
+            accessible-role: none;
+            text: "Underline";
+            font-size: Theme.caption;
+        }
+    }
+
+    Text {
+        accessible-role: AccessibleRole.text;
+        accessible-label: self.text;
+        text: root.label;
+        font-size: Theme.body;
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+
+    grid := Rectangle {
+        property <int> count: max(1, root.options.length);
+        property <int> cols: max(1, min(self.count, floor((self.width + root.gap) / (root.tile-w + root.gap))));
+        property <int> rows: floor((self.count + self.cols - 1) / self.cols);
+
+        accessible-role: radio-group;
+        accessible-label: root.label;
+        horizontal-stretch: 1;
+        min-width: 0px;
+        height: self.rows * root.tile-h + max(0, self.rows - 1) * root.gap;
+
+        for option[index] in root.options: LookOption {
+            property <int> grid-col: mod(index, grid.cols);
+            property <int> grid-row: floor(index / grid.cols);
+            x: self.grid-col * (root.tile-w + root.gap);
+            y: self.grid-row * (root.tile-h + root.gap);
+            width: root.tile-w;
+            height: root.tile-h;
+            spot: root.spot;
+            row-label: root.label;
+            look-id: option.id;
+            name: option.name;
+            selected: option.id == root.current;
+            preview-w: root.preview-w;
+            preview-h: root.preview-h;
+            moving <=> root.moving;
+            chosen => {
+                root.select(option.id);
+            }
+            move(step) => {
+                if root.options.length > 0 {
+                    root.moving = true;
+                    root.select(root.options[mod(index + step + root.options.length, root.options.length)].id);
+                }
+            }
+        }
+    }
+}
+
+// The Look group (Switches, Buttons, Send, Tabs, Empty pages, Cards) + quiet Reset to defaults link.
+component LookGroup inherits VerticalLayout {
+    in property <bool> looks-default: true;
+    callback set-look(string, string);
+    callback reset-looks();
+
+    property <string> current-switches: Flavor.switches == "standard" || Flavor.switches == "square" || Flavor.switches == "check" ? Flavor.switches : "detent";
+    property <string> current-buttons: Flavor.buttons == "standard" || Flavor.buttons == "sheen" || Flavor.buttons == "keycap" ? Flavor.buttons : "bevel";
+    property <string> current-send: Flavor.send == "ring" || Flavor.send == "sweep" || Flavor.send == "ticks" || Flavor.send == "plane" ? Flavor.send : "lights";
+    property <string> current-tabs: Flavor.tabs == "underline" || Flavor.tabs == "rail" || Flavor.tabs == "sheet" || Flavor.tabs == "capsule" ? Flavor.tabs : "tray";
+    property <string> current-empty: Flavor.empty == "plain" || Flavor.empty == "halo" || Flavor.empty == "brackets" || Flavor.empty == "quiet" ? Flavor.empty : "device";
+    property <string> current-cards: Flavor.cards == "flat" || Flavor.cards == "bay" || Flavor.cards == "layered" ? Flavor.cards : "sheen";
+
+    function apply(spot: string, id: string) {
+        if spot == "switches" {
+            Flavor.switches = id;
+        } else if spot == "buttons" {
+            Flavor.buttons = id;
+        } else if spot == "send" {
+            Flavor.send = id;
+        } else if spot == "tabs" {
+            Flavor.tabs = id;
+        } else if spot == "empty" {
+            Flavor.empty = id;
+        } else if spot == "cards" {
+            Flavor.cards = id;
+        }
+        root.set-look(spot, id);
+    }
+
+    Rectangle {
+        height: 1px;
+        background: Theme.line;
+
+        // Measures the real Send button, so the Send previews are as wide as it is.
+        Rectangle {
+            visible: false;
+            width: 0;
+            height: 0;
+            send-measure := SendButton {
+                decorative: true;
+                preview-phase: "sending";
+                progress: 60;
+            }
+        }
+    }
+
+    VerticalLayout {
+        padding-top: Theme.space-3;
+        padding-bottom: Theme.space-3;
+        spacing: Theme.space-3;
+
+        Text {
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            text: "Look";
+            font-size: Theme.body;
+            font-weight: Theme.semibold;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+
+        LookRow {
+            spot: "switches";
+            label: "Switches";
+            current: root.current-switches;
+            preview-h: 44px * min(1.5, Theme.text-scale);
+            options: [
+                { id: "standard", name: "Standard" },
+                { id: "square", name: "Square" },
+                { id: "detent", name: "Detent" },
+                { id: "check", name: "Check" },
+            ];
+            select(id) => {
+                root.apply("switches", id);
+            }
+        }
+
+        LookRow {
+            spot: "buttons";
+            label: "Buttons";
+            current: root.current-buttons;
+            preview-h: max(48px, Theme.control-height + 16px);
+            options: [
+                { id: "standard", name: "Standard" },
+                { id: "sheen", name: "Sheen" },
+                { id: "keycap", name: "Keycap" },
+                { id: "bevel", name: "Bevel" },
+            ];
+            select(id) => {
+                root.apply("buttons", id);
+            }
+        }
+
+        LookRow {
+            spot: "send";
+            label: "Send";
+            current: root.current-send;
+            min-preview-w: send-measure.preferred-width + 8px;
+            preview-h: max(48px, Theme.control-height + 16px);
+            options: [
+                { id: "ring", name: "Ring" },
+                { id: "sweep", name: "Sweep" },
+                { id: "lights", name: "Lights" },
+                { id: "ticks", name: "Ticks" },
+                { id: "plane", name: "Plane" },
+            ];
+            select(id) => {
+                root.apply("send", id);
+            }
+        }
+
+        LookRow {
+            spot: "tabs";
+            label: "Tabs";
+            current: root.current-tabs;
+            preview-h: max(48px, 36px + 38px * (Theme.text-scale - 1) + 12px);
+            options: [
+                { id: "underline", name: "Underline" },
+                { id: "tray", name: "Tray" },
+                { id: "rail", name: "Rail" },
+                { id: "sheet", name: "Sheet" },
+                { id: "capsule", name: "Capsule" },
+            ];
+            select(id) => {
+                root.apply("tabs", id);
+            }
+        }
+
+        LookRow {
+            spot: "empty";
+            label: "Empty pages";
+            current: root.current-empty;
+            preview-h: 56px * min(1.5, Theme.text-scale);
+            options: [
+                { id: "plain", name: "Plain" },
+                { id: "halo", name: "Halo" },
+                { id: "device", name: "Device" },
+                { id: "brackets", name: "Brackets" },
+                { id: "quiet", name: "Quiet" },
+            ];
+            select(id) => {
+                root.apply("empty", id);
+            }
+        }
+
+        LookRow {
+            spot: "cards";
+            label: "Cards";
+            current: root.current-cards;
+            preview-h: max(52px, 28px * Theme.text-scale + 24px);
+            options: [
+                { id: "flat", name: "Flat" },
+                { id: "sheen", name: "Sheen" },
+                { id: "bay", name: "Bay" },
+                { id: "layered", name: "Layered" },
+            ];
+            select(id) => {
+                root.apply("cards", id);
+            }
+        }
+
+        Link {
+            text: "Reset to defaults";
+            url: "";
+            enabled: !root.looks-default;
+            open => {
+                Flavor.switches = "detent";
+                Flavor.buttons = "bevel";
+                Flavor.send = "lights";
+                Flavor.tabs = "tray";
+                Flavor.empty = "device";
+                Flavor.cards = "sheen";
+                root.reset-looks();
+            }
+        }
+    }
+}
+
+// The General card (Start at sign-in, Theme, Look, About).
 component GeneralCard inherits FluentCard {
     in property <PcSettings> pc;
     in property <string> version;
+    in property <bool> looks-default: true;
     callback set-start(bool);
     callback set-appearance(string);
+    callback set-look(string, string);
+    callback reset-looks();
     callback open-about();
 
     title: "General";
@@ -373,6 +804,16 @@ component GeneralCard inherits FluentCard {
             selected(idx) => {
                 root.set-appearance(idx == 1 ? "light" : idx == 2 ? "dark" : "system");
             }
+        }
+    }
+
+    LookGroup {
+        looks-default: root.looks-default;
+        set-look(spot, id) => {
+            root.set-look(spot, id);
+        }
+        reset-looks => {
+            root.reset-looks();
         }
     }
 
@@ -490,6 +931,9 @@ export component SettingsPage inherits ScrollingPage {
     callback set-start(bool);
     callback set-updates(bool);
     callback set-appearance(string);
+    in property <bool> looks-default: true;
+    callback set-look(string, string);
+    callback reset-looks();
     callback open-about();
     callback open-setup();
     callback open-device(string);
@@ -550,11 +994,18 @@ export component SettingsPage inherits ScrollingPage {
                 GeneralCard {
                     pc: root.pc;
                     version: root.version;
+                    looks-default: root.looks-default;
                     set-start(on) => {
                         root.set-start(on);
                     }
                     set-appearance(v) => {
                         root.set-appearance(v);
+                    }
+                    set-look(spot, id) => {
+                        root.set-look(spot, id);
+                    }
+                    reset-looks => {
+                        root.reset-looks();
                     }
                     open-about => {
                         root.open-about();
@@ -591,11 +1042,13 @@ export component SettingsPage inherits ScrollingPage {
                 // A label, a 48 px gap and its control; 16 px padding each side of the card.
                 property <length> seg-w: seg-words.preferred-width + 3 * 24px + 8px;
                 property <length> device-w: 32px * Theme.icon-scale + 12px + names.preferred-width + 48px + 16px * Theme.icon-scale;
+                property <length> look-w: 5 * (Theme.stack-rows ? 144px : 88px) + 4 * Theme.space-2;
                 property <length> fit: 32px + max(
                     theme-word.preferred-width + 48px + self.seg-w,
                     start-word.preferred-width + 48px + 44px * Theme.icon-scale,
                     about-word.preferred-width + 48px + version-word.preferred-width + 8px + 16px * Theme.icon-scale,
                     self.device-w,
+                    self.look-w,
                     add-word.preferred-width + 32px * Theme.icon-scale + 12px + 48px + 16px * Theme.icon-scale);
                 min-width: 0px;
                 max-width: self.fit;
@@ -622,11 +1075,18 @@ export component SettingsPage inherits ScrollingPage {
                 GeneralCard {
                     pc: root.pc;
                     version: root.version;
+                    looks-default: root.looks-default;
                     set-start(on) => {
                         root.set-start(on);
                     }
                     set-appearance(v) => {
                         root.set-appearance(v);
+                    }
+                    set-look(spot, id) => {
+                        root.set-look(spot, id);
+                    }
+                    reset-looks => {
+                        root.reset-looks();
                     }
                     open-about => {
                         root.open-about();
