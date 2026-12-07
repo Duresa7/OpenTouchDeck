@@ -927,6 +927,11 @@ impl Screens {
     }
 
     fn use_spotify_source(&self, source: Arc<dyn SpotifySource>, kind: SourceKind) {
+        // A page that opened before this source attached still wants its preview, so the new
+        // source hears it now rather than waiting for the page to close and open again.
+        if *self.spotify.preview_open.borrow() {
+            let _ = source.dispatch(SpotifyPageIntent::PreviewVisible(true));
+        }
         *self.spotify.source.borrow_mut() = source;
         self.spotify.kind.set(kind);
         *self.spotify.cover_cache.borrow_mut() = None;

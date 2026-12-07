@@ -114,6 +114,20 @@ fn spotify_appears_in_audio_category_and_manages_preview_demand() {
 }
 
 #[test]
+fn a_source_that_attaches_while_the_page_is_open_hears_the_preview() {
+    let rig = Rig::start(960.0);
+    install_fixture(&rig, fixtures::off());
+    open_spotify(&rig);
+    // The Companion's source attaches after the page opened, as it does at startup.
+    let late = install_fixture(&rig, fixtures::off());
+    assert!(
+        late.take_intents()
+            .contains(&SpotifyPageIntent::PreviewVisible(true)),
+        "the late source never heard that the page is showing its preview"
+    );
+}
+
+#[test]
 fn every_phase_shows_its_copy_status_details_and_connection_actions() {
     let rig = Rig::start(960.0);
     let opened = Rc::new(RefCell::new(Vec::<String>::new()));
