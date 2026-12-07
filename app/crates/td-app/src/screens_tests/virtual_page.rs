@@ -882,6 +882,42 @@ fn a_colour_drag_shows_on_the_virtual_device_without_saving() {
 }
 
 #[test]
+fn at_large_text_the_font_list_stays_below_the_tab_bar() {
+    let (rig, _, _, _) = virtual_rig(1280.0);
+    look::apply(
+        &rig.app.ui,
+        &look::Look {
+            text_scale: 2.25,
+            ..Default::default()
+        },
+    );
+    clock_rows(&rig);
+    // Put the Font row at the window's foot, so the list has to open above it.
+    let font = rig.one("Font, Archivo", AccessibleRole::Combobox);
+    let height = font.absolute_position().y + font.size().height + 16.0;
+    rig.app
+        .ui
+        .window()
+        .set_size(LogicalSize::new(1280.0, height));
+    settle(&rig.app);
+    let font = rig.one("Font, Archivo", AccessibleRole::Combobox);
+    let font_top = font.absolute_position().y;
+    font.invoke_accessible_expand_action();
+    settle(&rig.app);
+    let tab = rig.one("Devices", AccessibleRole::Tab);
+    let tabs_bottom = tab.absolute_position().y + tab.size().height;
+    // The list sizes itself to the room above its button, so it fits between the tab bar and
+    // the button only if it stops below the tab bar. (A popup reports its own position as 0.)
+    let list = rig.one("Font", AccessibleRole::List);
+    let room = font_top - tabs_bottom;
+    assert!(
+        list.size().height <= room,
+        "the Font list ({}) is taller than the room under the tab bar ({room})",
+        list.size().height
+    );
+}
+
+#[test]
 fn the_font_list_offers_twelve_fonts_and_saves_the_choice() {
     use td_core::deck_idle::clock::ClockFont;
     let (rig, _, _, deck) = virtual_rig(1280.0);

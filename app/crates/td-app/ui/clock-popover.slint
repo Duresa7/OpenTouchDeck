@@ -11,6 +11,9 @@
 export global ClockPopover {
     in-out property <length> window-width;
     in-out property <length> window-height;
+    // The tab bar's height: a popover stays below it, so it never covers the tabs.
+    in-out property <length> top-inset;
+    property <length> top-edge: max(12px, root.top-inset + 4px);
 
     // Whether a popover `width` wide opens beside a card whose right edge is at `card-right`.
     public pure function beside(card-right: length, width: length) -> bool {
@@ -22,14 +25,14 @@ export global ClockPopover {
         root.window-width > 0 ? max(12px, min(x, root.window-width - 12px - width)) : x
     }
 
-    // A top edge for a popover `height` tall, kept 12 px inside the window.
+    // A top edge for a popover `height` tall, kept below the tab bar and 12 px inside the window.
     public pure function clamp-y(y: length, height: length) -> length {
-        root.window-height > 0 ? max(12px, min(y, root.window-height - 12px - height)) : y
+        root.window-height > 0 ? max(root.top-edge, min(y, root.window-height - 12px - height)) : y
     }
 
-    // The most a popover can be tall: the window less 12 px at each edge.
+    // The most a popover can be tall: the window under the tab bar, less 12 px at the foot.
     public pure function fit-height(height: length) -> length {
-        root.window-height > 0 ? min(height, root.window-height - 24px) : height
+        root.window-height > 0 ? min(height, root.window-height - 12px - root.top-edge) : height
     }
 
     // The room under a button whose bottom edge is at `bottom`: 4 px gap, 12 px margin.
@@ -37,9 +40,9 @@ export global ClockPopover {
         root.window-height > 0 ? root.window-height - 12px - (bottom + 4px) : 100000px
     }
 
-    // The room over a button whose top edge is at `top`.
+    // The room over a button whose top edge is at `top`, down from the tab bar.
     public pure function room-above(top: length) -> length {
-        top - 4px - 12px
+        top - 4px - root.top-edge
     }
 }
 

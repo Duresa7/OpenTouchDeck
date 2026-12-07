@@ -252,6 +252,7 @@ export component AppWindow inherits Window {
         Palette.color-scheme = self.appearance;
         ClockPopover.window-width = self.width;
         ClockPopover.window-height = self.height;
+        ClockPopover.top-inset = self.tab-bar-height;
     }
     // The clock's Colour and Font popovers open beside the settings card when the window has room.
     changed width => {
@@ -259,6 +260,11 @@ export component AppWindow inherits Window {
     }
     changed height => {
         ClockPopover.window-height = self.height;
+    }
+    // The clock popovers stay below the tab bar.
+    property <length> tab-bar-height: tab-bar.height;
+    changed tab-bar-height => {
+        ClockPopover.top-inset = self.tab-bar-height;
     }
 
     property <bool> dark: Theme.dark;
@@ -365,7 +371,7 @@ export component AppWindow inherits Window {
 
         VerticalLayout {
             // The tab bar.
-            HorizontalLayout {
+            tab-bar := HorizontalLayout {
                 vertical-stretch: 0;
                 padding-left: 12px;
                 padding-right: 16px;
