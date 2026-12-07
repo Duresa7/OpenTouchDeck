@@ -102,11 +102,11 @@ component GraphTile inherits Rectangle {
 
     private property <length> headline-size: (root.compact
         ? (root.show-ceiling ? LiveTheme.font-sub : LiveTheme.font-label)
-        : root.tall
+        : root.tall && !root.narrow
             ? LiveTheme.font-big
-            : (root.narrow && root.show-ceiling ? 28 : LiveTheme.font-value)) * root.unit;
+            : (root.narrow && root.show-ceiling ? 26 : LiveTheme.font-value)) * root.unit;
     private property <length> headline-h: (root.compact ? 28 : root.tall ? 44 : 36) * root.unit;
-    private property <length> ceiling-size: (root.compact ? 14 : root.narrow ? 18 : LiveTheme.font-sub) * root.unit;
+    private property <length> ceiling-size: (root.compact ? 14 : root.narrow ? 16 : LiveTheme.font-sub) * root.unit;
 
     private property <bool> has-status: root.value.status != "";
     private property <bool> has-caption-row: root.label != "" || root.has-status;
@@ -120,9 +120,13 @@ component GraphTile inherits Rectangle {
     private property <length> plot-gap: (root.compact ? 8 : root.tall ? 12 : 10) * root.unit;
     private property <length> plot-y: root.caption-y + root.caption-h + root.plot-gap;
     private property <length> plot-h: max(0px, root.height - root.plot-y - root.pad-bottom);
+    // The line, the end dot and the warn line share one frame, inset by the dot's radius so
+    // nothing reaches outside the plot. Path's `fit: fill` insets by half its stroke, so the
+    // Path is grown by that much to land on the same frame.
+    private property <length> plot-inset: max(root.dot-ring-size / 2, root.stroke-w / 2);
     private property <bool> has-plot-room: root.unit > 0px
-        && root.inner-w >= max(4px, 8 * root.unit)
-        && root.plot-h >= max(4px, 8 * root.unit);
+        && root.inner-w >= 2 * root.plot-inset + max(4px, 8 * root.unit)
+        && root.plot-h >= 2 * root.plot-inset + max(4px, 8 * root.unit);
 
     private property <string> headline-text: root.value.headline != "" ? root.value.headline : "--";
     private property <bool> is-empty-headline: root.headline-text == "--";
@@ -244,7 +248,7 @@ component GraphTile inherits Rectangle {
 
         if root.has-warn: Rectangle {
             x: 0px;
-            y: clamp(root.value.warn-y / max(1, root.value.graph-height), 0, 1) * parent.height - self.height / 2;
+            y: root.plot-inset + clamp(root.value.warn-y / max(1, root.value.graph-height), 0, 1) * (parent.height - 2 * root.plot-inset) - self.height / 2;
             width: parent.width;
             height: root.warn-h;
             clip: true;
@@ -260,10 +264,10 @@ component GraphTile inherits Rectangle {
         }
 
         if root.value.graph-line != "" && root.has-viewbox: Path {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: parent.height;
+            x: root.plot-inset - root.stroke-w / 2;
+            y: root.plot-inset - root.stroke-w / 2;
+            width: parent.width - 2 * root.plot-inset + root.stroke-w;
+            height: parent.height - 2 * root.plot-inset + root.stroke-w;
             commands: root.value.graph-line;
             viewbox-x: 0;
             viewbox-y: 0;
@@ -278,8 +282,8 @@ component GraphTile inherits Rectangle {
         }
 
         if root.has-dot: Rectangle {
-            private property <length> cx: clamp(root.value.dot-x / max(1, root.value.graph-width), 0, 1) * parent.width;
-            private property <length> cy: clamp(root.value.dot-y / max(1, root.value.graph-height), 0, 1) * parent.height;
+            private property <length> cx: root.plot-inset + clamp(root.value.dot-x / max(1, root.value.graph-width), 0, 1) * (parent.width - 2 * root.plot-inset);
+            private property <length> cy: root.plot-inset + clamp(root.value.dot-y / max(1, root.value.graph-height), 0, 1) * (parent.height - 2 * root.plot-inset);
             x: self.cx - self.width / 2;
             y: self.cy - self.height / 2;
             width: root.dot-ring-size;

@@ -62,7 +62,12 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             data.warn_y = tile
                 .warn
                 .map(f64::from)
-                .filter(|warn| w >= 2 && h >= 2 && (graph.low..=graph.high).contains(warn))
+                .filter(|warn| {
+                    w >= 2
+                        && h >= 2
+                        && (percent || newest.is_some())
+                        && (graph.low..=graph.high).contains(warn)
+                })
                 .map_or(-1.0, |warn| f32::from(graph.y(warn, h)));
         }
         Some(TileRender::Bar) => {
@@ -131,18 +136,41 @@ fn stale(stream: Option<&LiveStreamView>) -> bool {
 }
 
 fn format_graph_value(value: f64, unit: &str, is_ceiling: bool) -> String {
+    // Negative zero reads as zero.
+    let value = if value == 0.0 { 0.0 } else { value };
     if unit == "%" {
         let whole = value.round() as i64;
         return format!("{whole}%");
     }
 
-    let rates = ["B/s", "KB/s", "MB/s", "GB/s"];
-    if let Some(mut scale) = rates
-        .iter()
-        .position(|&rate| rate == unit || (rate == "B/s" && unit == "bytes/s"))
+    const RATES: [&str; 4] = ["B/s", "KB/s", "MB/s", "GB/s"];
+    const SIZES: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let unit = match unit {
+        "bytes/s" => "B/s",
+        "bytes" => "B",
+        unit => unit,
+    };
+    let ladder = if RATES.contains(&unit) {
+        Some(RATES)
+    } else if SIZES.contains(&unit) {
+        Some(SIZES)
+    } else {
+        None
+    };
+    if let Some((rates, mut scale)) =
+        ladder.and_then(|rates| Some((rates, rates.iter().position(|&rate| rate == unit)?)))
     {
         let mut rate = value;
-        while rate.abs() >= 1_000.0 && scale + 1 < rates.len() {
+        // Steps up a unit when the value, as it will print, reaches 1000: 999.96 KB/s prints
+        // as "1.0 MB/s", not "1000 KB/s".
+        let shown = |rate: f64| {
+            if (rate * 10.0).round().abs() < 100.0 {
+                (rate * 10.0).round() / 10.0
+            } else {
+                rate.round()
+            }
+        };
+        while shown(rate).abs() >= 1_000.0 && scale + 1 < rates.len() {
             rate /= 1_000.0;
             scale += 1;
         }
@@ -151,7 +179,7 @@ fn format_graph_value(value: f64, unit: &str, is_ceiling: bool) -> String {
         return if tenths.abs() < 10.0 && (!is_ceiling || tenths.fract() != 0.0) {
             format!("{tenths:.1} {rate_unit}")
         } else {
-            format!("{rate:.0} {rate_unit}")
+            format!("{:.0} {rate_unit}", rate.round())
         };
     }
 
@@ -160,6 +188,7 @@ fn format_graph_value(value: f64, unit: &str, is_ceiling: bool) -> String {
     } else {
         let decimal = format!("{value:.3}");
         let decimal = decimal.trim_end_matches('0').trim_end_matches('.');
+        let decimal = if decimal == "-0" { "0" } else { decimal };
         let (whole, fraction) = decimal.split_once('.').unwrap_or((decimal, ""));
         let digits = whole.trim_start_matches('-');
         let mut grouped = String::new();
@@ -258,8 +287,10 @@ impl<'a> Graph<'a> {
             if let Some((x, y)) = point {
                 write!(&mut commands, "{command} {x} {y} ").expect("writing to a String");
                 if command == 'M' && !matches!(points.peek(), Some(Some(_))) {
-                    // A short segment lets the round stroke caps draw an isolated sample.
-                    commands.push_str("l 0.01 0 ");
+                    // A short segment lets the round stroke caps draw an isolated sample. Half a
+                    // viewbox unit stays long enough for every renderer to keep it once the plot
+                    // is scaled down, and points inward at the right edge.
+                    commands.push_str(if x + 1 >= w { "l -0.5 0 " } else { "l 0.5 0 " });
                 }
                 command = 'L';
             } else {
