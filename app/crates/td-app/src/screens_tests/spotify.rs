@@ -1835,7 +1835,10 @@ fn a_volume_update_keeps_the_models_the_controls_and_the_focus() {
     assert_eq!(page.get_playback().volume_percent, 70);
     assert!(page.get_up_next() == up_next, "Up next keeps its model");
     assert!(page.get_targets() == targets, "targets keep their model");
-    assert!(page.get_playlists() == playlists, "playlists keep their model");
+    assert!(
+        page.get_playlists() == playlists,
+        "playlists keep their model"
+    );
     assert!(page.get_presets() == presets, "presets keep their model");
     assert_eq!(
         (

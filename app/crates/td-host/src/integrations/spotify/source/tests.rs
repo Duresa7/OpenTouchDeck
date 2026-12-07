@@ -651,9 +651,12 @@ fn an_explicit_401_refreshes_once_and_retries_once() {
 
 // ---- Actions --------------------------------------------------------------------------------------
 
+/// A named page command, built for a given row.
+type NamedCommand = (&'static str, fn(RowKey) -> SpotifyPageIntent);
+
 #[test]
 fn every_successful_command_reads_playback_400_ms_later() {
-    let commands: [(&str, fn(RowKey) -> SpotifyPageIntent); 6] = [
+    let commands: [NamedCommand; 6] = [
         ("next", |key| SpotifyPageIntent::PlaybackAction {
             key,
             action: PlaybackIntent::Next,
@@ -674,7 +677,10 @@ fn every_successful_command_reads_playback_400_ms_later() {
             key,
             action: PlaybackIntent::Repeat(RepeatMode::Track),
         }),
-        ("volume", |key| SpotifyPageIntent::SetVolume { key, percent: 30 }),
+        ("volume", |key| SpotifyPageIntent::SetVolume {
+            key,
+            percent: 30,
+        }),
     ];
     assert_eq!(FOLLOW_UP_DELAY, MS(400));
     for (name, command) in commands {

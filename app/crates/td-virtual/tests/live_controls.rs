@@ -420,7 +420,12 @@ fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
         };
         if one_row {
             *rows = 3;
-            (tiles[2].row, tiles[2].col, tiles[2].row_span, tiles[2].col_span) = (2, 0, 1, 4);
+            (
+                tiles[2].row,
+                tiles[2].col,
+                tiles[2].row_span,
+                tiles[2].col_span,
+            ) = (2, 0, 1, 4);
         }
         tiles[2].style = Some(style.into());
         tiles[2].action = Action::Widget {
@@ -444,7 +449,10 @@ fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
                 rect.y + i32::from(rect.h) / 2,
             );
             let event = link.event();
-            assert_eq!(event["tile"], "playing", "{style} {part} one row: {one_row}");
+            assert_eq!(
+                event["tile"], "playing",
+                "{style} {part} one row: {one_row}"
+            );
             assert_eq!(event["part"], *part, "{style} {part} one row: {one_row}");
         }
         // Nothing is drawn in the full-metadata space, so a tap there sends nothing.
