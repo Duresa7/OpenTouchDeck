@@ -54,7 +54,7 @@ The packaged 2.0 app is a Windows 11 x64 MSI. Linux source builds need a desktop
 - [Firmware](docs/firmware.md)
 - [Layout format](schema/README.md)
 - [Packaging and releases](docs/packaging.md)
-- [Privacy policy and update checks](docs/privacy.md)
+- [Privacy policy and update checks](docs/PRIVACY.md)
 - [Coding standards](CODING_STANDARDS.md): read before implementing or reviewing changes.
 - [Project wiki](docs/wiki/index.md): read before revisiting a decision or recurring problem; entries record dated history.
 

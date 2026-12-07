@@ -11,5 +11,5 @@ pub use model::{
 };
 
 pub const ID: &str = "spotify";
-pub const PRIVACY_URL: &str = "https://github.com/Duresa7/OpenTouchDeck/blob/main/docs/privacy.md";
+pub const PRIVACY_URL: &str = "https://github.com/Duresa7/OpenTouchDeck/blob/main/docs/PRIVACY.md";
 pub const DASHBOARD_URL: &str = "https://developer.spotify.com/dashboard";

@@ -10,6 +10,8 @@ configure on your behalf; those services have their own privacy policies.
 
 The Spotify Plugin is off by default and connects directly from your PC to
 Spotify using the personal Spotify Developer Dashboard Client ID you supply.
+The privacy link on the Spotify page opens this file on the `main` branch, so it
+always shows the current policy.
 
 ### What Open TouchDeck stores
 

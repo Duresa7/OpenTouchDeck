@@ -195,7 +195,7 @@ Old Layouts map one to one (the build needs the round-trip test PLAN.md asks for
 | "You're up to date." | Up to date | Status only. |
 | Version 2.0.0 | 2.0.0 | It sits under the app's name. |
 | Licence (section) | Licences (sub-page) | About stays one card. |
-| (new) | Privacy policy (row in About) | Links to `docs/privacy.md` from About and from Spotify setup. |
+| (new) | Privacy policy (row in About) | Links to `docs/PRIVACY.md` from About and from Spotify setup. |
 | Components | Third-party software | The usual name. |
 | Made with Slint | Removed | Per the plan. The licence text still names Slint. |
 | (new) | Trademarks | Per the plan. |
