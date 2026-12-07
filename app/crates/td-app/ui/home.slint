@@ -1096,21 +1096,64 @@ export component HomePage inherits ScrollingPage {
     }
 
     // Single-column stack when narrow or text-scale >= 1.5.
-    if root.devices.length > 0 && !root.two-col: Rectangle {
+    if root.devices.length > 0 && !root.two-col: one-col := Rectangle {
         accessible-role: list;
         accessible-label: "Devices";
         accessible-item-count: root.devices.length;
+        // At large text every card is as wide as the widest card's content needs: its art beside
+        // the longest name (on up to two lines), state or connection line, or the actions row.
+        // A layout's preferred width is its widest child's, so these hidden lists measure them.
+        property <length> name-w: min(320px * Theme.text-scale, names.preferred-width);
+        property <length> words-w: max(self.name-w, states.preferred-width + 8px * Theme.icon-scale + 6px, details.preferred-width);
+        property <length> edit-w: max(96px, 24px + edit-word.preferred-width);
+        property <length> actions-w: root.stacked-card ? 2 * self.edit-w + Theme.space-2 : 0px;
+        property <length> side-w: root.stacked-card ? 0px : Theme.space-4 + max(104px * Theme.text-scale, self.edit-w);
+        property <length> fit-w: 2 * Theme.space-4 + max(self.actions-w, 128px + Theme.space-4 + self.words-w + self.side-w);
+        Rectangle {
+            visible: false;
+            width: 0;
+            height: 0;
+            names := VerticalLayout {
+                for device in root.devices: Text {
+                    accessible-role: none;
+                    text: device.name;
+                    font-size: Theme.body-large;
+                    font-weight: Theme.semibold;
+                    font-family: Theme.display-font;
+                }
+            }
+            states := VerticalLayout {
+                for device in root.devices: Text {
+                    accessible-role: none;
+                    text: device.is-virtual && root.virtual-hidden ? "Hidden" : device.state-word != "" ? device.state-word : device.status;
+                    font-size: Theme.caption;
+                }
+            }
+            // The connection and Firmware line, with room for the divider between them.
+            details := VerticalLayout {
+                for device in root.devices: Text {
+                    accessible-role: none;
+                    text: device.carrier + (device.carrier != "" && device.detail != "" ? "  |  " : "") + device.detail;
+                    font-size: Theme.caption;
+                }
+            }
+            edit-word := Text {
+                accessible-role: none;
+                text: "Edit Layout";
+                font-size: Theme.body;
+            }
+        }
         VerticalLayout {
             spacing: Theme.space-3;
-            // At large text each card is as wide as its art, a name on up to two lines and the
-            // actions need, the same for every card, not the column's full width.
+            // At large text each card is as wide as its content needs (measured above), the same
+            // for every card, never the column's full width.
             for device in root.devices: HorizontalLayout {
                 DeviceCard {
                     device: device;
                     virtual-hidden: root.virtual-hidden;
                     stacked-actions: root.stacked-card;
                     vertical-buttons: root.vertical-buttons;
-                    cap: Theme.text-scale >= 1.5 ? 3 * Theme.space-4 + 128px + 320px * Theme.text-scale : 100000px;
+                    cap: Theme.text-scale >= 1.5 ? min(3 * Theme.space-4 + 128px + 320px * Theme.text-scale, one-col.fit-w) : 100000px;
                     edit-layout => {
                         root.edit-layout(device.id);
                     }
