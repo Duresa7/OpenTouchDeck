@@ -7,7 +7,9 @@ import { DeckTheme } from "deck-theme.slint";
 export { EditorFocus }
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, BackButton, Body, Details, InfoBar, ProgressBar, SectionTitle, Severity } from "controls.slint";
+import { Flavor } from "flavor.slint";
+import { EmptyArt } from "empty-art.slint";
+import { ActionButton, BackButton, Body, Details, FlavorTokens, InfoBar, ProgressBar, SectionTitle, Severity } from "controls.slint";
 import { Icons } from "action-glyphs.slint";
 
 // One Page in the filmstrip.
@@ -1060,21 +1062,40 @@ component MenuPanel inherits Rectangle {
     }
 }
 
-// Send, with a ring while the Layout goes to the Device, then "Sent" for a moment. Its width
-// stays put, so the bar never shifts. A send under 400 ms goes straight to "Sent".
-component SendButton inherits Rectangle {
+// Send, with in-button progress while the Layout goes to the Device, then "Sent" for a moment.
+// Draws all five looks (`ring`, `sweep`, `lights`, `ticks`, `plane`) from `Flavor.send`, with an
+// overridable `look` property for Settings previews. Its fixed width, timing and accessible text
+// stay unchanged across looks, so the bar never shifts. A send under 400 ms goes straight to "Sent".
+export component SendButton inherits Rectangle {
     in property <bool> sending;
     // 0 to 100, or -1 while the size is unknown.
     in property <int> progress;
     in property <string> save-state;
     in property <string> device-name;
     in property <string> description;
-    out property <bool> has-focus: button.has-focus;
+    in property <string> look: Flavor.send;
+    // Optional phase override for Settings previews ("", "idle", "sending", "sent").
+    in property <string> preview-phase: "";
+    // Decorative preview (Settings Look group): hides inner ActionButton from screen readers and Tab order.
+    in property <bool> decorative: false;
+    out property <bool> has-focus: false;
     callback clicked();
+
+    // Unknown look ids fall back to the spec default ("lights").
+    property <string> effective-look:
+        root.look == "ring" || root.look == "sweep" || root.look == "lights" || root.look == "ticks" || root.look == "plane"
+        ? root.look : "lights";
+    // Match ActionButton's corner radius for the active ButtonFace look.
+    property <length> btn-radius:
+        Flavor.buttons == "standard" ? 4px
+        : Flavor.buttons == "sheen" || Flavor.buttons == "keycap" ? 6px
+        : 8px;
 
     // What the button shows: "idle", "sending" or "sent".
     property <string> shown: "idle";
+    property <string> prev-shown: "idle";
     property <string> next: "idle";
+    property <string> phase: root.preview-phase != "" ? root.preview-phase : root.shown;
     // Send was pressed and its "Sent" is still to come.
     property <bool> asked;
     // Asymmetric swap: old words exit fast (60 / 80 ms), new state arrives smoothly (120 / 140 ms).
@@ -1091,23 +1112,39 @@ component SendButton inherits Rectangle {
         duration: Theme.move(root.fading-out ? root.fade-out : root.fade-in);
         easing: cubic-bezier(0.23, 1, 0.32, 1);
     }
-    // The ring steps with each chunk; when size is unknown (`progress < 0`) `ring-spin` turns an
-    // arc instead of showing an empty circle. With less motion it jumps.
-    property <float> done: root.sending ? (root.progress >= 0 ? max(0.06, root.progress / 100) : 0) : root.shown == "sending" ? 1 : 0;
+    // Plane launch / return one-shot motion (disabled under reduced motion and keyboard input).
+    property <bool> plane-launching;
+    property <duration> plane-launch-began;
+    property <float> plane-launch-t: self.plane-launching ? Theme.ease-out(clamp((animation-tick() - self.plane-launch-began) / 220ms, 0, 1)) : 1;
+    property <bool> plane-returning;
+    property <duration> plane-return-began;
+    property <float> plane-return-t: self.plane-returning ? Theme.ease-out(clamp((animation-tick() - self.plane-return-began) / 200ms, 0, 1)) : 1;
+
+    // Progress fraction (0.06..1) and indeterminate flag (`progress < 0`). With less motion it jumps.
+    property <bool> indet: root.phase == "sending" && (root.sending || root.preview-phase == "sending") && root.progress < 0;
+    // Draws hold still with less motion, and always in a Settings preview, which is a picture.
+    property <bool> still: Theme.reduce-motion || root.decorative;
+    property <int> pct: clamp(root.progress, 0, 100);
+    property <float> done: (root.sending || root.preview-phase == "sending") ? (root.progress >= 0 ? max(0.06, root.pct / 100) : 0) : root.phase == "sending" ? 1 : 0;
     animate done {
         duration: Theme.move(150ms);
         easing: linear;
     }
+    // When a non-ring look draws its own sending/sent face (or plane return), hide ActionButton's
+    // own text/icon while keeping its exact size, focus ring, hit area and accessible semantics.
+    property <bool> custom-face: root.effective-look != "ring" && (root.phase == "sending" || root.phase == "sent" || (root.effective-look == "plane" && root.phase == "idle" && root.plane-returning && !root.still));
 
     horizontal-stretch: 0;
+    vertical-stretch: 0;
     // Its longest word ("Sending", beside the ring) and padding, so it never changes width and
     // never takes more than it needs at large text.
     property <length> steady-w: max(116px, 24px + 16px * Theme.icon-scale + 8px + sending-word.preferred-width);
+    property <length> steady-h: max(32px, max(16px * Theme.icon-scale, sending-word.preferred-height) + 12px);
+    property <length> sweep-pct-size: sending-word.preferred-width + pct-word.preferred-width + 22px <= self.steady-w ? Theme.caption : min(Theme.caption, 18px);
     min-width: self.steady-w;
     preferred-width: self.steady-w;
-    min-height: button.min-height;
-    preferred-height: button.preferred-height;
-    forward-focus: button;
+    min-height: self.steady-h;
+    preferred-height: self.steady-h;
 
     Rectangle {
         visible: false;
@@ -1117,6 +1154,11 @@ component SendButton inherits Rectangle {
             accessible-role: none;
             text: "Sending";
             font-size: Theme.body;
+        }
+        pct-word := Text {
+            accessible-role: none;
+            text: "100%";
+            font-size: Theme.caption;
         }
     }
 
@@ -1173,6 +1215,18 @@ component SendButton inherits Rectangle {
             // Restart: setting running false then true in one handler changes nothing.
             if linger.running { linger.restart(); } else { linger.running = true; }
         }
+        if root.effective-look == "plane" && !Theme.reduce-motion && !Theme.via-keyboard {
+            if root.shown == "sending" {
+                root.plane-launch-began = animation-tick();
+                root.plane-launching = true;
+                if plane-launch-timer.running { plane-launch-timer.restart(); } else { plane-launch-timer.running = true; }
+            } else if root.shown == "idle" && root.prev-shown == "sent" {
+                root.plane-return-began = animation-tick();
+                root.plane-returning = true;
+                if plane-return-timer.running { plane-return-timer.restart(); } else { plane-return-timer.running = true; }
+            }
+        }
+        root.prev-shown = root.shown;
     }
 
     // A send that takes longer than 400 ms shows its progress.
@@ -1217,25 +1271,521 @@ component SendButton inherits Rectangle {
             root.fading-out = false;
         }
     }
+    plane-launch-timer := Timer {
+        interval: 230ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.plane-launching = false;
+        }
+    }
+    plane-return-timer := Timer {
+        interval: 210ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.plane-returning = false;
+        }
+    }
 
-    button := ActionButton {
+    if !root.decorative: ActionButton {
         width: root.width;
         height: root.height;
-        text: root.shown == "sending" ? "Sending" : root.shown == "sent" ? "Sent" : "Send";
+        text: root.phase == "sending" ? "Sending" : root.phase == "sent" ? "Sent" : "Send";
         label: "Send to Device";
-        description: root.shown == "sending"
+        description: root.phase == "sending"
             ? "Sending to " + root.device-name + (root.progress >= 0 ? ", " + root.progress + "%" : "")
-            : root.shown == "sent" ? "Sent to " + root.device-name : root.description;
-        glyph: root.shown == "sent" ? Icons.check : Icons.send;
-        ring: root.shown == "sending" ? root.done : -1;
-        ring-spin: root.shown == "sending" && root.sending && root.progress < 0;
-        ink-opacity: root.ink;
+            : root.phase == "sent" ? "Sent to " + root.device-name : root.description;
+        glyph: root.phase == "sent" ? Icons.check : Icons.send;
+        ring: root.effective-look == "ring" && root.phase == "sending" ? root.done : -1;
+        ring-spin: root.effective-look == "ring" && root.indet;
+        ink-opacity: root.custom-face ? 0 : root.ink;
         ink-scale: root.icon-scale;
         primary: true;
+        changed has-focus => {
+            root.has-focus = self.has-focus;
+        }
         clicked => {
             if !root.sending {
                 root.asked = true;
                 root.clicked();
+            }
+        }
+    }
+
+    if root.decorative: ActionButton {
+        accessible-role: none;
+        decorative: true;
+        width: root.width;
+        height: root.height;
+        text: root.phase == "sending" ? "Sending" : root.phase == "sent" ? "Sent" : "Send";
+        glyph: root.phase == "sent" ? Icons.check : Icons.send;
+        ring: root.effective-look == "ring" && root.phase == "sending" ? root.done : -1;
+        ring-spin: root.effective-look == "ring" && root.indet;
+        ink-opacity: root.custom-face ? 0 : root.ink;
+        ink-scale: root.icon-scale;
+        primary: true;
+    }
+
+    // Sent state for non-ring looks (`sweep`, `lights`, `ticks`, `plane`): live-green confirmation.
+    if root.effective-look != "ring" && root.phase == "sent": Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: root.btn-radius;
+        background: Theme.good;
+        border-width: Theme.high-contrast ? 1px : 0px;
+        border-color: Theme.contrast.window-text;
+        clip: true;
+
+        HorizontalLayout {
+            alignment: center;
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 8px;
+            opacity: root.ink;
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Path {
+                    width: 16px * Theme.icon-scale;
+                    height: self.width;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: Icons.check;
+                    fill: transparent;
+                    stroke: Theme.toast-text;
+                    stroke-width: max(1.5px, self.width * 0.125);
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    transform-scale: root.icon-scale;
+                }
+            }
+
+            Text {
+                accessible-role: none;
+                text: "Sent";
+                font-size: Theme.body;
+                color: Theme.toast-text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Look A (`sweep`): Dual-layer clipped wipe + percent (beUI DownloadButton + Untitled UI, MIT).
+    // Uses x-translation inside a clipped box instead of animating width.
+    if root.effective-look == "sweep" && root.phase == "sending": sweep-box := Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: root.btn-radius;
+        background: Theme.high-contrast ? Theme.contrast.window : Theme.panel;
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+        clip: true;
+
+        property <float> sweep-frac: root.done;
+        // The wipe and the scan band sit inside the border, so high contrast keeps its 2px edge.
+        property <length> inner-w: self.width - 2 * self.border-width;
+        property <length> inner-h: self.height - 2 * self.border-width;
+
+        // Indeterminate scanning band behind the label when motion is enabled.
+        if root.indet && !root.still: Rectangle {
+            property <float> t: mod(animation-tick() / 1050ms, 1);
+            width: sweep-box.inner-w * 0.38;
+            height: sweep-box.inner-h;
+            x: sweep-box.border-width + (self.t * 1.38 - 0.38) * sweep-box.inner-w;
+            y: sweep-box.border-width;
+            background: Theme.high-contrast ? transparent : Theme.accent.transparentize(0.76);
+            Rectangle {
+                x: parent.width - 2px;
+                y: 0;
+                width: 2px;
+                height: parent.height;
+                background: Theme.accent;
+            }
+        }
+
+        // Base un-swept label layer.
+        HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            spacing: 5px;
+            opacity: root.ink;
+            Text {
+                accessible-role: none;
+                text: "Sending";
+                font-size: Theme.body;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            if !root.indet: Text {
+                accessible-role: none;
+                text: root.pct + "%";
+                font-size: root.sweep-pct-size;
+                color: Theme.text;
+                opacity: 0.88;
+                vertical-alignment: center;
+            }
+        }
+
+        // Clipped accent wipe layer, only while the size is known. With the size unknown and less
+        // motion there is no fill: a fixed part-fill would read as part done.
+        if !root.indet: Rectangle {
+            x: sweep-box.border-width + (sweep-box.sweep-frac - 1) * sweep-box.inner-w;
+            y: sweep-box.border-width;
+            width: sweep-box.inner-w;
+            height: sweep-box.inner-h;
+            background: Theme.accent;
+            clip: true;
+
+            HorizontalLayout {
+                x: (1 - sweep-box.sweep-frac) * sweep-box.inner-w;
+                y: 0;
+                width: sweep-box.inner-w;
+                height: sweep-box.inner-h;
+                alignment: center;
+                spacing: 5px;
+                opacity: root.ink;
+                Text {
+                    accessible-role: none;
+                    text: "Sending";
+                    font-size: Theme.body;
+                    color: Theme.accent-text;
+                    vertical-alignment: center;
+                }
+                if !root.indet: Text {
+                    accessible-role: none;
+                    text: root.pct + "%";
+                    font-size: root.sweep-pct-size;
+                    color: Theme.accent-text;
+                    opacity: 0.88;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                x: parent.width - 2px;
+                y: 0;
+                width: 2px;
+                height: parent.height;
+                background: FlavorTokens.sweep-edge;
+            }
+        }
+    }
+
+    // Look B (`lights`, default): 5-LED packet transfer (Uiverse + Backlit, MIT).
+    if root.effective-look == "lights" && root.phase == "sending": Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: root.btn-radius;
+        clip: true;
+
+        HorizontalLayout {
+            alignment: center;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 7px;
+            opacity: root.ink;
+
+            HorizontalLayout {
+                spacing: 2px * min(1.5, Theme.icon-scale);
+                alignment: center;
+                for idx in 5: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        property <float> scan-phase: mod(animation-tick() / 900ms - idx * 0.133 + 1, 1);
+                        property <float> scan-wave: self.scan-phase < 0.4 ? self.scan-phase / 0.4 : (1 - self.scan-phase) / 0.6;
+                        property <int> lit-count: root.indet ? 3 : max(1, round(root.done * 5));
+                        property <bool> lit: idx < self.lit-count;
+                        property <float> level: root.indet && !root.still ? self.scan-wave : (self.lit ? 1.0 : 0.0);
+                        width: 3px * min(1.5, Theme.icon-scale);
+                        // A fixed height: the level shows in opacity, never in size.
+                        height: 11px * min(1.8, Theme.icon-scale);
+                        border-radius: 1.5px;
+                        background: Theme.high-contrast
+                            ? ((root.indet && !root.still ? self.scan-wave > 0.5 : self.lit) ? Theme.accent-text : transparent)
+                            : Theme.accent-text;
+                        border-width: Theme.high-contrast ? 1px : 0px;
+                        border-color: Theme.accent-text;
+                        opacity: Theme.high-contrast ? 1.0 : (0.25 + 0.75 * self.level);
+                        animate opacity { duration: Theme.fade(150ms); }
+                    }
+                }
+            }
+
+            Text {
+                accessible-role: none;
+                text: "Sending";
+                font-size: Theme.body;
+                color: Theme.accent-text;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Look C (`ticks`): 8-tick discrete radial spinner + bottom 3px rail (Untitled UI, MIT).
+    if root.effective-look == "ticks" && root.phase == "sending": Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: root.btn-radius;
+        clip: true;
+
+        HorizontalLayout {
+            alignment: center;
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 8px;
+            opacity: root.ink;
+
+            VerticalLayout {
+                alignment: center;
+                spinner := Rectangle {
+                    property <int> step: root.still ? 0 : floor(mod(animation-tick() / 900ms, 1) * 8);
+                    width: 16px * Theme.icon-scale;
+                    height: self.width;
+                    for idx in 8: Path {
+                        property <int> rank: mod(idx - spinner.step + 8, 8);
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 16;
+                        viewbox-height: 16;
+                        fill: transparent;
+                        stroke: Theme.accent-text;
+                        stroke-width: max(1.4px, parent.width * 0.11);
+                        stroke-line-cap: round;
+                        opacity: Theme.high-contrast ? (self.rank >= 4 ? 1.0 : 0.35) : (0.22 + (self.rank / 7) * 0.78);
+                        MoveTo {
+                            x: 8 + 3.4 * sin(idx * 45deg);
+                            y: 8 - 3.4 * cos(idx * 45deg);
+                        }
+                        LineTo {
+                            x: 8 + 6.4 * sin(idx * 45deg);
+                            y: 8 - 6.4 * cos(idx * 45deg);
+                        }
+                    }
+                }
+            }
+
+            Text {
+                accessible-role: none;
+                text: "Sending";
+                font-size: Theme.body;
+                color: Theme.accent-text;
+                vertical-alignment: center;
+            }
+        }
+
+        // Bottom 3px progress rail (x-translated inside clip, zero width animation).
+        Rectangle {
+            x: 0;
+            y: parent.height - self.height;
+            width: parent.width;
+            height: Theme.high-contrast ? 4px : 3px;
+            background: FlavorTokens.rail-track;
+            clip: true;
+
+            if Theme.high-contrast: Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: 1px;
+                background: Theme.accent-text;
+            }
+
+            if !root.indet: Rectangle {
+                x: (root.done - 1) * parent.width;
+                y: Theme.high-contrast ? 1px : 0px;
+                width: parent.width;
+                height: parent.height - (Theme.high-contrast ? 1px : 0px);
+                background: Theme.accent-text;
+            }
+
+            // The size is unknown and the draw holds still: a dim full rail, not a part-fill.
+            if root.indet && root.still: Rectangle {
+                y: Theme.high-contrast ? 1px : 0px;
+                width: parent.width;
+                height: parent.height - (Theme.high-contrast ? 1px : 0px);
+                background: Theme.accent-text;
+                opacity: Theme.high-contrast ? 1.0 : 0.35;
+            }
+
+            if root.indet && !root.still: Rectangle {
+                property <float> t: mod(animation-tick() / 1000ms, 1);
+                width: parent.width * 0.36;
+                x: (self.t * 1.36 - 0.36) * parent.width;
+                y: Theme.high-contrast ? 1px : 0px;
+                height: parent.height - (Theme.high-contrast ? 1px : 0px);
+                background: Theme.accent-text;
+            }
+        }
+    }
+
+    // Look D (`plane`): Clipped plane launch + 3 pulsing dots + bottom rail (beUI SendButton, MIT).
+    if root.effective-look == "plane" && root.phase == "sending": Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: root.btn-radius;
+        clip: true;
+
+        // Clipped plane launch ghost on transition into sending (motion enabled only).
+        if root.plane-launching && !root.still: Path {
+            width: 16px * Theme.icon-scale;
+            height: self.width;
+            x: 16px + root.plane-launch-t * 24px;
+            y: (parent.height - self.height) / 2 - root.plane-launch-t * 22px;
+            opacity: 1 - root.plane-launch-t;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: Icons.send;
+            fill: transparent;
+            stroke: Theme.accent-text;
+            stroke-width: max(1.25px, self.width * 0.1);
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 8px;
+            opacity: root.ink;
+
+            // Three transfer dots: pulsing wave with motion, static determinate under reduced motion.
+            HorizontalLayout {
+                spacing: 3px * min(1.5, Theme.icon-scale);
+                alignment: center;
+                for idx in 3: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        property <float> dot-phase: mod(animation-tick() / 780ms - idx * 0.18 + 1, 1);
+                        property <float> pulse: self.dot-phase < 0.45 ? self.dot-phase / 0.45 : (1 - self.dot-phase) / 0.55;
+                        property <bool> static-lit: root.indet || idx < max(1, round(root.done * 3));
+                        width: 4px * min(1.6, Theme.icon-scale);
+                        height: self.width + 4px;
+                        background: transparent;
+                        Rectangle {
+                            width: parent.width;
+                            height: parent.width;
+                            border-radius: self.width / 2;
+                            x: 0;
+                            y: root.still ? 2px : 2px - parent.pulse * 2px;
+                            background: Theme.accent-text;
+                            opacity: root.still
+                                ? (root.indet ? 0.85 : parent.static-lit ? 1.0 : 0.3)
+                                : (0.3 + 0.7 * parent.pulse);
+                        }
+                    }
+                }
+            }
+
+            Text {
+                accessible-role: none;
+                text: "Sending";
+                font-size: Theme.body;
+                color: Theme.accent-text;
+                vertical-alignment: center;
+            }
+        }
+
+        // Bottom 3px progress rail (x-translated inside clip, zero width animation).
+        Rectangle {
+            x: 0;
+            y: parent.height - self.height;
+            width: parent.width;
+            height: Theme.high-contrast ? 4px : 3px;
+            background: FlavorTokens.rail-track;
+            clip: true;
+
+            if Theme.high-contrast: Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: 1px;
+                background: Theme.accent-text;
+            }
+
+            if !root.indet: Rectangle {
+                x: (root.done - 1) * parent.width;
+                y: Theme.high-contrast ? 1px : 0px;
+                width: parent.width;
+                height: parent.height - (Theme.high-contrast ? 1px : 0px);
+                background: Theme.accent-text;
+            }
+
+            // The size is unknown and the draw holds still: a dim full rail, not a part-fill.
+            if root.indet && root.still: Rectangle {
+                y: Theme.high-contrast ? 1px : 0px;
+                width: parent.width;
+                height: parent.height - (Theme.high-contrast ? 1px : 0px);
+                background: Theme.accent-text;
+                opacity: Theme.high-contrast ? 1.0 : 0.35;
+            }
+
+            if root.indet && !root.still: Rectangle {
+                property <float> t: mod(animation-tick() / 1000ms, 1);
+                width: parent.width * 0.36;
+                x: (self.t * 1.36 - 0.36) * parent.width;
+                y: Theme.high-contrast ? 1px : 0px;
+                height: parent.height - (Theme.high-contrast ? 1px : 0px);
+                background: Theme.accent-text;
+            }
+        }
+    }
+
+    // Look D (`plane`) return glide when returning from Sent back to Idle.
+    if root.effective-look == "plane" && root.phase == "idle" && root.plane-returning && !root.still: Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: root.btn-radius;
+        clip: true;
+
+        HorizontalLayout {
+            alignment: center;
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 8px;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 16px * Theme.icon-scale;
+                    height: self.width;
+                    Path {
+                        width: parent.width;
+                        height: parent.height;
+                        x: (1 - root.plane-return-t) * -12px;
+                        y: (1 - root.plane-return-t) * 12px;
+                        opacity: root.plane-return-t;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: Icons.send;
+                        fill: transparent;
+                        stroke: Theme.accent-text;
+                        stroke-width: max(1.25px, self.width * 0.1);
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                    }
+                }
+            }
+
+            Text {
+                accessible-role: none;
+                text: "Send";
+                font-size: Theme.body;
+                color: Theme.accent-text;
+                opacity: root.ink;
+                vertical-alignment: center;
             }
         }
     }
@@ -1896,6 +2446,10 @@ export component EditorScreen inherits Rectangle {
             padding-right: max(Theme.page-margin, self.width - Theme.page-margin - Theme.column);
             spacing: 12px;
             alignment: start;
+            EmptyArt {
+                kind: root.editor.state == "no-device" ? "no-devices" : "no-layout";
+                max-width: 440px;
+            }
             SectionTitle {
                 text: root.editor.message;
             }

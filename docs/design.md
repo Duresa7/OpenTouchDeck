@@ -390,14 +390,14 @@ The Custom Integration's line says what the user gets, not how it works; URLs, J
 | Open toggle | `--fill-active` while `aria-expanded="true"` |
 | Disabled | No border, `--fill-disabled`, `--ink-disabled`, `cursor: not-allowed`, no press |
 
-Pressing a button scales it to `--press-scale`.
+Pressing a button scales it to `--press-scale`. The 2.0 app draws buttons in the chosen look ([Looks](#looks)).
 
 ### Fields
 
 - **Label:** 12/620 `--ink-2`, 8px above the control.
 - **Input and select:** 36 tall, radius 8, a 1px `--line-control` edge on `--surface-raised`. A select is a button showing the value and an up-down chevron in `--ink-2`, with an optional leading icon.
 - **Segmented control:** a `--fill-hover` track with a `--line` ring and 2px padding. Segments are 28 tall at 12/520 in `--ink-2`. The chosen one is `--surface-raised` with `--ink` and a hairline ring. A disabled segment uses `--ink-disabled`.
-- **Switch:** 40 × 24. Off is `--line-control`, on is `--live-ink`, and the 20px white thumb slides across.
+- **Switch:** drawn in the chosen look ([Looks](#looks)); 1.x: 40 × 24. Off is `--line-control`, on is `--live-ink`, and the 20px white thumb slides across.
 - **Slider:** a 6px `--surface-inset` track with a `--line` ring, an `--accent` fill and an 18px white thumb ringed in `--line-control`.
 - **Swatches:** 28px circles. The chosen one shows a check, a 2px `--surface` gap and a 2px `--ink` ring. The check is white on Tile colors and `--screen-bg` on the light accents.
 
@@ -416,6 +416,25 @@ Popovers and dialogs follow one rule. Opened from the keyboard, focus lands on t
 - **Status light:** an 8px dot before its words. Connected is `--live-led` with a 3px halo of the same color at 18%. Not connected is `--led-off`. Never beside a Device name or page title, and never as a connected count ([Status](#status)).
 - **Badge:** a 24 tall chip in `--signal-tint` with `--signal-ink` text at 12/620 and a 14px icon. Used for a Firmware update.
 - **Tooltip:** `--button-primary-bg` with `--button-primary-ink`, 12/520, radius 7, 5 × 9 padding, 8px from its trigger. A tooltip never repeats a visible label.
+
+### Looks
+
+Six spots in the app each come in several looks, chosen under **Settings › Appearance › Look**. A choice applies at once, with no restart, and is saved in `window.json` beside the theme. **Reset to defaults** restores the defaults marked ★.
+
+| Spot | Looks |
+| --- | --- |
+| Switches | Standard (the WinUI oval) · Square (a squircle track with a flush thumb) · ★ Detent (a recessed groove with `I`/`O` marks and a keycap thumb with a live-LED pip) · Check (a capsule that shows a check when on) |
+| Buttons | Standard (flat) · Sheen (a 1px top light) · Keycap (a 2px bottom lip that compresses on press) · ★ Bevel (a top-lit gradient and a darker rim) |
+| Send | Ring (a progress ring) · Sweep (a fill that wipes across with the percent) · ★ Lights (five LEDs that step with progress and scan while the size is unknown) · Ticks (an 8-tick spinner over a 3px rail) · Plane (a paper plane and a 3px rail) |
+| Tabs | Underline (an accent bar) · ★ Tray (a recessed tray with a raised plate) · Rail (a neutral underline) · Sheet (a folder tab that docks into the page) · Capsule (a floating pill bar) |
+| Empty pages | Plain (words only, in the art's space) · Halo (rings behind an icon badge) · ★ Device (an unlit Device on a blueprint grid) · Brackets (a dashed slot with corner ticks) · Quiet (one bare glyph) |
+| Cards and confirmations | Flat · ★ Sheen (a top light; the confirmation is a pill with a decay hairline) · Bay (a recessed bay; a chip with a live-LED dot) · Layered (an outer shell around a raised panel; a ringed toast) |
+
+- **One component per spot** draws every look from the `Flavor` global, so a spot never has two copies of its drawing. A Settings preview sets the component's `look` instead.
+- **No layout shift.** Every look of a spot keeps the same outer size at every text scale, so switching looks moves nothing around it. `screens_tests/looks.rs` checks this at 1× and 2.25×.
+- **The same rules hold in every look:** accent blue only on primary actions, Standard switches and Underline tabs, no blur or glow, no size animation, focus rings only from the keyboard, and reduced motion turns scans and sweeps into still drawings.
+- **Previews are pictures.** The Look group's previews hold still, even with motion on, and add nothing to the accessibility tree or the tab order; each row is one radio group named "Switches: Detent" and so on.
+- The looks adapt patterns from Untitled UI, uiverse.io, beUI, Kumo and Lightswind. About › Licences credits each.
 
 ## Motion
 

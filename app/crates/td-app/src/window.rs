@@ -1,7 +1,7 @@
 //! The window's life: where it opens, what closing it does, and the handle that opens it again.
 use crate::{
     AppWindow,
-    prefs::{Placement, Prefs},
+    prefs::{FlavorPrefs, Placement, Prefs},
 };
 use slint::{
     CloseRequestResponse, ComponentHandle, LogicalSize, PhysicalPosition, Timer, TimerMode,
@@ -259,6 +259,15 @@ impl State {
 
     pub(crate) fn set_appearance(&self, appearance: crate::prefs::Appearance) {
         self.prefs.borrow_mut().value.appearance = appearance;
+        self.save();
+    }
+
+    pub(crate) fn flavor(&self) -> FlavorPrefs {
+        self.prefs.borrow().value.flavor
+    }
+
+    pub(crate) fn set_flavor(&self, flavor: FlavorPrefs) {
+        self.prefs.borrow_mut().value.flavor = flavor;
         self.save();
     }
 

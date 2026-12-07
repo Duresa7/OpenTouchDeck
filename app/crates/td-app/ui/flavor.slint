@@ -1,0 +1,17 @@
+// The app's looks, as Settings › Appearance › Look chooses them. Each spot has one face component
+// that draws every look and reads its id here; a Settings preview sets the face's `look` instead.
+// An unknown id draws the default. Rust sets these from `window.json` at start and on each change.
+export global Flavor {
+    // standard, square, detent, check
+    in-out property <string> switches: "detent";
+    // standard, sheen, keycap, bevel
+    in-out property <string> buttons: "bevel";
+    // ring, sweep, lights, ticks, plane
+    in-out property <string> send: "lights";
+    // underline, tray, rail, sheet, capsule
+    in-out property <string> tabs: "tray";
+    // plain, halo, device, brackets, quiet
+    in-out property <string> empty: "device";
+    // flat, sheen, bay, layered
+    in-out property <string> cards: "sheen";
+}

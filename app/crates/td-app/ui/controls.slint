@@ -1,9 +1,60 @@
 // Small controls drawn from `Theme`, so a contrast theme reaches every one of them. Fluent's own
 // Button doesn't follow contrast themes.
 import { Theme } from "theme.slint";
+import { Flavor } from "flavor.slint";
 import { Focus } from "focus.slint";
 import { InfoTip, InfoTipOverlay, InfoTips } from "info-tip.slint";
 export { InfoTip, InfoTipOverlay, InfoTips }
+
+// Semantic surface, edge and live-LED tokens for the selectable app looks. Every token adapts
+// to dark, light and high-contrast themes (zero raw colours inside face components).
+export global FlavorTokens {
+    // The light edge on the Send Sweep wipe, and the track under the Ticks and Plane rails.
+    out property <brush> sweep-edge: Theme.high-contrast ? Theme.contrast.highlight-text : #ffffffb8;
+    out property <brush> rail-track: Theme.high-contrast ? Theme.accent : #00000038;
+    // Recessed inset surface for switch tracks, recessed card bays and chips.
+    out property <brush> surface-inset: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #1b1e24 : #ebedf1;
+    // Two-layer Kumo card surfaces: quiet outer meta shell and elevated inner panel.
+    out property <brush> layer-outer: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #1e2128 : #eef0f4;
+    out property <brush> layer-inner: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #2b303a : #ffffff;
+    // 1 px top inner light-catch sheen (no blur, omitted in high contrast).
+    out property <brush> top-sheen: Theme.high-contrast ? transparent : Theme.dark ? #ffffff24 : #ffffffeb;
+    // 1 px top inner sheen on primary accent buttons (no blur, omitted in high contrast).
+    out property <brush> primary-sheen: Theme.high-contrast ? transparent : #ffffff52;
+    // Subtle 1 px bottom edge weight on sheen buttons and cards (replaces blurred drop-shadow).
+    out property <brush> bottom-edge: Theme.high-contrast ? transparent : Theme.dark ? #00000047 : #0f172414;
+    out property <brush> primary-bottom-edge: Theme.high-contrast ? transparent : #0000002e;
+    // Physical 2 px keycap bottom lip for secondary buttons (primary derives from Theme.accent).
+    out property <brush> keycap-lip: Theme.high-contrast ? Theme.contrast.button-face : Theme.dark ? #121418 : #c2c8d2;
+    // Kumo bevel secondary vertical gradient stops and hover/pressed surfaces (opaque for exact contrast).
+    out property <color> bevel-sec-top: Theme.dark ? #373c48 : #ffffff;
+    out property <color> bevel-sec-bot: Theme.dark ? #2e333e : #f3f5f8;
+    out property <brush> bevel-sec-hover: Theme.high-contrast ? Theme.contrast.button-face : Theme.dark ? #3f4554 : #eff2f6;
+    out property <brush> bevel-sec-pressed: Theme.high-contrast ? Theme.contrast.button-face : Theme.dark ? #262a33 : #e4e8ee;
+    // Primary bevel vertical light-wash overlay over any Theme.accent brush (solid or system accent).
+    out property <brush> primary-bevel-wash: Theme.high-contrast ? transparent : @linear-gradient(180deg, #ffffff2e 0%, #ffffff00 100%);
+    out property <brush> primary-bevel-pressed: Theme.high-contrast ? transparent : @linear-gradient(180deg, #00000024 0%, #00000000 100%);
+    // Switch thumbs and rings.
+    out property <brush> thumb-on: Theme.high-contrast ? Theme.contrast.window : #ffffff;
+    out property <brush> thumb-off: Theme.high-contrast ? Theme.contrast.window-text : Theme.dark ? #c8d0dc : #ffffff;
+    out property <brush> thumb-check-off: Theme.high-contrast ? Theme.contrast.window-text : #ffffff;
+    out property <brush> thumb-ring: Theme.high-contrast ? Theme.contrast.window-text : Theme.dark ? #0000008c : #0f172438;
+    // Detent keycap surface (inverts on active for clear mechanical state) and its live-LED ink.
+    out property <brush> detent-cap-off: Theme.high-contrast ? Theme.contrast.button-face : Theme.dark ? #363b47 : #ffffff;
+    out property <brush> detent-cap-off-hover: Theme.high-contrast ? Theme.contrast.button-face : Theme.dark ? #3f4554 : #f7f9fb;
+    out property <brush> detent-cap-on: Theme.high-contrast ? Theme.contrast.window-text : Theme.dark ? #eef2f7 : #1c2129;
+    // Inverted live-LED green that passes >= 4.8:1 on detent-cap-on in both themes.
+    out property <brush> detent-led-on: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #0f7b0f : #40d890;
+    // Checkmark ink on the white check-switch thumb (5.44:1 on #ffffff in both themes).
+    out property <brush> check-ink: Theme.high-contrast ? Theme.contrast.window-text : #0f7b0f;
+    // Live-green badge and glyph colour on the inverted Theme.toast pill (4.9:1 dark, 7.72:1 light).
+    out property <brush> toast-good: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #0f7b0f : #40d890;
+    out property <brush> toast-good-ink: Theme.high-contrast ? Theme.contrast.window-text : Theme.dark ? #ffffff : #081a10;
+    // Subtle pill perimeter hairline on Theme.toast.
+    out property <brush> toast-edge: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #00000024 : #ffffff24;
+    // Inner top groove hairline on recessed tracks.
+    out property <brush> inset-top-line: Theme.high-contrast ? transparent : Theme.dark ? #0000004d : #0f17241a;
+}
 
 // The keyboard focus outline: 2px in the text colour, as Windows 11 draws it. Give it the
 // focused control's size plus 6px.
@@ -119,6 +170,176 @@ export component NavItem inherits Rectangle {
     }
 }
 
+// Visual face for ActionButton: draws standard, sheen, keycap and bevel (default) without
+// changing the host button's outer size. Accent blue is used for primary actions only, quiet
+// actions stay borderless in every look (high contrast keeps its border), and keycap travel
+// shifts only the cap and content by 1.5 px inside the fixed box.
+export component ButtonFace inherits Rectangle {
+    in property <string> look: Flavor.buttons;
+    in property <bool> primary;
+    in property <bool> quiet;
+    in property <bool> enabled: true;
+    in property <bool> has-hover;
+    in property <bool> pressed;
+
+    property <string> face-look: self.look == "standard" || self.look == "sheen" || self.look == "keycap" ? self.look : "bevel";
+    property <bool> is-quiet: self.quiet && !self.primary;
+    property <bool> keycap-depressed: self.face-look == "keycap" && !self.is-quiet && !Theme.high-contrast && self.pressed && self.enabled && !Theme.reduce-motion;
+
+    out property <length> corner-radius: self.face-look == "standard" ? 4px : self.face-look == "bevel" ? 8px : 6px;
+    out property <length> press-offset-y: self.keycap-depressed ? 1.5px : 0px;
+    out property <float> press-scale: !self.pressed || !self.enabled || Theme.reduce-motion || self.face-look == "keycap"
+        ? 1.0
+        : self.face-look == "bevel" ? 0.975 : 0.97;
+
+    animate press-offset-y {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
+    property <brush> standard-bg: self.is-quiet
+        ? (Theme.high-contrast ? Theme.control : self.pressed && self.enabled ? Theme.control-pressed : self.has-hover && self.enabled ? Theme.control-hover : transparent)
+        : !self.enabled
+        ? (self.primary && !Theme.high-contrast ? Theme.disabled-fill : Theme.control)
+        // High contrast keeps the system colours steady on hover and press, as Bevel does.
+        : Theme.high-contrast
+        ? (self.primary ? Theme.accent : Theme.control)
+        : self.primary
+        ? (self.pressed ? Theme.accent.darker(0.15) : self.has-hover ? Theme.accent.darker(0.08) : Theme.accent)
+        : (self.pressed ? Theme.control-pressed : self.has-hover ? Theme.control-hover : Theme.control);
+
+    property <brush> hc-border: self.enabled ? (self.primary ? Theme.contrast.highlight : Theme.contrast.button-text) : Theme.contrast.gray-text;
+
+    // --- Standard (today's flat 4 px Fluent button) ---
+    if root.face-look == "standard": Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 4px;
+        border-width: root.is-quiet && !Theme.high-contrast ? 0px : 1px;
+        border-color: Theme.high-contrast ? root.hc-border : Theme.control-stroke;
+        background: root.standard-bg;
+        animate background { duration: Theme.fade(120ms); }
+    }
+
+    // --- Sheen (Option A: 6 px flat fill, 1 px top light catch, crisp 1 px bottom edge) ---
+    if root.face-look == "sheen": Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 6px;
+        clip: true;
+        border-width: root.is-quiet && !Theme.high-contrast ? 0px : 1px;
+        border-color: Theme.high-contrast ? root.hc-border
+            : root.primary && root.enabled ? Theme.accent.darker(0.18)
+            : Theme.stroke-strong;
+        background: root.is-quiet
+            ? (Theme.high-contrast ? Theme.control : root.pressed && root.enabled ? Theme.control-pressed : root.has-hover && root.enabled ? Theme.hover : transparent)
+            : root.standard-bg;
+        animate background { duration: Theme.fade(120ms); }
+
+        if !Theme.high-contrast && root.enabled && !root.is-quiet && !root.pressed: Rectangle {
+            x: 3px;
+            y: 1px;
+            width: max(0px, parent.width - 6px);
+            height: 1px;
+            background: root.primary ? FlavorTokens.primary-sheen : FlavorTokens.top-sheen;
+        }
+        if !Theme.high-contrast && root.enabled && !root.is-quiet && !root.pressed: Rectangle {
+            x: 3px;
+            y: max(0px, parent.height - 2px);
+            width: max(0px, parent.width - 6px);
+            height: 1px;
+            background: root.primary ? FlavorTokens.primary-bottom-edge : FlavorTokens.bottom-edge;
+        }
+    }
+
+    // --- Keycap (Option B: 6 px cap over 2 px bottom lip; press shifts cap + content 1.5 px) ---
+    if root.face-look == "keycap" && root.is-quiet: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 6px;
+        border-width: Theme.high-contrast ? 1px : 0px;
+        border-color: Theme.high-contrast ? root.hc-border : transparent;
+        background: Theme.high-contrast ? Theme.control : root.pressed && root.enabled ? Theme.control-pressed : root.has-hover && root.enabled ? Theme.hover : transparent;
+        animate background { duration: Theme.fade(120ms); }
+    }
+    if root.face-look == "keycap" && !root.is-quiet: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 6px;
+        // Fixed bottom lip anchored inside the button's exact outer height (hidden in HC).
+        background: Theme.high-contrast ? transparent
+            : !root.enabled ? Theme.disabled-fill
+            : root.primary ? Theme.accent.darker(0.35)
+            : FlavorTokens.keycap-lip;
+        border-width: Theme.high-contrast ? 0px : 1px;
+        border-color: Theme.high-contrast ? transparent
+            : !root.enabled ? Theme.stroke
+            : root.primary ? Theme.accent.darker(0.38)
+            : Theme.stroke-strong;
+
+        // Movable keycap top surface: 2 px shorter than the lip so the lip shows below at rest.
+        Rectangle {
+            x: 0px;
+            y: root.press-offset-y;
+            width: parent.width;
+            height: max(0px, parent.height - (Theme.high-contrast ? 0px : 2px));
+            border-radius: 6px;
+            clip: true;
+            border-width: 1px;
+            border-color: Theme.high-contrast ? root.hc-border
+                : root.primary && root.enabled ? Theme.accent.darker(0.22)
+                : Theme.stroke-strong;
+            background: root.standard-bg;
+            animate background { duration: Theme.fade(120ms); }
+
+            if !Theme.high-contrast && root.enabled: Rectangle {
+                x: 3px;
+                y: 1px;
+                width: max(0px, parent.width - 6px);
+                height: 1px;
+                background: root.primary ? FlavorTokens.primary-sheen : FlavorTokens.top-sheen;
+            }
+        }
+    }
+
+    // --- Bevel (Option C, default: Kumo 8 px lit-gradient bevel + darkened rim + borderless quiet) ---
+    if root.face-look == "bevel": Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 8px;
+        clip: true;
+        border-width: root.is-quiet && !Theme.high-contrast ? 0px : 1px;
+        border-color: Theme.high-contrast ? root.hc-border
+            : !root.enabled ? Theme.stroke
+            : root.primary ? Theme.accent.darker(0.22)
+            : Theme.stroke-strong;
+        background: root.is-quiet
+            ? (Theme.high-contrast ? Theme.control : root.pressed && root.enabled ? Theme.control-pressed : root.has-hover && root.enabled ? Theme.hover : transparent)
+            : !root.enabled
+            ? (root.primary && !Theme.high-contrast ? Theme.disabled-fill : Theme.control)
+            : Theme.high-contrast
+            ? (root.primary ? Theme.accent : Theme.control)
+            : root.primary
+            ? (root.pressed ? Theme.accent.darker(0.15) : root.has-hover ? Theme.accent.darker(0.08) : Theme.accent)
+            : (root.pressed ? FlavorTokens.bevel-sec-pressed : root.has-hover ? FlavorTokens.bevel-sec-hover : @linear-gradient(180deg, FlavorTokens.bevel-sec-top 0%, FlavorTokens.bevel-sec-bot 100%));
+        animate background { duration: Theme.fade(120ms); }
+
+        // Top-lit vertical gradient wash over any primary accent brush.
+        if !Theme.high-contrast && root.enabled && root.primary: Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: root.pressed ? FlavorTokens.primary-bevel-pressed : FlavorTokens.primary-bevel-wash;
+        }
+        if !Theme.high-contrast && root.enabled && !root.is-quiet && !root.pressed: Rectangle {
+            x: 4px;
+            y: 1px;
+            width: max(0px, parent.width - 8px);
+            height: 1px;
+            background: root.primary ? FlavorTokens.primary-sheen : FlavorTokens.top-sheen;
+        }
+    }
+}
+
 // A push button. `primary` uses the accent colour. A disabled button stays a Tab stop and
 // says so to screen readers, as the 1.x app's aria-disabled buttons did.
 export component ActionButton inherits Rectangle {
@@ -150,43 +371,37 @@ export component ActionButton inherits Rectangle {
     in property <bool> enabled: true;
     // Read when it gets focus, such as the hint below a field.
     in property <string> description;
+    // Visual look id; defaults to Flavor.buttons, overridable for Settings previews.
+    in property <string> look: Flavor.buttons;
+    // Decorative preview (Settings Look group): hides from screen readers, Tab order and pointer.
+    // Slint needs a constant accessible-role, so a caller sets `accessible-role: none` too.
+    in property <bool> decorative: false;
     out property <bool> has-focus: keys.has-focus;
     callback clicked();
 
     accessible-role: button;
-    accessible-label: self.label;
-    accessible-description: self.description;
-    accessible-enabled: self.enabled;
+    accessible-label: self.decorative ? "" : self.label;
+    accessible-description: self.decorative ? "" : self.description;
+    accessible-enabled: !self.decorative && self.enabled;
     accessible-action-default => {
-        if self.enabled {
+        if !self.decorative && self.enabled {
             self.clicked();
         }
     }
     forward-focus: keys;
-    // A button keeps its size in a row unless told to stretch.
+    // A button keeps its size in a row or column unless told to stretch.
     horizontal-stretch: 0;
+    vertical-stretch: 0;
     // As wide as its words on one line, at least 96 px, but it can narrow to fit its space:
     // the words then wrap, as a WinUI button's content does, and the button grows taller.
     // An icon alone (no words) is as small as a compact button, at any text size.
     property <length> least-width: root.compact || (root.text == "" && root.glyph != "") ? 32px : 96px;
     preferred-width: max(self.least-width, content.preferred-width);
     min-width: min(self.least-width, self.preferred-width);
+    preferred-height: max(32px, content.preferred-height);
     min-height: max(32px, content.min-height);
-    border-radius: 4px;
-    property <bool> bare: root.quiet && !root.primary && !touch.has-hover && !touch.pressed;
-    // A contrast theme keeps every button's edge, so each still reads as a button.
-    border-width: self.bare && !Theme.high-contrast ? 0 : 1px;
-    border-color: Theme.high-contrast ? (root.enabled ? (self.primary ? Theme.contrast.highlight : Theme.contrast.button-text) : Theme.contrast.gray-text) : Theme.control-stroke;
-    background: self.bare
-        ? (Theme.high-contrast ? Theme.control : transparent)
-        : !root.enabled
-        ? (self.primary && !Theme.high-contrast ? Theme.disabled-fill : Theme.control)
-        : self.primary
-        ? (touch.pressed ? Theme.accent.darker(0.15) : touch.has-hover ? Theme.accent.darker(0.08) : Theme.accent)
-        : (touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : Theme.control);
-    animate background { duration: Theme.fade(120ms); }
-    // A press sinks the button a little, as the prototype's buttons do.
-    transform-scale: touch.pressed && !Theme.reduce-motion ? 0.97 : 1;
+    // A press sinks the button a little (standard/sheen/bevel); keycap shifts cap + content instead.
+    transform-scale: face.press-scale;
     animate transform-scale {
         duration: Theme.move(120ms);
         easing: cubic-bezier(0.23, 1, 0.32, 1);
@@ -194,7 +409,22 @@ export component ActionButton inherits Rectangle {
 
     property <brush> ink: !root.enabled ? Theme.disabled-text : root.primary ? Theme.accent-text : touch.pressed && !Theme.high-contrast ? Theme.secondary-text : Theme.control-text;
 
+    face := ButtonFace {
+        width: parent.width;
+        height: parent.height;
+        look: root.look;
+        primary: root.primary;
+        quiet: root.quiet;
+        enabled: root.enabled;
+        has-hover: touch.has-hover;
+        pressed: touch.pressed;
+    }
+
     content := HorizontalLayout {
+        x: 0px;
+        y: face.press-offset-y;
+        width: parent.width;
+        height: parent.height;
         // Icon, word and chevron stay together, centred as one, when the button is given more
         // width than they need (a fixed-width Send or Preview), instead of the word drifting off.
         alignment: center;
@@ -320,6 +550,8 @@ export component ActionButton inherits Rectangle {
 
     // Keyboard first and the pointer on top, so a click acts at once without taking focus.
     keys := FocusScope {
+        enabled: !root.decorative;
+        focus-on-tab-navigation: !root.decorative;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") && root.enabled && !event.repeat {
                 root.clicked();
@@ -335,7 +567,7 @@ export component ActionButton inherits Rectangle {
     }
 
     touch := TouchArea {
-        enabled: root.enabled;
+        enabled: !root.decorative && root.enabled;
         clicked => {
             Theme.pointer();
             root.clicked();
@@ -345,6 +577,7 @@ export component ActionButton inherits Rectangle {
     if keys.has-focus && Theme.via-keyboard: FocusRing {
         width: root.width + 6px;
         height: root.height + 6px;
+        radius: face.corner-radius;
         on-fill: root.primary && root.enabled;
     }
 }
@@ -440,11 +673,77 @@ export component Body inherits Text {
 }
 
 // A panel that groups content, like a Windows 11 settings card.
+// Draws flat (today), sheen (default), bay and layered without changing outer or child geometry.
 export component Card inherits Rectangle {
-    background: Theme.card;
+    in property <string> look: Flavor.cards;
+    // The Flat look's edge, so a card that had its own edge (PluginCard) keeps it in Flat.
+    in property <brush> flat-stroke: Theme.card-stroke;
+    property <string> face-look: self.look == "flat" || self.look == "bay" || self.look == "layered" ? self.look : "sheen";
+
+    background: self.face-look == "layered" ? FlavorTokens.layer-outer : Theme.card;
     border-width: 1px;
-    border-color: Theme.card-stroke;
-    border-radius: 8px;
+    border-color: Theme.high-contrast ? Theme.contrast.window-text
+        : (self.face-look == "sheen" || self.face-look == "bay") ? Theme.stroke-strong
+        : self.face-look == "flat" ? self.flat-stroke
+        : Theme.card-stroke;
+    border-radius: (self.face-look == "sheen" || self.face-look == "layered") ? 10px : 8px;
+
+    // Sheen: 1 px top light catch + 1 px bottom weight hairline (zero blur, no hover move).
+    if root.face-look == "sheen" && !Theme.high-contrast: Rectangle {
+        x: 6px;
+        y: 1px;
+        width: max(0px, parent.width - 12px);
+        height: 1px;
+        background: FlavorTokens.top-sheen;
+    }
+    if root.face-look == "sheen" && !Theme.high-contrast: Rectangle {
+        x: 6px;
+        y: max(0px, parent.height - 2px);
+        width: max(0px, parent.width - 12px);
+        height: 1px;
+        background: FlavorTokens.bottom-edge;
+    }
+
+    // Bay: outer bezel sheen + recessed inner hardware bay drawn behind children.
+    if root.face-look == "bay" && !Theme.high-contrast: Rectangle {
+        x: 5px;
+        y: 1px;
+        width: max(0px, parent.width - 10px);
+        height: 1px;
+        background: FlavorTokens.top-sheen;
+    }
+    if root.face-look == "bay": Rectangle {
+        x: 4px;
+        y: 4px;
+        width: max(0px, parent.width - 8px);
+        height: max(0px, parent.height - 8px);
+        border-radius: 5px;
+        background: FlavorTokens.surface-inset;
+        border-width: 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke;
+    }
+
+    // Layered (Kumo LayerCard): elevated inner panel framed inside the quiet outer shell.
+    if root.face-look == "layered": Rectangle {
+        x: 3px;
+        y: 3px;
+        width: max(0px, parent.width - 6px);
+        height: max(0px, parent.height - 6px);
+        border-radius: 7px;
+        background: FlavorTokens.layer-inner;
+        border-width: 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+
+        if !Theme.high-contrast: Rectangle {
+            x: 5px;
+            y: 1px;
+            width: max(0px, parent.width - 10px);
+            height: 1px;
+            background: FlavorTokens.top-sheen;
+        }
+    }
+
+    @children
 }
 
 // Secondary text under a field or row.
@@ -454,12 +753,270 @@ export component Hint inherits Text {
     wrap: word-wrap;
 }
 
+// Visual track and thumb of every on/off switch: draws standard (today's WinUI pill), square
+// (Kumo squircle flush thumb), detent (default: recessed hardware groove with I/O marks and
+// live-LED keycap) and check (capsule pill with checkmark glyph) inside the host's exact box.
+export component SwitchFace inherits Rectangle {
+    in property <string> look: Flavor.switches;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <bool> has-hover;
+    in property <bool> pressed;
+    in property <bool> has-focus;
+    // Draw the keyboard focus outline around this track. Set false when the host wraps a wider
+    // region (such as ToggleSwitch with its On/Off text).
+    in property <bool> draw-focus: true;
+
+    property <string> face-look: self.look == "standard" || self.look == "square" || self.look == "check" ? self.look : "detent";
+    property <float> s: max(0.5, self.height / 20px);
+
+    out property <length> corner-radius: (self.face-look == "square" || self.face-look == "detent") ? 5px * self.s : self.height / 2;
+
+    width: 40px * Theme.icon-scale;
+    height: 20px * Theme.icon-scale;
+
+    // --- Standard (today's WinUI pill; no width animation on press) ---
+    if root.face-look == "standard": Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: self.height / 2;
+        border-width: root.checked && !Theme.high-contrast ? 0px : 1px;
+        border-color: !root.enabled ? Theme.disabled-text
+            : Theme.high-contrast ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text)
+            : root.has-hover ? Theme.text : Theme.secondary-text;
+        background: root.checked
+            ? (root.enabled ? (root.pressed ? Theme.accent.darker(0.15) : root.has-hover ? Theme.accent.darker(0.08) : Theme.accent) : Theme.disabled-fill)
+            : Theme.high-contrast ? Theme.contrast.window
+            : (root.has-hover && root.enabled ? Theme.subtle-hover : transparent);
+        animate background, border-color { duration: Theme.fade(150ms); }
+
+        Rectangle {
+            width: 12px * root.s;
+            height: 12px * root.s;
+            border-radius: self.height / 2;
+            y: (parent.height - self.height) / 2;
+            x: root.checked ? parent.width - self.width - 4px * root.s : 4px * root.s;
+            background: root.checked
+                ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text)
+                : !root.enabled ? Theme.disabled-text
+                : root.has-hover ? Theme.text : Theme.secondary-text;
+            transform-scale: root.pressed && root.enabled && !Theme.reduce-motion ? 0.92 : 1.0;
+            animate x {
+                duration: Theme.move(150ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+            animate transform-scale {
+                duration: Theme.move(120ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+        }
+    }
+
+    // --- Square (Option A: Kumo 5 px-radius squircle track + flush ringed thumb, live-LED green) ---
+    if root.face-look == "square": Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 5px * root.s;
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: !root.enabled ? Theme.disabled-text
+            : Theme.high-contrast ? Theme.contrast.window-text
+            : root.checked ? Theme.good
+            : (root.has-hover ? Theme.secondary-text : Theme.stroke-strong);
+        background: root.checked
+            ? (root.enabled ? Theme.good : Theme.disabled-fill)
+            : FlavorTokens.surface-inset;
+        animate background, border-color { duration: Theme.fade(150ms); }
+
+        Rectangle {
+            width: parent.height;
+            height: parent.height;
+            y: 0px;
+            x: root.checked ? parent.width - self.width : 0px;
+            border-radius: 5px * root.s;
+            border-width: Theme.high-contrast ? 2px : 1px;
+            border-color: !root.enabled ? Theme.disabled-text : FlavorTokens.thumb-ring;
+            background: !root.enabled
+                ? (Theme.high-contrast ? Theme.contrast.window : Theme.control)
+                : root.checked ? FlavorTokens.thumb-on : FlavorTokens.thumb-off;
+            transform-scale: root.pressed && root.enabled && !Theme.reduce-motion ? 0.94 : 1.0;
+            animate x {
+                duration: Theme.move(165ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+            animate transform-scale {
+                duration: Theme.move(120ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+        }
+    }
+
+    // --- Detent (Option B, default: recessed hardware groove + I/O marks + live-LED keycap) ---
+    if root.face-look == "detent": Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 5px * root.s;
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: !root.enabled ? Theme.disabled-text
+            : Theme.high-contrast ? Theme.contrast.window-text
+            : root.has-hover ? Theme.secondary-text : Theme.stroke-strong;
+        background: FlavorTokens.surface-inset;
+        animate border-color { duration: Theme.fade(150ms); }
+
+        // Crisp 1 px recessed top groove hairline (zero blur, omitted in HC).
+        if !Theme.high-contrast: Rectangle {
+            x: 3px * root.s;
+            y: 1px;
+            width: max(0px, parent.width - 6px * root.s);
+            height: 1px;
+            background: FlavorTokens.inset-top-line;
+        }
+
+        // Left "I" mark: lights up in Theme.good when on.
+        Rectangle {
+            x: 6.5px * root.s;
+            y: (parent.height - self.height) / 2;
+            width: 2px * root.s;
+            height: 7px * root.s;
+            border-radius: 1px * root.s;
+            background: !root.enabled ? Theme.disabled-text : Theme.good;
+            opacity: root.checked ? 1.0 : (Theme.high-contrast ? 0.35 : 0.18);
+            animate opacity { duration: Theme.fade(150ms); }
+        }
+
+        // Right "O" mark: visible when off, dims when on.
+        Rectangle {
+            x: parent.width - 11.5px * root.s;
+            y: (parent.height - self.height) / 2;
+            width: 5.5px * root.s;
+            height: 5.5px * root.s;
+            border-radius: self.height / 2;
+            background: transparent;
+            border-width: max(1px, 1.3px * root.s);
+            border-color: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? Theme.contrast.window-text : Theme.tertiary-text;
+            opacity: root.checked ? (Theme.high-contrast ? 0.3 : 0.16) : 0.85;
+            animate opacity { duration: Theme.fade(150ms); }
+        }
+
+        // Machined rounded-square keycap carrying the 5 px live-LED pip.
+        Rectangle {
+            width: 18px * root.s;
+            height: 14px * root.s;
+            border-radius: 3.5px * root.s;
+            y: (parent.height - self.height) / 2;
+            x: root.checked ? parent.width - self.width - 3px * root.s : 3px * root.s;
+            border-width: Theme.high-contrast ? 2px : 1px;
+            border-color: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+            background: !root.enabled
+                ? (Theme.high-contrast ? Theme.contrast.window : Theme.control)
+                : root.checked ? FlavorTokens.detent-cap-on
+                : (root.has-hover ? FlavorTokens.detent-cap-off-hover : FlavorTokens.detent-cap-off);
+            transform-scale: root.pressed && root.enabled && !Theme.reduce-motion ? 0.94 : 1.0;
+            animate x {
+                duration: Theme.move(180ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+            animate background { duration: Theme.fade(150ms); }
+            animate transform-scale {
+                duration: Theme.move(120ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+
+            if !Theme.high-contrast && root.enabled: Rectangle {
+                x: 2px * root.s;
+                y: 1px;
+                width: max(0px, parent.width - 4px * root.s);
+                height: 1px;
+                background: FlavorTokens.top-sheen;
+            }
+
+            // 5 px live-LED pip: hollow ring when off, solid live green (or HC window) when on.
+            Rectangle {
+                width: 5px * root.s;
+                height: 5px * root.s;
+                border-radius: self.height / 2;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: root.checked ? (!root.enabled ? Theme.disabled-text : FlavorTokens.detent-led-on) : transparent;
+                border-width: root.checked ? 0px : max(1.2px, 1.4px * root.s);
+                border-color: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? Theme.contrast.window-text : Theme.tertiary-text;
+                animate background, border-color { duration: Theme.fade(150ms); }
+            }
+        }
+    }
+
+    // --- Check (Option C: live-green capsule pill + circular thumb with checkmark glyph) ---
+    if root.face-look == "check": Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: self.height / 2;
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: !root.enabled ? Theme.disabled-text
+            : Theme.high-contrast ? Theme.contrast.window-text
+            : root.checked ? Theme.good
+            : (root.has-hover ? Theme.secondary-text : Theme.stroke-strong);
+        background: root.checked
+            ? (root.enabled ? Theme.good : Theme.disabled-fill)
+            : FlavorTokens.surface-inset;
+        animate background, border-color { duration: Theme.fade(150ms); }
+
+        Rectangle {
+            width: parent.height - 4px * root.s;
+            height: self.width;
+            border-radius: self.height / 2;
+            y: 2px * root.s;
+            x: root.checked ? parent.width - self.width - 2px * root.s : 2px * root.s;
+            border-width: Theme.high-contrast ? 2px : (!root.checked && !Theme.dark ? 1px : 0px);
+            border-color: Theme.high-contrast ? Theme.contrast.window-text : FlavorTokens.thumb-ring;
+            background: !root.enabled
+                ? (Theme.high-contrast ? Theme.contrast.window : Theme.control)
+                : root.checked ? FlavorTokens.thumb-on : FlavorTokens.thumb-check-off;
+            transform-scale: root.pressed && root.enabled && !Theme.reduce-motion ? 0.94 : 1.0;
+            animate x {
+                duration: Theme.move(180ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+            animate transform-scale {
+                duration: Theme.move(120ms);
+                easing: cubic-bezier(0.23, 1, 0.32, 1);
+            }
+
+            Path {
+                width: 10px * root.s;
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M20 6 L9 17 L4 12";
+                fill: transparent;
+                stroke: !root.enabled ? Theme.disabled-text : FlavorTokens.check-ink;
+                stroke-width: max(1.5px, 2.4px * root.s);
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                opacity: root.checked ? 1.0 : 0.0;
+                transform-scale: root.checked || Theme.reduce-motion ? 1.0 : 0.6;
+                animate opacity { duration: Theme.fade(150ms); }
+                animate transform-scale {
+                    duration: Theme.move(165ms);
+                    easing: cubic-bezier(0.23, 1, 0.32, 1);
+                }
+            }
+        }
+    }
+
+    if root.has-focus && root.draw-focus && Theme.via-keyboard: FocusOutline {
+        radius: root.corner-radius;
+        on-fill: root.checked;
+    }
+}
+
 // An on/off switch, as Windows 11 draws a ToggleSwitch. Space or Enter flips it.
 export component ToggleSwitch inherits Rectangle {
     in property <string> label;
     in property <string> description;
     in property <bool> checked;
     in property <bool> enabled: true;
+    in property <string> look: Flavor.switches;
     callback toggled(bool);
 
     accessible-role: switch;
@@ -506,27 +1063,16 @@ export component ToggleSwitch inherits Rectangle {
 
         VerticalLayout {
             alignment: center;
-            track := Rectangle {
+            track := SwitchFace {
                 width: 40px * root.s;
                 height: 20px * root.s;
-                border-radius: self.height / 2;
-                border-width: root.checked && !Theme.high-contrast ? 0 : 1px;
-                border-color: !root.enabled ? Theme.disabled-text : Theme.high-contrast ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text) : Theme.secondary-text;
-                background: root.checked ? (root.enabled ? Theme.accent : Theme.disabled-fill) : Theme.high-contrast ? Theme.contrast.window : transparent;
-                // The fill arrives with the knob.
-                animate background, border-color { duration: Theme.fade(150ms); }
-                knob := Rectangle {
-                    width: (touch.pressed ? 17px : 12px) * root.s;
-                    height: 12px * root.s;
-                    border-radius: self.height / 2;
-                    y: 4px * root.s;
-                    x: root.checked ? parent.width - self.width - 4px * root.s : 4px * root.s;
-                    background: root.checked ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text) : !root.enabled ? Theme.disabled-text : Theme.secondary-text;
-                    animate x, width {
-                        duration: Theme.move(150ms);
-                        easing: cubic-bezier(0.23, 1, 0.32, 1);
-                    }
-                }
+                look: root.look;
+                checked: root.checked;
+                enabled: root.enabled;
+                has-hover: touch.has-hover;
+                pressed: touch.pressed;
+                has-focus: keys.has-focus;
+                draw-focus: false;
             }
         }
     }
@@ -1501,23 +2047,38 @@ export component PluginGlyph inherits Rectangle {
     }
 }
 
-// One tab of the window's tab bar.
+// Neutral chrome tokens for TopTabs looks (`tray`, `rail`, `sheet`, `capsule`).
+// Kept scoped here so TopTab/TopTabs stay self-contained; only `underline` uses Theme.accent.
+global TabLookTokens {
+    out property <brush> tray-bg: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #1c1f26 : #e8eaef;
+    out property <brush> plate-bg: Theme.high-contrast ? Theme.contrast.window-text : Theme.dark ? #2d323c : #ffffff;
+    out property <brush> plate-sheen: Theme.high-contrast ? transparent : Theme.dark ? #ffffff1f : #ffffffeb;
+    out property <brush> capsule-bg: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #282c35 : #ffffff;
+}
+
+// One tab of the window's tab bar. Keeps identical outer size and padding across every look.
 component TopTab inherits Rectangle {
     in property <string> text;
     in property <string> glyph;
     in property <bool> current;
+    // Resolved look id from TopTabs: "underline", "tray", "rail", "sheet" or "capsule".
+    in property <string> look: "tray";
+    // Decorative preview (Settings Look group): hides from screen readers, Tab order and pointer.
+    in property <bool> decorative: false;
     // Each side's padding; the bar narrows it when the names would not fit.
     in property <length> pad: 12px;
     // The arrow keys just moved the choice, so focus follows it.
     in-out property <bool> moving;
     callback activated();
     callback move(int);
-    // Tells the bar where the current tab is (x, bottom edge, width), so its mark can sit under it.
-    callback place(length, length, length);
+    // Tells the bar where the current tab is (x, y, width, height), so its sliding mark aligns.
+    callback place(length, length, length, length);
+    // Tells the bar when the pointer enters/leaves this tab (for capsule hover ghost).
+    callback hovered(bool, length, length, length, length);
 
     function report() {
         if self.current {
-            self.place(self.x, self.y + self.height, self.width);
+            self.place(self.x, self.y, self.width, self.height);
         }
     }
     init => {
@@ -1543,21 +2104,39 @@ component TopTab inherits Rectangle {
         }
     }
 
+    property <bool> is-underline: root.look == "underline";
+    property <bool> is-capsule: root.look == "capsule";
+    property <bool> is-sheet: root.look == "sheet";
+    property <bool> is-tray: root.look == "tray";
+    property <bool> hc-neutral-active: Theme.high-contrast && root.current && !self.is-underline;
+    property <brush> fg: self.hc-neutral-active ? Theme.contrast.window
+        : self.is-underline ? (root.current ? Theme.selected-text : touch.has-hover ? Theme.text : Theme.secondary-text)
+        : self.is-capsule ? (root.current ? Theme.toast-text : touch.has-hover ? Theme.text : Theme.secondary-text)
+        : (root.current || touch.has-hover ? Theme.text : Theme.secondary-text);
+
     accessible-role: tab;
-    accessible-label: self.text;
-    accessible-item-selectable: true;
-    accessible-item-selected: self.current;
+    accessible-label: self.decorative ? "" : self.text;
+    accessible-item-selectable: !self.decorative;
+    accessible-item-selected: !self.decorative && self.current;
     accessible-action-default => {
-        self.activated();
+        if !self.decorative {
+            self.activated();
+        }
     }
     forward-focus: keys;
     horizontal-stretch: 0;
     min-height: max(36px, words.preferred-height + 14px * (Theme.text-scale - 1) + 12px);
     preferred-width: content.preferred-width;
     min-width: min(content.preferred-width, 48px);
-    border-radius: Theme.radius;
-    background: self.current ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
-    border-width: Theme.high-contrast && touch.has-hover && !self.current ? 2px : 0;
+    border-top-left-radius: self.is-capsule ? self.height / 2 : self.is-sheet ? 7px : self.is-underline ? Theme.radius : 6px;
+    border-top-right-radius: self.border-top-left-radius;
+    border-bottom-left-radius: self.is-sheet ? 0px : self.border-top-left-radius;
+    border-bottom-right-radius: self.is-sheet ? 0px : self.border-top-left-radius;
+    background: self.hc-neutral-active ? Theme.contrast.window-text
+        : self.is-underline ? (self.current ? Theme.selected : touch.has-hover ? Theme.hover : transparent)
+        : self.is-tray || self.is-capsule ? transparent
+        : (!self.current && touch.has-hover && !Theme.high-contrast ? Theme.hover : transparent);
+    border-width: self.hc-neutral-active ? 2px : Theme.high-contrast && touch.has-hover && !self.current ? 2px : 0px;
     border-color: Theme.contrast.window-text;
     animate background { duration: Theme.fade(120ms); }
 
@@ -1571,14 +2150,14 @@ component TopTab inherits Rectangle {
             alignment: center;
             Glyph {
                 name: root.glyph;
-                ink: root.current ? Theme.selected-text : touch.has-hover ? Theme.text : Theme.secondary-text;
+                ink: root.fg;
             }
         }
         words := Text {
             accessible-role: none;
             text: root.text;
             font-size: Theme.body;
-            color: root.current ? Theme.selected-text : touch.has-hover ? Theme.text : Theme.secondary-text;
+            color: root.fg;
             animate color { duration: Theme.fade(120ms); }
             vertical-alignment: center;
             min-width: 0;
@@ -1588,8 +2167,9 @@ component TopTab inherits Rectangle {
 
     // Only the current tab is a Tab stop; the arrow keys reach the others.
     keys := FocusScope {
+        enabled: !root.decorative;
         focus-on-click: false;
-        focus-on-tab-navigation: root.current;
+        focus-on-tab-navigation: !root.decorative && root.current;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") && !event.repeat {
                 root.activated();
@@ -1608,33 +2188,57 @@ component TopTab inherits Rectangle {
     }
 
     touch := TouchArea {
+        enabled: !root.decorative;
         clicked => {
             Theme.pointer();
             root.activated();
         }
+        changed has-hover => {
+            root.hovered(self.has-hover, root.x, root.y, root.width, root.height);
+        }
     }
 
     if keys.has-focus && Theme.via-keyboard: FocusOutline {
-        on-fill: root.current;
+        radius: root.is-capsule ? root.height / 2 : root.is-underline ? Theme.radius : 6px;
+        on-fill: root.current && root.is-underline;
     }
 }
 
-// The window's tab bar. The arrow keys move between the tabs, and a short bar under the current
-// one slides to the tab that was clicked. The full names always show: by measured fit the glyphs
-// go first, then the side padding narrows to 4 px, and only then do the tabs wrap two to a row.
+// The window's tab bar. Draws all five looks (`underline`, `tray`, `rail`, `sheet`, `capsule`)
+// from `Flavor.tabs`, with an overridable `look` property for Settings previews. The bar height
+// and every tab's position and size stay identical across all looks. Sliding highlights move on
+// x/y only (no width animation) with `Theme.move()`. Only `underline` uses `Theme.accent`.
 export component TopTabs inherits Rectangle {
     in property <[string]> labels;
     // A `Glyph` name for each tab; "" for none.
     in property <[string]> glyphs;
     in property <int> current;
     in property <string> label: "Sections";
+    in property <string> look: Flavor.tabs;
+    // Decorative preview (Settings Look group): hides from screen readers, Tab order and pointer.
+    // Slint needs a constant accessible-role, so a caller sets `accessible-role: none` too.
+    in property <bool> decorative: false;
     callback selected(int);
-    // The bar slides only after a click here, never while the window first lays itself out.
+
+    // Unknown look ids fall back to the spec default ("tray").
+    property <string> effective-look:
+        root.look == "underline" || root.look == "tray" || root.look == "rail" || root.look == "sheet" || root.look == "capsule"
+        ? root.look : "tray";
+    // The highlight slides only after a click here, never while the window first lays itself out.
     property <bool> armed;
     property <bool> moving;
     property <length> mark-x;
-    property <length> mark-bottom;
+    property <length> mark-y;
     property <length> mark-width;
+    property <length> mark-height;
+    property <bool> has-mark: root.current >= 0 && root.current < root.labels.length && root.mark-width > 0;
+    // Pointer-tracking hover ghost state for `capsule`.
+    property <int> hover-index: -1;
+    property <bool> hover-visible;
+    property <length> hover-x;
+    property <length> hover-y;
+    property <length> hover-width;
+    property <length> hover-height;
     // The measured fit. `names` is every label's own width side by side, with nothing around it.
     property <int> count: self.labels.length;
     property <length> names: measure.preferred-width;
@@ -1647,25 +2251,50 @@ export component TopTabs inherits Rectangle {
     property <length> pad: self.glyphs-fit ? 12px : clamp((self.width - self.names - self.gaps) / max(1, 2 * self.count), 4px, 12px);
     property <bool> wrap: !self.glyphs-fit && self.width < self.names + self.gaps + self.count * 8px;
     property <length> tab-height: max(36px, measure.preferred-height + 14px * (Theme.text-scale - 1) + 12px);
+    // Content-hugging chrome width so tray, rail, sheet and capsule never stretch across wide windows.
+    property <length> tabs-w: self.count == 0 ? 0px : self.wrap ? self.width : min(self.width, self.glyphs-fit ? self.full : self.names + self.gaps + self.count * 2 * self.pad);
 
     function pick(index: int) {
         self.armed = !Theme.via-keyboard;
+        if self.hover-index == index {
+            self.hover-visible = false;
+        }
         self.selected(index);
+    }
+    changed current => {
+        if self.hover-index == self.current {
+            self.hover-visible = false;
+        }
     }
     function step(index: int, by: int) {
         self.armed = false;
         self.moving = true;
+        self.hover-visible = false;
         self.selected(mod(index + by + self.labels.length, self.labels.length));
     }
-    function place(x: length, bottom: length, width: length) {
+    function place(x: length, y: length, width: length, height: length) {
         self.mark-x = x;
-        self.mark-bottom = bottom;
+        self.mark-y = y;
         self.mark-width = width;
+        self.mark-height = height;
+    }
+    function track-hover(index: int, on: bool, x: length, y: length, width: length, height: length) {
+        if on {
+            self.hover-index = index;
+            self.hover-x = x;
+            self.hover-y = y;
+            self.hover-width = width;
+            self.hover-height = height;
+            self.hover-visible = index != self.current;
+        } else if self.hover-index == index {
+            self.hover-index = -1;
+            self.hover-visible = false;
+        }
     }
 
-    // Disarm after the slide settles so a later window resize snaps the bar instead of dragging it.
+    // Disarm after the slide settles so a later window resize snaps the highlight instead of dragging it.
     Timer {
-        interval: 200ms;
+        interval: 210ms;
         running: root.armed;
         triggered => {
             root.armed = false;
@@ -1673,7 +2302,7 @@ export component TopTabs inherits Rectangle {
     }
 
     accessible-role: tab-list;
-    accessible-label: self.label;
+    accessible-label: self.decorative ? "" : self.label;
     horizontal-stretch: 0;
     min-height: self.wrap ? 2 * self.tab-height + 4px : self.tab-height;
     min-width: 0;
@@ -1696,7 +2325,130 @@ export component TopTabs inherits Rectangle {
         }
     }
 
-    if !root.wrap: HorizontalLayout {
+    // Look A (`tray`, default): content-hugging recessed tray + sliding neutral active plate.
+    if root.effective-look == "tray" && root.tabs-w > 0: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.tabs-w;
+        height: root.height;
+        border-radius: 9px;
+        background: TabLookTokens.tray-bg;
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke;
+    }
+    if root.effective-look == "tray" && !Theme.high-contrast && root.has-mark: Rectangle {
+        x: root.mark-x + 2px;
+        y: root.mark-y + 3px;
+        width: max(0px, root.mark-width - 4px);
+        height: max(0px, root.mark-height - 6px);
+        border-radius: 6px;
+        background: TabLookTokens.plate-bg;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        animate x, y {
+            duration: root.armed ? Theme.move(165ms) : 0ms;
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        Rectangle {
+            x: 4px;
+            y: 1px;
+            width: max(0px, parent.width - 8px);
+            height: 1px;
+            background: TabLookTokens.plate-sheen;
+        }
+    }
+
+    // Look B (`rail`): quiet 1px bottom hairline spanning the tabs.
+    if root.effective-look == "rail" && root.tabs-w > 0: Rectangle {
+        x: 0;
+        y: root.height - 1px;
+        width: root.tabs-w;
+        height: 1px;
+        background: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke;
+    }
+
+    // Look C (`sheet`): docked bottom seam + sliding folder-style active cap behind the tabs.
+    if root.effective-look == "sheet" && root.tabs-w > 0: Rectangle {
+        x: 0;
+        y: root.height - 1px;
+        width: root.tabs-w;
+        height: 1px;
+        background: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+    }
+    if root.effective-look == "sheet" && !Theme.high-contrast && root.has-mark: Rectangle {
+        x: root.mark-x;
+        y: root.mark-y;
+        width: root.mark-width;
+        height: root.mark-height;
+        border-top-left-radius: 7px;
+        border-top-right-radius: 7px;
+        background: TabLookTokens.plate-bg;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        animate x, y {
+            duration: root.armed ? Theme.move(165ms) : 0ms;
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        Rectangle {
+            x: 5px;
+            y: 1px;
+            width: max(0px, parent.width - 10px);
+            height: 1px;
+            background: TabLookTokens.plate-sheen;
+        }
+        // Mask the bottom 1px border so the active cap merges into the sheet seam. Only when the
+        // cap sits on the seam: on a wrapped first row it keeps its bottom edge, so no open side
+        // floats above the second row.
+        if root.mark-y + root.mark-height >= root.height - 1px: Rectangle {
+            x: 1px;
+            y: parent.height - 1px;
+            width: max(0px, parent.width - 2px);
+            height: 1px;
+            background: TabLookTokens.plate-bg;
+        }
+    }
+
+    // Look D (`capsule`): floating full-pill bar + hover ghost + sliding high-contrast ink pill.
+    if root.effective-look == "capsule" && root.tabs-w > 0: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.tabs-w;
+        height: root.height;
+        border-radius: root.wrap ? 12px : root.height / 2;
+        background: TabLookTokens.capsule-bg;
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+    }
+    if root.effective-look == "capsule" && !Theme.high-contrast && root.hover-width > 0: Rectangle {
+        x: root.hover-x + 3px;
+        y: root.hover-y + 3px;
+        width: max(0px, root.hover-width - 6px);
+        height: max(0px, root.hover-height - 6px);
+        border-radius: self.height / 2;
+        background: Theme.hover;
+        opacity: root.hover-visible ? 1 : 0;
+        animate x, y {
+            duration: Theme.move(165ms);
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        animate opacity {
+            duration: Theme.fade(140ms);
+        }
+    }
+    if root.effective-look == "capsule" && !Theme.high-contrast && root.has-mark: Rectangle {
+        x: root.mark-x + 3px;
+        y: root.mark-y + 3px;
+        width: max(0px, root.mark-width - 6px);
+        height: max(0px, root.mark-height - 6px);
+        border-radius: self.height / 2;
+        background: Theme.toast;
+        animate x, y {
+            duration: root.armed ? Theme.move(165ms) : 0ms;
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+    }
+
+    if !root.wrap && !root.decorative: HorizontalLayout {
         alignment: start;
         spacing: 4px;
         for name[index] in root.labels: TopTab {
@@ -1704,6 +2456,7 @@ export component TopTabs inherits Rectangle {
             glyph: root.glyphs-fit ? root.glyphs[index] : "";
             pad: root.pad;
             current: index == root.current;
+            look: root.effective-look;
             moving <=> root.moving;
             activated => {
                 root.pick(index);
@@ -1711,14 +2464,34 @@ export component TopTabs inherits Rectangle {
             move(by) => {
                 root.step(index, by);
             }
-            place(x, bottom, width) => {
-                root.place(x, bottom, width);
+            place(x, y, width, height) => {
+                root.place(x, y, width, height);
+            }
+            hovered(on, x, y, width, height) => {
+                root.track-hover(index, on, x, y, width, height);
+            }
+        }
+    }
+
+    if !root.wrap && root.decorative: HorizontalLayout {
+        alignment: start;
+        spacing: 4px;
+        for name[index] in root.labels: TopTab {
+            accessible-role: none;
+            decorative: true;
+            text: name;
+            glyph: root.glyphs-fit ? root.glyphs[index] : "";
+            pad: root.pad;
+            current: index == root.current;
+            look: root.effective-look;
+            place(x, y, width, height) => {
+                root.place(x, y, width, height);
             }
         }
     }
 
     // The last resort: two tabs to a row, each half the bar.
-    if root.wrap: Rectangle {
+    if root.wrap && !root.decorative: Rectangle {
         for name[index] in root.labels: TopTab {
             x: mod(index, 2) * (root.width + 4px) / 2;
             y: floor(index / 2) * (root.tab-height + 4px);
@@ -1727,6 +2500,7 @@ export component TopTabs inherits Rectangle {
             text: name;
             pad: 4px;
             current: index == root.current;
+            look: root.effective-look;
             moving <=> root.moving;
             activated => {
                 root.pick(index);
@@ -1734,23 +2508,61 @@ export component TopTabs inherits Rectangle {
             move(by) => {
                 root.step(index, by);
             }
-            place(x, bottom, width) => {
-                root.place(x, bottom, width);
+            place(x, y, width, height) => {
+                root.place(x, y, width, height);
+            }
+            hovered(on, x, y, width, height) => {
+                root.track-hover(index, on, x, y, width, height);
             }
         }
     }
 
-    Rectangle {
+    if root.wrap && root.decorative: Rectangle {
+        for name[index] in root.labels: TopTab {
+            accessible-role: none;
+            decorative: true;
+            x: mod(index, 2) * (root.width + 4px) / 2;
+            y: floor(index / 2) * (root.tab-height + 4px);
+            width: (root.width - 4px) / 2;
+            height: root.tab-height;
+            text: name;
+            pad: 4px;
+            current: index == root.current;
+            look: root.effective-look;
+            place(x, y, width, height) => {
+                root.place(x, y, width, height);
+            }
+        }
+    }
+
+    // Baseline (`underline`): 16x3px accent bar centered under the active tab (hidden in HC).
+    if root.effective-look == "underline": Rectangle {
         x: root.mark-x + root.mark-width / 2 - 8px;
-        y: root.mark-bottom - 3px;
+        y: root.mark-y + root.mark-height - 3px;
         width: 16px;
         height: 3px;
         border-radius: 1.5px;
         background: Theme.accent;
         // In a contrast theme the tab's fill shows the choice, and a bar would notch it.
-        visible: !Theme.high-contrast && root.current >= 0 && root.current < root.labels.length && root.mark-width > 0;
-        animate x {
+        visible: !Theme.high-contrast && root.has-mark;
+        animate x, y {
             duration: root.armed ? Theme.move(150ms) : 0ms;
+            easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+    }
+
+    // Look B (`rail`): sliding neutral-ink underline matching the tab width (hidden in HC).
+    if root.effective-look == "rail": Rectangle {
+        property <length> inset: min(10px, root.mark-width * 0.15);
+        x: root.mark-x + self.inset;
+        y: root.mark-y + root.mark-height - 2.5px;
+        width: max(20px, root.mark-width - 2 * self.inset);
+        height: 2.5px;
+        border-radius: 1.25px;
+        background: Theme.text;
+        visible: !Theme.high-contrast && root.has-mark;
+        animate x, y {
+            duration: root.armed ? Theme.move(165ms) : 0ms;
             easing: cubic-bezier(0.23, 1, 0.32, 1);
         }
     }
@@ -2226,30 +3038,94 @@ export component StatusDot inherits Rectangle {
 
 // A card of the 2.0 design: 12 px above and below, 16 px at the sides, rows inside. `title` adds a
 // heading; `flush` drops the padding for content that reaches the card's edges.
+// Draws flat (today), sheen (default), bay and layered without changing outer or child geometry.
 export component FluentCard inherits Rectangle {
     in property <string> title;
     in property <bool> flush;
-    background: Theme.surface;
+    in property <string> look: Flavor.cards;
+    property <string> face-look: self.look == "flat" || self.look == "bay" || self.look == "layered" ? self.look : "sheen";
+
+    background: self.face-look == "layered" ? FlavorTokens.layer-outer : Theme.surface;
     border-width: 1px;
-    border-color: Theme.stroke;
-    border-radius: Theme.radius-card;
+    border-color: Theme.high-contrast ? Theme.contrast.window-text
+        : (self.face-look == "sheen" || self.face-look == "bay") ? Theme.stroke-strong
+        : Theme.stroke;
+    border-radius: (self.face-look == "sheen" || self.face-look == "layered") ? 10px : Theme.radius-card;
+
+    // Sheen: 1 px top light catch + 1 px bottom weight hairline (zero blur, no hover move).
+    if root.face-look == "sheen" && !Theme.high-contrast: Rectangle {
+        x: 6px;
+        y: 1px;
+        width: max(0px, parent.width - 12px);
+        height: 1px;
+        background: FlavorTokens.top-sheen;
+    }
+    if root.face-look == "sheen" && !Theme.high-contrast: Rectangle {
+        x: 6px;
+        y: max(0px, parent.height - 2px);
+        width: max(0px, parent.width - 12px);
+        height: 1px;
+        background: FlavorTokens.bottom-edge;
+    }
+
+    // Bay: outer bezel sheen + recessed inner hardware bay drawn behind rows.
+    if root.face-look == "bay" && !Theme.high-contrast: Rectangle {
+        x: 5px;
+        y: 1px;
+        width: max(0px, parent.width - 10px);
+        height: 1px;
+        background: FlavorTokens.top-sheen;
+    }
+    if root.face-look == "bay": Rectangle {
+        x: 4px;
+        y: 4px;
+        width: max(0px, parent.width - 8px);
+        height: max(0px, parent.height - 8px);
+        border-radius: 5px;
+        background: FlavorTokens.surface-inset;
+        border-width: 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke;
+    }
+
+    // Layered (Kumo LayerCard): outer shell frames the title strip, elevated inner panel holds rows.
+    if root.face-look == "layered": Rectangle {
+        x: 3px;
+        // Below the title strip whenever there is a title, flush or not.
+        y: root.title != "" ? (root.flush ? 0px : 12px) + head.height : 3px;
+        width: max(0px, parent.width - 6px);
+        height: max(0px, parent.height - self.y - 3px);
+        border-radius: 7px;
+        background: FlavorTokens.layer-inner;
+        border-width: 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+
+        if !Theme.high-contrast: Rectangle {
+            x: 5px;
+            y: 1px;
+            width: max(0px, parent.width - 10px);
+            height: 1px;
+            background: FlavorTokens.top-sheen;
+        }
+    }
 
     VerticalLayout {
         padding-top: root.flush ? 0 : 12px;
         padding-bottom: root.flush ? 0 : 12px;
         padding-left: root.flush ? 0 : 16px;
         padding-right: root.flush ? 0 : 16px;
-        if root.title != "": Text {
-            accessible-role: AccessibleRole.text;
-            accessible-label: self.text;
-            text: root.title;
-            font-size: Theme.body;
-            font-weight: Theme.semibold;
-            font-family: Theme.display-font;
-            color: Theme.text;
-            vertical-alignment: center;
-            min-height: 28px;
-            wrap: word-wrap;
+        head := VerticalLayout {
+            if root.title != "": Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                text: root.title;
+                font-size: Theme.body;
+                font-weight: Theme.semibold;
+                font-family: Theme.display-font;
+                color: Theme.text;
+                vertical-alignment: center;
+                min-height: 28px;
+                wrap: word-wrap;
+            }
         }
         @children
     }
@@ -2261,29 +3137,39 @@ export component FluentCard inherits Rectangle {
 // `indent` nests it.
 // "✓ Saved" for a moment after a change saves: fades in, holds 1.6 s, fades out. `saves` counts
 // the page's saves and `saved` says this place made the last change, so a new change elsewhere
-// moves it. Opacity only; nothing moves.
+// moves it. Opacity only; nothing moves, and outer size stays identical across every look.
 export component SavedMark inherits Rectangle {
     in property <bool> saved;
     in property <int> saves;
+    in property <string> look: Flavor.cards;
+    in property <string> text: "Saved";
+    // Keeps the confirmation visible at full opacity for Settings previews.
+    in property <bool> preview: false;
+    property <string> face-look: self.look == "flat" || self.look == "bay" || self.look == "layered" ? self.look : "sheen";
     property <bool> on;
+    property <bool> shown: self.preview || self.on;
     // Another row took the save while this one was still showing: clear faster so two rows don't
     // both read "✓ Saved" at once.
     property <bool> displaced;
+    property <duration> decay-start;
+    property <length> badge-s: 16px * min(1.8, Theme.text-scale);
 
     horizontal-stretch: 0;
-    width: words.preferred-width;
-    height: words.preferred-height;
-    opacity: root.on ? 1 : 0;
+    // One look-independent bounding box so switching looks never shifts SettingRow or previews.
+    width: self.badge-s + 6px + measure-text.preferred-width + 20px;
+    height: max(24px, max(self.badge-s, measure-text.preferred-height) + 8px);
+    opacity: root.shown ? 1 : 0;
     animate opacity {
-        duration: root.on ? Theme.fade(140ms) : root.displaced ? Theme.fade(80ms) : Theme.fade(200ms);
+        duration: root.shown ? Theme.fade(140ms) : root.displaced ? Theme.fade(80ms) : Theme.fade(200ms);
         easing: cubic-bezier(0.23, 1, 0.32, 1);
     }
-    accessible-role: text;
-    accessible-label: root.on ? "Saved" : "";
+    accessible-role: AccessibleRole.text;
+    accessible-label: !root.preview && root.shown ? root.text : "";
 
     changed saves => {
         if root.saved {
             root.displaced = false;
+            root.decay-start = animation-tick();
             root.on = true;
             // Restart: setting running false then true in one handler changes nothing.
             if hold.running { hold.restart(); } else { hold.running = true; }
@@ -2306,9 +3192,24 @@ export component SavedMark inherits Rectangle {
         }
     }
 
-    words := HorizontalLayout {
+    Rectangle {
+        visible: false;
+        width: 0;
+        height: 0;
+        measure-text := Text {
+            accessible-role: none;
+            text: root.text;
+            font-size: Theme.caption;
+            font-weight: Theme.semibold;
+        }
+    }
+
+    // --- Flat (today's plain check + text, no container) ---
+    if root.face-look == "flat" && root.opacity > 0: HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: center;
         spacing: 4px;
-        visible: root.opacity > 0;
         VerticalLayout {
             alignment: center;
             Path {
@@ -2326,10 +3227,163 @@ export component SavedMark inherits Rectangle {
         }
         Text {
             accessible-role: none;
-            text: "Saved";
+            text: root.text;
             font-size: Theme.caption;
             color: Theme.high-contrast ? Theme.contrast.window-text : Theme.secondary-text;
             vertical-alignment: center;
+        }
+    }
+
+    // --- Sheen (Option A, default: inverted pill with green check badge + clipped x-slide decay hairline) ---
+    if root.face-look == "sheen" && root.opacity > 0: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: self.height / 2;
+        clip: true;
+        background: Theme.toast;
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: FlavorTokens.toast-edge;
+
+        HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            padding-bottom: 2px;
+            spacing: 6px;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: root.badge-s;
+                    height: self.width;
+                    border-radius: self.height / 2;
+                    background: FlavorTokens.toast-good;
+
+                    Path {
+                        width: parent.width * 0.62;
+                        height: self.width;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M20 6 L9 17 L4 12";
+                        fill: transparent;
+                        stroke: FlavorTokens.toast-good-ink;
+                        stroke-width: max(1.5px, self.width * 0.22);
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                    }
+                }
+            }
+
+            Text {
+                accessible-role: none;
+                text: root.text;
+                font-size: Theme.caption;
+                font-weight: Theme.semibold;
+                color: Theme.toast-text;
+                vertical-alignment: center;
+            }
+        }
+
+        // Decay hairline: slides x inside a clipped track (no width animation; hidden under reduce-motion
+        // and after keyboard input).
+        if !Theme.reduce-motion && !Theme.via-keyboard: Rectangle {
+            x: 10px;
+            y: parent.height - 3px;
+            width: max(0px, parent.width - 20px);
+            height: 2px;
+            border-radius: 1px;
+            clip: true;
+
+            Rectangle {
+                property <float> remaining: root.preview ? 0.65
+                    : root.on ? clamp(1.0 - (animation-tick() - root.decay-start) / 1740ms, 0.0, 1.0) : 0.0;
+                x: (self.remaining - 1.0) * parent.width;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                border-radius: 1px;
+                background: FlavorTokens.toast-good;
+            }
+        }
+    }
+
+    // --- Bay (Option B: recessed hardware chip with live-LED dot) ---
+    if root.face-look == "bay" && root.opacity > 0: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 6px;
+        background: FlavorTokens.surface-inset;
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+
+        HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            spacing: 6px;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px * min(1.6, Theme.text-scale);
+                    height: self.width;
+                    border-radius: self.height / 2;
+                    background: Theme.good;
+                }
+            }
+
+            Text {
+                accessible-role: none;
+                text: root.text;
+                font-size: Theme.caption;
+                font-weight: Theme.semibold;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // --- Layered (Option C: Kumo crisp surface toast with live-green success ring) ---
+    if root.face-look == "layered" && root.opacity > 0: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 8px;
+        background: Theme.high-contrast ? Theme.contrast.window-text : FlavorTokens.layer-inner;
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.good;
+
+        HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            spacing: 5px;
+
+            VerticalLayout {
+                alignment: center;
+                Path {
+                    width: 14px * min(1.8, Theme.text-scale);
+                    height: self.width;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M12 3 A9 9 0 1 1 12 21 A9 9 0 1 1 12 3 M9 12 L11 14 L15 10";
+                    fill: transparent;
+                    stroke: Theme.high-contrast ? Theme.contrast.window : Theme.good;
+                    stroke-width: max(1.5px, self.width * 0.14);
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+            }
+
+            Text {
+                accessible-role: none;
+                text: root.text;
+                font-size: Theme.caption;
+                font-weight: 500;
+                color: Theme.high-contrast ? Theme.contrast.window : Theme.text;
+                vertical-alignment: center;
+            }
         }
     }
 }

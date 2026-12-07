@@ -1,0 +1,435 @@
+// Empty-state artwork for Home ("Plug in your Device") and the Layout editor ("No Layout yet").
+// Draws all five looks (`plain`, `halo`, `device`, `brackets`, `quiet`) from `Flavor.empty`,
+// with an overridable `look` property for Settings previews. Unknown ids fall back to `device`.
+// Within a host, every look, Plain too, keeps the same height, so switching looks never shifts layout.
+import { Theme } from "theme.slint";
+import { Flavor } from "flavor.slint";
+
+global EmptyArtTokens {
+    // Hardware silhouette tokens matching home.slint's LocalDeviceArt and docs/design.md.
+    out property <brush> bezel: Theme.high-contrast ? Theme.contrast.window : #15171a;
+    out property <brush> bezel-edge: Theme.high-contrast ? Theme.contrast.window-text : #2a2e33;
+    // In high contrast the screen takes the window colour, so the window-text tile strokes show
+    // in light and dark contrast themes alike.
+    out property <brush> screen: Theme.high-contrast ? Theme.contrast.window : #081018;
+    out property <brush> unlit-tile-bg: Theme.high-contrast ? transparent : #18203073;
+    out property <brush> unlit-tile-stroke: Theme.high-contrast ? Theme.contrast.window-text : #9aa6c061;
+    out property <brush> usb-stub: Theme.high-contrast ? Theme.contrast.window-text : Theme.tertiary-text;
+    // Blueprint hairline and sheen accents (suppressed in high contrast).
+    out property <color> grid-ink: Theme.dark ? #ffffff1a : #0f17241a;
+    out property <brush> top-sheen: Theme.high-contrast ? transparent : Theme.dark ? #ffffff1f : #ffffffeb;
+    // Lucide-geometry paths on a 24x24 grid (ISC).
+    out property <string> usb-glyph: "M4.7 19.3 L19 5 M21 3 l-3 1 2 2 Z M9.26 7.68 L5 12 l2 5 M10 14 l5 2 3.5-3.5 M18 12 l1-1 1 1-1 1 Z M9 7 a1 1 0 1 0 2 0 a1 1 0 1 0 -2 0 M3 20 a1 1 0 1 0 2 0 a1 1 0 1 0 -2 0";
+    out property <string> layout-glyph: "M4 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M15 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z M15 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z M4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z";
+    out property <string> help-glyph: "M12 2 a10 10 0 1 0 0 20 a10 10 0 1 0 0-20z M9.09 9 a3 3 0 0 1 5.83 1 c0 2-3 3-3 3 M12 17 h.01";
+    out property <string> sparkles-glyph: "M12 3 l1.9 5.8 a2 2 0 0 0 1.3 1.3 L21 12 l-5.8 1.9 a2 2 0 0 0-1.3 1.3 L12 21 l-1.9-5.8 a2 2 0 0 0-1.3-1.3 L3 12 l5.8-1.9 a2 2 0 0 0 1.3-1.3 z";
+}
+
+// Dashed border matching home.slint's DashedFrame (Slint has no CSS dashed border).
+component EmptyDashedFrame inherits Rectangle {
+    in property <brush> ink;
+    in property <length> radius: 8px;
+    property <length> dash: 4px;
+    property <length> gap: 3px;
+    property <int> across: max(0, floor((self.width - 2 * self.radius + self.gap) / (self.dash + self.gap)));
+    property <int> down: max(0, floor((self.height - 2 * self.radius + self.gap) / (self.dash + self.gap)));
+    property <length> run-x: self.across * (self.dash + self.gap) - self.gap;
+    property <length> run-y: self.down * (self.dash + self.gap) - self.gap;
+    property <length> ox: (self.width - root.run-x) / 2;
+    property <length> oy: (self.height - root.run-y) / 2;
+
+    for i in root.across: Rectangle {
+        x: root.ox + i * (root.dash + root.gap);
+        y: 0px;
+        width: root.dash;
+        height: 1px;
+        background: root.ink;
+    }
+    for i in root.across: Rectangle {
+        x: root.ox + i * (root.dash + root.gap);
+        y: root.height - 1px;
+        width: root.dash;
+        height: 1px;
+        background: root.ink;
+    }
+    for i in root.down: Rectangle {
+        x: 0px;
+        y: root.oy + i * (root.dash + root.gap);
+        width: 1px;
+        height: root.dash;
+        background: root.ink;
+    }
+    for i in root.down: Rectangle {
+        x: root.width - 1px;
+        y: root.oy + i * (root.dash + root.gap);
+        width: 1px;
+        height: root.dash;
+        background: root.ink;
+    }
+}
+
+// Switched-off 5" TouchDeck silhouette reusing home.slint LocalDeviceArt's 128:75 geometry,
+// 4px bezel inset, 3px screen radius, and 5x3 tile grid. No blur or drop shadow.
+component UnlitDeviceSilhouette inherits Rectangle {
+    in property <bool> show-usb: true;
+    in property <length> max-w: 144px;
+    in property <length> max-h: 84px;
+
+    property <length> avail-w: max(32px, self.max-w - (self.show-usb ? 7px : 0px));
+    property <length> bezel-w: min(self.avail-w, self.max-h * 128 / 75);
+    property <length> bezel-h: self.bezel-w * 75 / 128;
+    property <length> usb-w: self.show-usb ? max(3px, min(5px, self.bezel-w * 0.035)) : 0px;
+    property <length> pad: max(2px, round(self.bezel-w * 4 / 128 / 1px) * 1px);
+    property <length> cell-gap: max(1px, round(self.bezel-w * 3 / 128 / 1px) * 1px);
+
+    width: self.bezel-w + self.usb-w;
+    height: self.bezel-h;
+
+    bezel := Rectangle {
+        x: 0;
+        y: 0;
+        width: root.bezel-w;
+        height: root.bezel-h;
+        border-radius: max(4px, root.bezel-w * 7 / 144);
+        background: EmptyArtTokens.bezel;
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: EmptyArtTokens.bezel-edge;
+
+        Rectangle {
+            x: root.pad;
+            y: root.pad;
+            width: max(0px, parent.width - 2 * root.pad);
+            height: max(0px, parent.height - 2 * root.pad);
+            border-radius: max(2px, root.bezel-w * 3 / 128);
+            background: EmptyArtTokens.screen;
+            opacity: Theme.high-contrast ? 1.0 : 0.72;
+            clip: true;
+
+            VerticalLayout {
+                padding: root.cell-gap;
+                spacing: root.cell-gap;
+                for row in 3: HorizontalLayout {
+                    spacing: root.cell-gap;
+                    vertical-stretch: 1;
+                    for col in 5: Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 2px;
+                        background: EmptyArtTokens.unlit-tile-bg;
+                        border-width: 1px;
+                        border-color: EmptyArtTokens.unlit-tile-stroke;
+                    }
+                }
+            }
+        }
+    }
+
+    if root.show-usb: Rectangle {
+        x: root.bezel-w;
+        y: (root.bezel-h - self.height) / 2;
+        width: root.usb-w;
+        height: max(6px, root.bezel-h * 14 / 84);
+        border-top-right-radius: 2px;
+        border-bottom-right-radius: 2px;
+        background: EmptyArtTokens.usb-stub;
+        opacity: Theme.high-contrast ? 1.0 : 0.72;
+    }
+}
+
+export component EmptyArt inherits Rectangle {
+    in property <string> look: Flavor.empty;
+    // "no-devices" (Home) or "no-layout" (Editor).
+    in property <string> kind: "no-devices";
+    // A Settings preview: Plain then shows two faint text lines, so "words only" reads.
+    in property <bool> preview: false;
+
+    property <string> effective-look:
+        root.look == "plain" || root.look == "halo" || root.look == "device" || root.look == "brackets" || root.look == "quiet"
+        ? root.look : "device";
+    property <bool> is-no-devices: root.kind != "no-layout";
+    // The same height for every look, Plain too (it leaves the space empty); scales gently so no
+    // look clips at 2.25x text.
+    property <length> art-height: max(96px, 64px * min(1.5, Theme.text-scale) + 12px);
+    property <bool> compact: self.width < 160px || self.height < 72px;
+
+    accessible-role: none;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    min-width: 0px;
+    preferred-width: 240px;
+    max-width: 440px;
+    min-height: 0px;
+    preferred-height: self.art-height;
+    background: transparent;
+
+    // Option A: Concentric halo + icon badge (Untitled UI, MIT).
+    if root.effective-look == "halo": Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: 6px;
+        clip: true;
+
+        property <length> badge-s: max(20px, min(root.height - (root.compact ? 8px : 16px), min(root.width - 12px, 44px * min(1.5, Theme.text-scale))));
+
+        if !Theme.high-contrast: Rectangle {
+            width: parent.width;
+            height: parent.height;
+            for ring in 4: Rectangle {
+                property <length> d: badge-s + (ring + 1) * (root.compact ? 14px : 26px);
+                width: self.d;
+                height: self.d;
+                x: (parent.width - self.d) / 2;
+                y: (parent.height - self.d) / 2;
+                border-radius: self.d / 2;
+                background: transparent;
+                border-width: 1px;
+                border-color: Theme.text;
+                opacity: 0.09 - ring * 0.018;
+            }
+        }
+
+        Rectangle {
+            width: badge-s;
+            height: badge-s;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: min(10px, self.width * 0.24);
+            background: Theme.high-contrast ? Theme.contrast.button-face : Theme.control;
+            border-width: Theme.high-contrast ? 2px : 1px;
+            border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+
+            if !Theme.high-contrast: Rectangle {
+                x: 3px;
+                y: 1px;
+                width: max(0px, parent.width - 6px);
+                height: 1px;
+                background: EmptyArtTokens.top-sheen;
+            }
+
+            Path {
+                width: parent.width * 0.48;
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.is-no-devices ? EmptyArtTokens.usb-glyph : EmptyArtTokens.layout-glyph;
+                fill: transparent;
+                stroke: Theme.high-contrast ? Theme.contrast.button-text : Theme.text;
+                stroke-width: max(1.25px, self.width * 0.09);
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+    }
+
+    // Option B (default): Unlit Device on blueprint grid (Untitled UI + Backlit, MIT).
+    if root.effective-look == "device": Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: 6px;
+        clip: true;
+
+        // Fading hairline blueprint grid anchored to top-right (hidden in HC).
+        if !Theme.high-contrast: Rectangle {
+            property <length> gw: min(240px, parent.width);
+            x: parent.width - self.gw;
+            y: 0;
+            width: self.gw;
+            height: parent.height;
+            for col in 12: Rectangle {
+                property <length> lx: parent.width - col * 20px;
+                visible: self.lx >= 0px;
+                x: self.lx;
+                y: 0;
+                width: 1px;
+                height: parent.height;
+                background: @linear-gradient(180deg, EmptyArtTokens.grid-ink 0%, transparent 100%);
+                opacity: clamp(1 - col / 12, 0.08, 1);
+            }
+            for row in 6: Rectangle {
+                property <length> ly: row * 20px;
+                visible: self.ly < parent.height;
+                x: 0;
+                y: self.ly;
+                width: parent.width;
+                height: 1px;
+                background: @linear-gradient(90deg, transparent 0%, EmptyArtTokens.grid-ink 100%);
+                opacity: clamp(1 - row / 6, 0.1, 1);
+            }
+        }
+
+        UnlitDeviceSilhouette {
+            show-usb: root.is-no-devices;
+            max-w: min(150px, max(40px, parent.width - (root.compact ? 8px : 12px)));
+            max-h: max(24px, parent.height - (root.compact ? 8px : 12px));
+            x: root.compact ? (parent.width - self.width) / 2 : 0px;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    // Option C: Corner-bracket hardware slot (Uiverse, MIT).
+    if root.effective-look == "brackets": Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: 8px;
+        background: Theme.high-contrast ? Theme.contrast.window : Theme.panel;
+
+        property <brush> edge-ink: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke-strong;
+        property <length> arm: min(12px, min(parent.width, parent.height) * 0.25);
+
+        EmptyDashedFrame {
+            width: parent.width;
+            height: parent.height;
+            ink: parent.edge-ink;
+            radius: 8px;
+        }
+
+        // Four L-corner hardware bracket ticks (TL, TR, BL, BR).
+        Path {
+            x: 0;
+            y: 0;
+            width: parent.arm;
+            height: parent.arm;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 12;
+            viewbox-height: 12;
+            commands: "M 1 12 L 1 4 A 3 3 0 0 1 4 1 L 12 1";
+            fill: transparent;
+            stroke: parent.edge-ink;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+        }
+        Path {
+            x: parent.width - parent.arm;
+            y: 0;
+            width: parent.arm;
+            height: parent.arm;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 12;
+            viewbox-height: 12;
+            commands: "M 0 1 L 8 1 A 3 3 0 0 1 11 4 L 11 12";
+            fill: transparent;
+            stroke: parent.edge-ink;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+        }
+        Path {
+            x: 0;
+            y: parent.height - parent.arm;
+            width: parent.arm;
+            height: parent.arm;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 12;
+            viewbox-height: 12;
+            commands: "M 1 0 L 1 8 A 3 3 0 0 0 4 11 L 12 11";
+            fill: transparent;
+            stroke: parent.edge-ink;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+        }
+        Path {
+            x: parent.width - parent.arm;
+            y: parent.height - parent.arm;
+            width: parent.arm;
+            height: parent.arm;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 12;
+            viewbox-height: 12;
+            commands: "M 0 11 L 8 11 A 3 3 0 0 0 11 8 L 11 0";
+            fill: transparent;
+            stroke: parent.edge-ink;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+        }
+
+        // Compact leading icon chip centered inside the hardware slot.
+        Rectangle {
+            property <length> chip-s: max(20px, min(parent.height - (root.compact ? 10px : 24px), min(parent.width - 16px, 32px * min(1.5, Theme.text-scale))));
+            width: self.chip-s;
+            height: self.chip-s;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            background: Theme.high-contrast ? Theme.contrast.button-face : Theme.card;
+            border-width: 1px;
+            border-color: parent.edge-ink;
+
+            Path {
+                width: parent.width * 0.56;
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.is-no-devices ? EmptyArtTokens.help-glyph : EmptyArtTokens.sparkles-glyph;
+                fill: transparent;
+                stroke: Theme.high-contrast ? Theme.contrast.button-text : Theme.secondary-text;
+                stroke-width: max(1.25px, self.width * 0.1);
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+    }
+
+    // Plain (today's look) is words only, so the art's space stays empty. A preview shows two
+    // faint text lines.
+    if root.effective-look == "plain" && root.preview: VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        padding-left: root.width * 0.2;
+        padding-right: root.width * 0.2;
+        Rectangle {
+            height: 3px;
+            border-radius: 1.5px;
+            background: Theme.high-contrast ? Theme.contrast.window-text : Theme.secondary-text;
+            opacity: Theme.high-contrast ? 1.0 : 0.45;
+        }
+        HorizontalLayout {
+            Rectangle {
+                height: 3px;
+                horizontal-stretch: 6;
+                border-radius: 1.5px;
+                background: Theme.high-contrast ? Theme.contrast.window-text : Theme.secondary-text;
+                opacity: Theme.high-contrast ? 1.0 : 0.3;
+            }
+            Rectangle {
+                horizontal-stretch: 4;
+            }
+        }
+    }
+
+    // Option D: Quiet minimal surface with bare monochrome line glyph (Kumo Empty, MIT).
+    if root.effective-look == "quiet": Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: 10px;
+        background: Theme.high-contrast ? Theme.contrast.window : Theme.panel;
+        border-width: Theme.high-contrast ? 2px : 1px;
+        border-color: Theme.high-contrast ? Theme.contrast.window-text : Theme.stroke;
+
+        Path {
+            width: max(18px, min(parent.height - (root.compact ? 10px : 20px), min(parent.width - 16px, 36px * min(1.5, Theme.text-scale))));
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: root.is-no-devices ? EmptyArtTokens.usb-glyph : EmptyArtTokens.layout-glyph;
+            fill: transparent;
+            stroke: Theme.high-contrast ? Theme.contrast.window-text : Theme.secondary-text;
+            stroke-width: max(1.25px, self.width * 0.055);
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+    }
+}

@@ -353,7 +353,7 @@ fn one_click_opens_a_page_or_a_link() {
 }
 
 #[test]
-fn about_shows_the_version_and_licences_lists_crates_fonts_and_trademarks() {
+fn about_shows_the_version_and_licences_lists_crates_fonts_trademarks_and_looks() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(dir.path(), false);
     let opened = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -402,11 +402,18 @@ fn about_shows_the_version_and_licences_lists_crates_fonts_and_trademarks() {
     );
 
     let list = with_role(&app.ui, "Third-party software", AccessibleRole::List);
-    assert_eq!(list.accessible_item_count(), Some(about::COMPONENTS.len()));
+    assert_eq!(
+        list.accessible_item_count(),
+        Some(about::COMPONENTS.len() + about::LOOK_CREDITS.len())
+    );
     let slint = with_role(&app.ui, "slint", AccessibleRole::ListItem);
     assert_eq!(slint.accessible_description().unwrap(), "GPL-3.0-only");
     let tokio = with_role(&app.ui, "tokio", AccessibleRole::ListItem);
     assert_eq!(tokio.accessible_description().unwrap(), "MIT");
+    for (name, sources) in about::LOOK_CREDITS {
+        let look = with_role(&app.ui, name, AccessibleRole::ListItem);
+        assert_eq!(look.accessible_description().unwrap(), sources.join("\n"));
+    }
     // The bundled clock fonts have their own list, each with its foundry and licence.
     let fonts = with_role(&app.ui, "Fonts", AccessibleRole::List);
     assert_eq!(fonts.accessible_item_count(), Some(12));

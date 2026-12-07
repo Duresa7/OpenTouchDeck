@@ -1,5 +1,7 @@
 // Devices: compact cards for each known Device, New board banner, and Add Virtual Device entry.
 import { Theme } from "theme.slint";
+import { Flavor } from "flavor.slint";
+import { EmptyArt } from "empty-art.slint";
 import { ActionButton, Body, Card, Glyph, InfoTip, PageTitle, SectionTitle, StatusDot } from "controls.slint";
 import { ScrollingPage } from "page.slint";
 import { VirtualAdd } from "virtual-add.slint";
@@ -1002,13 +1004,17 @@ export component HomePage inherits ScrollingPage {
         }
     }
 
-    // The card hugs its two lines instead of running the column's width.
+    // The card hugs its two lines instead of running the column's width, capped at 440 px.
     if root.devices.length == 0: HorizontalLayout {
         alignment: start;
         empty := Card {
+            max-width: 440px;
             VerticalLayout {
                 padding: Theme.space-5;
                 spacing: Theme.space-2;
+                EmptyArt {
+                    kind: "no-devices";
+                }
                 SectionTitle {
                     text: "Plug in your Device";
                 }

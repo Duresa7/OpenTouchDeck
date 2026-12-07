@@ -28,6 +28,7 @@ export { Theme, ContrastColors, DeviceRow, Tone, Component, BoardCard, SetupLate
 export { Integrations, IntegrationRow, IntegrationField, IntegrationSecret, IntegrationPage, DeliveryProblem, UsageAccount, TableCell, IconPacks, Brandfetch }
 export { BluetoothKeyboard, BluetoothKeyboardView, KeyboardHost } from "settings.slint";
 export { Choice, VirtualAdd, VirtualForm }
+export { Flavor } from "flavor.slint";
 
 // The four tabs of the window.
 export enum Page { devices, layout, plugins, settings }
@@ -194,6 +195,9 @@ export component AppWindow inherits Window {
     callback set-start(bool);
     callback set-updates(bool);
     callback set-appearance(string);
+    in property <bool> looks-default: true;
+    callback set-look(string, string);
+    callback reset-looks();
     callback open-device(string);
     callback rename-device(string);
     callback choose-orientation(string);
@@ -556,6 +560,13 @@ export component AppWindow inherits Window {
                             }
                             set-appearance(value) => {
                                 root.set-appearance(value);
+                            }
+                            looks-default: root.looks-default;
+                            set-look(spot, id) => {
+                                root.set-look(spot, id);
+                            }
+                            reset-looks => {
+                                root.reset-looks();
                             }
                             open-about => {
                                 root.open-sub(Page.settings, "about");
