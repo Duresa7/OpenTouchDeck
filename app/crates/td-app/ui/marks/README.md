@@ -47,6 +47,10 @@ data rather than files. They are Lucide icons (ISC, `LICENSE-lucide.txt` here): 
 `music`, `volume-2`, `cpu`, `memory-stick`, `gauge`, `hard-drive`, `arrow-down`, `arrow-up`,
 `user`, `activity`, `braces`, `zap`, `monitor` and `sparkles`, some simplified.
 
+`ui/media-glyphs.slint` holds the playback control icons that the Spotify Plugin page and the
+Spotify Tiles share. They are Lucide icons too (ISC): `skip-back`, `play`, `pause`, `skip-forward`,
+`shuffle`, `repeat`, `repeat-1`, `minus`, `plus`, `volume-1` and `external-link`.
+
 ## Trademarks
 
 The Licences page carries the notice in `about::TRADEMARKS` (`src/about.rs`) and lists each mark
