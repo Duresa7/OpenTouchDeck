@@ -15,10 +15,15 @@ UI tickets copy strings from here. When a screen needs a string this guide doesn
 7. Glossary terms keep their capital letter anywhere in a sentence, as in the glossary, the spec and ADR 0004: "Add Tile", "Needs Firmware 1.4", "Install Firmware".
 8. Prefer the Device's name to the word "Device". "Sent to Desk." In this guide `{device}` stands for the name. Say "the Device" only where no name exists yet.
 9. Say "this PC", not "this computer". Say "Open TouchDeck", never "TouchDeck" alone. Wire names such as `touchdeck` and `.tdfw` appear only in Details (ADR 0003).
-10. Shorten wherever the meaning survives. Cut "your" when the owner is obvious, cut filler such as "right on", "exactly as", "now", and drop hints that repeat their label.
+10. Shorten wherever the meaning survives. Cut "your" when the owner is obvious, cut filler such as "right on", "exactly as", "now", and drop hints that repeat their label. A name stands alone: add a description only when the name can't. Names drop filler words too: "PC", not "This PC".
+    Why: the app had too much text ("we are overusing text too much").
+    <!-- 2026-12-06: "we are overusing text too much, even the naming like this PC… PC, for example, seems simpler" -->
 11. Write lists without the serial comma ("CPU, RAM and disk"), as the spec does.
 12. Use straight apostrophes in code and curly quotes “ ” around names the user typed, such as a Layout name.
 13. Raw technical messages from the Companion or the Firmware never stand alone. Show a sentence from this guide and put the raw message under "Details".
+14. A rare explanation goes behind a small ⓘ beside its control, shown on hover or tap. Never a visible paragraph, and never an ⓘ on everything.
+    Why: most things need no explanation; the few that do shouldn't add text for everyone ("not everything should have an explanation… those are more for unique cases").
+    <!-- 2026-12-06: "have a little like small little eye icon for when something needs to be explained… but not everything should have an explanation… bare minimum" -->
 
 ## Words
 
@@ -178,8 +183,8 @@ Old Layouts map one to one (the build needs the round-trip test PLAN.md asks for
 | (new) | Face: Big digits, Digits and date, Analogue, Corner | Virtual Device only. **R3:** each small picture carries its name, and the clock page uses the same four names. |
 | (new) | Time: 12-hour, 24-hour (greyed for Analogue) | A dial has no 12 or 24. **R3:** greyed, not hidden, so the rows below don't move. |
 | (new) | Show: Date, Seconds | Two switches on one row. |
-| (new) | Colour: Blue, Green, Amber, Pink, White | **R3.** The chosen name shows beside the swatches; each swatch has it as its accessible name and tooltip. |
-| (new) | Font: three per face, as a segmented control | **R3.** One control in the app and on the clock page. Short names: Archivo, Bebas Neue, DSEG7, DM Serif, Space Mono. |
+| (new) | Colour: Blue, Green, Amber, Pink, White, then a custom colour picker | **R3.** The chosen name shows beside the swatches; each swatch has it as its accessible name and tooltip. **R4:** the swatches are shortcuts; the picker takes any colour (design.md, Rules from review). |
+| (new) | Font: a dropdown of the 12 bundled OFL fonts | **R3**, superseded in R4: one control in the app and on the clock page, now a dropdown, not a segmented control (design.md, Rules from review). |
 | Theme (in a contrast theme) | Theme, greyed, with "High contrast is on" | **R3.** None of System, Light or Dark applies then. |
 
 ### About and Licences

@@ -291,6 +291,7 @@ mod editor_icons;
 mod firmware;
 mod icon_packs;
 mod integrations;
+mod layout_caps;
 mod settings;
 mod setup;
 mod virtual_add;

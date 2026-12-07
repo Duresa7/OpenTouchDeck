@@ -6,6 +6,67 @@ This is the look of Open TouchDeck: the desktop app and the screens the Firmware
 
 Words follow [`GLOSSARY.md`](../GLOSSARY.md). Every user-visible string comes from [`docs/copy.md`](copy.md). Strings quoted on this page describe a state; where one differs from the copy guide, the copy guide wins.
 
+## Rules from review
+
+These rules come from the maintainer's corrections to the 2.0 app. They win over anything later on this page that disagrees with them. Each one keeps its reason and, in a comment, the date and the words it came from.
+
+### Spacing & layout
+
+- **Content never stretches across a wide window.** A detail or settings page is at most `Theme.column` wide (760 px, 1160 px from text size 1.5×). A page of cards or tiles is at most `Theme.wide-column` (1200 px). Past that, the window stays empty. Cards, strips and bars are as wide as their content, never as wide as the window. Header actions sit beside the title, never pinned to the far edge. Check every UI change at 1920 and 2560 px wide, at text size 1× and 2.25×; anything stretched or sparse at 2560 is a bug. `screens_tests/layout_caps.rs` checks the caps.
+  Why: long, mostly empty boxes look unfinished and waste space on wide monitors ("so much dead space", "things are so long when they don't have to be").
+  <!-- 2026-12-06: "what's up with all these long empty like rectangular boxes you keep doing" (said three times: icon packs, Device settings Save bar, the System plugin card) -->
+
+### Interaction
+
+- **A popover opens where there's room, and its arrow points that way.** When the window has free space to the right of the trigger, the popover opens beside it; otherwise it opens below. The trigger's chevron points the way it opens: right, left, up or down. A down chevron only ever marks a list that really drops down.
+  Why: a down arrow on something that opens to the side is misleading ("it's not truly a drop-down").
+  <!-- 2026-12-06: "the arrow like on the drop-down thing is kind of deceiving… it's not truly a drop-down"; later "you could still have the drop down arrow, just a bit misleading" -->
+- **Settings save themselves.** A change is saved the moment it's made. A small ✓ Saved appears in that row, then fades. Never a Save button and never a Save bar.
+  Why: a Save bar is one more long, empty box and one more step ("the save should disappear… it doesn't need this long bar").
+  <!-- 2026-12-06: "on the device settings page, like the save should disappear, and it doesn't need this long bar" -->
+- **The font choice is a dropdown.** Wherever a user picks a font (Tile labels, clock faces), use a select listing the fonts, not a row of boxes or segments.
+  Why: a row of boxes takes room and can't grow when fonts are added (the list grew from five to twelve).
+  <!-- 2026-12-06: "for fonts, it should be a drop-down box rather than it being like separate boxes and support… about 12 different fonts" -->
+- **Each setting and status lives on one page.** Never show the same control or status on two pages.
+  Why: repeating it is redundant ("App update: You're up to date" in About and "Check for updates" in Settings).
+  <!-- 2026-12-06: "it feels kind of redundant to have like app update. You're up to date in the about settings, and then in the settings page, you have check for updates" -->
+
+### Navigation
+
+- **Tabs across the top, and a back arrow on every page below them.** The main sections are tabs in a bar across the top of the window. Every page reached from another page shows a ← back arrow with the parent's name at its top left, at `Theme.page-margin`.
+  Why: without an arrow it isn't noticeable how to go back a page.
+  <!-- 2026-12-06: "have the home layout setup… on the top rather than be like a sidecard. Kind of like a tab approach"; "it's not really noticeable how to go back a page… maybe have some sort of arrow" -->
+
+### Color
+
+- **Every colour a user picks has a full picker.** Tile backgrounds, Live tile accents, clock colours: each opens a colour picker with a hex box. Preset swatches may sit beside it as shortcuts, never as the only choice.
+  Why: people should be able to choose any colour, not only the presets.
+  <!-- 2026-12-06: "people should be able to select custom colors, not like these preset colors that we have here" -->
+- **Plugin and icon pack icons are in colour.** With the accent-blue primary action, this is an exception to "only lit things have colour" below.
+  Why: grey icons in a grid look alike and dull; colour makes each one easy to find.
+  <!-- 2026-12-06: "please add some color to these icons" -->
+
+### Plugins
+
+- **Plugins and icon packs are an app grid.** Each one is a fixed-size tile like an app on a phone's home screen: a rounded-square icon in its own colour, with the name under it. Use the official logo where one exists (CLIProxyAPI, Brandfetch), a real media or volume icon, and the logo of the operating system for PC. A category bar sits on top. A long category ends with **Show all (N)** instead of growing. Size, icon count and licence go on the detail page, never on the tile. Plugins beyond the built-in ones are installed from here, like an app store.
+  Why: long list cards waste space and bury the icons ("treat this like kind of like an app store").
+  <!-- 2026-12-06: "maybe we do like how like Apple has like their apps like layout"; "the system card is way too long"; "put the size and the amount… inside when you click on the icon"; 2026-12-06 grill: integrations "should be kind of like tiles and categorized", "missing icons… should use their official icon" -->
+
+### Status
+
+- **No connected count and no green dot beside a name.** Never show "2 connected" or a green light beside a Device name or page title. A connected Device shows it with its lit screen. Status lights appear only for states that need you.
+  Why: the lit screen already says the Device is connected, so a count or dot repeats it.
+  <!-- 2026-12-06: "remove the green dot next to the name and also remove the 2 connected… we shouldn't have that" -->
+- **Long actions show their progress.** Send to Device, Install and Update show progress inside their button (a ring or a bar) while they run, then the result. Never just a word that appears at the end.
+  Why: without it there's no sign that anything is happening ("an animation that shows a progress of it being sending").
+  <!-- 2026-12-06: "it's saying sent. We should have like an animation that shows like kind of like a progress of it being sending" -->
+
+### About
+
+- **Technical details stay out of the way.** Licences, component lists, "Made with Slint" and build details never sit on a main page. They go behind a link in About, beside a GitHub icon that links to the repository.
+  Why: most people don't need that information on screen.
+  <!-- 2026-12-06: "I don't even think we need to keep this type of information made with slint… We can have a licensing there, but… hidden"; "have the GitHub icon in the about section" -->
+
 ## Native Layout editor
 
 The 2.0 editor uses a Page filmstrip, Device canvas and bottom toolbar. The
@@ -25,7 +86,7 @@ A Device is a 5-inch, 1024 × 600 touchscreen with a black glass bezel. The app 
 
 ### Principles
 
-1. **Only lit things have color.** The screen, the status lights and the focus ring glow. Everything else is ink on a surface. Primary buttons are ink, not blue.
+1. **Only lit things have color.** The screen, the status lights and the focus ring glow. Everything else is ink on a surface. The primary action, such as Send to Device and Edit Layout, uses the accent blue. Plugin and icon pack icons are the other exception (see [Rules from review](#rules-from-review)).
 2. **The Device is an object, not a card.** It has a bezel and a contact shadow. No light spills onto the mat, and no rounded panel wraps it.
 3. **Chrome is small, solid and quiet.** Navigation, the inspector and dialogs never compete with the screen. Surfaces are opaque. No blur and no translucent panels: blur over a busy dark screen hurts legibility and costs GPU time in Electron.
 4. **The app borrows the Device's vocabulary.** The pager pill marks the current Page, Preset tiles are drawn in screen colors, and the app and the Firmware share one typeface, Archivo.
@@ -203,6 +264,8 @@ Each part below is in the reference prototype; [Reference prototype](#reference-
 
 ### Nav rail
 
+> **Replaced in 2.0** by tabs across the top and a back arrow on every page below them ([Navigation](#navigation)). The rail below describes 1.x.
+
 The rail isn't in the reference prototype. It's variant C of the Layout editor prototype on the `prototype/layout-editor-variants` branch.
 
 - Docked to the window's left edge for its full height, below the drag strip in the Electron window (see [Window frame](#window-frame)): 64 wide, `--surface`, with a 1px `--line` right edge. Every screen lays out to its right, from 800 × 600 up. Nothing on a screen moves it: not switching screens, not scrolling, not the Details panel opening or closing.
@@ -298,7 +361,7 @@ On the canvas, the editor adds marks the Device never draws, in screen pixels:
 | Background: Default, the six Tile colors and a custom color picker | Value |
 | Size: 1 × 1, 2 × 1, 2 × 2 | Display: Graph and value, or Value only (graph Tiles) |
 | When tapped | History (graph Tiles) |
-| When held. "Nothing" is a real choice and uses `--ink-2` | Accent: the four Live tile accents |
+| When held. "Nothing" is a real choice and uses `--ink-2` | Accent: the four Live tile accents as shortcuts, and a custom color picker |
 | | Size. Sizes the Tile can't draw are disabled, such as 1 × 1 for a graph |
 
 **Add Tile** replaces the inspector while it's open, so the Page and the target cell stay in view. A popover from the header button would cover the canvas.
@@ -311,9 +374,9 @@ On the canvas, the editor adds marks the Device never draws, in screen pixels:
 
 ### Integrations
 
-A page title in nameplate 24 with a 14px `--ink-2` line under it, then one list sheet: `--surface`, `--radius-sheet` and a `--line` ring. It's a list, not a card grid.
+> **Replaced in 2.0** by the Plugins page: an app grid of colored icon tiles under a category bar ([Plugins](#plugins)). It's no longer a list.
 
-Each row is a grid of a 40px glyph, the name (16/620) with one line about it in `--ink-2`, the Integration's Preset tiles drawn as 84 × 56 previews in screen colors, and its state on the right. The state is a status light with words, or a **Set up** or **Create** button. The Custom Integration's line says what the user gets, not how it works; URLs, JSON and commands belong to its setup flow.
+The Custom Integration's line says what the user gets, not how it works; URLs, JSON and commands belong to its setup flow.
 
 ### Buttons
 
@@ -350,7 +413,7 @@ Popovers and dialogs follow one rule. Opened from the keyboard, focus lands on t
 
 ### Status lights, badges and tooltips
 
-- **Status light:** an 8px dot before its words. Connected is `--live-led` with a 3px halo of the same color at 18%. Not connected is `--led-off`.
+- **Status light:** an 8px dot before its words. Connected is `--live-led` with a 3px halo of the same color at 18%. Not connected is `--led-off`. Never beside a Device name or page title, and never as a connected count ([Status](#status)).
 - **Badge:** a 24 tall chip in `--signal-tint` with `--signal-ink` text at 12/620 and a 14px icon. Used for a Firmware update.
 - **Tooltip:** `--button-primary-bg` with `--button-primary-ink`, 12/520, radius 7, 5 × 9 padding, 8px from its trigger. A tooltip never repeats a visible label.
 
