@@ -203,6 +203,7 @@ export component AboutPage inherits ScrollingPage {
     in property <string> update-page;
     in property <bool> auto-updates: true;
     in property <bool> auto-updates-enabled: true;
+    in property <string> privacy-url;
     callback install-update();
     callback open-url(string);
     callback go-back();
@@ -619,9 +620,9 @@ export component AboutPage inherits ScrollingPage {
             priv-row := Rectangle {
                 accessible-role: button;
                 accessible-label: "Privacy policy";
-                accessible-description: "https://github.com/Duresa7/OpenTouchDeck/blob/main/docs/privacy.md";
+                accessible-description: root.privacy-url;
                 accessible-action-default => {
-                    root.open-url("https://github.com/Duresa7/OpenTouchDeck/blob/main/docs/privacy.md");
+                    root.open-url(root.privacy-url);
                 }
                 forward-focus: priv-keys;
                 min-height: Theme.row-height;
@@ -665,7 +666,7 @@ export component AboutPage inherits ScrollingPage {
                     focus-on-click: false;
                     key-pressed(event) => {
                         if (event.text == Key.Return || event.text == " ") && !event.repeat {
-                            root.open-url("https://github.com/Duresa7/OpenTouchDeck/blob/main/docs/privacy.md");
+                            root.open-url(root.privacy-url);
                             return accept;
                         }
                         return reject;
@@ -681,11 +682,11 @@ export component AboutPage inherits ScrollingPage {
                     mouse-cursor: pointer;
                     clicked => {
                         Theme.pointer();
-                        root.open-url("https://github.com/Duresa7/OpenTouchDeck/blob/main/docs/privacy.md");
+                        root.open-url(root.privacy-url);
                     }
                 }
 
-                if priv-keys.has-focus: FocusOutline {
+                if priv-keys.has-focus && Theme.via-keyboard: FocusOutline {
                     radius: Theme.radius;
                 }
             }

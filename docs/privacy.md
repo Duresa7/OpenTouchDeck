@@ -30,16 +30,17 @@ Spotify using the personal Spotify Developer Dashboard Client ID you supply.
 Nothing goes anywhere except Spotify. Your Spotify tokens, playback commands,
 library actions and metadata requests are sent only to Spotify's official
 Accounts and Web API endpoints (`https://accounts.spotify.com` and
-`https://api.spotify.com`), and album artwork is fetched without your Spotify
-bearer token. Open TouchDeck never transfers Spotify data to any third-party
-service.
+`https://api.spotify.com`), and album artwork is fetched from Spotify's official
+image CDN (such as `https://i.scdn.co`) without your Spotify bearer token. Open
+TouchDeck never transfers Spotify data to any third-party service.
 
 ### Deleting local data (Disconnect)
 
 Clicking **Disconnect** on the Spotify Plugin page cancels active Spotify work,
-deletes your stored refresh token from Windows Credential Manager, and clears
-cached playback metadata, artwork, queue items and Spotify Connect device data
-from the app and eligible displays.
+deletes your stored refresh token from Windows Credential Manager (or your
+system keyring on other platforms), and clears cached playback metadata,
+artwork, queue items and Spotify Connect device data from the app and eligible
+displays.
 
 Changing the Client ID also clears the previous authorization and cached
 Spotify data.

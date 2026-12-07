@@ -422,6 +422,7 @@ impl Screens {
     pub(super) fn wire_spotify(self: &Rc<Self>, ui: &AppWindow) {
         let page = ui.global::<Spotify>();
         page.set_keychain(KEYCHAIN.into());
+        page.set_privacy_url(td_host::integrations::spotify::PRIVACY_URL.into());
         page.set_up_next(ModelRc::from(self.spotify.up_next.clone()));
         page.set_targets(ModelRc::from(self.spotify.targets.clone()));
         page.set_playlists(ModelRc::from(self.spotify.playlists.clone()));

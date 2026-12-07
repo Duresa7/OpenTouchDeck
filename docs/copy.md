@@ -1918,7 +1918,7 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Disconnecting button | Disconnecting… |
 | Retry button | Retry |
 | Privacy policy link | Privacy policy |
-| Privacy summary | Open TouchDeck stores your refresh token in {keychain}, sends Spotify data only to Spotify, and keeps no listening history. |
+| Privacy info button (ⓘ beside Privacy policy) | Stores the refresh token in {keychain}, sends Spotify data only to Spotify and keeps no listening history. |
 
 ### Status and error messages
 

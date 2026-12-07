@@ -87,6 +87,7 @@ pub(crate) fn fill(ui: &AppWindow) {
         .collect();
     ui.set_components(ModelRc::from(Rc::new(VecModel::from(components))));
     ui.set_trademarks(TRADEMARKS.into());
+    ui.set_privacy_url(td_host::integrations::spotify::PRIVACY_URL.into());
     show_update(ui, &td_companion::updates::Status::Idle);
 }
 

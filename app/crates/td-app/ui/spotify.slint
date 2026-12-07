@@ -2,7 +2,7 @@
 // callbacks to `SpotifyPageIntent` (td-app `screens/spotify.rs`).
 import { Theme } from "theme.slint";
 import { ActionButton, Details, EndButtons, FocusOutline, Hint, InfoBar, Link, ProgressBar, Severity, TextField } from "controls.slint";
-import { CardTitle, LocalBareSwitch, PluginBack, PluginCard, PluginRowBlock, PluginStatus, RowLine } from "integration-item.slint";
+import { CardTitle, LocalBareSwitch, PluginBack, PluginCard, PluginInfoTip, PluginRowBlock, PluginStatus, RowLine } from "integration-item.slint";
 import { TileArt } from "plugin-tiles.slint";
 import { Focus } from "page.slint";
 
@@ -81,7 +81,7 @@ export global Spotify {
     in property <string> client-id;
     in property <string> client-id-error;
     in property <string> redirect-uri: "http://127.0.0.1/spotify/callback";
-    in property <string> privacy-url: "https://github.com/Duresa7/OpenTouchDeck/blob/main/docs/privacy.md";
+    in property <string> privacy-url;
     in property <string> keychain: "Windows Credential Manager";
     in property <bool> can-connect;
     in property <bool> can-disconnect;
@@ -771,21 +771,28 @@ export component SpotifyPage inherits VerticalLayout {
             }
         }
 
-        // Privacy policy link and summary.
+        // Privacy policy link with summary behind an ⓘ button (copy rules 10 & 14).
         RowLine { }
-        VerticalLayout {
+        HorizontalLayout {
             padding-top: 8px;
             spacing: 4px;
-            SmallText {
-                text: "Open TouchDeck stores your refresh token in " + Spotify.keychain + ", sends Spotify data only to Spotify, and keeps no listening history.";
-                color: Theme.secondary-text;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                Link {
+                    text: "Privacy policy";
+                    label: "Privacy policy";
+                    url: Spotify.privacy-url;
+                    open => {
+                        Spotify.open-privacy();
+                    }
+                }
             }
-            Link {
-                text: "Privacy policy";
-                label: "Privacy policy";
-                url: Spotify.privacy-url;
-                open => {
-                    Spotify.open-privacy();
+            VerticalLayout {
+                alignment: center;
+                PluginInfoTip {
+                    about: "Spotify privacy";
+                    text: "Stores the refresh token in " + Spotify.keychain + ", sends Spotify data only to Spotify and keeps no listening history.";
                 }
             }
         }

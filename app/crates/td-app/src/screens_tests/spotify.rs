@@ -183,7 +183,20 @@ fn every_phase_shows_its_copy_status_details_and_connection_actions() {
     rig.press("Connect Spotify");
     assert_eq!(source.take_intents(), [SpotifyPageIntent::Connect]);
 
-    // Safe external links: Dashboard and Privacy policy.
+    // Safe external links: Dashboard and Privacy policy; privacy summary sits behind ⓘ, not a
+    // visible paragraph.
+    assert!(
+        !rig.text_containing("keeps no listening history"),
+        "privacy summary must sit behind ⓘ, not as a visible paragraph"
+    );
+    let privacy_tip = rig.one("About Spotify privacy", AccessibleRole::Button);
+    assert!(
+        privacy_tip
+            .accessible_description()
+            .as_deref()
+            .is_some_and(|d| d.contains("Stores the refresh token in ")
+                && d.contains("sends Spotify data only to Spotify and keeps no listening history."))
+    );
     rig.press("Open Spotify Developer Dashboard");
     rig.press("Privacy policy");
     assert_eq!(*opened.borrow(), [DASHBOARD_URL, PRIVACY_URL]);
