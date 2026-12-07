@@ -22,6 +22,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("gif", "MIT OR Apache-2.0"),
     ("hkdf", "MIT OR Apache-2.0"),
     ("hmac", "MIT OR Apache-2.0"),
+    ("httparse", "MIT OR Apache-2.0"),
     ("image", "MIT OR Apache-2.0"),
     ("inventory", "MIT OR Apache-2.0"),
     ("keyring", "MIT OR Apache-2.0"),
