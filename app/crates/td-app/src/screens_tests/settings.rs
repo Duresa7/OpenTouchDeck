@@ -258,8 +258,9 @@ fn a_board_whose_firmware_cannot_keep_a_name_keeps_it_on_this_pc() {
     assert_eq!(rig.handle().devices().pc_name(&id), None);
 
     rig.type_and_enter("Name", "Desk left");
-    rig.until("the name to be kept", |r| {
-        r.app.ui.get_device_page().name_saved == 1
+    rig.until("the saved name to appear", |r| {
+        let page = r.app.ui.get_device_page();
+        page.name_saved == 1 && page.name == "Desk left" && page.notice == "Saved"
     });
     let page = rig.app.ui.get_device_page();
     assert!(!page.name_invalid);
