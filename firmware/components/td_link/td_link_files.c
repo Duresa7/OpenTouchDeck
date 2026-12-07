@@ -230,9 +230,10 @@ static void finish_put(td_transfer_t *t, cJSON *reply)
         else td_link_fail(reply, message);
         return;
     }
-    if (parsed->schema == 2 && !td_link_v2_selected()) {
+    if (parsed->schema >= 2 && !td_link_v2_selected()) {
+        const char *reason = parsed->schema == 3 ? "schema 3 requires v2 negotiation" : "schema 2 requires v2 negotiation";
         td_layout_free(parsed);
-        td_link_fail(reply, "schema 2 requires v2 negotiation");
+        td_link_fail(reply, reason);
         return;
     }
     td_store_lock();

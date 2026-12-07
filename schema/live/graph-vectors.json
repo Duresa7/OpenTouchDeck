@@ -1,5 +1,5 @@
 {
-  "about": "Shared graph geometry vectors. firmware/components/td_ui_core/ui_graph.c and app/ui/src/lib/deck/graph.ts must produce these points.",
+  "about": "Shared graph geometry vectors for the Firmware and Virtual Device. Null marks an empty sample slot and breaks the line.",
   "cases": [
     {
       "name": "cpu percent grows in from the right",
@@ -166,6 +166,52 @@
       "points": [
         [29, 4]
       ]
+    },
+    {
+      "name": "percent fixes the range and clamps samples",
+      "cap": 32,
+      "w": 32,
+      "h": 101,
+      "unit": "%",
+      "samples": [-10, 42, 120],
+      "range": [0, 100],
+      "points": [[29, 100], [30, 58], [31, 0]]
+    },
+    {
+      "name": "a gap in the middle starts a new run",
+      "cap": 32,
+      "w": 32,
+      "h": 11,
+      "samples": [1, 2, null, 3, 4],
+      "range": [0, 5],
+      "points": [[27, 8], [28, 6], null, [30, 4], [31, 2]]
+    },
+    {
+      "name": "a gap at the start keeps its slot",
+      "cap": 32,
+      "w": 32,
+      "h": 11,
+      "samples": [null, 1, 2],
+      "range": [0, 2],
+      "points": [null, [30, 5], [31, 0]]
+    },
+    {
+      "name": "a lone sample between gaps",
+      "cap": 32,
+      "w": 32,
+      "h": 11,
+      "samples": [null, 2, null],
+      "range": [0, 2],
+      "points": [null, [30, 0], null]
+    },
+    {
+      "name": "all missing spans zero to one",
+      "cap": 32,
+      "w": 32,
+      "h": 11,
+      "samples": [null, null],
+      "range": [0, 1],
+      "points": [null, null]
     }
   ]
 }

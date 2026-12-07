@@ -1,6 +1,9 @@
 use super::{Screens, connected, needs_firmware_text, shown_name, sync, wake};
-use crate::{AppWindow, DeviceEntry, DevicePage, PairedApp, PcSettings, home, prefs::Appearance};
-use slint::SharedString;
+use crate::{
+    AppWindow, DeviceEntry, DevicePage, Flavor, PairedApp, PcSettings, home,
+    prefs::{Appearance, FlavorPrefs},
+};
+use slint::{ComponentHandle, SharedString};
 use std::{
     rc::Rc,
     sync::{
@@ -61,6 +64,15 @@ impl Screens {
         on!(self, ui, on_set_updates, |s, on: bool| s.set_updates(on));
         on!(self, ui, on_set_appearance, |s, name: SharedString| s
             .set_appearance(&name));
+        on!(
+            self,
+            ui,
+            on_set_look,
+            |s, spot: SharedString, id: SharedString| {
+                s.set_look(&spot, &id);
+            }
+        );
+        on!(self, ui, on_reset_looks, |s| s.reset_looks());
         // A Device row opens its page on the current tab, so back returns there.
         on!(self, ui, on_open_device, |s, id: SharedString| {
             let tab = s.here().tab;
@@ -683,6 +695,39 @@ impl Screens {
             ..Default::default()
         }
     }
+}
+
+// Called from the Look rows on the Settings page.
+impl Screens {
+    pub(crate) fn set_look(&self, spot: &str, id: &str) {
+        if let Some(flavor) = self.window.flavor().with_look(spot, id) {
+            self.save_flavor(flavor);
+        }
+    }
+
+    pub(crate) fn reset_looks(&self) {
+        if !self.window.flavor().is_default() {
+            self.save_flavor(FlavorPrefs::default());
+        }
+    }
+
+    fn save_flavor(&self, flavor: FlavorPrefs) {
+        self.window.set_flavor(flavor);
+        if let Some(ui) = self.ui.upgrade() {
+            apply_flavor(&ui, flavor);
+        }
+    }
+}
+
+pub(crate) fn apply_flavor(ui: &AppWindow, flavor: FlavorPrefs) {
+    let global = ui.global::<Flavor>();
+    global.set_switches(flavor.switches.id().into());
+    global.set_buttons(flavor.buttons.id().into());
+    global.set_send(flavor.send.id().into());
+    global.set_tabs(flavor.tabs.id().into());
+    global.set_empty(flavor.empty.id().into());
+    global.set_cards(flavor.cards.id().into());
+    ui.set_looks_default(flavor.is_default());
 }
 
 pub(crate) fn scheme(appearance: Appearance) -> slint::language::ColorScheme {

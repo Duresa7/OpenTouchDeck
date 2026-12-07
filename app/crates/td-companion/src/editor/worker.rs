@@ -398,6 +398,7 @@ async fn run(
         sending: None,
     };
     // The Companion's shutdown request, or `Worker::close`.
+    let close_requested = closing.clone();
     let stopping = async {
         tokio::select! {
             () = handle.stopping() => {}
@@ -417,10 +418,15 @@ async fn run(
             biased;
             () = &mut stopping => {
                 // Edits queued behind a slow command still reach the drafts file.
-                state.drain(&mut session, &mut queue).await;
+                state.drain(&mut session, &mut queue, None).await;
                 break;
             }
             command = queue.recv() => match command {
+                // A stop can be requested before its notification is ready to poll.
+                Some(command) if handle.shutdown_requested() || *close_requested.borrow() => {
+                    state.drain(&mut session, &mut queue, Some(command)).await;
+                    break;
+                }
                 Some(command) => state.apply(&mut session, command).await,
                 None => break,
             },
@@ -451,8 +457,16 @@ async fn run(
 impl Loop {
     /// Applies the queued commands that only change the draft. Those that need the Device are
     /// skipped and say so; an orientation still switches, so later edits land where meant.
-    async fn drain(&mut self, session: &mut Session, queue: &mut mpsc::UnboundedReceiver<Command>) {
-        while let Ok(command) = queue.try_recv() {
+    async fn drain(
+        &mut self,
+        session: &mut Session,
+        queue: &mut mpsc::UnboundedReceiver<Command>,
+        first: Option<Command>,
+    ) {
+        for command in first
+            .into_iter()
+            .chain(std::iter::from_fn(|| queue.try_recv().ok()))
+        {
             let kind = command.kind();
             match command {
                 Command::Send | Command::Load => {}
@@ -676,6 +690,7 @@ mod tests {
             }),
             render: Some(TileRender::Graph),
             streams: Some(BTreeMap::from([("value".into(), StreamType::Number)])),
+            warn: None,
             input: false,
         };
         let streams = vec![DataStream {

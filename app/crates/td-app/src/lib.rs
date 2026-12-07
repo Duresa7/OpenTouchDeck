@@ -37,6 +37,8 @@ mod look;
 mod nav;
 pub mod prefs;
 mod screens;
+#[cfg(windows)]
+mod session_end;
 mod virtual_device;
 mod window;
 
@@ -75,6 +77,7 @@ impl App {
             options.close_to_tray,
         );
         ui.set_appearance(screens::scheme(state.appearance()));
+        screens::apply_flavor(&ui, state.flavor());
         wire_bare_nav(&ui, &state);
         Ok(Self {
             ui,

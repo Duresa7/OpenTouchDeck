@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use td_core::layout::{Action, Page, StreamType, Tile};
+use td_core::layout::{Action, Page, StreamType, Tile, TileRender};
 use td_core::live::{ScreenSize, art_size, tile_rect};
 use td_core::{Layout, Orientation};
 use td_host::integrations::LiveSample;
@@ -53,6 +53,8 @@ pub struct Binding {
     pub stream: String,
     pub kind: StreamType,
     pub source: StreamKey,
+    /// The Tile draws a Bar, whose `value` takes a fraction from 0 to 1.
+    pub fraction: bool,
 }
 
 /// The Tile streams a Layout binds to Integration streams. A Tile binds through its `widget` action: `source` names
@@ -83,6 +85,7 @@ pub fn bindings(layout: &Layout) -> Vec<Binding> {
                     stream: stream.clone(),
                     kind: *kind,
                     source: source_of(source, account, field, stream),
+                    fraction: stream == "value" && tile.render == Some(TileRender::Bar),
                 });
             }
         }
@@ -253,6 +256,8 @@ pub struct Router {
     controls: Controls,
     covers: Prepared,
     off: BTreeSet<String>,
+    /// The Integration streams, as (integration, stream), whose unit is a percent from 0 to 100.
+    percent: BTreeSet<(String, String)>,
 }
 
 enum Sent {
@@ -304,6 +309,13 @@ impl Router {
     /// Devices are told to show the last value stale.
     pub(super) fn set_off(&mut self, off: BTreeSet<String>) {
         self.off = off;
+    }
+
+    /// Names the Integration streams whose values are percents. A Bar Tile bound to one gets the
+    /// value as a fraction, which is what a Bar takes, so a Layout that draws a percent as a Bar
+    /// keeps working.
+    pub(super) fn set_percent(&mut self, percent: BTreeSet<(String, String)>) {
+        self.percent = percent;
     }
 
     pub(super) fn cover_jobs(&self, samples: &HashMap<StreamKey, LiveSample>) -> Vec<CoverJob> {
@@ -576,8 +588,18 @@ impl Router {
             }
             let integration = binding.source.integration.clone();
             let tile = tile_key(binding);
+            let percent = binding.fraction
+                && self
+                    .percent
+                    .contains(&(integration.clone(), binding.source.stream.clone()));
+            let value = match &sample.value {
+                LiveValue::Number(number) if percent => {
+                    LiveValue::Number((number / 100.0).clamp(0.0, 1.0))
+                }
+                value => value.clone(),
+            };
             let Some(fitted) = caps
-                .fit(&sample.value)
+                .fit(&value)
                 .filter(|value| value.kind() == binding.kind)
             else {
                 report.errors.insert(
@@ -1082,6 +1104,8 @@ mod tests {
                 row: (i / 8) as u8,
                 col: (i % 8) as u8,
                 streams: Some(BTreeMap::from([("value".to_owned(), *kind)])),
+                unit: None,
+                warn: None,
                 action: Action::Widget {
                     source: "test".into(),
                     field: (*field).into(),
@@ -1132,6 +1156,7 @@ mod tests {
                 stream: "value".into(),
                 kind: StreamType::Number,
                 source: key("this_pc", "cpu_pct"),
+                fraction: false,
             }]
         );
         let mut layout = graphs(&[("player", StreamType::Text)]);
@@ -1153,6 +1178,60 @@ mod tests {
                 ("value".to_owned(), "player".to_owned())
             ]
         );
+    }
+
+    /// A Layout saved before limits stopped offering Bar can still draw a CLIProxyAPI limit, a
+    /// percent from 0 to 100, as a Bar. The Device takes a Bar's value only from 0 to 1.
+    #[test]
+    fn a_bar_drawn_limit_tile_gets_its_percent_as_a_fraction_the_device_accepts() {
+        let device = MockDeck::v2();
+        let session = open(&device);
+        let mut layout = graphs(&[("five_hour_pct", StreamType::Number)]);
+        let Page::Grid { tiles, .. } = &mut layout.pages[0] else {
+            unreachable!("graphs() builds a grid page")
+        };
+        tiles[0].render = Some(TileRender::Bar);
+        tiles[0].action = Action::Widget {
+            source: "cliproxyapi".into(),
+            field: "five_hour_pct".into(),
+            account: String::new(),
+        };
+        show(&session, &layout);
+        let limit = |n: u64, value: f64| {
+            HashMap::from([(
+                key("cliproxyapi", "five_hour_pct"),
+                sample(n, LiveValue::Number(value)),
+            )])
+        };
+        let t0 = Instant::now();
+
+        // Without the stream's unit the router sends the percent as it is, and the Device
+        // refuses it: that is the failure this guards against.
+        let mut unaware = Router::default();
+        let report = unaware.deliver("d", 1, &session, CAPS, &limit(1, 42.0), t0);
+        assert!(report.errors.contains_key("cliproxyapi"));
+
+        let mut router = Router::default();
+        router.set_percent(BTreeSet::from([(
+            "cliproxyapi".to_owned(),
+            "five_hour_pct".to_owned(),
+        )]));
+        let report = router.deliver("d", 2, &session, CAPS, &limit(1, 42.0), t0);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let bar = device.live("page", "t0", "value").unwrap();
+        assert_eq!(bar.samples.last().copied(), Some(0.42));
+        // A reading past the limit fills the Bar rather than being refused.
+        let report = router.deliver(
+            "d",
+            2,
+            &session,
+            CAPS,
+            &limit(2, 130.0),
+            t0 + Duration::from_secs(1),
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let bar = device.live("page", "t0", "value").unwrap();
+        assert_eq!(bar.samples.last().copied(), Some(1.0));
     }
 
     #[test]

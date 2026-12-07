@@ -48,6 +48,8 @@ pub use virtual_device::{
     ShortcutStatus, VirtualDeviceError, VirtualDevices, VirtualDisplayState,
     VirtualDisplayUnavailable, VirtualMonitor,
 };
+#[cfg(windows)]
+pub use wifi::stored_credential_ids;
 
 #[cfg(any(test, feature = "test-hooks"))]
 pub use ports::{BoardKind, MockPorts};

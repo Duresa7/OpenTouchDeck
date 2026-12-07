@@ -350,6 +350,7 @@ impl Integration for Registered {
                         ("cover".into(), StreamType::Image),
                         ("state".into(), StreamType::Number),
                     ])),
+                    warn: None,
                     input: false,
                 },
                 PresetTile {
@@ -358,6 +359,7 @@ impl Integration for Registered {
                     action: json!({"type":"widget","source":ID,"account":"","field":UP_NEXT_STREAM}),
                     render: None,
                     streams: None,
+                    warn: None,
                     input: false,
                 },
             ],

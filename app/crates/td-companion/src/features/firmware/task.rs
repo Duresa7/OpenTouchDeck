@@ -224,7 +224,10 @@ impl Words {
                 channel_in(details, "bundle"),
                 channel_in(details, "channel")
             ),
-            "firmware.bundle_invalid" => "That file isn't a Firmware file for this Device.".into(),
+            "firmware.bundle_invalid" => {
+                "Couldn't verify this Firmware file. Download it from an Open TouchDeck release."
+                    .into()
+            }
             "firmware.bundle_not_found" => "That file expired. Choose it again, then retry.".into(),
             "system.dialog_open" => {
                 "A file dialog is already open on this PC. Close it, then retry.".into()

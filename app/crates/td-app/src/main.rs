@@ -23,6 +23,11 @@
 use std::process::ExitCode;
 use td_companion::companion::{Companion, Config};
 
+#[cfg(windows)]
+mod install_process;
+#[cfg(windows)]
+mod uninstall;
+
 #[cfg(feature = "mock")]
 mod mock_data;
 
@@ -163,12 +168,29 @@ fn parse(args: &[String]) -> Result<Args, Box<dyn std::error::Error>> {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args.as_slice() == ["--uninstall-cleanup"] {
+        return Ok(uninstall::run()?);
+    }
+    let args = parse(&args)?;
     // Before any window or the tray, so both carry the app's identity.
     #[cfg(windows)]
     td_companion::tray::set_app_identity()?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args = parse(&args)?;
     let data = td_core::app_dirs::data_dir().ok_or("no app data folder")?;
+    #[cfg(windows)]
+    let quit_event = {
+        // Register before touching app data. Uninstall holds this gate until cleanup finishes.
+        let _gate = install_process::gate(1_000)?;
+        let event = install_process::register()?;
+        if args.mock.is_none()
+            && let Err(error) =
+                uninstall::migrate(&data, &td_core::app_dirs::Dirs::current().config)
+        {
+            eprintln!("Open TouchDeck: {error}");
+        }
+        event
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("companion")
@@ -191,6 +213,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let companion = runtime.block_on(Companion::start(config))?;
     let handle = companion.handle();
+    #[cfg(windows)]
+    runtime.spawn(install_process::listen(quit_event, handle.clone()));
     #[cfg(feature = "mock")]
     if let Some(display) = args.virtual_device
         && handle.virtual_devices().get().is_none()
@@ -214,7 +238,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "mock")]
     if let (Some(kinds), Some((ports, _))) = (&args.mock, handle.devices().mock()) {
         use td_companion::features::firmware::ConsentAnswer;
-        handle.firmware().script(vec![ConsentAnswer::Accept; 1024]);
+        // TOUCHDECK_NATIVE_APPROVALS keeps the real file picker and consent dialogs, as it does for commands.
+        if std::env::var_os("TOUCHDECK_NATIVE_APPROVALS").is_none() {
+            handle.firmware().script(vec![ConsentAnswer::Accept; 1024]);
+        }
         for (n, kind) in kinds.iter().enumerate() {
             let serial = format!("mock{:04}", n + 1);
             if let Some(data) = args.data

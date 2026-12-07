@@ -2,7 +2,7 @@
 // Exports both `DeviceSettingsContent` (for embedding inside SettingsPage's ScrollingPage)
 // and `DeviceSettingsPage` (standalone ScrollingPage for direct sub "device:<id>" hosting).
 import { Theme } from "theme.slint";
-import { ActionButton, BackButton, Choice, FluentCard, FocusOutline, Glyph, Hint, InfoBar, ProgressBar, Segmented, SettingRow, Severity, StatusDot, SubTabs, TextField } from "controls.slint";
+import { ActionButton, BackButton, Choice, FluentCard, FocusOutline, Glyph, Hint, InfoBar, ProgressBar, Segmented, SettingRow, Severity, StatusDot, SubTabs, SwitchFace, TextField } from "controls.slint";
 import { ScrollingPage, Focus } from "page.slint";
 import { ClockSettings, ClockFaceInfo, ClockFonts, ClockFace } from "clock.slint";
 import { ClockColourButton } from "colour-picker.slint";
@@ -156,8 +156,6 @@ component LocalSwitch inherits Rectangle {
 
     property <length> w: 40px * Theme.icon-scale;
     property <length> h: 20px * Theme.icon-scale;
-    property <length> knob-d: 12px * Theme.icon-scale;
-    property <length> inset: 3px * Theme.icon-scale;
 
     accessible-role: switch;
     accessible-label: self.label;
@@ -176,41 +174,16 @@ component LocalSwitch inherits Rectangle {
     width: self.w;
     height: max(Theme.control-height, self.h);
 
-    track := Rectangle {
+    track := SwitchFace {
         x: 0;
         y: (parent.height - self.height) / 2;
         width: root.w;
         height: root.h;
-        border-radius: self.height / 2;
-        border-width: root.checked && !Theme.high-contrast ? 0px : 1px;
-        border-color: !root.enabled
-            ? Theme.disabled-text
-            : Theme.high-contrast
-            ? (root.checked ? Theme.contrast.highlight : Theme.contrast.window-text)
-            : Theme.tertiary-text;
-        background: root.checked
-            ? (root.enabled ? Theme.accent : Theme.disabled-fill)
-            : Theme.high-contrast
-            ? Theme.contrast.window
-            : transparent;
-        animate background, border-color { duration: Theme.fade(150ms); }
-
-        knob := Rectangle {
-            width: root.knob-d;
-            height: root.knob-d;
-            border-radius: self.height / 2;
-            y: (parent.height - self.height) / 2;
-            x: root.checked ? parent.width - self.width - root.inset - 1px : root.inset + 1px;
-            background: root.checked
-                ? (Theme.high-contrast ? Theme.contrast.highlight-text : Theme.accent-text)
-                : !root.enabled
-                ? Theme.disabled-text
-                : Theme.secondary-text;
-            animate x {
-                duration: Theme.move(150ms);
-                easing: cubic-bezier(0.23, 1, 0.32, 1);
-            }
-        }
+        checked: root.checked;
+        enabled: root.enabled;
+        has-hover: touch.has-hover;
+        pressed: touch.pressed;
+        has-focus: keys.has-focus;
     }
 
     keys := FocusScope {
@@ -237,14 +210,6 @@ component LocalSwitch inherits Rectangle {
             Theme.pointer();
             root.toggled(!root.checked);
         }
-    }
-
-    if keys.has-focus: FocusOutline {
-        x: -3px;
-        y: track.y - 3px;
-        width: root.w + 6px;
-        height: root.h + 6px;
-        radius: root.h / 2;
     }
 }
 

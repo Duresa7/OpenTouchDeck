@@ -71,6 +71,7 @@ impl Rejected {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceCopy {
     document: Document,
+    authored: Option<Document>,
     revision: String,
 }
 impl DeviceCopy {
@@ -79,6 +80,9 @@ impl DeviceCopy {
     }
     pub fn revision(&self) -> &str {
         &self.revision
+    }
+    fn matches_draft(&self, document: &Document) -> bool {
+        &self.document == document || self.authored.as_ref() == Some(document)
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +114,7 @@ impl Draft {
             && self
                 .known
                 .as_ref()
-                .is_some_and(|known| known.document == self.document)
+                .is_some_and(|known| known.matches_draft(&self.document))
     }
     /// One effective Tile value for every consumer, including values refused by admission.
     /// Diagnostics are available alongside it in rejected().
@@ -375,13 +379,22 @@ impl Editor {
     pub fn receive(&mut self, layout: Layout, revision: String) -> Result<(), EditorError> {
         let document = Document::admit(layout)?;
         let slot = &mut self.drafts[index(document.layout().orientation)];
-        let remote = DeviceCopy { document, revision };
+        let authored = slot
+            .as_ref()
+            .and_then(|draft| draft.known.as_ref())
+            .filter(|known| known.document == document)
+            .and_then(|known| known.authored.clone());
+        let remote = DeviceCopy {
+            document,
+            authored,
+            revision,
+        };
         self.receive_serial[index(remote.document.layout().orientation)] += 1;
         if let Some(draft) = slot {
             draft.unconfirmed = false;
         }
         match slot {
-            Some(draft) if draft.document != remote.document || !draft.rejected.is_empty() => {
+            Some(draft) if !remote.matches_draft(&draft.document) || !draft.rejected.is_empty() => {
                 draft.conflict = Some(remote)
             }
             Some(draft) => {
@@ -459,30 +472,75 @@ impl Editor {
         displayed: Layout,
         revision: String,
     ) -> Result<(), EditorError> {
+        self.finish_verified_push(plan, displayed, revision, false)
+    }
+
+    fn finish_verified_push(
+        &mut self,
+        plan: PushPlan,
+        displayed: Layout,
+        revision: String,
+        allow_downgrade: bool,
+    ) -> Result<(), EditorError> {
         if plan.device != self.device {
             return Err(EditorError::StalePush);
         }
         let received_since =
             self.receive_serial[index(plan.layout().orientation)] != plan.receive_serial;
         let draft = self.draft_mut(plan.layout().orientation)?;
+        let wire = Document::admit(displayed)?;
+        // A read of this very send that landed mid-send was taken as a conflict, because the
+        // Device holds the downgraded copy and the draft is the authored one. It is the send.
+        if allow_downgrade
+            && received_since
+            && draft.known == plan.baseline
+            && draft
+                .conflict
+                .as_ref()
+                .is_some_and(|remote| remote.document == wire)
+            && wire.layout()
+                == plan
+                    .layout()
+                    .for_schemas(&[u32::from(wire.layout().schema)])
+                    .as_ref()
+            && let Some(remote) = draft.conflict.take()
+        {
+            draft.known = Some(remote);
+        }
         let identical_receive = received_since
             && draft
                 .known
                 .as_ref()
-                .is_some_and(|known| known.document == plan.document)
+                .is_some_and(|known| known.document == wire)
             && draft.known != plan.baseline;
         if (draft.known != plan.baseline && !identical_receive) || draft.conflict.is_some() {
             return Err(EditorError::StalePush);
         }
-        if Document::admit(displayed)? != plan.document {
+        let authored = if wire == plan.document {
+            None
+        } else if allow_downgrade
+            && wire.layout()
+                == plan
+                    .layout()
+                    .for_schemas(&[u32::from(wire.layout().schema)])
+                    .as_ref()
+        {
+            Some(plan.document)
+        } else {
             return Err(EditorError::PushMismatch);
-        }
+        };
         draft.unconfirmed = false;
         if identical_receive {
+            if let Some(known) = &mut draft.known
+                && authored.is_some()
+            {
+                known.authored = authored;
+            }
             return Ok(());
         }
         draft.known = Some(DeviceCopy {
-            document: plan.document,
+            document: wire,
+            authored,
             revision,
         });
         Ok(())
@@ -572,12 +630,15 @@ struct StoredDraft {
 #[derive(Serialize, Deserialize)]
 struct StoredCopy {
     layout: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authored: Option<String>,
     revision: String,
 }
 impl From<&DeviceCopy> for StoredCopy {
     fn from(copy: &DeviceCopy) -> Self {
         Self {
             layout: text(&copy.document),
+            authored: copy.authored.as_ref().map(text),
             revision: copy.revision.clone(),
         }
     }
@@ -588,9 +649,79 @@ impl StoredCopy {
         if document.layout().orientation != orientation {
             return Err(bad_storage("Device copy orientation differs from draft").into());
         }
+        let authored = self
+            .authored
+            .map(|source| Document::parse(source.as_bytes()))
+            .transpose()?;
+        if authored
+            .as_ref()
+            .is_some_and(|authored| authored.layout().orientation != orientation)
+        {
+            return Err(bad_storage("Authored copy orientation differs from draft").into());
+        }
         Ok(DeviceCopy {
             document,
+            authored,
             revision: self.revision,
         })
+    }
+}
+
+#[cfg(test)]
+mod downgrade_tests {
+    use super::*;
+
+    #[test]
+    fn a_downgraded_readback_during_send_is_not_a_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().into(), "mock0001").unwrap();
+        let graph =
+            Layout::parse(include_bytes!("../../../../schema/examples/graph.json")).unwrap();
+        let orientation = graph.orientation;
+        editor.receive(graph, "before".into()).unwrap();
+        editor
+            .edit(
+                orientation,
+                Edit::Label {
+                    tile: "cpu".into(),
+                    label: "Sending".into(),
+                },
+            )
+            .unwrap();
+        let plan = editor
+            .prepare_push(orientation, Capabilities::default())
+            .unwrap();
+        let authored = plan.layout().clone();
+        let wire = authored.for_schemas(&[1, 2]).into_owned();
+        assert_eq!(wire.schema, 2);
+        editor.receive(wire.clone(), "newer".into()).unwrap();
+        editor
+            .finish_verified_push(plan, wire, "older".into(), true)
+            .unwrap();
+        let draft = editor.draft(orientation).unwrap();
+        assert!(draft.is_sent());
+        assert_eq!(draft.layout(), &authored);
+        assert_eq!(
+            editor
+                .prepare_push(orientation, Capabilities::default())
+                .unwrap()
+                .expected_revision(),
+            Some("newer")
+        );
+    }
+
+    #[test]
+    fn a_downgraded_copy_outside_a_send_never_marks_the_draft_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().into(), "mock0001").unwrap();
+        let graph =
+            Layout::parse(include_bytes!("../../../../schema/examples/graph.json")).unwrap();
+        let orientation = graph.orientation;
+        let older = graph.for_schemas(&[1, 2]).into_owned();
+        editor.receive(older.clone(), "before".into()).unwrap();
+        // The draft gains only the unit and warn the Device copy lacks, and is never sent.
+        editor.start(graph).unwrap();
+        editor.receive(older, "again".into()).unwrap();
+        assert!(!editor.draft(orientation).unwrap().is_sent());
     }
 }

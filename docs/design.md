@@ -362,7 +362,7 @@ On the canvas, the editor adds marks the Device never draws, in screen pixels:
 | Size: 1 × 1, 2 × 1, 2 × 2 | Display: Graph and value, or Value only (graph Tiles) |
 | When tapped | History (graph Tiles) |
 | When held. "Nothing" is a real choice and uses `--ink-2` | Accent: the four Live tile accents as shortcuts, and a custom color picker |
-| | Size. Sizes the Tile can't draw are disabled, such as 1 × 1 for a graph |
+| | Size. Sizes the Tile can't draw are disabled |
 
 **Add Tile** replaces the inspector while it's open, so the Page and the target cell stay in view. A popover from the header button would cover the canvas.
 
@@ -390,14 +390,14 @@ The Custom Integration's line says what the user gets, not how it works; URLs, J
 | Open toggle | `--fill-active` while `aria-expanded="true"` |
 | Disabled | No border, `--fill-disabled`, `--ink-disabled`, `cursor: not-allowed`, no press |
 
-Pressing a button scales it to `--press-scale`.
+Pressing a button scales it to `--press-scale`. The 2.0 app draws buttons in the chosen look ([Looks](#looks)).
 
 ### Fields
 
 - **Label:** 12/620 `--ink-2`, 8px above the control.
 - **Input and select:** 36 tall, radius 8, a 1px `--line-control` edge on `--surface-raised`. A select is a button showing the value and an up-down chevron in `--ink-2`, with an optional leading icon.
 - **Segmented control:** a `--fill-hover` track with a `--line` ring and 2px padding. Segments are 28 tall at 12/520 in `--ink-2`. The chosen one is `--surface-raised` with `--ink` and a hairline ring. A disabled segment uses `--ink-disabled`.
-- **Switch:** 40 × 24. Off is `--line-control`, on is `--live-ink`, and the 20px white thumb slides across.
+- **Switch:** drawn in the chosen look ([Looks](#looks)); 1.x: 40 × 24. Off is `--line-control`, on is `--live-ink`, and the 20px white thumb slides across.
 - **Slider:** a 6px `--surface-inset` track with a `--line` ring, an `--accent` fill and an 18px white thumb ringed in `--line-control`.
 - **Swatches:** 28px circles. The chosen one shows a check, a 2px `--surface` gap and a 2px `--ink` ring. The check is white on Tile colors and `--screen-bg` on the light accents.
 
@@ -416,6 +416,25 @@ Popovers and dialogs follow one rule. Opened from the keyboard, focus lands on t
 - **Status light:** an 8px dot before its words. Connected is `--live-led` with a 3px halo of the same color at 18%. Not connected is `--led-off`. Never beside a Device name or page title, and never as a connected count ([Status](#status)).
 - **Badge:** a 24 tall chip in `--signal-tint` with `--signal-ink` text at 12/620 and a 14px icon. Used for a Firmware update.
 - **Tooltip:** `--button-primary-bg` with `--button-primary-ink`, 12/520, radius 7, 5 × 9 padding, 8px from its trigger. A tooltip never repeats a visible label.
+
+### Looks
+
+Six spots in the app each come in several looks, chosen under **Settings › General › Look**. A choice applies at once, with no restart, and is saved in `window.json` beside the theme. **Reset to defaults** restores the defaults marked ★.
+
+| Spot | Looks |
+| --- | --- |
+| Switches | Standard (the WinUI oval) · Square (a squircle track with a flush thumb) · ★ Detent (a recessed groove with `I`/`O` marks and a keycap thumb with a live-LED pip) · Check (a capsule that shows a check when on) |
+| Buttons | Standard (flat) · Sheen (a 1px top light) · Keycap (a 2px bottom lip that compresses on press) · ★ Bevel (a top-lit gradient and a darker rim) |
+| Send | Ring (a progress ring) · Sweep (a fill that wipes across with the percent) · ★ Lights (five LEDs that step with progress and scan while the size is unknown) · Ticks (an 8-tick spinner over a 3px rail) · Plane (a paper plane and a 3px rail) |
+| Tabs | Underline (an accent bar) · ★ Tray (a recessed tray with a raised plate) · Rail (a neutral underline) · Sheet (a folder tab that docks into the page) · Capsule (a floating pill bar) |
+| Empty pages | Plain (words only, in the art's space) · Halo (rings behind an icon badge) · ★ Device (an unlit Device on a blueprint grid) · Brackets (a dashed slot with corner ticks) · Quiet (one bare glyph) |
+| Cards and confirmations | Flat · ★ Sheen (a top light; the confirmation is a pill with a decay hairline) · Bay (a recessed bay; a chip with a live-LED dot) · Layered (an outer shell around a raised panel; a ringed toast) |
+
+- **One component per spot** draws every look from the `Flavor` global, so a spot never has two copies of its drawing. A Settings preview sets the component's `look` instead.
+- **No layout shift.** Every look of a spot keeps the same outer size at every text scale, so switching looks moves nothing around it. `screens_tests/looks.rs` checks this at 1× and 2.25×.
+- **The same rules hold in every look:** accent blue only on primary actions, Standard switches and Underline tabs, no blur or glow, no size animation, focus rings only from the keyboard, and reduced motion turns scans and sweeps into still drawings.
+- **Previews are pictures.** The Look group's previews hold still, even with motion on, and add nothing to the accessibility tree or the tab order; each row is one radio group named "Switches: Detent" and so on.
+- The looks adapt patterns from Untitled UI, uiverse.io, beUI, Kumo and Lightswind. About › Licences credits each.
 
 ## Motion
 
@@ -487,10 +506,7 @@ Every screen token is RGB565-exact: red and blue are multiples of 8 and green a 
 | `--tile-accent-coral` | `#ff8868` | `0xFC4D` | `UI_RGB565(255, 136, 104)` |
 | `--tile-accent-mint` | `#60d4c0` | `0x66B8` | `UI_RGB565(96, 212, 192)` |
 
-Two screen colors are mixes rather than tokens, because they follow the user's accent:
-
-- **Graph area:** the accent mixed 14% into `--screen-tile`, which is `lv_color_mix(accent, tile, 36)`.
-- **Toggled-on Tile:** a 4px inset ring of `--screen-ink`.
+A **toggled-on Tile** draws a 4px inset ring of `--screen-ink`. Graph Tiles draw straight on `--screen-tile` with no area tint.
 
 ### Geometry
 
@@ -508,7 +524,21 @@ All values are screen pixels at 1024 × 600, landscape.
 | `--screen-pager-current` | 36 | Current Page pill width, `--screen-accent` |
 | `--screen-pager-bottom` | 18 | Pager distance from the bottom edge |
 
-Graph lines are 4px in the accent. A second series is 3px in `--screen-ink-2`. Bars are 8px on `--screen-track` with round ends; the volume bar is 28px with radius 10. A Tile that needs newer Firmware has no fill, a 3px `--screen-outline` ring, its label in `--screen-ink-2` and "Needs Firmware {x.y}" in `--screen-signal`.
+Bars are 8px on `--screen-track` with round ends; the volume bar is 28px with radius 10. A Tile that needs newer Firmware has no fill, a 3px `--screen-outline` ring, its label in `--screen-ink-2` and "Needs Firmware {x.y}" in `--screen-signal`.
+
+### Graphs
+
+Graph Tiles use a frameless Tufte sparkline with an end dot (one series per Tile, from 1 × 1 Tiles up) using only the bundled Archivo fonts:
+
+- **Header:** the newest value comes first, big, in Archivo Semibold (`--screen-ink`) with its unit (`42%`, `3.1 MB/s`, `1,284`). The Tile's label sits below it as a `--screen-ink-2` caption.
+- **No area tint:** the sparkline draws straight on `--screen-tile` with no plot box, no area fill, no axes and no gridlines.
+- **Stroke:** raw linear segments, `4px` wide on the 1024 × 600 Device (scaled by the Tile's `unit`), in the Tile's accent with round caps and joins. Never smoothed with splines.
+- **End dot:** a `10px` accent dot (`8px` on compact 1 × 1 Tiles) inside a `14px` (`12px`) `--screen-tile` knockout ring marks the newest reading when one is present.
+- **Gaps:** missing samples break the line into separate runs and are never drawn as `0`. The break itself marks the gap; drop separate gap ticks rather than drawing sub-3:1 dots. A single sample between two gaps draws as a dot.
+- **Scale and ceiling:** `%` Tiles always use a fixed `0–100` scale (clamping out-of-range readings) and show no ceiling label. Any other unit auto-scales from `0` to the next `1 / 2 / 5` ceiling and shows that ceiling as a small `--screen-ink-2` label at the top right (`5 MB/s`, `50`).
+- **Warn line:** when a Tile has a warn threshold inside the plot, draw one `2px` horizontal dashed line (`8px` dash, `6px` gap) in `--screen-signal` behind the sparkline. Draw no warn line when none is set.
+- **States:** with no reading at all, the headline is `--` in `--screen-ink-2` and a `--screen-ink-2` status light with `No data` sits on the caption row. When stale, the last headline value and sparkline dim to `stale-opacity` (0.6) while a `--screen-signal` status light with `Stale` sits on the caption row at full contrast. Never show a bare `!`.
+- **Contrast:** the sparkline, end dot, warn line and status light reach at least 3:1 against the Tile (and text reaches 4.5:1) in light, dark and high contrast.
 
 ### Fonts on the Device
 

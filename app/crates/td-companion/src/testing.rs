@@ -6,7 +6,8 @@ use crate::{
     actions::{FileGrants, GrantStore},
     api::{Ctx, Endpoint},
     devices::{
-        BoardKind, Config, DeviceId, DeviceSummary, InputSuppressed, LinkState, MockPorts, NewBoard,
+        BoardKind, Config, ControlLayout, ControlLayoutUnavailable, DeviceId, DeviceSummary,
+        InputSuppressed, LinkState, MockPorts, NewBoard,
     },
 };
 use futures_util::StreamExt;
@@ -300,12 +301,22 @@ impl TestCompanion {
         self.settle(&id).await;
         id
     }
-    /// Waits until the work that follows a connection has reached the Device: the photo frame's
-    /// clock set and idle read, and the Live router's first read of the Layout, which takes a round
-    /// that starts after the connection. Only the heartbeat keeps talking to the Device after this.
+    /// Waits for the photo frame's clock and idle requests and for the Live router to publish
+    /// the outcome of its initial Layout check for this Device.
     async fn settle(&self, id: &DeviceId) {
         self.until(|td| td.ctx.photos.synced(id)).await;
-        self.let_live_rounds_run(2).await;
+        self.until(|td| {
+            td.device(id).is_some_and(|device| {
+                matches!(device.link, LinkState::Connected { .. })
+                    && !matches!(
+                        device.control_layout,
+                        ControlLayout::Unavailable {
+                            reason: ControlLayoutUnavailable::Checking,
+                        }
+                    )
+            })
+        })
+        .await;
     }
     /// Plugs in a board that isn't a Device and waits until it's a New board.
     pub async fn plug_board(&self, id: &str, kind: BoardKind) -> NewBoard {
@@ -570,22 +581,22 @@ impl TestCompanion {
     pub fn release_jobs(&self) {
         self.ctx.jobs.release();
     }
-    /// Reads the Job until it finishes, as `companion.jobs.wait` does.
+    /// Waits for the Job's terminal state in the in-process Companion.
     pub async fn wait(&self, job: &crate::jobs::Job) -> crate::jobs::Job {
-        use crate::features::jobs::{Get, JobPath};
-        let path = || JobPath {
-            job: job.id.clone(),
-        };
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        use crate::{companion::RecvError, events::Change};
+        let mut changes = self.ctx.events.subscribe();
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let job = self
-                    .call::<Get>(path(), crate::api::NoQuery, ())
-                    .await
-                    .unwrap();
-                if job.state.finished() {
-                    return job;
+                let latest = self.ctx.jobs.get(&job.id).expect("the Job still exists");
+                if latest.state.finished() {
+                    return latest;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                match changes.recv().await {
+                    Ok(Change::Stopping) | Err(RecvError::Closed) => {
+                        panic!("the Companion stopped while waiting for Job {}", job.id)
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                }
             }
         })
         .await

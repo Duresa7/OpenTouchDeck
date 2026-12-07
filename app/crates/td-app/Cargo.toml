@@ -1,6 +1,6 @@
 [package]
 name = "td-app"
-version = "2.0.1"
+version = "2.0.2"
 edition.workspace = true
 # Our own source files are Apache-2.0, like the rest of the repository. This crate links Slint,
 # which we use under GPL-3.0-only, so the program it builds is distributed as GPL-3.0-only
@@ -10,6 +10,7 @@ license = "GPL-3.0-only"
 rust-version = "1.92"
 publish = false
 description = "Open TouchDeck 2.0: the Companion and its native Slint window in one program."
+default-run = "td-app"
 
 [features]
 # `--mock-devices N`: run on mock Devices for development and screenshots. Never in a release.
@@ -37,6 +38,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "signal", "sync"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Foundation", "UI_ViewManagement", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_SystemInformation", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
+    "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry",
+    "Win32_System_Threading", "Win32_UI_Shell",
+] }
 
 # The desktop portal's text size and contrast settings. Slint and the keyring already build zbus.
 [target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]

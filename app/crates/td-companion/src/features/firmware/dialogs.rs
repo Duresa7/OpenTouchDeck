@@ -5,6 +5,9 @@ use std::{
     time::Duration,
 };
 
+const UNSIGNED_TITLE: &str = "Install your own Firmware?";
+const INSTALL: &str = "Install";
+
 #[cfg(windows)]
 fn powershell(script: &str, text: &str) -> Command {
     use std::os::windows::process::CommandExt;
@@ -108,6 +111,10 @@ fn wait_or_kill(mut child: Child, closed: &(dyn Fn() -> bool + Sync)) -> Option<
 pub fn confirm(c: &Confirmation, closed: &(dyn Fn() -> bool + Sync)) -> bool {
     let text = c.text();
     #[cfg(windows)]
+    if c.unsigned {
+        return windows::confirm_unsigned(&text, closed);
+    }
+    #[cfg(windows)]
     let mut command = powershell(
         r#"Add-Type -AssemblyName System.Windows.Forms; [Console]::Write([System.Windows.Forms.MessageBox]::Show($env:TD_DIALOG_TEXT, 'Open TouchDeck Firmware', 'YesNo', 'Warning', 'Button2'))"#,
         &text,
@@ -116,6 +123,17 @@ pub fn confirm(c: &Confirmation, closed: &(dyn Fn() -> bool + Sync)) -> bool {
     let mut command = {
         let mut command = Command::new("zenity");
         command.args(["--question", "--default-cancel", "--text", &text]);
+        if c.unsigned {
+            command.args([
+                "--title",
+                UNSIGNED_TITLE,
+                "--ok-label",
+                INSTALL,
+                "--cancel-label",
+                "Cancel",
+                "--no-markup",
+            ]);
+        }
         command
     };
     let Ok(child) = command
@@ -130,6 +148,77 @@ pub fn confirm(c: &Confirmation, closed: &(dyn Fn() -> bool + Sync)) -> bool {
         output.status.success()
             && (cfg!(not(windows)) || String::from_utf8_lossy(&output.stdout).trim() == "Yes")
     })
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::{INSTALL, UNSIGNED_TITLE};
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        UI::{
+            Controls::{
+                TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TD_WARNING_ICON,
+                TDCBF_CANCEL_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER,
+                TDF_SIZE_TO_CONTENT, TDM_CLICK_BUTTON, TDN_TIMER, TaskDialogIndirect,
+            },
+            WindowsAndMessaging::{IDCANCEL, IDOK, SendMessageW},
+        },
+    };
+
+    struct Callback<'a>(&'a (dyn Fn() -> bool + Sync));
+
+    unsafe extern "system" fn callback(
+        hwnd: HWND,
+        msg: u32,
+        _: usize,
+        _: isize,
+        data: isize,
+    ) -> i32 {
+        // TaskDialogIndirect calls back while the stack context in confirm_unsigned is alive.
+        let context = unsafe { &*(data as *const Callback<'_>) };
+        if msg == TDN_TIMER as u32 && (context.0)() {
+            unsafe { SendMessageW(hwnd, TDM_CLICK_BUTTON as u32, IDCANCEL as usize, 0) };
+        }
+        0
+    }
+
+    pub(super) fn confirm_unsigned(text: &str, closed: &(dyn Fn() -> bool + Sync)) -> bool {
+        let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+        let title = wide(UNSIGNED_TITLE);
+        let content = wide(text);
+        let install = wide(INSTALL);
+        let button = TASKDIALOG_BUTTON {
+            nButtonID: IDOK,
+            pszButtonText: install.as_ptr(),
+        };
+        let context = Callback(closed);
+        let config = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_CALLBACK_TIMER | TDF_SIZE_TO_CONTENT,
+            dwCommonButtons: TDCBF_CANCEL_BUTTON,
+            pszWindowTitle: title.as_ptr(),
+            Anonymous1: TASKDIALOGCONFIG_0 {
+                pszMainIcon: TD_WARNING_ICON,
+            },
+            pszContent: content.as_ptr(),
+            cButtons: 1,
+            pButtons: &button,
+            nDefaultButton: IDCANCEL,
+            pfCallback: Some(callback),
+            lpCallbackData: &context as *const _ as isize,
+            ..Default::default()
+        };
+        let mut selected = IDCANCEL;
+        let result = unsafe {
+            TaskDialogIndirect(
+                &config,
+                &mut selected,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        result >= 0 && selected == IDOK && !closed()
+    }
 }
 
 #[cfg(test)]

@@ -482,6 +482,11 @@ A Device's page in Settings, under **Devices**. The pencil beside the Device's n
 | Firmware declined, or consent not answered in 5 min | Declined on this PC. {device} still runs {version}. |
 | Firmware update cancelled | Update stopped. {device} still runs {version}. |
 | Firmware file expired | That file expired. Choose it again, then retry. |
+| Firmware file could not be verified | Couldn't verify this Firmware file. Download it from an Open TouchDeck release. |
+| Firmware file confirmation | It will replace this Device's Firmware. |
+| Unsigned Firmware file dialog title | Install your own Firmware? |
+| Unsigned Firmware file warning | It isn't signed by Open TouchDeck. Only install Firmware you built or trust. |
+| Unsigned Firmware file buttons (default Cancel) | Install, Cancel |
 | Firmware file, a file dialog is already open | A file dialog is already open on this PC. Close it, then retry. |
 | Restart button | Restart |
 | Restart progress | Restarting… |
@@ -704,6 +709,14 @@ The browser page Spotify returns to after sign-in. It never shows anything from 
 | Start at sign-in hint | Runs in the tray when you sign in to Windows, so your Devices work right away. |
 | Appearance label | Appearance |
 | Appearance options | Match Windows, Light, Dark |
+| Look group heading | Look |
+| Look, switches row and options | Switches: Standard, Square, Detent, Check |
+| Look, buttons row and options | Buttons: Standard, Sheen, Keycap, Bevel |
+| Look, send row and options | Send: Ring, Sweep, Lights, Ticks, Plane |
+| Look, tabs row and options | Tabs: Underline, Tray, Rail, Sheet, Capsule |
+| Look, empty pages row and options | Empty pages: Plain, Halo, Device, Brackets, Quiet |
+| Look, cards row and options | Cards: Flat, Sheen, Bay, Layered |
+| Look, reset link | Reset to defaults |
 | Paired browsers heading | Paired browsers |
 | Paired browsers, empty | No browsers paired. Choose Open in browser in the tray to pair one. |
 | Troubleshooting entry | Troubleshooting |
@@ -818,6 +831,7 @@ Opens from Settings, and from Get more icons in the icon picker.
 | No imported packs | Import an Iconify JSON file to search its icons here. Its license is yours to check. |
 | Imported license | Custom (you provided it) |
 | Import clash | A pack with the same prefix as “{file}” is already installed or offered above. |
+| Windows reserves the imported prefix | This isn't a usable Iconify JSON pack: Windows reserves this prefix. Change the prefix in the JSON file and import it again. |
 | Import too large | “{file}” is larger than 32 MB. |
 | Import invalid | “{file}” isn't an Iconify JSON pack. Choose an Iconify JSON file, such as icons.json. |
 | Too many imports | You can import up to 20 packs. Remove one, then import “{file}” again. |
@@ -1658,7 +1672,9 @@ GIF Tiles; Add Tile offers GIF only to a Device whose capabilities have `anim`.
 | Stream gone | {stream} (unknown) |
 | No numeric streams | Set up an Integration to draw a graph. |
 | Unsupported | Needs Firmware {x.y}. |
-| No fresh value (on the Device and in the preview) | -- |
+| Firmware graph marker without a fresh value | -- |
+| Virtual Device graph without a reading | --, No data |
+| Virtual Device graph with an expired reading | Stale |
 
 The stream picker groups streams by Integration and names each by its Preset
 tile. A stale graph keeps its last line at 60% opacity, as on the Device.

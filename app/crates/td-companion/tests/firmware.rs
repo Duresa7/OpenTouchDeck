@@ -24,9 +24,7 @@ impl Prompt {
 }
 impl Prompter for Prompt {
     fn pick(&self) -> Result<Option<Vec<u8>>, String> {
-        Ok(Some(
-            include_bytes!("../../td-link/tests/fixtures/touchdeck-test.tdfw").to_vec(),
-        ))
+        Ok(Some(include_bytes!("fixtures/signed-normal.tdfw").to_vec()))
     }
     fn confirm(&self, c: &Confirmation, closed: &(dyn Fn() -> bool + Sync)) -> bool {
         self.seen.lock().unwrap().push(c.clone());
@@ -578,6 +576,7 @@ async fn overlapping_file_pickers_are_rejected() {
             self.0.confirm(
                 &Confirmation {
                     question: "pick".into(),
+                    unsigned: false,
                     target: String::new(),
                     name: String::new(),
                     port: String::new(),
@@ -689,7 +688,7 @@ async fn downgrade_waits_for_exact_consent_and_suppresses_every_device() {
     struct VersionPrompt(Prompt);
     impl Prompter for VersionPrompt {
         fn pick(&self) -> Result<Option<Vec<u8>>, String> {
-            Ok(Some(include_bytes!("fixtures/firmware-v1.tdfw").to_vec()))
+            Ok(Some(include_bytes!("fixtures/signed-v1.tdfw").to_vec()))
         }
         fn confirm(&self, c: &Confirmation, closed: &(dyn Fn() -> bool + Sync)) -> bool {
             self.0.confirm(c, closed)
@@ -1027,7 +1026,13 @@ async fn pick_refuses_a_long_or_unprintable_version() {
     let td = TestCompanion::start().await;
     let id = td.plug_device("mocka").await;
     for version in ["9".repeat(65), "1.0.0\u{2028}Port: COM99".into()] {
-        td.firmware_prompter(Arc::new(Picker(bundle_with_version(&version))));
+        let bundle = bundle_with_version(&version);
+        assert!(
+            td_link::bundle::Bundle::parse(&bundle)
+                .unwrap_err()
+                .contains("manifest version")
+        );
+        td.firmware_prompter(Arc::new(Picker(bundle)));
         let response = td
             .request::<Pick>((), NoQuery, &FirmwareTarget { device: id.clone() })
             .send()
@@ -1047,9 +1052,7 @@ async fn pick_outlives_the_whole_request_limit() {
     impl Prompter for SlowPicker {
         fn pick(&self) -> Result<Option<Vec<u8>>, String> {
             std::thread::sleep(std::time::Duration::from_millis(600));
-            Ok(Some(
-                include_bytes!("../../td-link/tests/fixtures/touchdeck-test.tdfw").to_vec(),
-            ))
+            Ok(Some(include_bytes!("fixtures/signed-normal.tdfw").to_vec()))
         }
         fn confirm(&self, _: &Confirmation, _: &(dyn Fn() -> bool + Sync)) -> bool {
             false
@@ -1347,8 +1350,6 @@ async fn diagnostics_follow_the_hello_after_an_update() {
 
 const NORMAL_BUILD: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const RADIO_BUILD: &str = "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f";
-const RADIO_BUNDLE: &[u8] =
-    include_bytes!("../../td-link/tests/fixtures/touchdeck-test-radio.tdfw");
 
 fn channel_of(td: &TestCompanion, id: &td_companion::devices::DeviceId) -> Option<FirmwareChannel> {
     td.device(id).and_then(|d| d.firmware).map(|f| f.channel)
@@ -1605,7 +1606,9 @@ async fn a_bundle_of_the_other_build_is_refused_unless_asked_for() {
     let id = td.plug_device("mocka").await;
 
     // A radio file is never the normal build's update.
-    td.firmware_prompter(Arc::new(Picker(RADIO_BUNDLE)));
+    td.firmware_prompter(Arc::new(Picker(include_bytes!(
+        "fixtures/signed-radio.tdfw"
+    ))));
     let info = td
         .call::<Pick>((), NoQuery, FirmwareTarget { device: id.clone() })
         .await
@@ -1635,7 +1638,7 @@ async fn a_bundle_of_the_other_build_is_refused_unless_asked_for() {
     // A normal file on a radio Device is refused the same way.
     run_radio_build(&td, "mocka", &id).await;
     td.firmware_prompter(Arc::new(Picker(include_bytes!(
-        "../../td-link/tests/fixtures/touchdeck-test.tdfw"
+        "fixtures/signed-normal.tdfw"
     ))));
     let info = td
         .call::<Pick>((), NoQuery, FirmwareTarget { device: id.clone() })

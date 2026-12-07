@@ -26,6 +26,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("image", "MIT OR Apache-2.0"),
     ("inventory", "MIT OR Apache-2.0"),
     ("keyring", "MIT OR Apache-2.0"),
+    ("keyring-core", "MIT OR Apache-2.0"),
     ("libc", "MIT OR Apache-2.0"),
     ("mdns-sd", "Apache-2.0 OR MIT"),
     ("minisign-verify", "MIT"),
@@ -63,6 +64,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("windows", "MIT OR Apache-2.0"),
     ("windows-core", "MIT OR Apache-2.0"),
     ("windows-future", "MIT OR Apache-2.0"),
+    ("windows-native-keyring-store", "MIT OR Apache-2.0"),
     ("windows-sys", "MIT OR Apache-2.0"),
     ("x25519-dalek", "BSD-3-Clause"),
     ("zbus", "MIT"),
@@ -71,6 +73,37 @@ pub const COMPONENTS: &[(&str, &str)] = &[
 ];
 /// The licence Open TouchDeck takes Slint under.
 const SLINT_LICENSE: &str = "GPL-3.0-only";
+
+const UNTITLED_UI: &str = "Untitled UI React (free) · MIT\nuntitledui.com/react/components";
+const UIVERSE: &str = "Uiverse.io · MIT";
+const BEUI: &str = "beUI · MIT · beui.dev";
+const KUMO: &str = "Kumo · MIT · kumo-ui.com";
+const LIGHTSWIND: &str = "Lightswind · Terms at lightswind.com/license";
+
+/// Sources for the adapted Settings looks, shown alongside the crate licences.
+pub(crate) const LOOK_CREDITS: &[(&str, &[&str])] = &[
+    ("Switches · Square", &[KUMO]),
+    ("Switches · Detent", &[UIVERSE]),
+    ("Switches · Check", &[UIVERSE, UNTITLED_UI]),
+    ("Buttons · Sheen", &[UNTITLED_UI]),
+    ("Buttons · Keycap", &[UIVERSE]),
+    ("Buttons · Bevel", &[KUMO]),
+    ("Send · Sweep", &[BEUI, UNTITLED_UI]),
+    ("Send · Lights", &[UIVERSE]),
+    ("Send · Ticks", &[UNTITLED_UI]),
+    ("Send · Plane", &[BEUI]),
+    ("Tabs · Tray", &[UNTITLED_UI, KUMO]),
+    ("Tabs · Rail", &[KUMO]),
+    ("Tabs · Sheet", &[BEUI]),
+    ("Tabs · Capsule", &[LIGHTSWIND]),
+    ("Empty pages · Halo", &[UNTITLED_UI]),
+    ("Empty pages · Device", &[UNTITLED_UI]),
+    ("Empty pages · Brackets", &[UIVERSE]),
+    ("Empty pages · Quiet", &[KUMO]),
+    ("Cards · Sheen", &[UNTITLED_UI, UIVERSE]),
+    ("Cards · Bay", &[BEUI]),
+    ("Cards · Layered", &[KUMO]),
+];
 
 /// Licences' Trademarks line. The marks it names are in `ui/marks` (see its README).
 pub const TRADEMARKS: &str = "These marks belong to their owners. Windows is a trademark of Microsoft. Apple and macOS are trademarks of Apple. Linux is a trademark of Linus Torvalds. Spotify is a trademark of Spotify AB. CLIProxyAPI, Brandfetch and OpenAI belong to their owners, as do the logos in Icon packs. Showing them doesn't mean they endorse Open TouchDeck.";
@@ -84,6 +117,10 @@ pub(crate) fn fill(ui: &AppWindow) {
             name: (*name).into(),
             license: (*license).into(),
         })
+        .chain(LOOK_CREDITS.iter().map(|(name, sources)| Component {
+            name: (*name).into(),
+            license: sources.join("\n").into(),
+        }))
         .collect();
     ui.set_components(ModelRc::from(Rc::new(VecModel::from(components))));
     ui.set_trademarks(TRADEMARKS.into());

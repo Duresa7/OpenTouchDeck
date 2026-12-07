@@ -1,4 +1,5 @@
 use super::*;
+use crate::{Flavor, prefs::FlavorPrefs};
 
 impl Rig {
     /// Opens the Device page's `name` tab (General, Screen, Wireless or Firmware), as a click on it
@@ -258,8 +259,9 @@ fn a_board_whose_firmware_cannot_keep_a_name_keeps_it_on_this_pc() {
     assert_eq!(rig.handle().devices().pc_name(&id), None);
 
     rig.type_and_enter("Name", "Desk left");
-    rig.until("the name to be kept", |r| {
-        r.app.ui.get_device_page().name_saved == 1
+    rig.until("the saved name to appear", |r| {
+        let page = r.app.ui.get_device_page();
+        page.name_saved == 1 && page.name == "Desk left" && page.notice == "Saved"
     });
     let page = rig.app.ui.get_device_page();
     assert!(!page.name_invalid);
@@ -485,6 +487,71 @@ fn pc_settings_keep_the_update_switch_and_appearance() {
     rig.one("Dark", AccessibleRole::RadioButton)
         .invoke_accessible_default_action();
     rig.until("dark", |r| r.app.ui.global::<Theme>().get_dark());
+}
+
+fn look_ids(ui: &crate::AppWindow) -> [SharedString; 6] {
+    let flavor = ui.global::<Flavor>();
+    [
+        flavor.get_switches(),
+        flavor.get_buttons(),
+        flavor.get_send(),
+        flavor.get_tabs(),
+        flavor.get_empty(),
+        flavor.get_cards(),
+    ]
+}
+
+#[test]
+fn changing_and_resetting_looks_updates_the_window_and_file() {
+    const DEFAULTS: [&str; 6] = ["detent", "bevel", "lights", "tray", "device", "sheen"];
+    let rig = Rig::start(960.0);
+    rig.go(Page::Settings, "");
+    let data_dir = rig.dir.path().join("data");
+    let prefs = Prefs::load(&data_dir);
+    assert_eq!(look_ids(&rig.app.ui), DEFAULTS);
+    assert!(prefs.value.flavor.is_default());
+
+    let mut expected = FlavorPrefs::default();
+    let mut ids = DEFAULTS;
+    for (index, (spot, id)) in [
+        ("switches", "square"),
+        ("buttons", "keycap"),
+        ("send", "plane"),
+        ("tabs", "sheet"),
+        ("empty", "halo"),
+        ("cards", "bay"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rig.screens.set_look(spot, id);
+        ids[index] = id;
+        expected = expected.with_look(spot, id).unwrap();
+        assert_eq!(look_ids(&rig.app.ui), ids);
+        let saved = Prefs::load(&data_dir).value.flavor;
+        assert_eq!(saved, expected);
+        assert!(!saved.is_default());
+    }
+
+    let saved_file = std::fs::read(prefs.path()).unwrap();
+    rig.screens.set_look("switches", "halo");
+    rig.screens.set_look("unknown", "square");
+    assert_eq!(look_ids(&rig.app.ui), ids);
+    assert_eq!(std::fs::read(prefs.path()).unwrap(), saved_file);
+
+    let reopened = App::new(Options {
+        data_dir: data_dir.clone(),
+        config: td_core::app_dirs::Dirs {
+            config: rig.dir.path().join("config"),
+        },
+        close_to_tray: false,
+    })
+    .unwrap();
+    assert_eq!(look_ids(&reopened.ui), ids);
+
+    rig.screens.reset_looks();
+    assert_eq!(look_ids(&rig.app.ui), DEFAULTS);
+    assert!(Prefs::load(&data_dir).value.flavor.is_default());
 }
 
 #[test]

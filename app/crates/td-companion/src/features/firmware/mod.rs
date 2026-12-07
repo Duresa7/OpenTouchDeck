@@ -2,6 +2,7 @@
 //! Access it through `companion::Handle::firmware`; the local web API is only an adapter.
 mod api;
 pub(crate) mod dialogs;
+mod package;
 mod task;
 mod workflow;
 use crate::{
@@ -36,9 +37,15 @@ const TEST_BUNDLE: &[u8] = include_bytes!("../../../../td-link/tests/fixtures/to
 #[cfg(any(test, feature = "test-hooks"))]
 const TEST_RADIO_BUNDLE: &[u8] =
     include_bytes!("../../../../td-link/tests/fixtures/touchdeck-test-radio.tdfw");
+#[cfg(any(test, feature = "test-hooks"))]
+const TEST_KEY: &str = include_str!("../../../tests/fixtures/firmware-test.pub");
+#[cfg(any(test, feature = "test-hooks"))]
+const SIGNED_TEST_BUNDLE: &[u8] = include_bytes!("../../../tests/fixtures/signed-normal.tdfw");
 #[derive(Clone, Debug)]
 pub struct Confirmation {
     pub question: String,
+    /// True for an unsigned Firmware file picked by the user.
+    pub unsigned: bool,
     pub target: String,
     pub name: String,
     pub port: String,
@@ -51,8 +58,13 @@ pub struct Confirmation {
 }
 impl Confirmation {
     pub fn text(&self) -> String {
+        let warning = if self.unsigned {
+            "\nIt isn't signed by Open TouchDeck. Only install Firmware you built or trust."
+        } else {
+            ""
+        };
         format!(
-            "{}\nTarget: {} ({})\nPort: {}\nCurrent: {}\nCurrent build: {}\nBundle: {} ({} build)\nBuild: {}",
+            "{}{warning}\nTarget: {} ({})\nPort: {}\nCurrent: {}\nCurrent build: {}\nBundle: {} ({} build)\nBuild: {}",
             self.question,
             shown(&self.name),
             shown(&self.target),
@@ -152,7 +164,7 @@ struct Scripted(Mutex<std::collections::VecDeque<ConsentAnswer>>);
 #[cfg(any(test, feature = "test-hooks"))]
 impl Prompter for Scripted {
     fn pick(&self) -> Result<Option<Vec<u8>>, String> {
-        Ok(Some(TEST_BUNDLE.to_vec()))
+        Ok(Some(SIGNED_TEST_BUNDLE.to_vec()))
     }
     fn confirm(&self, _: &Confirmation, closed: &(dyn Fn() -> bool + Sync)) -> bool {
         loop {
@@ -176,6 +188,7 @@ struct Picked {
     target: DeviceId,
     until: Instant,
     bundle: Arc<Bundle>,
+    unsigned: bool,
 }
 #[derive(Clone)]
 pub struct Firmware {
@@ -188,6 +201,7 @@ pub struct Firmware {
     picked: Arc<Mutex<HashMap<String, Picked>>>,
     dialog: Arc<AtomicBool>,
     prompter: Arc<Mutex<Arc<dyn Prompter>>>,
+    bundle_key: &'static str,
     /// The normal build and, when it carries one, the radio build. Fixed at build time; only tests change it.
     bundles: Arc<Mutex<Bundles>>,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -204,16 +218,21 @@ impl Firmware {
     ) -> Self {
         let bytes: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundled.tdfw"));
         let radio: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundled-radio.tdfw"));
+        let bundle_key = package::RELEASE_KEY;
+        let require_signature = option_env!("TOUCHDECK_REQUIRE_SIGNED_FIRMWARE") == Some("1");
         #[cfg(any(test, feature = "test-hooks"))]
-        let (bytes, radio) = if mock {
-            (TEST_BUNDLE, TEST_RADIO_BUNDLE)
+        let (bytes, radio, bundle_key, require_signature) = if mock {
+            (TEST_BUNDLE, TEST_RADIO_BUNDLE, TEST_KEY, false)
         } else {
-            (bytes, radio)
+            (bytes, radio, bundle_key, require_signature)
         };
         let _ = mock;
         let parse = |bytes: &[u8]| {
             (!bytes.is_empty()).then(|| {
-                Arc::new(Bundle::parse(bytes).expect("build.rs checked the bundled Firmware"))
+                Arc::new(
+                    package::load(bytes, bundle_key, require_signature)
+                        .expect("build.rs checked the bundled Firmware"),
+                )
             })
         };
         Self {
@@ -225,6 +244,7 @@ impl Firmware {
             picked: Default::default(),
             dialog: Default::default(),
             prompter: Arc::new(Mutex::new(Arc::new(Native))),
+            bundle_key,
             bundles: Arc::new(Mutex::new(Bundles {
                 normal: parse(bytes),
                 radio: parse(radio),
@@ -248,7 +268,9 @@ impl Firmware {
     /// no bundle for that channel, like a release built without `TOUCHDECK_FIRMWARE_BUNDLE`.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn set_bundles(&self, normal: Option<&[u8]>, radio: Option<&[u8]>) {
-        let parse = |bytes: &[u8]| Arc::new(Bundle::parse(bytes).expect("a test bundle parses"));
+        let parse = |bytes: &[u8]| {
+            Arc::new(package::load(bytes, self.bundle_key, false).expect("a test bundle verifies"))
+        };
         *self.bundles.lock() = Bundles {
             normal: normal.map(parse),
             radio: radio.map(parse),

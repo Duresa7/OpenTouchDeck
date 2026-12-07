@@ -292,7 +292,10 @@ fn the_arrow_keys_move_between_tiles_across_sections() {
             key(&rig, k, false);
         }
         key(&rig, Key::Return, false);
-        rig.until(sub, |r| r.app.ui.get_sub() == sub);
+        let plugin = sub.strip_prefix("plugin:").unwrap();
+        let id = crate::nav::integration_id(plugin);
+        // Back closes the session. Wait for it to open as well as for the route to change.
+        rig.until(sub, |r| r.app.ui.get_sub() == sub && page_id(r) == id);
         back(&rig);
     };
     from_media(&[], "plugin:media");

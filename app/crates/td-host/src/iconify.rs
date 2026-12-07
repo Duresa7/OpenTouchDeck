@@ -127,18 +127,44 @@ pub struct Named {
     pub terms: Vec<String>,
 }
 
-/// Whether Windows keeps this name for a device, so a pack's folder can't have it. A prefix is the
-/// pack's folder name on every OS, and it's refused on every OS so a pack means the same everywhere.
+/// Windows reserves these stems even with an extension. They're refused on every OS so a pack
+/// imports the same everywhere. See Microsoft's naming conventions:
+/// <https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions>.
 fn windows_reserves(prefix: &str) -> bool {
-    matches!(prefix, "con" | "prn" | "aux" | "nul")
-        || prefix
-            .strip_prefix("com")
-            .or_else(|| prefix.strip_prefix("lpt"))
-            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+    let stem = prefix
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    ["con", "prn", "aux", "nul"]
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+        || stem
+            .strip_suffix(|c| matches!(c, '1'..='9' | '¹' | '²' | '³'))
+            .is_some_and(|port| {
+                port.eq_ignore_ascii_case("com") || port.eq_ignore_ascii_case("lpt")
+            })
 }
 
-/// A name that Iconify accepts: lowercase letters and digits, joined by single hyphens.
+/// Whether a pack can use this prefix as its folder name on every OS.
 pub fn valid_name(name: &str) -> bool {
+    validate_prefix(name).is_ok()
+}
+
+fn validate_prefix(prefix: &str) -> Result<(), &'static str> {
+    if windows_reserves(prefix) {
+        return Err(
+            "Windows reserves this prefix. Change the prefix in the JSON file and import it again",
+        );
+    }
+    if prefix.len() > 64 || !valid_icon_name(prefix) {
+        return Err("the prefix must be lowercase letters, digits and single hyphens");
+    }
+    Ok(())
+}
+
+/// Icon and alias names are keys inside the pack, so only Iconify's rules apply.
+fn valid_icon_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && name.split('-').all(|part| {
@@ -318,15 +344,7 @@ impl IconSet {
     pub fn parse(json: &[u8]) -> Result<Self, String> {
         let raw: Raw =
             serde_json::from_slice(json).map_err(|e| format!("not an Iconify JSON file: {e}"))?;
-        if !valid_name(&raw.prefix) || raw.prefix.len() > 64 {
-            return Err("the prefix must be lowercase letters, digits and single hyphens".into());
-        }
-        if windows_reserves(&raw.prefix) {
-            return Err(format!(
-                "its prefix \"{}\" is a name Windows reserves, so no folder can have it",
-                raw.prefix
-            ));
-        }
+        validate_prefix(&raw.prefix)?;
         if raw.icons.len() + raw.aliases.len() > MAX_ICONS {
             return Err(format!("the file holds more than {MAX_ICONS} icons"));
         }
@@ -335,7 +353,7 @@ impl IconSet {
             .icons
             .into_iter()
             .filter(|(name, icon)| {
-                let keep = valid_name(name) && props_ok(&icon.props) && safe_body(&icon.body);
+                let keep = valid_icon_name(name) && props_ok(&icon.props) && safe_body(&icon.body);
                 dropped += usize::from(!keep);
                 keep
             })
@@ -358,7 +376,7 @@ impl IconSet {
             .aliases
             .into_iter()
             .filter(|(name, alias)| {
-                valid_name(name) && props_ok(&alias.props) && !set.icons.contains_key(name)
+                valid_icon_name(name) && props_ok(&alias.props) && !set.icons.contains_key(name)
             })
             .collect();
         let total = aliases.len();
@@ -527,10 +545,10 @@ mod tests {
     #[test]
     fn names_follow_iconify_rules() {
         for good in ["a", "mdi", "fa6-brands", "spotify-icon", "0x"] {
-            assert!(valid_name(good), "{good}");
+            assert!(valid_icon_name(good), "{good}");
         }
         for bad in ["", "A", "a--b", "-a", "a-", "a_b", "a/b", "a.svg", "../x"] {
-            assert!(!valid_name(bad), "{bad}");
+            assert!(!valid_icon_name(bad), "{bad}");
         }
     }
 
@@ -541,15 +559,57 @@ mod tests {
                 .to_string()
                 .into_bytes()
         };
-        for reserved in [
-            "con", "prn", "aux", "nul", "com0", "com1", "com9", "lpt0", "lpt9",
-        ] {
-            let error = IconSet::parse(&pack(reserved)).unwrap_err();
-            assert!(error.contains("Windows reserves"), "{reserved}: {error}");
+        let mut reserved = [
+            "con",
+            "aux",
+            "nul",
+            "com1",
+            "com9",
+            "lpt1",
+            "lpt9",
+            "nul.json",
+            "CON",
+            "prn",
+            "aUx",
+            "NuL.tar.gz",
+            "con. ",
+            "prn   ",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for port in ["Com", "lPt"] {
+            for digit in "123456789¹²³".chars() {
+                reserved.push(format!("{port}{digit}"));
+                reserved.push(format!("{port}{digit}.json"));
+            }
         }
-        for fine in ["cons", "nul-icons", "com", "com10", "lpt", "a-con"] {
+        for prefix in reserved {
+            let error = IconSet::parse(&pack(&prefix)).unwrap_err();
+            assert_eq!(
+                error,
+                "Windows reserves this prefix. Change the prefix in the JSON file and import it again",
+                "{prefix:?}"
+            );
+            assert!(!valid_name(&prefix), "{prefix:?}");
+        }
+        for fine in [
+            "cons",
+            "nul-icons",
+            "com",
+            "com0",
+            "com10",
+            "lpt0",
+            "lpt",
+            "a-con",
+        ] {
             assert_eq!(IconSet::parse(&pack(fine)).unwrap().prefix, fine);
         }
+        let with_device_names = set(serde_json::json!({
+            "prefix": "mine",
+            "icons": {"con": {"body": "<path/>"}},
+            "aliases": {"nul": {"parent": "con"}}
+        }));
+        assert!(with_device_names.svg("nul", "#fff").is_some());
     }
 
     #[test]

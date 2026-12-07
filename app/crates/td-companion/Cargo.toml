@@ -1,6 +1,6 @@
 [package]
 name = "td-companion"
-version = "2.0.1"
+version = "2.0.2"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -26,6 +26,7 @@ keyring = "4"
 zeroize = "1"
 semver = "1"
 base64 = "0.22"
+minisign-verify = "0.3"
 hmac = "0.12"
 sha2 = "0.10"
 subtle = "2"
@@ -47,7 +48,9 @@ tempfile = { version = "3", optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Time", "Win32_System_Memory", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_Registry"] }
 
 [build-dependencies]
+base64 = "0.22"
 embed-resource = "3"
+minisign-verify = "0.3"
 td-link.workspace = true
 
 [dev-dependencies]

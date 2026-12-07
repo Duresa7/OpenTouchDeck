@@ -1,0 +1,30 @@
+expected: tile.unit
+{
+  "schema": 3,
+  "name": "Graph",
+  "orientation": "landscape",
+  "pages": [
+    {
+      "id": "page",
+      "title": "Page",
+      "kind": "grid",
+      "rows": 1,
+      "cols": 1,
+      "tiles": [
+        {
+          "id": "temperature",
+          "label": "Temperature",
+          "row": 0,
+          "col": 0,
+          "rowSpan": 1,
+          "colSpan": 1,
+          "icon": null,
+          "render": "graph",
+          "unit": "°°°°C",
+          "streams": {"value": "number"},
+          "action": {"type": "none"}
+        }
+      ]
+    }
+  ]
+}

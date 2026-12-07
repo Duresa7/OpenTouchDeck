@@ -85,7 +85,11 @@ impl Operations {
         }
         let (summary, _) = ctx.links.connected(&device)?;
         check_spotify_tiles(&summary, &layout)?;
-        check_live_images(&summary, &layout)?;
+        let schemas = summary
+            .capabilities
+            .as_ref()
+            .map_or(&[][..], |c| c.layout_schemas.as_slice());
+        check_live_images(&summary, &layout.for_schemas(schemas))?;
         let scope = JobScope::Device(device.clone());
         if let Some(job) = ctx.jobs.holding(&scope) {
             return Err(JobError::Busy(Box::new(job)).into());
@@ -156,6 +160,12 @@ fn push(
         }
         let (summary, _) = ctx.links.connected(device)?;
         check_spotify_tiles(&summary, layout)?;
+        let schemas = summary
+            .capabilities
+            .as_ref()
+            .map_or(&[][..], |c| c.layout_schemas.as_slice());
+        let wire_layout = layout.for_schemas(schemas);
+        let layout = wire_layout.as_ref();
         let sinks = summary
             .diagnostics
             .as_ref()
@@ -164,13 +174,13 @@ fn push(
         layout
             .validate_sinks(sinks)
             .map_err(|e| LayoutError::Invalid(issues(e)))?;
+        check_live_images(&summary, layout)?;
         check_animations(ctx, device, layout)?;
         let mut assets = send_missing_assets(ctx, session, layout, job)?;
-        if layout.schema == 2 {
+        if layout.schema >= 2 {
             let wanted = td_host::icons::asset_ids(layout);
-            let (summary, _) = ctx.links.connected(device)?;
             if !summary.capabilities.as_ref().is_some_and(|c| {
-                c.layout_schemas.contains(&2)
+                c.layout_schemas.contains(&u32::from(layout.schema))
                     && c.formats.iter().any(|f| f == "tdi1")
                     && c.asset_bytes >= td_host::icon_pack::FILE_BYTES as u32
             }) {

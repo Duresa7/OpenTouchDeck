@@ -231,6 +231,8 @@ fn plain_tile(id: String, label: String, action: Action, row: u8, col: u8) -> Ti
         asset: None,
         render: None,
         streams: None,
+        unit: None,
+        warn: None,
         input: false,
     }
 }

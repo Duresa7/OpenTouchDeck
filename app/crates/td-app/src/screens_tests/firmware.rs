@@ -67,7 +67,9 @@ fn a_newer_file_opens_the_native_consent_dialog_and_cancel_leaves_the_device_unt
     struct Prompt(Mutex<Vec<Confirmation>>);
     impl Prompter for Prompt {
         fn pick(&self) -> Result<Option<Vec<u8>>, String> {
-            Ok(Some(V1.to_vec()))
+            Ok(Some(
+                include_bytes!("../../../td-companion/tests/fixtures/signed-v1.tdfw").to_vec(),
+            ))
         }
         fn confirm(&self, confirmation: &Confirmation, closed: &(dyn Fn() -> bool + Sync)) -> bool {
             self.0.lock().unwrap().push(confirmation.clone());
@@ -91,9 +93,11 @@ fn a_newer_file_opens_the_native_consent_dialog_and_cancel_leaves_the_device_unt
     let confirmation = prompt.0.lock().unwrap()[0].clone();
     assert_eq!(confirmation.current, "0.9.0");
     assert_eq!(confirmation.version, "1.0.0");
-    assert!(confirmation.text().contains(
-        "This file isn't signed by Open TouchDeck. It will replace this Device's Firmware."
-    ));
+    assert!(
+        confirmation
+            .text()
+            .contains("It will replace this Device's Firmware.")
+    );
 
     rig.press("Cancel the update");
     rig.until("the update to stop", |r| {

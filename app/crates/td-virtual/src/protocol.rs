@@ -433,7 +433,7 @@ impl DeckState {
                 pages: 8,
                 tiles: 64,
                 layout_bytes: UPLOAD_MAX as u32,
-                layout_schemas: vec![1, 2],
+                layout_schemas: vec![1, 2, 3],
                 free_bytes: u32::try_from(self.assets.lock().store.stat().free_bytes)
                     .unwrap_or(u32::MAX),
                 tile_kinds: [
@@ -630,8 +630,11 @@ impl DeckState {
             Ok(layout) => layout,
             Err(error) => return refuse("layout", error),
         };
-        if layout.schema == 2 && deck.protocol.proto != 2 {
-            return refuse("not-negotiated", "Select protocol 2 for a schema 2 Layout");
+        if layout.schema >= 2 && deck.protocol.proto != 2 {
+            return refuse(
+                "not-negotiated",
+                format!("Select protocol 2 for a schema {} Layout", layout.schema),
+            );
         }
         let admission = deck.assets.lock().check_layout(&layout);
         if let Err(reason) = admission {

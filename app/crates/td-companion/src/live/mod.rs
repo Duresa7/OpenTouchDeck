@@ -216,9 +216,21 @@ fn round(
     let wanted = {
         let mut router = shared.router.lock();
         router.set_covers(covers);
+        let summaries = integrations.summaries();
+        router.set_percent(
+            summaries
+                .iter()
+                .flat_map(|summary| {
+                    summary
+                        .streams
+                        .iter()
+                        .filter(|stream| stream.unit.as_deref() == Some("%"))
+                        .map(|stream| (summary.id.clone(), stream.id.clone()))
+                })
+                .collect(),
+        );
         router.set_off(
-            integrations
-                .summaries()
+            summaries
                 .into_iter()
                 .filter(|summary| !summary.enabled)
                 .map(|summary| summary.id)

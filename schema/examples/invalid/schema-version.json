@@ -1,6 +1,6 @@
 expected: layout.schema-version
 {
-  "schema": 3,
+  "schema": 4,
   "name": "Invalid example",
   "orientation": "landscape",
   "pages": [

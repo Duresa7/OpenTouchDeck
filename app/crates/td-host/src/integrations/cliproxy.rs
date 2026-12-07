@@ -3,6 +3,47 @@ use crate::sources::{CliProxy, Config, Info, KeyStore, Source};
 use secrets::BoundKeys;
 use serde_json::json;
 use std::time::Instant;
+use td_core::live::LiveValue;
+
+/// How long a reading stays valid: two poll intervals and a margin, so the next poll (which
+/// starts `interval_s` after the last one finished) lands before it runs out.
+fn live_ttl_ms(interval_s: u64) -> u64 {
+    interval_s.saturating_mul(2_000).saturating_add(30_000)
+}
+
+/// A Device keeps a live value for at most a minute (`live::TTL_MAX_MS`), and the router sends
+/// a sample again only when its id changes. While a reading stays valid its sample id moves on
+/// this often, so the router refreshes it before the Device lets it go stale.
+const KEEPALIVE_MS: u64 = 30_000;
+/// `td_link::live::TTL_MAX_MS`: the longest a Device keeps one live value.
+const WIRE_TTL_MAX_MS: u64 = 60_000;
+
+fn graph_sample(
+    reading: &crate::sources::Reading,
+    now_ms: u64,
+    interval_s: u64,
+) -> Option<LiveSample> {
+    let age = now_ms.saturating_sub(reading.updated);
+    let remaining = live_ttl_ms(interval_s).saturating_sub(age);
+    if reading.stale || remaining == 0 {
+        return None;
+    }
+    let value = match reading.field.as_str() {
+        "five_hour_pct" | "seven_day_pct" => reading.bar * 100.0,
+        "success" | "failed" | "recent_10m" => reading.value.parse().ok()?,
+        _ => return None,
+    };
+    Some(LiveSample {
+        account: reading.account.clone(),
+        stream: reading.field.clone(),
+        sample: reading.updated + age / KEEPALIVE_MS * KEEPALIVE_MS,
+        ttl_ms: remaining.clamp(1_000, WIRE_TTL_MAX_MS) as u32,
+        value: LiveValue::Number(value),
+    })
+}
+
+pub(super) const ID: &str = "cliproxyapi";
+pub(super) const MANAGEMENT_KEY: &str = "management_key";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,7 +140,7 @@ impl CliProxyIntegration {
         }
     }
     fn field(field: &str) -> Result<(), Error> {
-        if field == "management_key" {
+        if field == MANAGEMENT_KEY {
             Ok(())
         } else {
             Err(Error::ConfigInvalid)
@@ -195,12 +236,16 @@ impl Integration for CliProxyIntegration {
             action: json!({"type":"widget","source":"cliproxyapi","field":id,"account":""}),
             render: None,
             streams: None,
+            warn: match id {
+                "five_hour_pct" | "seven_day_pct" => td_core::layout::GraphWarning::new(80.0),
+                _ => None,
+            },
             input: false,
         })
         .collect();
         IntegrationSummary {
             revision: self.revision,
-            id: "cliproxyapi".into(),
+            id: ID.into(),
             name: "CLIProxyAPI".into(),
             icon: "activity".into(),
             enabled: self.settings.enabled,
@@ -213,7 +258,7 @@ impl Integration for CliProxyIntegration {
                 ("enabled", "boolean", false),
                 ("url", "string", false),
                 ("interval_s", "integer", false),
-                ("management_key", "string", true),
+                (MANAGEMENT_KEY, "string", true),
             ]
             .into_iter()
             .map(|(name, kind, secret)| ConfigField {
@@ -233,7 +278,7 @@ impl Integration for CliProxyIntegration {
             summary: self.summary(),
             config: serde_json::to_value(&self.settings).unwrap(),
             secrets: BTreeMap::from([(
-                "management_key".into(),
+                MANAGEMENT_KEY.into(),
                 SecretState {
                     set: self.keys.get().map_err(|_| Error::Credentials)?.is_some(),
                 },
@@ -334,7 +379,54 @@ impl Integration for CliProxyIntegration {
     fn readings(&self) -> Vec<crate::sources::Reading> {
         self.readings.clone()
     }
+    fn live(&self) -> Vec<LiveSample> {
+        if !self.settings.enabled {
+            return Vec::new();
+        }
+        let now_ms = crate::sources::unix_ms(std::time::SystemTime::now());
+        self.readings
+            .iter()
+            .filter_map(|reading| graph_sample(reading, now_ms, self.settings.interval_s))
+            .collect()
+    }
     fn delivered(&mut self, delivery: Delivery) {
         self.delivery.insert(delivery.device.clone(), delivery);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::Reading;
+
+    #[test]
+    fn limit_graphs_get_percent_samples_that_expire_with_the_reading() {
+        let mut reading = Reading::new(
+            "cliproxyapi",
+            "",
+            "five_hour_pct",
+            "42%",
+            0.42,
+            1_000,
+            false,
+        );
+        let sample = graph_sample(&reading, 2_000, 60).unwrap();
+        assert_eq!(sample.value, LiveValue::Number(42.0));
+        // The wire caps a live value at a minute; the sample id moves on every 30 s so the
+        // router sends it again before that minute runs out.
+        assert_eq!(sample.ttl_ms, 60_000);
+        assert_eq!(sample.sample, 1_000);
+        let later = graph_sample(&reading, 1_000 + 45_000, 60).unwrap();
+        assert_eq!(later.sample, 31_000);
+        assert_eq!(later.value, sample.value);
+        // The next poll starts an interval after the last one finished, so a reading must
+        // outlive one interval plus the poll's own time, at any interval.
+        for interval_s in [60, 300] {
+            let next_poll = 1_000 + interval_s * 1_000 + 20_000;
+            assert!(graph_sample(&reading, next_poll, interval_s).is_some());
+            assert!(graph_sample(&reading, 1_000 + live_ttl_ms(interval_s), interval_s).is_none());
+        }
+        reading.stale = true;
+        assert!(graph_sample(&reading, 2_000, 60).is_none());
     }
 }

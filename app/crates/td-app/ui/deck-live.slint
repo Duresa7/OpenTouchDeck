@@ -7,9 +7,21 @@ export struct DeckLiveData {
     stale: bool,
     available: bool,
     pressed-part: string,
+    // One or more runs of `M x y L x y …`; a missing sample breaks the line (#455).
     graph-line: string,
     graph-width: float,
     graph-height: float,
+    // The newest value with its unit ("42%", "3.1 MB/s", "1,284"), or "--" with no reading.
+    headline: string,
+    // An auto-scaled graph's top ("5 MB/s"); "" for a fixed 0–100 % scale.
+    ceiling: string,
+    // The newest point in plot pixels; dot-x < 0 when there is none.
+    dot-x: float,
+    dot-y: float,
+    // The warn line's y in plot pixels; < 0 for none.
+    warn-y: float,
+    // "", "Stale" or "No data", shown as a status light plus the word.
+    status: string,
     level: float,
     muted: bool,
     title: string,
@@ -30,14 +42,19 @@ global LiveTheme {
     out property <float> font-label: 26;
     out property <float> font-sub: 22;
     out property <float> font-value: 32;
+    out property <float> font-big: 40;
     out property <float> font-glyph: 32;
     out property <int> weight-medium: 520;
     out property <int> weight-semibold: 600;
     out property <float> graph-pad: 20;
-    out property <float> graph-top: 56;
-    out property <float> graph-radius: 10;
     out property <float> graph-line-w: 4;
-    out property <float> graph-area-mix: 36 / 255;
+    out property <float> graph-dot: 10;
+    out property <float> graph-dot-ring: 14;
+    out property <float> graph-warn-w: 2;
+    out property <float> graph-warn-dash: 8;
+    out property <float> graph-warn-gap: 6;
+    out property <float> graph-status-dot: 10;
+    out property <float> graph-status-gap: 6;
     out property <float> level-gap: 12;
     out property <float> level-value-w: 84;
     out property <float> level-line-h: 32;
@@ -65,55 +82,225 @@ component LiveGlyph inherits Text {
     accessible-role: none;
 }
 
+// Style A sparkline (#455): big headline value first, caption and status below it, optional
+// top-right ceiling for auto-scaled series, and a frameless sparkline with an end dot and
+// optional dashed warn line. No area fill, no axes, no gridlines, no low-contrast gap marks.
 component GraphTile inherits Rectangle {
     in property <DeckLiveData> value;
     in property <string> label;
     in property <length> unit;
-    private property <length> pad: LiveTheme.graph-pad * unit;
-    private property <length> header-height: LiveTheme.graph-top * unit;
 
-    graph-label := LiveText {
-        x: root.pad;
-        y: 0px;
-        width: max(0px, root.width - 2 * root.pad);
-        height: root.header-height;
-        text: root.label;
-        font-size: LiveTheme.font-label * root.unit;
-        opacity: root.value.stale ? DeckTheme.stale-opacity : 1;
+    private property <bool> compact: root.height < 130 * root.unit || root.width < 180 * root.unit;
+    private property <bool> tall: !root.compact && root.height >= 190 * root.unit;
+    private property <bool> narrow: root.width < 260 * root.unit;
+
+    private property <length> pad-x: (root.compact ? 12 : root.narrow ? 16 : LiveTheme.graph-pad) * root.unit;
+    private property <length> pad-top: (root.compact ? 8 : root.tall ? 16 : 12) * root.unit;
+    private property <length> pad-bottom: (root.compact ? 10 : root.tall ? 18 : 14) * root.unit;
+    private property <length> inner-w: max(0px, root.width - 2 * root.pad-x);
+    private property <length> header-gap: (root.compact ? 6 : 8) * root.unit;
+
+    private property <length> headline-size: (root.compact
+        ? (root.show-ceiling ? LiveTheme.font-sub : LiveTheme.font-label)
+        : root.tall && !root.narrow
+            ? LiveTheme.font-big
+            : (root.narrow && root.show-ceiling ? 26 : LiveTheme.font-value)) * root.unit;
+    private property <length> headline-h: (root.compact ? 28 : root.tall && !root.narrow ? 44 : 36) * root.unit;
+    private property <length> ceiling-size: (root.compact ? 14 : root.narrow ? 16 : LiveTheme.font-sub) * root.unit;
+
+    private property <bool> has-status: root.value.status != "";
+    private property <bool> has-caption-row: root.label != "" || root.has-status;
+    private property <length> caption-size: (root.compact ? 18 : root.narrow ? 20 : LiveTheme.font-sub) * root.unit;
+    private property <length> status-size: (root.compact ? 16 : root.narrow ? 20 : LiveTheme.font-sub) * root.unit;
+    private property <length> caption-h: root.has-caption-row ? (root.compact ? 20 : root.tall ? 28 : 24) * root.unit : 0px;
+    private property <length> caption-y: root.pad-top + root.headline-h + (root.tall ? 2 : 0) * root.unit;
+    private property <length> status-dot: max(4px, (root.compact ? 8 : LiveTheme.graph-status-dot) * root.unit);
+    private property <length> status-gap: (root.compact ? 4 : LiveTheme.graph-status-gap) * root.unit;
+
+    private property <length> plot-gap: (root.compact ? 8 : root.tall ? 12 : 10) * root.unit;
+    private property <length> plot-y: root.caption-y + root.caption-h + root.plot-gap;
+    private property <length> plot-h: max(0px, root.height - root.plot-y - root.pad-bottom);
+    // The line, the end dot and the warn line share one frame, inset by the dot's radius so
+    // nothing reaches outside the plot. Path's `fit: fill` insets by half its stroke, so the
+    // Path is grown by that much to land on the same frame.
+    private property <length> plot-inset: max(root.dot-ring-size / 2, root.stroke-w / 2);
+    private property <bool> has-plot-room: root.unit > 0px
+        && root.inner-w >= 2 * root.plot-inset + max(4px, 8 * root.unit)
+        && root.plot-h >= 2 * root.plot-inset + max(4px, 8 * root.unit);
+
+    private property <string> headline-text: root.value.headline != "" ? root.value.headline : "--";
+    private property <bool> is-empty-headline: root.headline-text == "--";
+    private property <bool> is-stale: root.value.stale || root.value.status == "Stale";
+    private property <bool> show-ceiling: root.value.ceiling != "" && root.width >= 130 * root.unit;
+
+    // Guard against unfilled default structs (dot-x/dot-y/warn-y default to 0 when headline is "").
+    private property <bool> has-viewbox: root.value.graph-width > 0 && root.value.graph-height > 0;
+    private property <bool> has-dot: root.has-viewbox
+        && root.value.dot-x >= 0 && root.value.dot-y >= 0
+        && (root.value.headline != "" || root.value.dot-x > 0 || root.value.dot-y > 0);
+    private property <bool> has-warn: root.value.graph-height > 0
+        && root.value.warn-y >= 0 && root.value.warn-y <= root.value.graph-height
+        && (root.value.headline != "" || root.value.warn-y > 0);
+
+    private property <length> stroke-w: max(1.5px, LiveTheme.graph-line-w * root.unit);
+    private property <length> dot-size: max(4px, (root.compact ? 8 : LiveTheme.graph-dot) * root.unit);
+    private property <length> dot-ring-size: max(6px, (root.compact ? 12 : LiveTheme.graph-dot-ring) * root.unit);
+    private property <length> warn-h: max(1px, LiveTheme.graph-warn-w * root.unit);
+    private property <length> warn-dash: max(3px, LiveTheme.graph-warn-dash * root.unit);
+    private property <length> warn-gap: max(2px, LiveTheme.graph-warn-gap * root.unit);
+    private property <length> warn-pitch: root.warn-dash + root.warn-gap;
+    private property <int> warn-dashes: max(0, ceil(root.inner-w / max(1px, root.warn-pitch)));
+
+    private property <color> status-light-color: root.value.status == "No data" ? DeckTheme.ink-2 : DeckTheme.signal;
+
+    // Row 1: big headline value first, optional auto-scale ceiling at the top right.
+    HorizontalLayout {
+        x: root.pad-x;
+        y: root.pad-top;
+        width: root.inner-w;
+        height: root.headline-h;
+        spacing: root.header-gap;
+
+        headline := LiveText {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+            text: root.headline-text;
+            color: root.is-empty-headline ? DeckTheme.ink-2 : DeckTheme.ink;
+            font-family: DeckTheme.value-font;
+            font-weight: LiveTheme.weight-semibold;
+            font-size: root.headline-size;
+            opacity: root.is-stale && !root.is-empty-headline ? DeckTheme.stale-opacity : 1;
+        }
+
+        if root.show-ceiling: ceiling-label := LiveText {
+            min-width: 0px;
+            horizontal-stretch: 0;
+            vertical-stretch: 1;
+            max-width: root.inner-w * 0.42;
+            text: root.value.ceiling;
+            color: DeckTheme.ink-2;
+            font-size: root.ceiling-size;
+            horizontal-alignment: right;
+            vertical-alignment: top;
+        }
     }
 
-    if !root.value.available || root.value.stale: missing-value := LiveText {
-        x: root.pad;
-        y: 0px;
-        width: max(0px, root.width - 2 * root.pad);
-        height: root.header-height;
-        text: "--";
-        horizontal-alignment: right;
-        font-size: LiveTheme.font-label * root.unit;
+    // Row 2: Tile label as caption, with status light + word on the right when set.
+    if root.has-caption-row: HorizontalLayout {
+        x: root.pad-x;
+        y: root.caption-y;
+        width: root.inner-w;
+        height: root.caption-h;
+        spacing: root.header-gap;
+
+        if root.label != "": graph-label := LiveText {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+            text: root.label;
+            color: DeckTheme.ink-2;
+            font-size: root.caption-size;
+        }
+
+        if root.has-status: HorizontalLayout {
+            horizontal-stretch: 0;
+            spacing: root.status-gap;
+
+            Rectangle {
+                width: root.status-dot;
+                height: root.caption-h;
+
+                Rectangle {
+                    x: 0px;
+                    y: (root.caption-h - self.height) / 2;
+                    width: root.status-dot;
+                    height: root.status-dot;
+                    border-radius: self.width / 2;
+                    background: root.status-light-color;
+                }
+            }
+
+            status-label := LiveText {
+                min-width: 0px;
+                horizontal-stretch: 0;
+                vertical-stretch: 1;
+                max-width: max(0px, root.label == "" ? root.inner-w - root.status-dot - root.status-gap : root.inner-w * 0.6);
+                text: root.value.status;
+                color: DeckTheme.ink-2;
+                font-size: root.status-size;
+                horizontal-alignment: root.label == "" ? left : right;
+            }
+        }
+
+        if root.label == "": Rectangle {
+            horizontal-stretch: 1;
+        }
     }
 
-    Rectangle {
-        x: root.pad;
-        y: root.header-height;
-        width: max(0px, root.width - 2 * root.pad);
-        height: max(0px, root.height - root.header-height - root.pad);
-        background: DeckTheme.accent.mix(DeckTheme.tile, LiveTheme.graph-area-mix);
-        border-radius: LiveTheme.graph-radius * root.unit;
-        clip: true;
+    // Frameless plot: dashed warn line behind, multi-run sparkline, live end dot on top.
+    if root.has-plot-room: plot := Rectangle {
+        x: root.pad-x;
+        y: root.plot-y;
+        width: root.inner-w;
+        height: root.plot-h;
+        background: transparent;
 
-        if root.value.graph-line != "": Path {
+        if root.has-warn: Rectangle {
+            x: 0px;
+            y: root.plot-inset + clamp(root.value.warn-y / max(1, root.value.graph-height), 0, 1) * (parent.height - 2 * root.plot-inset) - self.height / 2;
             width: parent.width;
-            height: parent.height;
+            height: root.warn-h;
+            clip: true;
+
+            for i in root.warn-dashes: Rectangle {
+                x: i * root.warn-pitch;
+                y: 0px;
+                width: root.warn-dash;
+                height: parent.height;
+                border-radius: self.height / 2;
+                background: DeckTheme.signal;
+            }
+        }
+
+        if root.value.graph-line != "" && root.has-viewbox: Path {
+            x: root.plot-inset - root.stroke-w / 2;
+            y: root.plot-inset - root.stroke-w / 2;
+            width: parent.width - 2 * root.plot-inset + root.stroke-w;
+            height: parent.height - 2 * root.plot-inset + root.stroke-w;
             commands: root.value.graph-line;
+            viewbox-x: 0;
+            viewbox-y: 0;
             viewbox-width: root.value.graph-width;
             viewbox-height: root.value.graph-height;
             fit: fill;
             stroke: DeckTheme.accent;
-            stroke-width: LiveTheme.graph-line-w * root.unit;
+            stroke-width: root.stroke-w;
             stroke-line-cap: round;
             stroke-line-join: round;
+            opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
         }
-        opacity: root.value.stale ? DeckTheme.stale-opacity : 1;
+
+        if root.has-dot: Rectangle {
+            private property <length> cx: root.plot-inset + clamp(root.value.dot-x / max(1, root.value.graph-width), 0, 1) * (parent.width - 2 * root.plot-inset);
+            private property <length> cy: root.plot-inset + clamp(root.value.dot-y / max(1, root.value.graph-height), 0, 1) * (parent.height - 2 * root.plot-inset);
+            x: self.cx - self.width / 2;
+            y: self.cy - self.height / 2;
+            width: root.dot-ring-size;
+            height: root.dot-ring-size;
+            border-radius: self.width / 2;
+            background: DeckTheme.tile;
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: root.dot-size;
+                height: root.dot-size;
+                border-radius: self.width / 2;
+                background: DeckTheme.accent;
+                opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
+            }
+        }
     }
 }
 

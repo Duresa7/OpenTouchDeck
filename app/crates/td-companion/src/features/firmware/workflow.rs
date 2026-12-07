@@ -43,7 +43,11 @@ impl Firmware {
             let Some(bytes) = prompt.pick().map_err(|_| FirmwareError::Invalid)? else {
                 return Ok(PickResult { bundle: None });
             };
-            let bundle = Arc::new(Bundle::parse(&bytes).map_err(|_| FirmwareError::Invalid)?);
+            let unsigned = package::is_unsigned_zip(&bytes);
+            let bundle = Arc::new(
+                package::load(&bytes, service.bundle_key, !unsigned)
+                    .map_err(|_| FirmwareError::Invalid)?,
+            );
             let mut random = [0u8; 16];
             getrandom::fill(&mut random).map_err(|_| CommonError::Internal)?;
             let id = random
@@ -68,6 +72,7 @@ impl Firmware {
                     target,
                     until: service.clock.now() + Duration::from_secs(600),
                     bundle,
+                    unsigned,
                 },
             );
             Ok(PickResult { bundle: Some(info) })
@@ -169,15 +174,15 @@ impl Firmware {
         let switching = running.is_some_and(|running| running != channel);
 
         let mut picked = self.picked.lock();
-        let bundle = if selection == "bundled" {
-            self.bundled(channel)?
-        } else {
-            picked
+        let from_file = selection != "bundled";
+        let (bundle, unsigned) = if from_file {
+            let pick = picked
                 .get(&selection)
                 .filter(|p| p.target == id && p.until > self.clock.now())
-                .ok_or(FirmwareError::Missing)?
-                .bundle
-                .clone()
+                .ok_or(FirmwareError::Missing)?;
+            (pick.bundle.clone(), pick.unsigned)
+        } else {
+            (self.bundled(channel)?, false)
         };
         let built = FirmwareChannel::of(bundle.manifest.radio);
         if built != channel {
@@ -186,8 +191,6 @@ impl Firmware {
                 bundle: built,
             });
         }
-        // Picked files are unsigned. Version and build checks cannot establish their origin.
-        let from_file = selection != "bundled";
         let same_or_newer = same_or_newer(&bundle.manifest.version, &current);
         let consent = from_file || recovery || switching || !same_or_newer;
         let mut question = if from_file && !recovery && !switching && same_or_newer {
@@ -202,12 +205,11 @@ impl Firmware {
             )
         };
         if from_file {
-            question.push_str(
-                "\nThis file isn't signed by Open TouchDeck. It will replace this Device's Firmware.",
-            );
+            question.push_str("\nIt will replace this Device's Firmware.");
         }
         let confirmation = Confirmation {
             question,
+            unsigned,
             target: id.to_string(),
             name,
             port,
@@ -324,7 +326,7 @@ impl Firmware {
                 version: bundle.manifest.version.clone(),
             })
         })?;
-        if selection != "bundled" {
+        if from_file {
             picked.remove(&selection);
         }
         Ok(job)

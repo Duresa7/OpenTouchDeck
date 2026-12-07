@@ -187,10 +187,15 @@ impl Session {
         self.last_job = receipt.job;
         match receipt.result {
             Ok(read) => {
-                if let Err(error) =
-                    self.model
-                        .finish_push(receipt.plan, read.layout.clone(), read.revision.clone())
-                {
+                let allow_downgrade = self
+                    .push_report()
+                    .is_some_and(|report| report.revision == read.revision);
+                if let Err(error) = self.model.finish_verified_push(
+                    receipt.plan,
+                    read.layout.clone(),
+                    read.revision.clone(),
+                    allow_downgrade,
+                ) {
                     if matches!(error, EditorError::PushMismatch) {
                         self.model.receive(read.layout, read.revision)?;
                         self.model.persist()?;

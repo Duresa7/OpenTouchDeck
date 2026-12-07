@@ -417,6 +417,8 @@ fn physical_esp32_device_disables_spotify_presets_with_model_reason() {
         asset: None,
         render: None,
         streams: None,
+        unit: None,
+        warn: None,
         input: false,
         action: Action::Widget {
             source: td_host::integrations::spotify::ID.into(),

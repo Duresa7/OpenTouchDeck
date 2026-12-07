@@ -20,6 +20,8 @@ fn tile(id: &str, row: u8, col: u8) -> Tile {
         asset: None,
         render: None,
         streams: None,
+        unit: None,
+        warn: None,
         input: false,
         action: Action::None,
     }
@@ -199,6 +201,8 @@ fn renderer_transitions_drop_incompatible_fields_and_choose_the_schema() {
             appearance: Appearance::Live {
                 render: TileRender::Bar,
                 streams: BTreeMap::from([("value".into(), StreamType::Number)]),
+                unit: None,
+                warn: None,
                 input: true,
                 action: action.clone(),
             },
@@ -240,6 +244,8 @@ fn renderer_transitions_drop_incompatible_fields_and_choose_the_schema() {
             appearance: Appearance::Live {
                 render: TileRender::Graph,
                 streams: BTreeMap::new(),
+                unit: None,
+                warn: None,
                 input: false,
                 action,
             },
@@ -363,6 +369,8 @@ fn all_live_renderers_replace_the_previous_bindings_and_input_policy() {
             appearance: Appearance::Live {
                 render: TileRender::Bar,
                 streams: BTreeMap::from([("value".into(), StreamType::Number)]),
+                unit: None,
+                warn: None,
                 input: true,
                 action: action.clone(),
             },
@@ -375,6 +383,8 @@ fn all_live_renderers_replace_the_previous_bindings_and_input_policy() {
             appearance: Appearance::Live {
                 render: TileRender::Graph,
                 streams: BTreeMap::from([("value".into(), StreamType::Series)]),
+                unit: None,
+                warn: None,
                 input: false,
                 action: action.clone(),
             },
@@ -394,6 +404,8 @@ fn all_live_renderers_replace_the_previous_bindings_and_input_policy() {
             appearance: Appearance::Live {
                 render: TileRender::NowPlaying,
                 streams: streams.clone(),
+                unit: None,
+                warn: None,
                 input: false,
                 action,
             },
@@ -551,6 +563,8 @@ fn input_requires_bar_and_plain_can_replace_widget_binding() {
             appearance: Appearance::Live {
                 render: TileRender::Bar,
                 streams: BTreeMap::from([("value".into(), StreamType::Number)]),
+                unit: None,
+                warn: None,
                 input: true,
                 action,
             },
