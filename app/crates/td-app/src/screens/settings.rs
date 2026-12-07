@@ -697,7 +697,7 @@ impl Screens {
     }
 }
 
-// Called by the Settings page once AppWindow exports its Look callbacks.
+// Called from the Look rows on the Settings page.
 impl Screens {
     pub(crate) fn set_look(&self, spot: &str, id: &str) {
         if let Some(flavor) = self.window.flavor().with_look(spot, id) {
