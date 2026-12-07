@@ -31,6 +31,7 @@ on:
       - app/scripts/check_imports.ps1
       - app/.cargo/config.toml
       - app/scripts/msi_check.ps1
+      - app/scripts/msi_check_watchdog.ps1
 
 permissions:
   contents: read
@@ -646,6 +647,7 @@ jobs:
       - name: Install for the current user, check, and uninstall
         shell: pwsh
         # Shorter than the job limit, so a hang fails this step and the diagnostics below still upload.
+        # msi_check_watchdog.ps1 ends a stuck check sooner, at 9 minutes, after printing its last phase.
         timeout-minutes: 12
         env:
           PACKAGED_EXE_SHA256: ${{ steps.files.outputs.exe-sha256 }}

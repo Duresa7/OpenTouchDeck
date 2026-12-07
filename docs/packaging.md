@@ -140,6 +140,12 @@ Three jobs run on the signed installer, on runners that built none of it:
 
 `msi_check.ps1` refuses to run outside GitHub Actions, because it writes the real per-user registry. It uploads a summary and logs with the runner's user and computer names removed.
 
+A run that stops responding can leave no step log ([#509](https://github.com/Duresa7/OpenTouchDeck/issues/509)), so the check leaves a trail as it goes:
+
+- **Phases.** Each phase is printed as it starts and written to `progress.txt` and the step summary. The summary's `appPeakMemoryMB` gives each launched app's peak commit.
+- **Watchdog.** `msi_check_watchdog.ps1` runs beside the check on the same console and prints a line every 10 seconds: free memory, each `td-app`'s memory and CPU, and the three processes using the most memory. It keeps the lines in `watchdog.txt`. After 9 minutes it prints the last phase, stops `td-app`, `msiexec` and the check, and fails the step before its 12-minute timeout.
+- **Limits.** Each app the check starts runs in a Job Object capped at 2 GB of committed memory and half the machine's CPU. An app that passes the memory cap is ended and the check fails with its peak. Closing the job ends the app, so a check that dies leaves no copy running. The watchdog also stops any other `td-app` past 2 GB, such as the uninstall cleanup copy Windows Installer starts.
+
 ### The updater public key
 
 The public half of the updater key is committed at `.github/release-signer/updater.pub`, with the same value as the repository variable `TAURI_UPDATER_PUBLIC_KEY` that the 1.x build reads. It is public by design, and committing it lets anyone check a release's `.sig` from a clone. The private half stays a secret in the `release` environment. Never regenerate either: every installed copy trusts this key.
