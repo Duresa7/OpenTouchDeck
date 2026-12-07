@@ -322,6 +322,18 @@ fn cases() -> Vec<Case> {
             "user-modify-playback-state",
         ),
         case(
+            Endpoint::Seek,
+            {
+                let d = target.clone();
+                move |a| a.seek(&token(), d.as_ref(), Duration::from_millis(61_500))
+            },
+            "PUT",
+            "/v1/me/player/seek",
+            Some("position_ms=61500&device_id=fixture-device-1"),
+            None,
+            "user-modify-playback-state",
+        ),
+        case(
             Endpoint::StartContext,
             |a| a.start_context(&token(), &device(), &playlist()),
             "PUT",
@@ -424,6 +436,7 @@ fn scopes_match_the_research_table_and_the_default_grant() {
         (Endpoint::Save, "user-library-modify"),
         (Endpoint::Remove, "user-library-modify"),
         (Endpoint::Contains, "user-library-read"),
+        (Endpoint::Seek, "user-modify-playback-state"),
     ];
     assert_eq!(expected.len(), Endpoint::ALL.len());
     for (endpoint, scope) in expected {
@@ -563,6 +576,7 @@ fn a_full_track_maps_to_typed_playback() {
         PlaybackControl::Volume,
         PlaybackControl::Transfer,
         PlaybackControl::StartContext,
+        PlaybackControl::Seek,
     ]
     .into();
     assert_eq!(snapshot.allowed, expected, "Previous is disallowed");
@@ -593,6 +607,12 @@ fn disallows_are_read_from_either_documented_place_and_restricted_targets_get_no
         allowed,
         [PlaybackControl::Transfer, PlaybackControl::StartContext].into()
     );
+
+    let mut fixed = player_json();
+    fixed["actions"] = json!({ "disallows": { "seeking": true } });
+    let allowed = parse_playback(fixed).unwrap().allowed;
+    assert!(!allowed.contains(&PlaybackControl::Seek), "seeking disallowed");
+    assert!(allowed.contains(&PlaybackControl::Pause));
 
     let mut fixed_volume = player_json();
     fixed_volume["device"]["supports_volume"] = json!(false);
@@ -1428,6 +1448,11 @@ fn the_fake_tracks_player_state_and_logs_calls() {
     assert_eq!(snapshot.shuffle, Some(true));
     assert_eq!(snapshot.repeat, Some(RepeatMode::Track));
     assert_eq!(snapshot.volume_percent, Some(100));
+    fake.seek(&token(), None, Duration::from_secs(30)).unwrap();
+    assert_eq!(
+        fake.playback(&token()).unwrap().progress,
+        Some(Duration::from_secs(30))
+    );
 
     fake.state().queue.up_next.push(queued(TRACK));
     fake.next(&token(), None).unwrap();

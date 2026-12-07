@@ -160,6 +160,7 @@ pub enum PlaybackControl {
     StartContext,
     Save,
     Remove,
+    Seek,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,6 +223,11 @@ pub enum SpotifyAction {
     Volume {
         target: Option<ConnectDeviceId>,
         percent: u8,
+    },
+    /// Moves playback to `position` in the current item, already clamped to its duration.
+    Seek {
+        target: Option<ConnectDeviceId>,
+        position: Duration,
     },
     Transfer {
         target: ConnectDeviceId,
@@ -398,6 +404,8 @@ pub struct SpotifyPageModel {
     pub can_retry: bool,
     pub notice: Option<PageNotice>,
     pub busy_action: Option<BusyAction>,
+    /// Connected, but the stored grant lacks a Liked Songs scope: the page asks to reconnect.
+    pub like_needs_reconnect: bool,
 }
 
 impl Default for SpotifyPageModel {
@@ -424,6 +432,7 @@ impl Default for SpotifyPageModel {
             can_retry: false,
             notice: None,
             busy_action: None,
+            like_needs_reconnect: false,
         }
     }
 }
@@ -456,6 +465,7 @@ pub enum SpotifyPageIntent {
     PreviewVisible(bool),
     PlaybackAction { key: RowKey, action: PlaybackIntent },
     SetVolume { key: RowKey, percent: u8 },
+    Seek { key: RowKey, position: Duration },
     RefreshTargets,
     TransferPlayback(RowKey),
     OpenContent(RowKey),

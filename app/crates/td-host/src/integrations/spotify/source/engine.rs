@@ -15,7 +15,7 @@ use super::super::{
     },
     tokens::{AccessToken, TokenSource},
 };
-use super::{Demand, SpotifySettings, copy};
+use super::{Demand, SpotifySettings, copy, device_eligibility};
 use crate::integrations::LiveSample;
 use sha2::{Digest, Sha256};
 use std::{
@@ -56,6 +56,13 @@ pub const CACHE_TTL: Duration = Duration::from_secs(30);
 pub const HEARTBEAT: Duration = Duration::from_secs(20);
 pub const LIVE_TTL_MS: u32 = 60_000;
 pub const UP_NEXT_ROWS: usize = 5;
+/// How far a Tile's volume down and up parts move the level, in percent.
+pub const VOLUME_STEP: u8 = 5;
+/// A playback read whose progress differs this much from the last one run forward is sent as a
+/// new sample, because a Tile ticks progress itself between samples.
+pub const PROGRESS_TOLERANCE: Duration = Duration::from_secs(2);
+/// Liked Songs answers kept by track, so a track heard again isn't asked about again.
+const LIKED_CACHE: usize = 32;
 pub const PLAYLIST_LIMIT: usize = 20;
 const LABEL_LIMIT: usize = 64;
 const TEXT_LIMIT: usize = 4096;
@@ -209,6 +216,8 @@ struct State {
     identity: Identity,
     playback_gen: u64,
     saved: SavedState,
+    /// Liked Songs answers by track URI, oldest first.
+    liked: VecDeque<(ItemUri, bool)>,
     queue: Option<PlaybackQueue>,
     queue_gen: u64,
     targets: Vec<ConnectTarget>,
@@ -264,6 +273,31 @@ impl State {
         self.preview || self.requested_demand.plugin_preview
     }
 
+    /// A Like control shows: in the Plugin preview or on a Now playing Tile of an eligible Device.
+    fn wants_saved(&self) -> bool {
+        self.preview()
+            || self
+                .requested_demand
+                .pages
+                .iter()
+                .any(|page| page.now_playing && device_eligibility(page.surface).is_ok())
+    }
+
+    fn remember_liked(&mut self, uri: &ItemUri, liked: bool) {
+        self.liked.retain(|(known, _)| known != uri);
+        if self.liked.len() == LIKED_CACHE {
+            self.liked.pop_front();
+        }
+        self.liked.push_back((uri.clone(), liked));
+    }
+
+    fn known_liked(&self, uri: &ItemUri) -> Option<bool> {
+        self.liked
+            .iter()
+            .find(|(known, _)| known == uri)
+            .map(|(_, liked)| *liked)
+    }
+
     fn cooling(&self, now: Instant) -> Option<Duration> {
         self.cooldown
             .filter(|until| *until > now)
@@ -290,6 +324,7 @@ impl State {
         self.playback = None;
         self.identity = None;
         self.saved = SavedState::Unknown;
+        self.liked.clear();
         self.queue = None;
         self.targets.clear();
         self.cover = None;
@@ -631,14 +666,9 @@ impl Engine {
         if state.queue_demanded && state.next_queue.is_some_and(|due| due <= now) {
             return Some(Job::Queue);
         }
-        if state.saved_wanted && state.preview() {
+        if state.saved_wanted && state.wants_saved() {
             state.saved_wanted = false;
-            let uri = state
-                .playback
-                .as_ref()
-                .and_then(|playback| playback.item.as_ref())
-                .filter(|item| item.kind == ItemKind::Track && !item.local)
-                .and_then(|item| item.uri.clone());
+            let uri = state.playback.as_ref().and_then(library_item).cloned();
             if let Some(uri) = uri
                 && tokens.granted_scopes().contains(READ_LIBRARY)
             {
@@ -696,7 +726,7 @@ impl Engine {
                 }
                 if Self::wanted_cover(state)
                     .is_some_and(|url| state.cover_tried.as_ref() != Some(&url))
-                    || (state.saved_wanted && state.preview())
+                    || (state.saved_wanted && state.wants_saved())
                 {
                     due.push(now);
                 }
@@ -828,21 +858,17 @@ impl Engine {
                     return;
                 }
                 state.last_request = Some(now);
-                let current = state
-                    .playback
-                    .as_ref()
-                    .and_then(|playback| playback.item.as_ref())
-                    .and_then(|item| item.uri.as_ref());
+                let current = state.playback.as_ref().and_then(library_item) == Some(&uri);
                 match result {
-                    Ok(saved) if current == Some(&uri) => {
+                    Ok(liked) => {
                         Self::succeeded(&mut state);
-                        state.saved = if saved {
-                            SavedState::Saved
-                        } else {
-                            SavedState::Unsaved
-                        };
+                        state.remember_liked(&uri, liked);
+                        let saved = saved_state(liked);
+                        if current && state.saved != saved {
+                            state.saved = saved;
+                            state.sample += 1;
+                        }
                     }
-                    Ok(_) => Self::succeeded(&mut state),
                     Err(error) => Self::failed(&mut state, &*self.deps.clock, error, now),
                 }
             }
@@ -888,6 +914,9 @@ impl Engine {
             }
             SpotifyAction::Volume { target, percent } => {
                 self.call(|t| api.volume(t, target.as_ref(), *percent))
+            }
+            SpotifyAction::Seek { target, position } => {
+                self.call(|t| api.seek(t, target.as_ref(), *position))
             }
             SpotifyAction::Transfer { target } => self.call(|t| api.transfer(t, target)),
             SpotifyAction::Save { item } => self.call(|t| api.save(t, item)),
@@ -981,6 +1010,7 @@ impl Engine {
             .item
             .as_ref()
             .map(|item| (item.uri.clone(), item.title.clone()));
+        let saved_before = state.saved;
         if identity != state.identity || state.playback.is_none() {
             state.playback_gen = state.next_generation();
             state.identity = identity;
@@ -990,6 +1020,15 @@ impl Engine {
                 let floor = state.last_queue.map(|last| last + QUEUE_FLOOR);
                 state.next_queue = Some(floor.map_or(now, |floor| floor.max(now)));
             }
+        }
+        // A track heard before, or the one a skip left, takes its Liked Songs answer from the cache.
+        let cached = library_item(&snapshot)
+            .and_then(|uri| state.known_liked(uri));
+        if state.saved == SavedState::Unknown
+            && let Some(liked) = cached
+        {
+            state.saved = saved_state(liked);
+            state.saved_wanted = false;
         }
         let previous_artwork = state
             .playback
@@ -1010,7 +1049,9 @@ impl Engine {
                 || old.shuffle != snapshot.shuffle
                 || old.repeat != snapshot.repeat
                 || old.volume_percent != snapshot.volume_percent
-        });
+                || old.duration != snapshot.duration
+                || drifted(old, &snapshot)
+        }) || state.saved != saved_before;
         state.pending_volume = None;
         state.playback = Some(snapshot);
         let mut wait = Self::interval(state) + clock.jitter(POLL_JITTER);
@@ -1100,12 +1141,20 @@ impl Engine {
                             playback.volume_percent = Some(*percent);
                         }
                     }
-                    SpotifyAction::Save { .. } => {
+                    SpotifyAction::Seek { position, .. } => {
+                        if let Some(playback) = state.playback.as_mut() {
+                            playback.progress = Some(*position);
+                            playback.sampled_at = now;
+                        }
+                    }
+                    SpotifyAction::Save { item } => {
                         state.saved = SavedState::Saved;
+                        state.remember_liked(item, true);
                         state.notice(Some(busy), copy::SAVED.into());
                     }
-                    SpotifyAction::Remove { .. } => {
+                    SpotifyAction::Remove { item } => {
                         state.saved = SavedState::Unsaved;
+                        state.remember_liked(item, false);
                         state.notice(Some(busy), copy::REMOVED.into());
                     }
                 }
@@ -1155,43 +1204,103 @@ impl Engine {
         self.dispatch_with(intent, None)
     }
 
-    /// Dispatches a playback press from a Device's Now playing Tile and waits for Spotify's answer.
+    /// Dispatches a press from a Device's Now playing Tile and waits for Spotify's answer:
+    /// `previous`, `play_pause`, `next`, `shuffle`, `repeat`, `volume_down`, `volume_up` or `like`.
     /// Shuffle toggles and repeat moves to its next mode (off, all, one, off) from the last snapshot.
     pub fn act(&self, action: &str, timeout: Duration) -> Result<(), SpotifyError> {
-        let intent = match action {
-            "previous" => PlaybackIntent::Previous,
-            "play_pause" => PlaybackIntent::PlayPause,
-            "next" => PlaybackIntent::Next,
-            "shuffle" | "repeat" => {
-                let state = self.state.lock().unwrap();
-                let playback = state.playback.as_ref().ok_or(SpotifyError::Idle)?;
-                if action == "shuffle" {
-                    PlaybackIntent::Shuffle(!playback.shuffle.unwrap_or(false))
-                } else {
-                    PlaybackIntent::Repeat(match playback.repeat.unwrap_or_default() {
+        if action == "like" {
+            // Both Liked Songs scopes, or the Tile couldn't show the answer it changes.
+            self.scope(READ_LIBRARY)?;
+            self.scope(MODIFY_LIBRARY)?;
+        }
+        let intent = {
+            let state = self.state.lock().unwrap();
+            let key = state.playback_key().ok_or(SpotifyError::Idle)?;
+            let playback = Self::current(&state, key)?;
+            match action {
+                "previous" => SpotifyPageIntent::PlaybackAction {
+                    key,
+                    action: PlaybackIntent::Previous,
+                },
+                "play_pause" => SpotifyPageIntent::PlaybackAction {
+                    key,
+                    action: PlaybackIntent::PlayPause,
+                },
+                "next" => SpotifyPageIntent::PlaybackAction {
+                    key,
+                    action: PlaybackIntent::Next,
+                },
+                "shuffle" => SpotifyPageIntent::PlaybackAction {
+                    key,
+                    action: PlaybackIntent::Shuffle(!playback.shuffle.unwrap_or(false)),
+                },
+                "repeat" => SpotifyPageIntent::PlaybackAction {
+                    key,
+                    action: PlaybackIntent::Repeat(match playback.repeat.unwrap_or_default() {
                         RepeatMode::Off => RepeatMode::Context,
                         RepeatMode::Context => RepeatMode::Track,
                         RepeatMode::Track => RepeatMode::Off,
-                    })
+                    }),
+                },
+                "volume_down" | "volume_up" => {
+                    // Step from a level still on its way, so quick presses add up.
+                    let level = state
+                        .pending_volume
+                        .or(playback.volume_percent)
+                        .ok_or(SpotifyError::Unavailable)?;
+                    let percent = if action == "volume_up" {
+                        level.saturating_add(VOLUME_STEP).min(100)
+                    } else {
+                        level.saturating_sub(VOLUME_STEP)
+                    };
+                    SpotifyPageIntent::SetVolume { key, percent }
                 }
+                "like" => SpotifyPageIntent::SetSaved {
+                    key,
+                    saved: match state.saved {
+                        SavedState::Saved => false,
+                        SavedState::Unsaved => true,
+                        SavedState::Unknown => return Err(SpotifyError::Unavailable),
+                    },
+                },
+                _ => return Err(SpotifyError::Unavailable),
             }
-            _ => return Err(SpotifyError::Unavailable),
         };
+        self.wait(intent, timeout)
+    }
+
+    /// Applies a drag on a Device's Now playing Tile and waits for Spotify's answer: `volume` in
+    /// percent, 0 to 100, or `progress` in milliseconds into the item, which seeks.
+    pub fn set(&self, stream: &str, value: f64, timeout: Duration) -> Result<(), SpotifyError> {
+        if !value.is_finite() {
+            return Err(SpotifyError::Unavailable);
+        }
         let key = self
             .state
             .lock()
             .unwrap()
             .playback_key()
             .ok_or(SpotifyError::Idle)?;
+        let intent = match stream {
+            "volume" => SpotifyPageIntent::SetVolume {
+                key,
+                percent: value.round().clamp(0.0, 100.0) as u8,
+            },
+            "progress" => SpotifyPageIntent::Seek {
+                key,
+                // Saturates at both ends; the handler clamps it to the item's duration.
+                position: Duration::from_millis(value.round().max(0.0) as u64),
+            },
+            _ => return Err(SpotifyError::Unavailable),
+        };
+        self.wait(intent, timeout)
+    }
+
+    /// Dispatches a Device's intent and waits up to `timeout` for Spotify's answer.
+    fn wait(&self, intent: SpotifyPageIntent, timeout: Duration) -> Result<(), SpotifyError> {
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
         let ticket = self.state.lock().unwrap().next_generation();
-        self.dispatch_with(
-            SpotifyPageIntent::PlaybackAction {
-                key,
-                action: intent,
-            },
-            Some(Done { reply, ticket }),
-        )?;
+        self.dispatch_with(intent, Some(Done { reply, ticket }))?;
         if let Ok(result) = answer.recv_timeout(timeout) {
             return result;
         }
@@ -1376,6 +1485,44 @@ impl Engine {
                     Self::enqueue(
                         &mut state,
                         SpotifyAction::Volume { target, percent },
+                        BusyAction::Playback,
+                        Some(generation),
+                        None,
+                        done,
+                    );
+                }
+                Ok(())
+            }
+            SpotifyPageIntent::Seek { key, position } => {
+                let mut state = self.guard()?;
+                let playback = Self::current(&state, key)?;
+                if !playback.allowed.contains(&PlaybackControl::Seek) {
+                    return Err(SpotifyError::Unavailable);
+                }
+                self.scope(MODIFY_PLAYBACK)?;
+                let target = playback
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.id.clone());
+                let position = playback
+                    .duration
+                    .map_or(position, |duration| position.min(duration));
+                let generation = state.playback_gen;
+                let auth = state.auth;
+                let queued = state.commands.iter_mut().find(|command| {
+                    matches!(command.action, SpotifyAction::Seek { .. }) && command.auth == auth
+                });
+                if let Some(queued) = queued {
+                    // Coalesce: a drag's newest position replaces one that hasn't gone out yet.
+                    queued.action = SpotifyAction::Seek { target, position };
+                    queued.playback = Some(generation);
+                    if let Some(old) = std::mem::replace(&mut queued.done, done) {
+                        old.send(Ok(()));
+                    }
+                } else {
+                    Self::enqueue(
+                        &mut state,
+                        SpotifyAction::Seek { target, position },
                         BusyAction::Playback,
                         Some(generation),
                         None,
@@ -1875,6 +2022,12 @@ impl Engine {
         })
         .collect();
         let valid_id = valid_client_id(&state.settings.client_id);
+        let like_needs_reconnect =
+            connected && !(scopes.contains(READ_LIBRARY) && scopes.contains(MODIFY_LIBRARY));
+        let reconnectable = matches!(
+            shown,
+            ConnectionPhase::Setup | ConnectionPhase::Reconnect | ConnectionPhase::Error
+        );
         SpotifyPageModel {
             loaded: true,
             enabled: state.settings.enabled,
@@ -1887,10 +2040,7 @@ impl Engine {
             client_id_error: state.client_id_error.clone(),
             can_connect: state.settings.enabled
                 && valid_id
-                && matches!(
-                    shown,
-                    ConnectionPhase::Setup | ConnectionPhase::Reconnect | ConnectionPhase::Error
-                ),
+                && (like_needs_reconnect || reconnectable),
             can_disconnect: !matches!(shown, ConnectionPhase::Off | ConnectionPhase::Setup),
             playback: playback.unwrap_or_default(),
             up_next,
@@ -1904,12 +2054,17 @@ impl Engine {
                     || state.error.is_some()),
             notice: state.notice.clone(),
             busy_action: state.running,
+            like_needs_reconnect,
             ..SpotifyPageModel::default()
         }
     }
 
-    /// Live tile values: Now playing's four streams and Up next. Off sends nothing, so Tiles show stale.
+    /// Live tile values: Now playing's streams and Up next. Off sends nothing, so Tiles show stale.
+    /// `shuffle`, `repeat`, `volume`, `progress`, `duration` and `liked` are sent only while known.
     pub fn live(&self) -> Vec<LiveSample> {
+        let phase = self.deps.tokens.phase();
+        let scopes = self.deps.tokens.granted_scopes();
+        let now = self.deps.clock.now();
         let state = self.state.lock().unwrap();
         if !state.settings.enabled {
             return Vec::new();
@@ -1937,7 +2092,7 @@ impl Engine {
                 }
             })
             .unwrap_or_default();
-        [
+        let mut values = vec![
             (
                 "title",
                 LiveValue::Text(item.and_then(|item| item.title.clone()).unwrap_or_default()),
@@ -1952,16 +2107,52 @@ impl Engine {
             ),
             ("state", LiveValue::Number(playback)),
             ("up_next", LiveValue::Text(up_next)),
-        ]
-        .into_iter()
-        .map(|(stream, value)| LiveSample {
-            account: String::new(),
-            stream: stream.into(),
-            sample: state.sample,
-            ttl_ms: LIVE_TTL_MS,
-            value,
-        })
-        .collect()
+        ];
+        if let Some(current) = state.playback.as_ref().filter(|_| item.is_some()) {
+            let liked = scopes.contains(READ_LIBRARY) && scopes.contains(MODIFY_LIBRARY);
+            let progress = if Self::fresh(&state, phase, now) {
+                extrapolate(current, now)
+            } else {
+                current.progress
+            };
+            let numbers = [
+                ("shuffle", current.shuffle.map(flag)),
+                ("repeat", current.repeat.map(repeat_number)),
+                (
+                    "volume",
+                    state
+                        .pending_volume
+                        .or(current.volume_percent)
+                        .filter(|_| has_volume(current))
+                        .map(f64::from),
+                ),
+                ("progress", progress.map(millis)),
+                ("duration", current.duration.map(millis)),
+                (
+                    "liked",
+                    match state.saved {
+                        SavedState::Saved if liked => Some(1.0),
+                        SavedState::Unsaved if liked => Some(0.0),
+                        _ => None,
+                    },
+                ),
+            ];
+            values.extend(
+                numbers
+                    .into_iter()
+                    .filter_map(|(stream, value)| Some((stream, LiveValue::Number(value?)))),
+            );
+        }
+        values
+            .into_iter()
+            .map(|(stream, value)| LiveSample {
+                account: String::new(),
+                stream: stream.into(),
+                sample: state.sample,
+                ttl_ms: LIVE_TTL_MS,
+                value,
+            })
+            .collect()
     }
 
     pub fn picture(&self, id: &str) -> Option<Arc<[u8]>> {
@@ -1991,6 +2182,50 @@ fn subtitle(item: &super::super::model::PlaybackItem) -> String {
         item.collection.clone().unwrap_or_default()
     } else {
         item.artists.join(", ")
+    }
+}
+
+/// The current item's URI when Liked Songs can hold it: a Spotify track, not a local file.
+fn library_item(playback: &PlaybackSnapshot) -> Option<&ItemUri> {
+    playback
+        .item
+        .as_ref()
+        .filter(|item| item.kind == ItemKind::Track && !item.local)
+        .and_then(|item| item.uri.as_ref())
+}
+
+fn saved_state(liked: bool) -> SavedState {
+    if liked {
+        SavedState::Saved
+    } else {
+        SavedState::Unsaved
+    }
+}
+
+/// The `repeat` stream: 0 off, 1 all, 2 one.
+fn repeat_number(mode: RepeatMode) -> f64 {
+    match mode {
+        RepeatMode::Off => 0.0,
+        RepeatMode::Context => 1.0,
+        RepeatMode::Track => 2.0,
+    }
+}
+
+/// A `0` or `1` stream.
+fn flag(on: bool) -> f64 {
+    f64::from(u8::from(on))
+}
+
+fn millis(duration: Duration) -> f64 {
+    duration.as_millis() as f64
+}
+
+/// A progress jump that running the last read forward doesn't explain, such as a seek in
+/// another Spotify app.
+fn drifted(old: &PlaybackSnapshot, new: &PlaybackSnapshot) -> bool {
+    match (extrapolate(old, new.sampled_at), new.progress) {
+        (Some(expected), Some(actual)) => expected.abs_diff(actual) > PROGRESS_TOLERANCE,
+        (expected, actual) => expected.is_some() != actual.is_some(),
     }
 }
 
@@ -2047,4 +2282,40 @@ pub fn normalize_playlist(input: &str) -> Option<PlaylistUri> {
     };
     let valid = id.len() == 22 && id.bytes().all(|byte| byte.is_ascii_alphanumeric());
     valid.then(|| PlaylistUri(format!("spotify:playlist:{id}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(state: PlaybackState, progress: u64, at: Instant) -> PlaybackSnapshot {
+        PlaybackSnapshot {
+            sampled_at: at,
+            state,
+            item: None,
+            context: None,
+            progress: Some(Duration::from_secs(progress)),
+            duration: Some(Duration::from_secs(200)),
+            allowed: Default::default(),
+            shuffle: None,
+            repeat: None,
+            target: None,
+            volume_percent: None,
+            saved: SavedState::Unknown,
+        }
+    }
+
+    #[test]
+    fn only_a_progress_jump_the_tile_cannot_tick_to_is_a_new_sample() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(15);
+        let old = sample(PlaybackState::Playing, 30, start);
+        assert!(!drifted(&old, &sample(PlaybackState::Playing, 45, later)));
+        assert!(!drifted(&old, &sample(PlaybackState::Playing, 46, later)));
+        assert!(drifted(&old, &sample(PlaybackState::Playing, 120, later)));
+        assert!(drifted(&old, &sample(PlaybackState::Playing, 10, later)));
+        let paused = sample(PlaybackState::Paused, 30, start);
+        assert!(!drifted(&paused, &sample(PlaybackState::Paused, 30, later)));
+        assert!(drifted(&paused, &sample(PlaybackState::Paused, 45, later)));
+    }
 }

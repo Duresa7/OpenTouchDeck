@@ -94,6 +94,8 @@ export global Spotify {
     in property <bool> can-connect;
     in property <bool> can-disconnect;
     in property <bool> can-retry;
+    // Connected, but the grant lacks a Liked Songs scope: shows the Like note and Reconnect Spotify.
+    in property <bool> like-needs-reconnect;
     // "", "connect", "disconnect", "playback", "targets", "transfer", "saved-state", or "playlist".
     in property <string> busy-action;
     in property <string> notice;
@@ -931,6 +933,11 @@ export component SpotifyPage inherits VerticalLayout {
         details: Spotify.notice-details;
     }
 
+    if Spotify.like-needs-reconnect: InfoBar {
+        text: "Reconnect Spotify to use Like.";
+        severity: Severity.info;
+    }
+
     if !Spotify.loaded: Hint {
         text: "Loading…";
     }
@@ -1164,7 +1171,7 @@ export component SpotifyPage inherits VerticalLayout {
                         label: "Reconnect Spotify",
                         primary: true,
                         enabled: Spotify.can-connect && !Spotify.locked,
-                        shown: Spotify.phase == "reconnect",
+                        shown: Spotify.phase == "reconnect" || Spotify.like-needs-reconnect,
                     },
                     {
                         text: "Connect Spotify",

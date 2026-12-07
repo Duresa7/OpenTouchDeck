@@ -986,6 +986,7 @@ impl Screens {
         page.set_can_connect(model.can_connect);
         page.set_can_disconnect(model.can_disconnect);
         page.set_can_retry(model.can_retry);
+        page.set_like_needs_reconnect(model.like_needs_reconnect);
         page.set_busy_action(busy_str(model.busy_action).into());
         {
             let fb = self.spotify.copy_feedback.borrow();

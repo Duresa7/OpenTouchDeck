@@ -1776,6 +1776,8 @@ Firmware, draws its latest value as the Device's built-in widget does.
 | Successful play_pause action | Playback changed. |
 | Successful next action | Next track. |
 | Successful open action (Spotify Tile cover or title) | Opened Spotify. |
+| Successful volume_down or volume_up action | Volume changed. |
+| Successful like action | Liked Songs changed. |
 | Cover storage failure | {device} is out of space for cover art. Remove unused Assets, then retry. |
 | Too many cover Tiles (`layout.live_image_limit`) | This Layout has too many Now playing Tiles for {device}. Remove one, then send it again. |
 | Volume description | Shows and sets this PC's volume. |
@@ -2029,6 +2031,7 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Idle | Nothing playing |
 | Track saved | Added to Liked Songs |
 | Track removed | Removed from Liked Songs |
+| Connected, but the grant lacks a Liked Songs scope (Plugin page note, with Reconnect Spotify beside it), and a Like press refused for that reason | Reconnect Spotify to use Like. |
 
 ### Tiles
 

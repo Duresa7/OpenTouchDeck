@@ -128,6 +128,25 @@ fn a_source_that_attaches_while_the_page_is_open_hears_the_preview() {
 }
 
 #[test]
+fn a_grant_without_the_like_scopes_asks_to_reconnect_with_the_reconnect_action() {
+    let rig = Rig::start(960.0);
+    let source = install_fixture(&rig, fixtures::connected());
+    open_spotify(&rig);
+    assert!(!rig.text_containing("Reconnect Spotify to use Like."));
+    let mut model = fixtures::connected();
+    model.like_needs_reconnect = true;
+    model.can_connect = true;
+    source.set_model(model);
+    rig.screens.refresh();
+    settle(&rig.app);
+    assert!(spotify(&rig).get_like_needs_reconnect());
+    assert!(rig.text_containing("Reconnect Spotify to use Like."));
+    source.take_intents();
+    rig.press("Reconnect Spotify");
+    assert_eq!(source.take_intents(), [SpotifyPageIntent::Reconnect]);
+}
+
+#[test]
 fn every_phase_shows_its_copy_status_details_and_connection_actions() {
     let rig = Rig::start(960.0);
     let opened = Rc::new(RefCell::new(Vec::<String>::new()));

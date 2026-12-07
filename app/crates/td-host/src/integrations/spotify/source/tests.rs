@@ -80,6 +80,36 @@ fn text(spotify: &Spotify, stream: &str) -> String {
         .unwrap_or_default()
 }
 
+fn number(spotify: &Spotify, stream: &str) -> Option<f64> {
+    spotify
+        .live()
+        .into_iter()
+        .find(|sample| sample.stream == stream)
+        .and_then(|sample| match sample.value {
+            LiveValue::Number(value) => Some(value),
+            _ => None,
+        })
+}
+
+/// Presses a Now playing part, or with a value drags that stream, as a Device does, and steps the
+/// source until Spotify answers.
+fn press(
+    spotify: &std::sync::Arc<Spotify>,
+    name: &'static str,
+    value: Option<f64>,
+) -> Result<(), crate::integrations::ControlError> {
+    let pressing = spotify.clone();
+    let handle = std::thread::spawn(move || match value {
+        Some(value) => crate::integrations::Control::set(&*pressing, "", name, value),
+        None => crate::integrations::Control::act(&*pressing, "", name, S(5)),
+    });
+    while !handle.is_finished() {
+        spotify.engine().step();
+        std::thread::yield_now();
+    }
+    handle.join().unwrap()
+}
+
 fn playing(rig: &Rig, spotify: &Spotify) {
     rig.api
         .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
@@ -366,16 +396,20 @@ fn up_next_keeps_its_floor_while_visible() {
 }
 
 #[test]
-fn saved_state_is_read_on_track_change_only_while_its_control_shows() {
+fn saved_state_is_read_once_per_track_while_a_like_control_shows() {
     let (rig, spotify) = rig();
     *rig.api.saved.lock().unwrap() = true;
-    playing(&rig, &spotify);
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    // An Up next Tile draws no Like control.
+    show(
+        &spotify,
+        vec![page("virtual", Surface::VirtualDevice, false, true)],
+    );
     run_for(&rig.clock, &spotify, S(60));
     assert_eq!(rig.api.count("contains"), 0);
-    // Opening the preview reads the shown track once, and each new track once more.
-    spotify
-        .dispatch(SpotifyPageIntent::PreviewVisible(true))
-        .unwrap();
+    // A Now playing Tile does: the shown track is read once, and each new track once more.
+    now_playing(&spotify);
     run_for(&rig.clock, &spotify, S(3));
     assert_eq!(rig.api.count("contains"), 1);
     assert_eq!(spotify.page().playback.saved, SavedState::Saved);
@@ -385,6 +419,26 @@ fn saved_state_is_read_on_track_change_only_while_its_control_shows() {
     assert_eq!(rig.api.count("contains"), 2);
     run_for(&rig.clock, &spotify, S(60));
     assert_eq!(rig.api.count("contains"), 2);
+    // A track heard again keeps its answer from the cache.
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    run_for(&rig.clock, &spotify, S(20));
+    assert_eq!(text(&spotify, "title"), "Track A");
+    assert_eq!(rig.api.count("contains"), 2);
+    assert_eq!(number(&spotify, "liked"), Some(1.0));
+}
+
+#[test]
+fn the_plugin_preview_also_reads_saved_state() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    spotify
+        .dispatch(SpotifyPageIntent::PreviewVisible(true))
+        .unwrap();
+    run_for(&rig.clock, &spotify, S(3));
+    assert_eq!(rig.api.count("contains"), 1);
+    assert_eq!(spotify.page().playback.saved, SavedState::Unsaved);
 }
 
 #[test]
@@ -1179,6 +1233,311 @@ fn actions_are_refused_while_off_disconnected_or_cooling_down() {
         spotify.dispatch(SpotifyPageIntent::RefreshTargets),
         Err(SpotifyError::Disabled)
     );
+}
+
+// ---- Now playing Tile streams and parts -----------------------------------------------------------
+
+#[test]
+fn now_playing_publishes_its_numbers_with_each_sample() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    {
+        let mut playback = rig.api.playback.lock().unwrap();
+        let playback = playback.as_mut().unwrap();
+        playback.progress = Some(S(30));
+        playback.shuffle = Some(true);
+        playback.repeat = Some(RepeatMode::Track);
+        playback.volume_percent = Some(35);
+    }
+    *rig.api.saved.lock().unwrap() = true;
+    now_playing(&spotify);
+    run_for(&rig.clock, &spotify, S(2));
+    assert_eq!(number(&spotify, "shuffle"), Some(1.0));
+    assert_eq!(number(&spotify, "repeat"), Some(2.0));
+    assert_eq!(number(&spotify, "volume"), Some(35.0));
+    // Read at 0 s at 30 s in, and run forward to now.
+    assert_eq!(number(&spotify, "progress"), Some(32_000.0));
+    assert_eq!(number(&spotify, "duration"), Some(200_000.0));
+    assert_eq!(number(&spotify, "liked"), Some(1.0));
+    let live = spotify.live();
+    let title = live.iter().find(|sample| sample.stream == "title").unwrap();
+    for stream in ["progress", "duration"] {
+        let sample = live.iter().find(|sample| sample.stream == stream).unwrap();
+        assert_eq!(sample.sample, title.sample, "{stream}");
+    }
+
+    {
+        let mut playback = rig.api.playback.lock().unwrap();
+        let playback = playback.as_mut().unwrap();
+        playback.shuffle = Some(false);
+        playback.repeat = Some(RepeatMode::Context);
+        playback.state = PlaybackState::Paused;
+        playback.progress = Some(S(45));
+    }
+    run_for(&rig.clock, &spotify, S(14));
+    assert_eq!(number(&spotify, "shuffle"), Some(0.0));
+    assert_eq!(number(&spotify, "repeat"), Some(1.0));
+    // Paused at the read at 15 s, so progress holds.
+    assert_eq!(number(&spotify, "progress"), Some(45_000.0));
+    rig.clock.advance(S(5));
+    assert_eq!(number(&spotify, "progress"), Some(45_000.0));
+}
+
+#[test]
+fn numbers_are_left_out_while_nothing_reports_them() {
+    let (rig, spotify) = rig();
+    now_playing(&spotify);
+    run_for(&rig.clock, &spotify, S(2));
+    for stream in [
+        "shuffle", "repeat", "volume", "progress", "duration", "liked",
+    ] {
+        assert_eq!(number(&spotify, stream), None, "idle sends no {stream}");
+    }
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    {
+        let mut playback = rig.api.playback.lock().unwrap();
+        let playback = playback.as_mut().unwrap();
+        playback.target.as_mut().unwrap().supports_volume = false;
+        playback
+            .allowed
+            .remove(&super::super::model::PlaybackControl::Volume);
+    }
+    run_for(&rig.clock, &spotify, S(60));
+    assert_eq!(text(&spotify, "title"), "Track A");
+    assert_eq!(number(&spotify, "volume"), None, "a fixed-volume device");
+    assert_eq!(number(&spotify, "shuffle"), Some(0.0));
+    assert_eq!(
+        press(&std::sync::Arc::new(spotify), "volume_up", None),
+        Err(crate::integrations::ControlError::Unavailable(
+            copy::UNAVAILABLE.into()
+        ))
+    );
+}
+
+#[test]
+fn volume_parts_step_by_five_and_stop_at_0_and_100() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    let spotify = std::sync::Arc::new(spotify);
+    rig.api.take_calls();
+    assert_eq!(number(&spotify, "volume"), Some(50.0));
+    assert_eq!(press(&spotify, "volume_up", None), Ok(()));
+    assert_eq!(number(&spotify, "volume"), Some(55.0));
+    assert_eq!(press(&spotify, "volume_down", None), Ok(()));
+    assert_eq!(press(&spotify, "volume_down", None), Ok(()));
+    assert_eq!(number(&spotify, "volume"), Some(45.0));
+    assert_eq!(press(&spotify, "volume", Some(98.0)), Ok(()));
+    assert_eq!(press(&spotify, "volume_up", None), Ok(()));
+    assert_eq!(press(&spotify, "volume_up", None), Ok(()));
+    assert_eq!(number(&spotify, "volume"), Some(100.0));
+    assert_eq!(press(&spotify, "volume", Some(3.0)), Ok(()));
+    assert_eq!(press(&spotify, "volume_down", None), Ok(()));
+    assert_eq!(number(&spotify, "volume"), Some(0.0));
+    assert_eq!(press(&spotify, "volume_down", None), Ok(()));
+    assert_eq!(
+        rig.api.calls(),
+        [
+            "volume 55",
+            "volume 50",
+            "volume 45",
+            "volume 98",
+            "volume 100",
+            "volume 100",
+            "volume 3",
+            "volume 0",
+            "volume 0",
+        ]
+    );
+}
+
+#[test]
+fn a_slider_value_sets_the_volume() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    let spotify = std::sync::Arc::new(spotify);
+    rig.api.take_calls();
+    assert_eq!(press(&spotify, "volume", Some(72.4)), Ok(()));
+    assert_eq!(number(&spotify, "volume"), Some(72.0));
+    assert_eq!(press(&spotify, "volume", Some(150.0)), Ok(()));
+    assert_eq!(press(&spotify, "volume", Some(-3.0)), Ok(()));
+    assert_eq!(rig.api.calls(), ["volume 72", "volume 100", "volume 0"]);
+    use crate::integrations::{Control, ControlError};
+    assert_eq!(
+        spotify.set("", "volume", f64::NAN),
+        Err(ControlError::OutOfRange)
+    );
+    for stream in ["title", "state", "shuffle", "liked", "seek", "value"] {
+        assert_eq!(
+            spotify.set("", stream, 1.0),
+            Err(ControlError::NotSettable),
+            "{stream}"
+        );
+    }
+    assert_eq!(
+        spotify.set("other", "volume", 1.0),
+        Err(ControlError::UnknownAccount)
+    );
+    assert_eq!(rig.api.calls().len(), 3, "a refused value sends nothing");
+}
+
+#[test]
+fn a_drag_is_refused_while_nothing_plays() {
+    use crate::integrations::{Control, ControlError};
+    let (rig, spotify) = rig();
+    now_playing(&spotify);
+    run_for(&rig.clock, &spotify, S(2));
+    rig.api.take_calls();
+    for stream in ["volume", "progress"] {
+        assert_eq!(
+            spotify.set("", stream, 10.0),
+            Err(ControlError::Unavailable(copy::IDLE.into())),
+            "{stream}"
+        );
+    }
+    assert_eq!(rig.api.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_progress_drag_seeks_within_the_track_through_the_guard() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    let spotify = std::sync::Arc::new(spotify);
+    rig.api.take_calls();
+    assert_eq!(press(&spotify, "progress", Some(61_500.0)), Ok(()));
+    assert_eq!(rig.api.calls(), ["seek 61500"]);
+    assert_eq!(number(&spotify, "progress"), Some(61_500.0));
+    assert_eq!(spotify.page().playback.progress, Some(MS(61_500)));
+    // Like every command, it reads playback 400 ms later.
+    run_for(&rig.clock, &spotify, MS(399));
+    assert_eq!(rig.api.count("playback"), 0);
+    run_for(&rig.clock, &spotify, MS(1));
+    assert_eq!(rig.api.count("playback"), 1);
+    assert_eq!(number(&spotify, "progress"), Some(61_900.0));
+
+    assert_eq!(press(&spotify, "progress", Some(999_999.0)), Ok(()));
+    assert_eq!(press(&spotify, "progress", Some(-5.0)), Ok(()));
+    assert_eq!(rig.api.count("seek"), 3);
+    assert!(rig.api.calls().contains(&"seek 200000".to_owned()));
+    assert!(rig.api.calls().contains(&"seek 0".to_owned()));
+
+    // Without the playback scope nothing is sent.
+    rig.tokens
+        .scopes
+        .lock()
+        .unwrap()
+        .remove("user-modify-playback-state");
+    assert_eq!(
+        press(&spotify, "progress", Some(1_000.0)),
+        Err(crate::integrations::ControlError::Unavailable(
+            copy::SCOPE.into()
+        ))
+    );
+    rig.tokens
+        .scopes
+        .lock()
+        .unwrap()
+        .insert("user-modify-playback-state".into());
+    // A 429 on the seek starts the shared cooldown, and the next seek waits it out unsent.
+    rig.api.fail(SpotifyError::RateLimited {
+        retry_after: Some(S(30)),
+    });
+    assert!(press(&spotify, "progress", Some(2_000.0)).is_err());
+    assert_eq!(spotify.page().phase, ConnectionPhase::RateLimited);
+    assert!(press(&spotify, "progress", Some(3_000.0)).is_err());
+    assert_eq!(rig.api.count("seek"), 4);
+}
+
+#[test]
+fn like_toggles_both_ways_and_updates_the_stream() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    let spotify = std::sync::Arc::new(spotify);
+    assert_eq!(number(&spotify, "liked"), Some(0.0));
+    rig.api.take_calls();
+    assert_eq!(press(&spotify, "like", None), Ok(()));
+    assert_eq!(number(&spotify, "liked"), Some(1.0));
+    assert_eq!(spotify.page().playback.saved, SavedState::Saved);
+    assert_eq!(press(&spotify, "like", None), Ok(()));
+    assert_eq!(number(&spotify, "liked"), Some(0.0));
+    assert_eq!(
+        rig.api.calls(),
+        [
+            "save spotify:track:fixturea",
+            "remove spotify:track:fixturea",
+        ]
+    );
+    // A failed toggle leaves the answer as it was.
+    rig.api.fail(SpotifyError::Transport);
+    assert!(press(&spotify, "like", None).is_err());
+    assert_eq!(number(&spotify, "liked"), Some(0.0));
+}
+
+#[test]
+fn a_grant_without_the_like_scopes_hides_liked_and_asks_to_reconnect() {
+    for missing in ["user-library-read", "user-library-modify"] {
+        let (rig, spotify) = rig();
+        rig.tokens.scopes.lock().unwrap().remove(missing);
+        playing(&rig, &spotify);
+        run_for(&rig.clock, &spotify, S(60));
+        assert_eq!(number(&spotify, "liked"), None, "{missing}");
+        let page = spotify.page();
+        assert!(page.like_needs_reconnect, "{missing}");
+        assert!(page.can_connect, "{missing}: Reconnect Spotify is open");
+        assert_eq!(page.phase, ConnectionPhase::Connected, "{missing}");
+        let spotify = std::sync::Arc::new(spotify);
+        assert_eq!(
+            press(&spotify, "like", None),
+            Err(crate::integrations::ControlError::Unavailable(
+                copy::LIKE_SCOPE.into()
+            )),
+            "{missing}"
+        );
+        assert_eq!(rig.api.count("save") + rig.api.count("remove"), 0);
+    }
+    let (rig, spotify) = rig();
+    rig.tokens
+        .scopes
+        .lock()
+        .unwrap()
+        .remove("user-library-read");
+    playing(&rig, &spotify);
+    assert_eq!(rig.api.count("contains"), 0, "no read without the scope");
+    rig.tokens
+        .scopes
+        .lock()
+        .unwrap()
+        .insert("user-library-read".into());
+    let page = spotify.page();
+    assert!(!page.like_needs_reconnect);
+    assert!(!page.can_connect);
+}
+
+#[test]
+fn the_now_playing_preset_binds_the_tile_numbers() {
+    assert_eq!(TILE_PARTS, ["volume_down", "volume_up", "like"]);
+    let mut summary = Registered {
+        spotify: std::sync::Arc::new(rig().1),
+        delivery: Default::default(),
+    }
+    .summary();
+    let streams = summary.presets.remove(0).streams.unwrap();
+    for stream in [
+        "shuffle", "repeat", "volume", "progress", "duration", "liked",
+    ] {
+        assert_eq!(streams.get(stream), Some(&StreamType::Number), "{stream}");
+        let data = summary.streams.iter().find(|data| data.id == stream);
+        assert_eq!(data.map(|data| data.kind.as_str()), Some("numeric"));
+    }
+    // Only a drag on volume or progress reaches set.
+    let settable: Vec<&str> = summary
+        .streams
+        .iter()
+        .filter(|data| data.settable)
+        .map(|data| data.id.as_str())
+        .collect();
+    assert_eq!(settable, ["volume", "progress"]);
 }
 
 // ---- Account lifecycle ----------------------------------------------------------------------------
