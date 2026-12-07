@@ -211,3 +211,99 @@ fn one_click_on_a_rail_source_picks_it() {
         |r| r.app.ui.global::<EditorTools>().get_picker_detail(),
     );
 }
+
+#[test]
+fn spotify_actions_are_refused_on_a_physical_device_with_the_reason() {
+    use td_companion::editor::{AddTarget, Command};
+    use td_host::integrations::spotify::{
+        model::{SpotifyPageIntent, UnavailableReason},
+        source::SpotifySource,
+    };
+    let rig = Rig::start(1200.0);
+    let spotify = rig
+        .handle()
+        .integrations()
+        .spotify()
+        .expect("the Companion's Spotify source");
+    spotify
+        .dispatch(SpotifyPageIntent::SetEnabled(true))
+        .unwrap();
+    start(&rig);
+    let reason = UnavailableReason::PhysicalDevice.message();
+
+    // The picker lists Spotify's actions, disabled, with the reason, on the physical Device.
+    rig.app.ui.invoke_editor_add_tile(0, 0);
+    rig.until("the picker", |r| r.has("Add Tile picker"));
+    let spotify_rows = |r: &Rig| {
+        r.app
+            .ui
+            .global::<EditorTools>()
+            .get_picker_rows()
+            .iter()
+            .filter(|row| row.source == "spotify" && !row.header)
+            .collect::<Vec<_>>()
+    };
+    rig.until("Spotify's rows", |r| {
+        r.app.ui.global::<EditorTools>().invoke_picker_filter();
+        spotify_rows(r).len() == 2
+    });
+    for row in spotify_rows(&rig) {
+        assert!(!row.enabled, "{}", row.name);
+        assert_eq!(row.reason, reason, "{}", row.name);
+    }
+
+    // A choice that still arrives places nothing.
+    let tiles = |r: &Rig| {
+        worker(r)
+            .view()
+            .layout
+            .map_or(0, |l| l.pages.iter().map(|p| p.tiles.len()).sum::<usize>())
+    };
+    let before = tiles(&rig);
+    rig.app
+        .ui
+        .global::<EditorTools>()
+        .invoke_picker_choose("spotify:now-playing".into());
+    settle(&rig.app);
+    assert_eq!(tiles(&rig), before);
+    rig.press("Close");
+
+    // A Spotify Tile already in the Layout says why in the Tile panel.
+    let summary = rig
+        .handle()
+        .integrations()
+        .summaries()
+        .into_iter()
+        .find(|s| s.id == "spotify")
+        .unwrap();
+    let preset = summary.presets[0].clone();
+    worker(&rig).dispatch(Command::PlacePreset {
+        preset,
+        integration: "spotify".into(),
+        streams: summary.streams.clone(),
+        draws_graphs: false,
+        target: AddTarget::Cell { row: 0, col: 0 },
+    });
+    rig.until("the Spotify Tile", |r| tiles(r) == before + 1);
+    let view = worker(&rig).view();
+    let (page, tile) = view
+        .layout
+        .unwrap()
+        .pages
+        .into_iter()
+        .find_map(|p| {
+            p.tiles
+                .iter()
+                .find(|t| matches!(&t.tile.action, Action::Widget { source, .. } if source == "spotify"))
+                .map(|t| (p.id.clone(), t.tile.id.clone()))
+        })
+        .unwrap();
+    worker(&rig).dispatch(Command::Select {
+        page,
+        tile: Some(tile),
+    });
+    rig.until("the Tile panel's reason", |r| {
+        r.app.ui.global::<EditorTools>().get_state().unavailable == reason
+    });
+    assert!(rig.text_containing(reason));
+}

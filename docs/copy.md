@@ -1912,7 +1912,7 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Status, off | Off |
 | Status, setup | Set up Spotify |
 | Status, authorizing | Waiting for Spotify… |
-| Status, connected | Connected (catalog tile only; no green dot beside the page title) |
+| Status, connected | Connected |
 | Status, reconnect | Reconnect Spotify |
 | Status, rate-limited | Rate limited |
 | Status, quota | Request limit reached |
@@ -1973,7 +1973,8 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Plugin off | Turn on Spotify first. |
 | Action in flight | Another Spotify action is already running. Wait a moment, then retry. |
 | Stale snapshot | Spotify changed while you clicked. Retry the action. |
-| Spotify unavailable (including before the worker is attached) | Spotify isn't available right now. Restart Open TouchDeck, then retry. |
+| Spotify unavailable | Spotify isn't available right now. Restart Open TouchDeck, then retry. |
+| Spotify missing from this build (no Companion source; a restart wouldn't help) | Spotify isn't available in this build yet. |
 | Network error | Can't reach Spotify. Check the internet connection, then retry. |
 | Unexpected response | Spotify didn't answer as expected. Retry in a moment. |
 | Invalid Client ID | That doesn't look like a Spotify Client ID. Copy it from the Spotify Developer Dashboard. |
@@ -1993,7 +1994,7 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Preset: Now playing | Now playing |
 | Preset: Up next | Up next |
 | Add preset button | Add to Layout |
-| Unavailable on physical Device | Spotify Tiles are available on this PC and the Virtual Device. |
+| Unavailable on physical Device | Spotify Tiles work only on the Virtual Device. |
 | Unavailable, Tile too small | Choose a larger Tile to fit the Spotify mark and track link. |
 | Unavailable, not connected | Connect Spotify to use this Tile. |
 

@@ -1,8 +1,8 @@
 //! Source behaviour on a fake clock with a fake Web API and token source. Nothing here reaches Spotify.
 
 use super::super::model::{
-    BusyAction, ConnectionPhase, PlaybackIntent, PlaybackState, PresetId, RowKey, SavedState,
-    SpotifyError, SpotifyPageIntent, UnavailableReason,
+    BusyAction, ConnectionPhase, NoticeSeverity, PlaybackIntent, PlaybackState, PresetId, RowKey,
+    SavedState, SpotifyError, SpotifyPageIntent, UnavailableReason,
 };
 use super::fake::{FakeClock, Rig, TARGET};
 use super::*;
@@ -390,6 +390,29 @@ fn a_429_honours_retry_after_plus_jitter_for_reads_and_writes() {
 }
 
 #[test]
+fn a_429_keeps_retry_closed_until_the_cooldown_ends() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    rig.api.fail(SpotifyError::RateLimited {
+        retry_after: Some(S(60)),
+    });
+    // The failing read lands within these 17 s, so the cooldown ends 60 s after it.
+    run_for(&rig.clock, &spotify, S(17));
+    let page = spotify.page();
+    assert_eq!(page.phase, ConnectionPhase::RateLimited);
+    assert!(!page.can_retry, "Retry stays closed as the cooldown starts");
+    rig.clock.advance(S(40));
+    let page = spotify.page();
+    assert_eq!(page.phase, ConnectionPhase::RateLimited);
+    assert!(!page.can_retry, "Retry stays closed during the cooldown");
+    rig.clock.advance(S(25));
+    assert!(
+        spotify.page().can_retry,
+        "Retry opens once the cooldown ends"
+    );
+}
+
+#[test]
 fn a_429_without_retry_after_starts_at_30_seconds_and_doubles_to_10_minutes() {
     let (rig, spotify) = rig();
     playing(&rig, &spotify);
@@ -631,7 +654,9 @@ fn a_failed_write_is_never_replayed() {
     rig.api.take_calls();
     run_for(&rig.clock, &spotify, S(60));
     assert_eq!(rig.api.count("next"), 1);
-    assert_eq!(spotify.page().notice.unwrap().message, copy::UNREACHABLE);
+    let notice = spotify.page().notice.unwrap();
+    assert_eq!(notice.message, copy::UNREACHABLE);
+    assert_eq!(notice.severity, NoticeSeverity::Error);
 }
 
 #[test]
@@ -712,7 +737,9 @@ fn likes_need_the_library_scope_and_confirm_with_a_notice() {
     assert_eq!(rig.api.count("save"), 1);
     let page = spotify.page();
     assert_eq!(page.playback.saved, SavedState::Saved);
-    assert_eq!(page.notice.unwrap().message, copy::SAVED);
+    let notice = page.notice.unwrap();
+    assert_eq!(notice.message, copy::SAVED);
+    assert_eq!(notice.severity, NoticeSeverity::Info);
 }
 
 #[test]

@@ -353,10 +353,19 @@ pub enum BusyAction {
     Playlist,
 }
 
+/// How a page notice reads: news about something that worked, or a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NoticeSeverity {
+    #[default]
+    Info,
+    Error,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageNotice {
     pub generation: u64,
     pub action: Option<BusyAction>,
+    pub severity: NoticeSeverity,
     pub message: String,
     pub details: Option<String>,
 }

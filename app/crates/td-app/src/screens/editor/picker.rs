@@ -9,7 +9,7 @@ use td_core::{
     layout::{Action, Tile},
     tile_catalog::{self, Draw, Entry, Match, Selection, Target},
 };
-use td_host::integrations::{IntegrationSummary, PresetTile};
+use td_host::integrations::{IntegrationSummary, PresetTile, spotify::model::UnavailableReason};
 
 /// One action the picker can offer now.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +24,50 @@ pub(crate) struct Item {
 
 fn widget_field(preset: &PresetTile) -> Option<&str> {
     preset.action.get("field")?.as_str()
+}
+
+/// Why a Tile with this action can't run on the edited Device, from the same check the Layout
+/// push uses. An absent Device fails closed.
+pub(crate) fn action_unavailable(
+    action: Action,
+    device: Option<&DeviceSummary>,
+) -> Option<UnavailableReason> {
+    let tile = Tile {
+        id: String::new(),
+        label: String::new(),
+        row: 0,
+        col: 0,
+        row_span: 1,
+        col_span: 1,
+        icon: None,
+        asset: None,
+        render: None,
+        streams: None,
+        unit: None,
+        warn: None,
+        input: false,
+        action,
+    };
+    td_companion::editor::tile_unavailable(&tile, device)
+}
+
+/// Why a picker action can't go on the edited Device, or `None` when it can.
+pub(crate) fn unavailable(
+    item: &Item,
+    device: Option<&DeviceSummary>,
+) -> Option<UnavailableReason> {
+    let field = item.entry?.shows.first()?.field;
+    if item.source == "basics" {
+        return None;
+    }
+    action_unavailable(
+        Action::Widget {
+            source: item.source.clone(),
+            field: field.into(),
+            account: String::new(),
+        },
+        device,
+    )
 }
 
 /// Every action on offer: the basics, and each enabled plugin's entries that it really provides.
@@ -102,13 +146,14 @@ pub(crate) fn sources(items: &[Item]) -> Vec<PickerSource> {
 }
 
 /// The list for a source and a search. A search covers every source; All and a search put
-/// each source's name above its rows.
+/// each source's name above its rows. `blocked` names why an action can't go on this Device.
 pub(crate) fn rows(
     items: &[Item],
     source: &str,
     query: &str,
     current: Option<&str>,
     gif: &GifSupport,
+    blocked: &dyn Fn(&Item) -> Option<&'static str>,
 ) -> Vec<PickerRow> {
     let searching = !query.trim().is_empty();
     let mut rows = Vec::new();
@@ -122,6 +167,7 @@ pub(crate) fn rows(
             .filter_map(|i| {
                 let found = tile_catalog::search(&i.name, &i.old, &i.keywords, query)?;
                 let gif_row = i.id == "gif";
+                let refused = blocked(i);
                 Some(PickerRow {
                     id: i.id.as_str().into(),
                     name: i.name.as_str().into(),
@@ -132,11 +178,11 @@ pub(crate) fn rows(
                     },
                     header: false,
                     current: current == Some(i.id.as_str()),
-                    enabled: !gif_row || gif.enabled,
-                    reason: if gif_row {
-                        gif.reason.clone()
-                    } else {
-                        "".into()
+                    enabled: refused.is_none() && (!gif_row || gif.enabled),
+                    reason: match refused {
+                        Some(reason) => reason.into(),
+                        None if gif_row => gif.reason.clone(),
+                        None => "".into(),
                     },
                 })
             })
@@ -351,6 +397,13 @@ impl Screens {
         });
     }
 
+    /// The Device the editor is editing, when the Companion knows it.
+    pub(super) fn edited_device(&self) -> Option<DeviceSummary> {
+        self.with_shown(|v, _| td_companion::devices::DeviceId::parse(&v.device))
+            .flatten()
+            .and_then(|id| self.handle.devices().get(&id))
+    }
+
     fn draws_graphs(&self) -> bool {
         self.with_shown(|v, _| td_companion::devices::DeviceId::parse(&v.device))
             .flatten()
@@ -409,12 +462,14 @@ impl Screens {
             tools.set_picker_source("all".into());
         }
         sync(&self.editor.models.picker_sources, sources);
+        let device = self.edited_device();
         let rows = rows(
             &items,
             &tools.get_picker_source(),
             &tools.get_picker_query(),
             current,
             &tools.get_state().gif_support,
+            &|item| unavailable(item, device.as_ref()).map(UnavailableReason::message),
         );
         sync(&self.editor.models.picker_rows, rows);
         let item = selection
@@ -450,6 +505,10 @@ impl Screens {
         let Some(item) = items.iter().find(|i| i.id == id).cloned() else {
             return;
         };
+        // The row is disabled; a choice that still arrives can't place what the Device refuses.
+        if unavailable(&item, self.edited_device().as_ref()).is_some() {
+            return;
+        }
         let draws_graphs = self.draws_graphs();
         let opens = has_options(&item, draws_graphs);
         if id == "gif" {
