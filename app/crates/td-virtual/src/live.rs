@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use td_core::{
     Event, InputPhase, Layout,
     layout::{Page, StreamType, Tile, TileRender},
-    live::{LiveValue, PixelRect, ScreenSize, VALUE_MAX, bar_layout, now_playing_layout},
+    live::{LiveValue, PixelRect, ScreenSize, VALUE_MAX, bar_layout, now_playing_layout_for},
 };
 use td_link::live::{BUILTIN, LiveSet, TTL_MAX_MS, TTL_MIN_MS, layout_ref};
 
@@ -67,6 +67,18 @@ impl ControlPart {
 }
 
 impl super::TileView {
+    /// The Asset reference a Now playing Tile's `cover` stream points at, if any. The Router
+    /// sends a cover only after the Asset is on the Device, so the window can load it.
+    pub fn cover(&self) -> Option<&str> {
+        if self.render != Some(TileRender::NowPlaying) {
+            return None;
+        }
+        self.live.iter().find_map(|stream| match &stream.value {
+            LiveValue::Image(Some(reference)) if stream.id == "cover" => Some(reference.as_str()),
+            _ => None,
+        })
+    }
+
     /// The live control held by the pointer, if any.
     pub fn pressed_part(&self) -> Option<&'static str> {
         self.live.iter().find_map(|stream| match stream.control? {
@@ -401,9 +413,15 @@ impl Live {
                     2.0 => 2,
                     _ => return None,
                 };
-                now_playing_layout(w as u16, h as u16)
-                    .part_at(x, y, state)
-                    .map(|part| Hit::Part(ControlPart::NowPlaying(part)))
+                // The same geometry the window draws, so a tap lands on the part under it.
+                now_playing_layout_for(
+                    w as u16,
+                    h as u16,
+                    super::tiles::style(tile),
+                    super::tiles::now_playing_variant(tile).unwrap_or_default(),
+                )
+                .part_at(x, y, state)
+                .map(|part| Hit::Part(ControlPart::NowPlaying(part)))
             }
             _ => None,
         }

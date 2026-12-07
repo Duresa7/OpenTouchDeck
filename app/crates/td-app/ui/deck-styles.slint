@@ -3476,7 +3476,7 @@ component NowPlayingText inherits Rectangle {
 //     Follows Spotify Design & Branding Guidelines:
 //     - Uncropped, uncovered, unblurred, unanimated album art (ImageFit.contain).
 //     - 4 px corner radius on small/medium Tiles, 8 px on large Tiles.
-//     - Controls, track link ("Open Spotify"), full-metadata button and brand mark
+//     - Controls, track link ("Open Spotify") and brand mark
 //       all sit off the art at the exact rectangles from td_core::live::now_playing_layout_for.
 //     - Official unmodified Spotify SVG mark (full logo >= 70 px, icon >= 21 px) with
 //       clear space of half the icon height on all four sides: green on pure black (dark),
@@ -3528,7 +3528,7 @@ component SpotifyArt inherits Rectangle {
     clip: true;
     accessible-role: none;
 
-    if root.has-cover: Image {
+    if root.has-cover: spotify-cover := Image {
         width: parent.width;
         height: parent.height;
         source: root.cover;
@@ -3641,8 +3641,11 @@ component NowPlayingSpotify inherits Rectangle {
     in property <float> meta-width;
     in property <float> meta-height;
     in property <string> pressed-part;
+    in property <bool> stale;
     in property <length> unit;
 
+    // Stale content dims, but never the official mark: Spotify forbids altering its colour.
+    private property <float> content-opacity: root.stale ? DeckTheme.stale-opacity : 1;
     private property <bool> hc: SpotifyTheme.high-contrast;
     private property <bool> named: root.state > 0;
     private property <bool> playing: root.state == 2;
@@ -3692,6 +3695,7 @@ component NowPlayingSpotify inherits Rectangle {
         }
 
         too-small-reason := StyleText {
+            opacity: root.content-opacity;
             x: 14 * root.unit;
             y: too-small-box.mark-y + too-small-box.mark-s + too-small-box.clear-s;
             width: max(0px, parent.width - 28 * root.unit);
@@ -3707,6 +3711,7 @@ component NowPlayingSpotify inherits Rectangle {
 
     // Look B (Poster): separated bottom dock below the uncropped art stage (never overlaps art).
     if root.poster-vertical: Rectangle {
+        opacity: root.content-opacity;
         private property <length> inner-radius: max(0px, DeckTheme.tile-radius * root.unit - root.tile-bw);
 
         x: root.tile-bw;
@@ -3730,6 +3735,7 @@ component NowPlayingSpotify inherits Rectangle {
 
     // Look B (Poster horizontal): crisp vertical hairline separating art from right panel.
     if root.poster-horizontal && root.art-size > 0: Rectangle {
+        opacity: root.content-opacity;
         x: (root.art-x + root.art-size + 10) * root.unit;
         y: 12 * root.unit;
         width: max(1px, (root.hc ? 2 : 1) * root.unit);
@@ -3740,6 +3746,7 @@ component NowPlayingSpotify inherits Rectangle {
 
     // Look D (Text): subtle left vertical accent bar (never overlaps art).
     if !root.too-small && root.is-text && root.named: Rectangle {
+        opacity: root.content-opacity;
         x: (root.hc ? 5 : 4) * root.unit;
         y: DeckTheme.tile-radius * root.unit;
         width: max(3px, 4 * root.unit);
@@ -3751,6 +3758,7 @@ component NowPlayingSpotify inherits Rectangle {
 
     // Look D (Text, tall): hairline divider above bottom controls.
     if !root.too-small && root.is-text && root.has-controls-box && root.height >= 210 * root.unit: Rectangle {
+        opacity: root.content-opacity;
         x: root.controls-x * root.unit;
         y: (root.controls-y - 8) * root.unit;
         width: root.controls-width * root.unit;
@@ -3761,6 +3769,7 @@ component NowPlayingSpotify inherits Rectangle {
 
     // Uncropped album art (omitted only in space-limited `text` look). Zero overlays or controls.
     if !root.too-small && root.art-size > 0: SpotifyArt {
+        opacity: root.content-opacity;
         x: root.art-x * root.unit;
         y: root.art-y * root.unit;
         width: root.art-size * root.unit;
@@ -3786,6 +3795,7 @@ component NowPlayingSpotify inherits Rectangle {
 
     // Track link hit region ("open_spotify"): opens the active track in Spotify.
     if !root.too-small && root.named && root.link-width > 0 && root.link-height > 0: link-btn := Rectangle {
+        opacity: root.content-opacity;
         private property <bool> is-pressed: root.pressed-part == "open_spotify";
 
         x: root.link-x * root.unit;
@@ -3834,42 +3844,9 @@ component NowPlayingSpotify inherits Rectangle {
         }
     }
 
-    // Full-metadata trigger ("metadata"): reaches untruncated track/artist/album info.
-    if !root.too-small && root.named && root.meta-width > 0 && root.meta-height > 0: meta-btn := Rectangle {
-        private property <bool> is-pressed: root.pressed-part == "metadata";
-
-        x: root.meta-x * root.unit;
-        y: root.meta-y * root.unit;
-        width: root.meta-width * root.unit;
-        height: root.meta-height * root.unit;
-        border-radius: self.height / 2;
-        background: self.is-pressed ? SpotifyTheme.pressed-bg : SpotifyTheme.panel-bg;
-        border-width: max(1px, (root.hc || self.is-pressed ? 1.5 : 1) * root.unit);
-        border-color: self.is-pressed ? SpotifyTheme.pressed-border : SpotifyTheme.control-border;
-        accessible-role: none;
-
-        // Crisp info (i) glyph drawn as vector paths so it never depends on symbol fonts.
-        Path {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: 15 * root.unit;
-            height: 15 * root.unit;
-            viewbox-x: 0;
-            viewbox-y: 0;
-            viewbox-width: 24;
-            viewbox-height: 24;
-            commands: "M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 M12 11 V16 M12 8 L12 8.01";
-            fill: transparent;
-            stroke: meta-btn.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.meta-fg;
-            stroke-width: max(1.5px, 2 * root.unit);
-            stroke-line-cap: round;
-            stroke-line-join: round;
-            accessible-role: none;
-        }
-    }
-
     // Track metadata block (title + artist, plus 3-bar status cue in the `text` look).
     if !root.too-small && root.text-width > 0 && root.text-height > 0: text-box := Rectangle {
+        opacity: root.content-opacity;
         private property <bool> show-eq: root.is-text && root.named && root.text-height >= 72;
         private property <bool> roomy: root.text-height >= 92;
         private property <length> eq-h: self.show-eq ? 20 * root.unit : 0px;
@@ -3956,6 +3933,7 @@ component NowPlayingSpotify inherits Rectangle {
 
     // Transport controls at exact Rust part coordinates (always off the album art).
     if root.has-controls-box && root.controls: Rectangle {
+        opacity: root.content-opacity;
         x: root.controls-x * root.unit;
         y: root.controls-y * root.unit;
         width: root.controls-width * root.unit;
@@ -4016,6 +3994,7 @@ component NowPlayingSpotify inherits Rectangle {
 
     // Single play_pause control (bounded rect off the art; never covers the whole Tile).
     if root.has-controls-box && !root.controls: single-play := Rectangle {
+        opacity: root.content-opacity;
         private property <bool> is-pressed: root.pressed-part == "play_pause";
         private property <bool> accented: root.is-poster || root.is-pads || !root.is-text;
 
@@ -4096,8 +4075,8 @@ export component NowPlayingStyled inherits Rectangle {
     private property <bool> is-spotify: root.variant == "spotify";
 
     clip: true;
-    // The poster dims itself (see NowPlayingPoster).
-    opacity: root.stale && root.resolved-style != "poster" ? DeckTheme.stale-opacity : 1;
+    // The poster and the Spotify look dim themselves (see NowPlayingPoster and NowPlayingSpotify).
+    opacity: root.stale && !root.is-spotify && root.resolved-style != "poster" ? DeckTheme.stale-opacity : 1;
 
     if root.is-spotify: NowPlayingSpotify {
         width: root.width;
@@ -4134,6 +4113,7 @@ export component NowPlayingStyled inherits Rectangle {
         meta-width: root.meta-width;
         meta-height: root.meta-height;
         pressed-part: root.pressed-part;
+        stale: root.stale;
         unit: root.unit;
     }
 

@@ -387,7 +387,7 @@ fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_include_link_and_ma
                 "{style} {w}x{h} mark exclusion {exclusion:?} exceeds tile"
             );
 
-            // Track link and full-metadata hit regions exist and are hittable.
+            // The track link exists and is hittable; the full-metadata space is not.
             let link = layout
                 .link
                 .unwrap_or_else(|| panic!("{style} {w}x{h} missing track link region"));
@@ -427,8 +427,8 @@ fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_include_link_and_ma
                     meta.y + i32::from(meta.h) / 2,
                     1
                 ),
-                Some("metadata"),
-                "{style} {w}x{h} metadata center must hit metadata"
+                None,
+                "{style} {w}x{h} nothing draws the metadata space, so nothing hits it"
             );
 
             // Transport controls exist.

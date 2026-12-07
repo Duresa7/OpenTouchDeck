@@ -1,6 +1,6 @@
 //! What a Tile shows besides its place: its icon, its modifier look and its accessible name.
 
-use td_core::layout::{Action, Modifier, Tile};
+use td_core::layout::{Action, Modifier, Tile, TileRender};
 
 /// The LVGL symbols of the six `lv:` icons (`firmware/components/ui/ui_icon.c`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +61,24 @@ impl TileIcon {
             },
         }
     }
+}
+
+/// The Now playing look's variant. A Tile the Spotify Plugin feeds draws the Spotify look, so
+/// the view and the hit test both take their geometry from `now_playing_layout_for` with it.
+pub(crate) fn now_playing_variant(tile: &Tile) -> Option<&'static str> {
+    let spotify = matches!(
+        &tile.action,
+        Action::Widget { source, .. } if source == td_host::integrations::spotify::ID
+    );
+    (tile.render == Some(TileRender::NowPlaying) && spotify).then_some("spotify")
+}
+
+/// The look a Tile draws: its own, or its renderer's default.
+pub(crate) fn style(tile: &Tile) -> &str {
+    tile.style
+        .as_deref()
+        .or_else(|| tile.render.and_then(TileRender::default_style))
+        .unwrap_or_default()
 }
 
 /// A modifier Tile's look (`firmware/components/ui/ui_tile_keys.c`): a one-shot modifier has an

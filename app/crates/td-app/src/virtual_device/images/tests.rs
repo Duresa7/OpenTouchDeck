@@ -70,6 +70,7 @@ fn page(assets: &[&str]) -> View {
                 unit: None,
                 warn: None,
                 style: None,
+                variant: None,
                 live: Vec::new(),
                 asset: Some((*asset).into()),
                 gif: false,
@@ -370,4 +371,131 @@ fn sent_gif_supplies_frames_at_their_delays_and_a_damaged_asset_shows_the_placeh
     load_tile(&runtime, &deck, &mut state);
     assert_eq!(state.paint(Instant::now()), None);
     assert_eq!(placeholder(), 1);
+}
+
+/// A Virtual Device showing a Spotify and a Media Now playing Tile, both playing.
+struct NowPlaying {
+    deck: Deck,
+    session: Session,
+    _incoming: td_link::IncomingReceiver,
+    reference: String,
+}
+
+impl NowPlaying {
+    fn open() -> Self {
+        let (deck, carrier) = Deck::open(
+            "020000000001".into(),
+            "Desk".into(),
+            ScreenSize { w: 1024, h: 600 },
+            None,
+        )
+        .unwrap();
+        let (session, incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+        session.identity(WAIT).unwrap();
+        let tile = |id: &str, col: u8, source: &str| {
+            json!({"id": id, "label": id, "row": 0, "col": col, "rowSpan": 1, "colSpan": 1,
+                "icon": null, "render": "now-playing", "style": "poster",
+                "streams": {"title": "text", "artist": "text", "cover": "image", "state": "number"},
+                "action": {"type": "widget", "source": source, "field": "title", "account": ""}})
+        };
+        let layout = td_core::Layout::parse(
+            &serde_json::to_vec(&json!({
+                "schema": 4, "name": "Now playing", "orientation": "landscape",
+                "pages": [{"id": "page", "title": "Now playing", "kind": "grid", "rows": 1, "cols": 2,
+                    "tiles": [tile("spotify", 0, "spotify"), tile("media", 1, "media")]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        xfer::put_layout(&session, layout.orientation, &layout).unwrap();
+        let link = Self {
+            deck,
+            session,
+            _incoming: incoming,
+            reference: td_link::live::layout_ref(&layout.to_canonical_json()),
+        };
+        for tile in ["spotify", "media"] {
+            link.set(tile, "state", &td_core::live::LiveValue::Number(2.0));
+        }
+        link
+    }
+
+    fn set(&self, tile: &str, stream: &str, value: &td_core::live::LiveValue) {
+        td_link::live::set_live(
+            &self.session,
+            &td_link::live::LiveSet {
+                layout: &self.reference,
+                page: "page",
+                tile,
+                stream,
+                n: 1,
+                ttl_ms: 5_000,
+                value,
+            },
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn only_a_spotify_now_playing_tile_renders_the_spotify_variant() {
+    let deck = NowPlaying::open();
+    let view = deck.deck.view();
+    let [spotify, media] = [&view.tiles[0], &view.tiles[1]];
+    assert_eq!(spotify.variant.as_deref(), Some("spotify"));
+    assert_eq!(media.variant, None);
+    let render = |tile| super::super::live::render(tile, view.screen);
+    assert_eq!(render(spotify).variant, "spotify");
+    assert_eq!(render(media).variant, "");
+}
+
+#[test]
+fn a_cover_sent_to_the_virtual_device_reaches_the_spotify_look() {
+    crate::ui_tests::init();
+    let deck = NowPlaying::open();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode_image(&image::RgbImage::from_pixel(
+            64,
+            64,
+            image::Rgb([200, 60, 40]),
+        ))
+        .unwrap();
+    let sent = asset::put_asset(&deck.session, &jpeg, asset::AssetFormat::Jpeg).unwrap();
+    let reference = format!("sha256:{}", sent.id);
+    deck.set(
+        "spotify",
+        "cover",
+        &td_core::live::LiveValue::Image(Some(reference.clone())),
+    );
+    let view = deck.deck.view();
+    assert_eq!(view.tiles[0].cover(), Some(reference.as_str()));
+
+    let mut state = State::default();
+    state.set_rows(&view);
+    assert_eq!(
+        state.pending(),
+        HashSet::from([Source {
+            reference,
+            gif: false,
+        }]),
+        "the loader asks for the cover, and nothing for the Media Tile"
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    load_tile(&runtime, &deck.deck, &mut state);
+    state.paint(Instant::now());
+    assert_eq!(
+        state.model.row_data(0).map(|image| image.size().width),
+        Some(64)
+    );
+
+    let ui = VirtualWindow::new().unwrap();
+    ui.show().unwrap();
+    ui.set_tile_images(state.model.clone().into());
+    super::super::tiles::render(&ui, &view);
+    assert_eq!(
+        ElementHandle::find_by_element_id(&ui, "SpotifyArt::spotify-cover").count(),
+        1,
+        "the Spotify look draws the decoded cover"
+    );
 }

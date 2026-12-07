@@ -819,6 +819,49 @@ fn a_device_press_waits_for_spotify() {
     );
 }
 
+/// Records the links Open Spotify asks to open, instead of starting a browser.
+#[derive(Default)]
+struct Links(std::sync::Mutex<Vec<String>>);
+
+impl super::super::oauth::Browser for Links {
+    fn open(&self, url: &url::Url) -> Result<(), SpotifyError> {
+        self.0.lock().unwrap().push(url.to_string());
+        Ok(())
+    }
+}
+
+#[test]
+fn open_spotify_opens_what_is_playing_without_the_web_api() {
+    let rig = Rig::default();
+    let links = std::sync::Arc::new(Links::default());
+    let spotify = Spotify::manual(rig.deps()).with_links(links.clone());
+    let open =
+        |spotify: &Spotify| crate::integrations::Control::act(spotify, "", OPEN_SPOTIFY, S(1));
+    assert_eq!(
+        open(&spotify),
+        Err(crate::integrations::ControlError::Unavailable(
+            copy::IDLE.into()
+        )),
+        "nothing is playing yet"
+    );
+    playing(&rig, &spotify);
+    rig.api.take_calls();
+    assert_eq!(open(&spotify), Ok(()));
+    assert_eq!(
+        *links.0.lock().unwrap(),
+        ["https://open.spotify.com/track/fixturea"]
+    );
+    assert_eq!(
+        rig.api.take_calls(),
+        Vec::<String>::new(),
+        "no Web API call"
+    );
+    assert_eq!(
+        crate::integrations::Control::act(&spotify, "", "metadata", S(1)),
+        Err(crate::integrations::ControlError::UnknownAction)
+    );
+}
+
 #[test]
 fn a_device_press_that_times_out_in_the_queue_never_runs() {
     let (rig, spotify) = rig();

@@ -109,6 +109,7 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
         }
         Some(TileRender::NowPlaying) => {
             data.kind = DeckLiveKind::NowPlaying;
+            data.variant = tile.variant.as_deref().unwrap_or_default().into();
             let state = number(stream("state"));
             data.state = match state {
                 Some(1.0) => 1,
@@ -131,7 +132,8 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
                 data.variant.as_str(),
             );
             apply_now_playing_layout(&mut data, &layout);
-            // #435 resolves the "cover" stream's Asset reference into data.cover.
+            // The cover arrives as an Asset reference on the "cover" stream. The window's image
+            // loader decodes it (`TileView::cover`) and the Tile hands it to the look.
         }
         _ => {}
     }

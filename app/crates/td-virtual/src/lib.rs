@@ -109,6 +109,8 @@ pub struct TileView {
     pub unit: Option<String>,
     pub warn: Option<GraphWarning>,
     pub style: Option<String>,
+    /// The Now playing look's variant: `"spotify"` only when the Spotify Plugin feeds the Tile.
+    pub variant: Option<String>,
     pub live: Vec<LiveStreamView>,
     pub asset: Option<String>,
     pub gif: bool,
@@ -732,6 +734,7 @@ impl State {
                     unit: tile.unit.clone(),
                     warn: tile.warn,
                     style: tile.style.clone(),
+                    variant: tiles::now_playing_variant(tile).map(str::to_owned),
                     live: self.live.views(
                         index,
                         position,

@@ -147,7 +147,13 @@ pub fn tile_demand(tile: &Tile) -> Option<(bool, bool)> {
 pub struct Spotify {
     engine: Arc<Engine>,
     worker: Option<Arc<Signal>>,
+    /// Opens a Tile's Open Spotify link in the default app: the Spotify app or the web player.
+    /// It opens nothing until [`Self::with_links`] sets the transport's browser.
+    links: Arc<dyn Browser>,
 }
+
+/// The Now playing part that opens what's playing in Spotify.
+pub const OPEN_SPOTIFY: &str = "open_spotify";
 
 #[derive(Default)]
 struct Signal {
@@ -162,7 +168,14 @@ impl Spotify {
         Self {
             engine: Arc::new(Engine::new(deps)),
             worker: None,
+            links: Arc::new(OfflineBrowser),
         }
+    }
+
+    /// Opens Open Spotify links with `links`: the system browser in production, a fake in tests.
+    pub fn with_links(mut self, links: Arc<dyn Browser>) -> Self {
+        self.links = links;
+        self
     }
 
     /// A source with its own worker thread. The worker sleeps until the next due request or a change.
@@ -186,6 +199,7 @@ impl Spotify {
         Self {
             engine,
             worker: Some(signal),
+            links: Arc::new(OfflineBrowser),
         }
     }
 
@@ -254,6 +268,17 @@ impl Control for Spotify {
     fn act(&self, account: &str, action: &str, timeout: Duration) -> Result<(), ControlError> {
         if !account.is_empty() {
             return Err(ControlError::UnknownAccount);
+        }
+        if action == OPEN_SPOTIFY {
+            // The link comes from the last snapshot and is always https://open.spotify.com/….
+            let link = self
+                .engine
+                .playing_link()
+                .map_err(|error| ControlError::Unavailable(copy::error(error)))?;
+            return self
+                .links
+                .open(&link)
+                .map_err(|_| ControlError::Unavailable(copy::OPEN.into()));
         }
         if !matches!(action, "previous" | "play_pause" | "next") {
             return Err(ControlError::UnknownAction);
@@ -593,7 +618,9 @@ fn create(env: &Environment) -> Result<Box<dyn Integration>, Error> {
         tokens,
         clock: Arc::new(SystemClock),
         settings,
-    });
+    })
+    // The offline transport opens nothing, so tests and mock mode never launch a browser.
+    .with_links(env.spotify.browser.clone());
     Ok(Box::new(Registered {
         spotify: Arc::new(spotify),
         delivery: BTreeMap::new(),

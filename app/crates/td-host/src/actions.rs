@@ -67,7 +67,12 @@ impl Plan {
             return None;
         };
         let drawn = match tile.render? {
-            TileRender::NowPlaying => ["previous", "play_pause", "next"].contains(&part),
+            TileRender::NowPlaying => {
+                ["previous", "play_pause", "next"].contains(&part)
+                    // Only the Spotify look draws Open Spotify.
+                    || (part == crate::integrations::spotify::source::OPEN_SPOTIFY
+                        && source == crate::integrations::spotify::ID)
+            }
             TileRender::Bar => part == "mute" && tile.streams.as_ref()?.contains_key("muted"),
             TileRender::Gif | TileRender::Graph | TileRender::Meter => false,
         };
@@ -337,6 +342,19 @@ mod tests {
         for part in ["mute", "launch", "", "NEXT", "next ", "play_pause\u{0}"] {
             assert_eq!(Plan::part(&tile, part), None, "{part:?}");
         }
+    }
+
+    #[test]
+    fn only_a_spotify_now_playing_tile_has_open_spotify() {
+        let spotify = renderer("now-playing", now_playing(), widget("spotify", ""));
+        assert_eq!(
+            Plan::part(&spotify, "open_spotify"),
+            integration("spotify", "", "open_spotify")
+        );
+        // The Spotify look draws no full-metadata button, so nothing can press one.
+        assert_eq!(Plan::part(&spotify, "metadata"), None);
+        let media = renderer("now-playing", now_playing(), widget("media", ""));
+        assert_eq!(Plan::part(&media, "open_spotify"), None);
     }
 
     #[test]

@@ -332,6 +332,8 @@ component GraphTile inherits Rectangle {
 
 export component DeckLive inherits Rectangle {
     in property <DeckLiveData> value;
+    // A Now playing Tile's decoded cover from the window's image loader, when it has one.
+    in property <image> cover;
     in property <string> label;
     in property <length> unit;
 
@@ -352,7 +354,7 @@ export component DeckLive inherits Rectangle {
         title: root.value.title;
         artist: root.value.artist;
         state: root.value.state;
-        cover: root.value.cover;
+        cover: root.cover.width > 0 ? root.cover : root.value.cover;
         art-x: root.value.art-x;
         art-y: root.value.art-y;
         art-size: root.value.art-size;

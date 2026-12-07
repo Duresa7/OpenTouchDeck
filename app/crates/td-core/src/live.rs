@@ -318,7 +318,8 @@ pub struct NowPlayingLayout {
     pub mark_kind: Option<SpotifyMarkKind>,
     /// Track link hit region (`"open_spotify"`), when present.
     pub link: Option<PixelRect>,
-    /// Full metadata hit region (`"metadata"`), when present.
+    /// Space kept beside the track link for a full-metadata button. Nothing draws or hits it
+    /// yet: Open Spotify already shows the untruncated track, artist and album.
     pub metadata: Option<PixelRect>,
     /// Wire part name and its half-open rectangle.
     pub parts: Vec<(&'static str, PixelRect)>,
@@ -515,7 +516,7 @@ fn spotify_build_layout(
     controls_rect: PixelRect,
     header: SpotifyHeader,
 ) -> NowPlayingLayout {
-    let mut parts = Vec::with_capacity(5);
+    let mut parts = Vec::with_capacity(4);
     if controls {
         let each = controls_rect.w / 3;
         for (i, name) in ["previous", "play_pause", "next"].into_iter().enumerate() {
@@ -537,7 +538,6 @@ fn spotify_build_layout(
         parts.push(("play_pause", controls_rect));
     }
     parts.push(("open_spotify", header.link));
-    parts.push(("metadata", header.metadata));
     NowPlayingLayout {
         art,
         art_radius,

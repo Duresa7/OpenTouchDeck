@@ -1600,6 +1600,18 @@ impl Engine {
         }
     }
 
+    /// The validated `open.spotify.com` link of what's playing, for a Tile's Open Spotify.
+    /// It reads the last snapshot only: it never calls the Web API.
+    pub fn playing_link(&self) -> Result<Url, SpotifyError> {
+        let key = self
+            .state
+            .lock()
+            .unwrap()
+            .playback_key()
+            .ok_or(SpotifyError::Idle)?;
+        self.content_link(key)
+    }
+
     /// The validated Spotify link for a row the page shows, or `Stale` once the row is gone.
     pub fn content_link(&self, key: RowKey) -> Result<Url, SpotifyError> {
         let state = self.state.lock().unwrap();

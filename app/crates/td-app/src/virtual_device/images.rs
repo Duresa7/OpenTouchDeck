@@ -216,8 +216,10 @@ impl State {
             .tiles
             .iter()
             .map(|tile| {
+                // A Now playing Tile's image is its cover, which its look draws.
+                let reference = tile.asset.as_deref().or_else(|| tile.cover())?;
                 Some(Source {
-                    reference: tile.asset.clone()?,
+                    reference: reference.into(),
                     gif: tile.gif,
                 })
             })

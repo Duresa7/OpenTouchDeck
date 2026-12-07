@@ -10,8 +10,8 @@ use std::{
 use serde_json::Value;
 use td_core::{
     Layout, Request,
-    layout::Page,
-    live::{LiveValue, ScreenSize},
+    layout::{Action, Page},
+    live::{LiveValue, ScreenSize, now_playing_layout_for},
 };
 use td_link::{
     Incoming, IncomingReceiver, Session, SessionConfig,
@@ -404,6 +404,58 @@ fn schema_four_styles_keep_volume_and_transport_hit_regions() {
             assert_eq!(link.event()["part"], part);
         }
     }
+}
+
+#[test]
+fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
+    for style in ["split", "poster", "pads", "text"] {
+        let mut layout = Layout::parse(MEDIA).unwrap();
+        layout.schema = 4;
+        let Page::Grid { tiles, .. } = &mut layout.pages[0] else {
+            panic!("media grid")
+        };
+        tiles[2].style = Some(style.into());
+        tiles[2].action = Action::Widget {
+            source: "spotify".into(),
+            field: "title".into(),
+            account: String::new(),
+        };
+        let link = Link::open_layout(&layout);
+        link.feed_controls();
+        let tile = link.deck.view().tiles[2].clone();
+        assert_eq!(tile.variant.as_deref(), Some("spotify"), "{style}");
+        // 1024x600 draws one design pixel per screen pixel.
+        let drawn = now_playing_layout_for(tile.rect.w, tile.rect.h, style, "spotify");
+        let names: Vec<&str> = drawn.parts.iter().map(|(name, _)| *name).collect();
+        assert!(
+            names.contains(&"open_spotify") && names.contains(&"play_pause"),
+            "{style}: {names:?}"
+        );
+        for (part, rect) in &drawn.parts {
+            link.tap(
+                2,
+                rect.x + i32::from(rect.w) / 2,
+                rect.y + i32::from(rect.h) / 2,
+            );
+            let event = link.event();
+            assert_eq!(event["tile"], "playing", "{style} {part}");
+            assert_eq!(event["part"], *part, "{style} {part}");
+        }
+        // Nothing is drawn in the full-metadata space, so a tap there sends nothing.
+        let meta = drawn.metadata.expect("the Spotify look keeps the space");
+        link.tap(
+            2,
+            meta.x + i32::from(meta.w) / 2,
+            meta.y + i32::from(meta.h) / 2,
+        );
+        link.assert_quiet();
+    }
+}
+
+#[test]
+fn a_media_now_playing_tile_keeps_the_plain_geometry_and_no_variant() {
+    let link = Link::open();
+    assert_eq!(link.deck.view().tiles[2].variant, None);
 }
 
 #[test]

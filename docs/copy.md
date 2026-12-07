@@ -288,6 +288,7 @@ reconnection. The editor never offers approve or deny buttons.
 | Volume looks | Pill, Rail, Fader, Steps |
 | Now playing looks | Classic, Poster, Pads, Text |
 | Spotify Tile too small for its look | Make this Tile larger |
+| Spotify track link (opens what's playing in the Spotify app or web player) | Open Spotify |
 | Look choice accessible name | `Look: {name}`, for example `Look: Bar` |
 
 ## Patterns
@@ -1756,6 +1757,7 @@ tile. A stale graph keeps its last line at 60% opacity, as on the Device.
 | Successful previous action | Previous track. |
 | Successful play_pause action | Playback changed. |
 | Successful next action | Next track. |
+| Successful open_spotify action | Opened Spotify. |
 | Cover storage failure | {device} is out of space for cover art. Remove unused Assets, then retry. |
 | Too many cover Tiles (`layout.live_image_limit`) | This Layout has too many Now playing Tiles for {device}. Remove one, then send it again. |
 | Volume description | Shows and sets this PC's volume. |
@@ -2005,6 +2007,7 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Settings storage failed | Couldn't save Spotify settings. Retry, or restart Open TouchDeck. |
 | Rate limit, no retry time | Spotify received too many requests. Wait a moment, then retry. |
 | Idle command failure | Nothing is playing. Start playback in Spotify, then retry. |
+| Open Spotify couldn't start the browser | Couldn't open Spotify. Check the default browser, then retry. |
 | Idle | Nothing playing |
 | Track saved | Added to Liked Songs |
 | Track removed | Removed from Liked Songs |

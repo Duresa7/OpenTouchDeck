@@ -188,9 +188,10 @@ fn synthetic_album_art() -> slint::Image {
 
 #[test]
 #[ignore = "renders 12 Spotify look snapshots (4 looks x light/dark/high-contrast) via TOUCHDECK_SNAPSHOT_DIR"]
+// Each snapshot has a stale Tile; the check after rendering proves its mark is never dimmed.
 fn spotify_tile_look_snapshots() {
     use slint::{ModelRc, VecModel, language::ColorScheme};
-    use td_core::live::{cell_rect, now_playing_layout_for, spotify_variant_fits};
+    use td_core::live::{cell_rect, now_playing_layout_for};
 
     use crate::{DeckLiveData, DeckLiveKind, DeckTile, Theme};
 
@@ -209,33 +210,37 @@ fn spotify_tile_look_snapshots() {
     let screen = ScreenSize { w: 1920, h: 1080 };
     let cover = synthetic_album_art();
 
-    fn build_tiles(style: &str, screen: ScreenSize, cover: &slint::Image) -> ModelRc<DeckTile> {
+    /// The Tiles of one snapshot: (cell, state, pressed part, stale).
+    fn specs(style: &str) -> Vec<([u8; 4], i32, &'static str, bool)> {
+        let mut specs = vec![
+            // Large 2x2 (476x306 design px): 8 px radius, full logo, 3 controls.
+            ([0, 0, 2, 2], 2, "", false),
+            // Medium 2x1 (476x145 design px): 4 px radius (text omits art in limited space).
+            ([0, 2, 1, 2], 2, "", false),
+            // Medium 2x1 Paused and stale: the content dims, the official mark doesn't.
+            ([2, 0, 1, 2], 1, "", true),
+        ];
+        // Add a tall-narrow 1x2 (230x306, standalone Spotify icon) for vertical-friendly looks,
+        // or a second 2x1 Paused tile with pressed track link for side-by-side split.
+        if td_core::live::spotify_variant_fits(ScreenSize { w: 230, h: 306 }, style) {
+            specs.push(([1, 2, 2, 1], 2, "open_spotify", false));
+        } else {
+            specs.push(([1, 2, 1, 2], 1, "open_spotify", false));
+        }
+        // Small 1x1 (230x145): too small for the Spotify look; shows icon + "Make this Tile larger".
+        specs.push(([2, 3, 1, 1], 2, "", false));
+        specs
+    }
+
+    fn build_tiles(style: &str, screen: ScreenSize) -> ModelRc<DeckTile> {
         let unit = f64::from(screen.w.min(screen.h)) / 600.0;
         let long_title =
             "Midnight Transmission Over The Pacific (Extended Anniversary Studio Remaster)";
         let long_artist = "The Electronic Cartographers featuring Aurora Borealis Chamber Ensemble";
 
-        let mut specs: Vec<([u8; 4], i32, &str)> = vec![
-            // Large 2x2 (476x306 design px): 8 px radius, full logo, 3 controls.
-            ([0, 0, 2, 2], 2, ""),
-            // Medium 2x1 (476x145 design px): 4 px radius (text omits art in limited space).
-            ([0, 2, 1, 2], 2, ""),
-            // Medium 2x1 Paused with pressed metadata trigger.
-            ([2, 0, 1, 2], 1, "metadata"),
-        ];
-        // Add a tall-narrow 1x2 (230x306, standalone Spotify icon) for vertical-friendly looks,
-        // or a second 2x1 Paused tile with pressed track link for side-by-side split.
-        if spotify_variant_fits(ScreenSize { w: 230, h: 306 }, style) {
-            specs.push(([1, 2, 2, 1], 2, "open_spotify"));
-        } else {
-            specs.push(([1, 2, 1, 2], 1, "open_spotify"));
-        }
-        // Small 1x1 (230x145): too small for the Spotify look; shows icon + "Make this Tile larger".
-        specs.push(([2, 3, 1, 1], 2, ""));
-
-        let tiles: Vec<DeckTile> = specs
+        let tiles: Vec<DeckTile> = specs(style)
             .into_iter()
-            .map(|(cell, state, pressed)| {
+            .map(|(cell, state, pressed, stale)| {
                 let rect = cell_rect(screen, false, [3, 4], cell).unwrap();
                 let dw = (f64::from(rect.w) / unit) as u16;
                 let dh = (f64::from(rect.h) / unit) as u16;
@@ -247,7 +252,7 @@ fn spotify_tile_look_snapshots() {
                     title: long_title.into(),
                     artist: long_artist.into(),
                     state,
-                    cover: cover.clone(),
+                    stale,
                     pressed_part: pressed.into(),
                     ..DeckLiveData::default()
                 };
@@ -279,7 +284,10 @@ fn spotify_tile_look_snapshots() {
         ui.set_appearance(scheme);
         ui.global::<Theme>().set_high_contrast(hc);
         ui.set_page_title(format!("Spotify · {style} · {theme_name}").into());
-        ui.set_tiles(build_tiles(style, screen, cover));
+        ui.set_tiles(build_tiles(style, screen));
+        // The cover reaches each look the way a sent cover does: through the image loader's row.
+        let covers = vec![cover.clone(); specs(style).len()];
+        ui.set_tile_images(ModelRc::new(VecModel::from(covers)));
     }
 
     let cases: Vec<(&'static str, &'static str, ColorScheme, bool, String)> =
@@ -362,11 +370,50 @@ fn spotify_tile_look_snapshots() {
     slint::run_event_loop().unwrap();
     ui.hide().unwrap();
 
-    for (_, _, _, _, filename) in &cases {
+    for (style, theme_name, _, hc, filename) in &cases {
         let path = dir.join(filename);
         assert!(path.exists(), "missing snapshot {}", path.display());
         let file = fs::File::open(&path).unwrap();
-        let png = png::Decoder::new(file).read_info().unwrap();
+        let mut png = png::Decoder::new(file).read_info().unwrap();
         assert_eq!((png.info().width, png.info().height), (1920, 1080));
+        let mut pixels = vec![0; png.output_buffer_size()];
+        let frame = png.next_frame(&mut pixels).unwrap();
+        let channels = frame.color_type.samples();
+        // The stale Tile's mark keeps the official colour at full strength: green on dark,
+        // black on light, white in dark High contrast. Dimming would leave none of it.
+        let official: [u8; 3] = match (*hc, *theme_name) {
+            (true, _) => [255, 255, 255],
+            (false, "dark") => [0x1e, 0xd7, 0x60],
+            _ => [0, 0, 0],
+        };
+        let unit = f64::from(screen.w.min(screen.h)) / 600.0;
+        let rect = cell_rect(screen, false, [3, 4], [2, 0, 1, 2]).unwrap();
+        let layout = now_playing_layout_for(
+            (f64::from(rect.w) / unit) as u16,
+            (f64::from(rect.h) / unit) as u16,
+            style,
+            "spotify",
+        );
+        let mark = layout.mark.expect("the stale Tile draws the mark");
+        let at = |design: i32, origin: i32| origin + (f64::from(design) * unit) as i32;
+        let (x0, y0) = (at(mark.x, rect.x), at(mark.y, rect.y));
+        let (x1, y1) = (
+            at(mark.x + i32::from(mark.w), rect.x),
+            at(mark.y + i32::from(mark.h), rect.y),
+        );
+        let full = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|(x, y)| {
+                let i = (*y as usize * frame.width as usize + *x as usize) * channels;
+                pixels[i..i + 3]
+                    .iter()
+                    .zip(official)
+                    .all(|(got, want)| got.abs_diff(want) <= 2)
+            })
+            .count();
+        assert!(
+            full > 20,
+            "{filename}: the stale Tile's mark is dimmed ({full} official pixels)"
+        );
     }
 }

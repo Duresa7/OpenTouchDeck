@@ -34,6 +34,7 @@ pub const STALE: &str = "What's playing changed. Check it, then retry.";
 pub const NO_RESPONSE: &str = "Spotify didn't respond. Wait a moment, then retry.";
 pub const UNREACHABLE: &str = "Couldn't reach Spotify. Check the internet connection, then retry.";
 pub const UNAVAILABLE: &str = "This Spotify control isn't available now.";
+pub const OPEN: &str = "Couldn't open Spotify. Check the default browser, then retry.";
 pub const BUSY: &str = "Spotify is still finishing the last action. Wait a moment, then retry.";
 pub const DISABLED: &str = "Turn on Spotify in Plugins, then retry.";
 pub const PLAYLIST: &str = "Paste a Spotify playlist link or URI.";
