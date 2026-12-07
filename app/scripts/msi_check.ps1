@@ -262,6 +262,27 @@ public static class MsiFixtures
     // Sends what Restart Manager sends before it closes an app for an install or uninstall: WM_QUERYENDSESSION to
     // each of the process's top-level windows, then WM_ENDSESSION, both with ENDSESSION_CLOSEAPP. Returns how many
     // windows got the messages.
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int size);
+
+    // Whether the process shows a top-level window with this title. Process.MainWindowHandle can be
+    // winit's hidden event window, which exists before the app window does.
+    public static bool ShowsWindow(uint pid, string title)
+    {
+        var found = false;
+        EnumWindows((window, data) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            var text = new System.Text.StringBuilder(256);
+            GetWindowText(window, text, text.Capacity);
+            if (owner == pid && IsWindowVisible(window) && text.ToString() == title) found = true;
+            return !found;
+        }, IntPtr.Zero);
+        return found;
+    }
+
     public static int EndSession(uint pid)
     {
         var windows = new System.Collections.Generic.List<IntPtr>();
@@ -569,6 +590,14 @@ else {
     # first-close notice or hide to the tray, or the installer waits for it.
     $app = Start-InstalledApp 'session-end'
     try {
+        # Restart Manager closes apps that are running, not starting: wait for the app window, then for the
+        # UI thread to finish starting up and wait for input.
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        while (-not [MsiFixtures]::ShowsWindow([uint32]$app.Id, $productName) -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-That ([MsiFixtures]::ShowsWindow([uint32]$app.Id, $productName)) 'The app shows its Open TouchDeck window.'
+        Assert-That ($app.WaitForInputIdle(10000)) 'The app finishes starting up.'
         $null = [MsiFixtures]::EndSession([uint32]$app.Id)
         Assert-That ($app.WaitForExit(5000)) 'Restart Manager''s session-end messages end the running app within 5 s.'
     } finally {
