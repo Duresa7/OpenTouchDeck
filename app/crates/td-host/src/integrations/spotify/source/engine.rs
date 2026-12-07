@@ -933,8 +933,18 @@ impl Engine {
                 state.next_queue = Some(floor.map_or(now, |floor| floor.max(now)));
             }
         }
-        if snapshot.item.is_none() {
+        let previous_artwork = state
+            .playback
+            .as_ref()
+            .and_then(|playback| playback.item.as_ref())
+            .and_then(|item| item.artwork_url.as_ref());
+        let current_artwork = snapshot
+            .item
+            .as_ref()
+            .and_then(|item| item.artwork_url.as_ref());
+        if current_artwork != previous_artwork {
             state.cover = None;
+            state.cover_tried = None;
         }
         let changed = state.playback.as_ref().is_none_or(|old| {
             old.state != snapshot.state

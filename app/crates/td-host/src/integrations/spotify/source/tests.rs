@@ -356,6 +356,35 @@ fn cover_art_is_fetched_once_per_new_art_without_a_token() {
 // ---- Progress -------------------------------------------------------------------------------------
 
 #[test]
+fn artwork_clears_when_the_next_track_has_no_cover() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    assert!(spotify.page().playback.cover.is_some());
+
+    rig.api
+        .play("spotify:track:fixtureb", "Track B", PlaybackState::Playing);
+    rig.api
+        .playback
+        .lock()
+        .unwrap()
+        .as_mut()
+        .and_then(|playback| playback.item.as_mut())
+        .unwrap()
+        .artwork_url = None;
+    run_for(&rig.clock, &spotify, S(20));
+    assert_eq!(spotify.page().playback.title, "Track B");
+    assert!(spotify.page().playback.cover.is_none());
+    assert!(spotify.live().iter().any(|sample| {
+        sample.stream == "cover" && matches!(&sample.value, LiveValue::Image(None))
+    }));
+
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    run_for(&rig.clock, &spotify, S(20));
+    assert!(spotify.page().playback.cover.is_some());
+}
+
+#[test]
 fn progress_extrapolates_while_playing_and_stops_at_the_duration() {
     let (rig, spotify) = rig();
     rig.api
