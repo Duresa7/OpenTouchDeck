@@ -6231,6 +6231,7 @@ dependencies = [
  "tokio",
  "ttf-parser",
  "windows",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 
@@ -6304,6 +6305,7 @@ dependencies = [
  "image",
  "inventory",
  "keyring",
+ "keyring-core",
  "libc",
  "open",
  "rcgen",
@@ -6324,7 +6326,9 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-future",
+ "windows-native-keyring-store",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

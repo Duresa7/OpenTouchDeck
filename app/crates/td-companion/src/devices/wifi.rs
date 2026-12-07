@@ -38,8 +38,6 @@ const ATTEMPT_LIFE: Duration = Duration::from_secs(130);
 /// Why Wi-Fi stopped for a Device whose Firmware doesn't speak net-v2 or link-v2. The person
 /// updates it over USB; nothing retries on its own.
 const NEEDS_FIRMWARE: &str = "The Device's Firmware can't take this Companion over Wi-Fi. Update its Firmware over USB, then connect again.";
-/// The service name Pairing keys are saved under in the keychain.
-pub const KEY_SERVICE: &str = "touchdeck";
 
 // --- The keychain ---------------------------------------------------------------------------
 
@@ -68,25 +66,22 @@ pub trait PairingKeys: Send + Sync + 'static {
     fn delete(&self, device: &DeviceId) -> Result<(), KeychainError>;
 }
 
-/// The OS keychain through `keyring`: Credential Manager on Windows, the Secret Service on
+/// The OS keychain: Credential Manager on Windows, the Secret Service on
 /// Linux. With no keychain every call fails with [`KeychainError::unavailable`].
 pub struct OsKeychain;
-impl OsKeychain {
-    fn entry(device: &DeviceId) -> Result<keyring::Entry, KeychainError> {
-        keyring::Entry::new(KEY_SERVICE, &format!("net-pairing:{device}"))
-            .map_err(|_| KeychainError::unavailable())
-    }
+fn credential_id(device: &DeviceId) -> String {
+    format!("net-pairing:{device}")
 }
 fn failed(error: keyring::Error) -> KeychainError {
     KeychainError(format!("{NO_KEYCHAIN} ({error})"))
 }
 impl PairingKeys for OsKeychain {
     fn save(&self, device: &DeviceId, key: &[u8; 32]) -> Result<(), KeychainError> {
-        Self::entry(device)?.set_secret(key).map_err(failed)
+        td_host::credentials::set_secret(&credential_id(device), key).map_err(failed)
     }
     fn load(&self, device: &DeviceId) -> Result<Option<[u8; 32]>, KeychainError> {
-        match Self::entry(device)?.get_secret() {
-            Ok(mut bytes) => {
+        match td_host::credentials::secret(&credential_id(device)).map_err(failed)? {
+            Some(mut bytes) => {
                 let key = <[u8; 32]>::try_from(bytes.as_slice())
                     .map(Some)
                     .map_err(|_| {
@@ -98,15 +93,11 @@ impl PairingKeys for OsKeychain {
                 bytes.zeroize();
                 key
             }
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(failed(error)),
+            None => Ok(None),
         }
     }
     fn delete(&self, device: &DeviceId) -> Result<(), KeychainError> {
-        match Self::entry(device)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(failed(error)),
-        }
+        td_host::credentials::delete(&credential_id(device)).map_err(failed)
     }
 }
 
@@ -260,6 +251,33 @@ fn load(path: &Path) -> Option<NetworkFile> {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<NetworkFile>(&bytes).ok())
         .filter(|file| file.version == 1)
+}
+
+#[cfg(windows)]
+pub fn stored_credential_ids(bytes: &[u8]) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Inventory {
+        version: u32,
+        pairings: Vec<Pairing>,
+    }
+
+    #[derive(Deserialize)]
+    struct Pairing {
+        device: String,
+    }
+
+    let Ok(inventory) = serde_json::from_slice::<Inventory>(bytes) else {
+        return Vec::new();
+    };
+    if inventory.version != 1 {
+        return Vec::new();
+    }
+    inventory
+        .pairings
+        .iter()
+        .filter_map(|pairing| DeviceId::parse(&pairing.device))
+        .map(|device| credential_id(&device))
+        .collect()
 }
 
 fn save(path: &Path, file: &NetworkFile) -> std::io::Result<()> {
