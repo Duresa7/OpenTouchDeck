@@ -26,7 +26,7 @@ use td_host::integrations::spotify::{
     model::{
         Artwork, BusyAction, ConnectionPhase, NoticeSeverity, PlaybackControl, PlaybackIntent,
         PresetId, PresetRow, RepeatMode, RowKey, SavedState, SpotifyError, SpotifyPageIntent,
-        SpotifyPageModel, UnavailableReason,
+        SpotifyPageModel, SpotifyPlaybackModel, UnavailableReason,
     },
     oauth::REDIRECT_URI,
     source::{Demand, Spotify as SpotifyWorker, SpotifySource, Surface, device_eligibility},
@@ -103,6 +103,22 @@ pub(super) struct State {
     volume_timer: Timer,
     /// The level waiting on `volume_timer`, with the track it was set on.
     volume_queued: Cell<Option<(RowKey, u8)>>,
+    /// The last level this page sent, shown until Spotify reports again or `volume_hold` ends.
+    volume_sent: Cell<Option<SentVolume>>,
+    /// Ends `volume_sent` after [`VOLUME_HOLD`] without a new report.
+    volume_hold: Timer,
+    /// The level, and whether it played, in the last model the page showed.
+    volume_reported: Cell<(Option<u8>, bool)>,
+}
+
+/// A level the page sent, with the track it went to, and the level and play state reported
+/// when it went.
+#[derive(Debug, Clone, Copy)]
+struct SentVolume {
+    key: RowKey,
+    percent: u8,
+    reported: Option<u8>,
+    playing: bool,
 }
 
 impl Default for State {
@@ -145,6 +161,9 @@ impl Default for State {
             preview_open: RefCell::new(false),
             volume_timer: Timer::default(),
             volume_queued: Cell::new(None),
+            volume_sent: Cell::new(None),
+            volume_hold: Timer::default(),
+            volume_reported: Cell::new((None, false)),
         }
     }
 }
@@ -370,6 +389,10 @@ fn parse_repeat_mode(mode: &str) -> Option<RepeatMode> {
 
 /// How long keyboard volume steps rest before the page sends their level.
 pub(crate) const VOLUME_SETTLE: Duration = Duration::from_millis(250);
+
+/// How long the page keeps showing a level it sent while Spotify reports nothing new, so the
+/// thumb and the number don't jump back to the old level before the next report.
+pub(crate) const VOLUME_HOLD: Duration = Duration::from_secs(3);
 
 /// Whether the source queues `action` behind others, so the page can keep taking input while it
 /// runs. Connecting and disconnecting can't be queued.
@@ -794,7 +817,54 @@ impl Screens {
             ui.global::<Spotify>().set_volume_draft(-1);
         }
         let percent = percent.clamp(0, 100) as u8;
-        self.dispatch_spotify(SpotifyPageIntent::SetVolume { key, percent });
+        // Show the level sent until Spotify reports again, or the hold ends without a report.
+        let (reported, playing) = self.spotify.volume_reported.get();
+        let sent = SentVolume {
+            key,
+            percent,
+            reported,
+            playing,
+        };
+        self.spotify.volume_sent.set(Some(sent));
+        let expire = || {
+            if let Some(screens) = super::SCREENS.with(|s| s.borrow().upgrade()) {
+                screens.spotify.volume_sent.set(None);
+                screens.refresh();
+            }
+        };
+        let hold = &self.spotify.volume_hold;
+        hold.start(TimerMode::SingleShot, VOLUME_HOLD, expire);
+        if !self.dispatch_spotify(SpotifyPageIntent::SetVolume { key, percent }) {
+            self.clear_sent_volume();
+            self.refresh();
+        }
+    }
+
+    fn clear_sent_volume(&self) {
+        self.spotify.volume_hold.stop();
+        self.spotify.volume_sent.set(None);
+    }
+
+    /// The level to show: one this page sent while Spotify hasn't reported since, else the
+    /// reported one. A new report, another track or device, or playback stopping or starting
+    /// ends the hold. A paused player keeps it: Spotify takes a volume while paused.
+    fn shown_volume(&self, pb: &SpotifyPlaybackModel) -> Option<u8> {
+        self.spotify
+            .volume_reported
+            .set((pb.volume_percent, pb.playing));
+        let Some(sent) = self.spotify.volume_sent.get() else {
+            return pb.volume_percent;
+        };
+        let reported = pb.volume_percent != sent.reported;
+        let moved_on = pb.key != Some(sent.key)
+            || !pb.available
+            || !pb.has_volume
+            || pb.playing != sent.playing;
+        if reported || moved_on {
+            self.clear_sent_volume();
+            return pb.volume_percent;
+        }
+        Some(sent.percent)
     }
 
     /// Shows `percent` at once and sends it once the steps rest for [`VOLUME_SETTLE`], so a run of
@@ -938,6 +1008,8 @@ impl Screens {
         *self.spotify.content_links.borrow_mut() = no_content_links();
         self.spotify.volume_timer.stop();
         self.spotify.volume_queued.set(None);
+        self.clear_sent_volume();
+        self.spotify.volume_reported.set((None, false));
         *self.spotify.copy_feedback.borrow_mut() = (String::new(), false);
         *self.spotify.dispatch_notice.borrow_mut() = None;
         *self.spotify.pending_playlist.borrow_mut() = None;
@@ -1026,6 +1098,7 @@ impl Screens {
         self.confirm_playlist(ui, &model);
 
         let pb = &model.playback;
+        let volume = self.shown_volume(pb);
         let cover = pb
             .cover
             .as_ref()
@@ -1060,7 +1133,7 @@ impl Screens {
             repeat: pb.repeat.unwrap_or_default().as_str().into(),
             has_volume: pb.has_volume,
             can_volume: pb.allowed.contains(&PlaybackControl::Volume),
-            volume_percent: i32::from(pb.volume_percent.unwrap_or(0)),
+            volume_percent: i32::from(volume.unwrap_or(0)),
             saved: saved_str(pb.saved).into(),
             can_save: pb.allowed.contains(&PlaybackControl::Save),
             can_remove: pb.allowed.contains(&PlaybackControl::Remove),
