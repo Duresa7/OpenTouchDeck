@@ -379,11 +379,25 @@ impl Editor {
     pub fn receive(&mut self, layout: Layout, revision: String) -> Result<(), EditorError> {
         let document = Document::admit(layout)?;
         let slot = &mut self.drafts[index(document.layout().orientation)];
-        let authored = slot
-            .as_ref()
-            .and_then(|draft| draft.known.as_ref())
-            .filter(|known| known.document == document)
-            .and_then(|known| known.authored.clone());
+        let authored = slot.as_ref().and_then(|draft| {
+            draft
+                .known
+                .as_ref()
+                .filter(|known| known.document == document)
+                .and_then(|known| known.authored.clone())
+                // The Device holds this draft as its firmware's schema allows (a downgraded
+                // send, or its readback arriving mid-send): that is the draft, not a conflict.
+                .or_else(|| {
+                    (draft.document != document
+                        && draft
+                            .document
+                            .layout()
+                            .for_schemas(&[u32::from(document.layout().schema)])
+                            .as_ref()
+                            == document.layout())
+                    .then(|| draft.document.clone())
+                })
+        });
         let remote = DeviceCopy {
             document,
             authored,
@@ -639,5 +653,50 @@ impl StoredCopy {
                 .transpose()?,
             revision: self.revision,
         })
+    }
+}
+
+#[cfg(test)]
+mod downgrade_tests {
+    use super::*;
+
+    #[test]
+    fn a_downgraded_readback_during_send_is_not_a_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(dir.path().into(), "mock0001").unwrap();
+        let graph =
+            Layout::parse(include_bytes!("../../../../schema/examples/graph.json")).unwrap();
+        let orientation = graph.orientation;
+        editor.receive(graph, "before".into()).unwrap();
+        editor
+            .edit(
+                orientation,
+                Edit::Label {
+                    tile: "cpu".into(),
+                    label: "Sending".into(),
+                },
+            )
+            .unwrap();
+        let plan = editor
+            .prepare_push(orientation, Capabilities::default())
+            .unwrap();
+        let authored = plan.layout().clone();
+        let wire = authored.for_schemas(&[1, 2]).into_owned();
+        assert_eq!(wire.schema, 2);
+        editor.receive(wire.clone(), "newer".into()).unwrap();
+        assert!(editor.draft(orientation).unwrap().conflict().is_none());
+        editor
+            .finish_verified_push(plan, wire, "older".into(), true)
+            .unwrap();
+        let draft = editor.draft(orientation).unwrap();
+        assert!(draft.is_sent());
+        assert_eq!(draft.layout(), &authored);
+        assert_eq!(
+            editor
+                .prepare_push(orientation, Capabilities::default())
+                .unwrap()
+                .expected_revision(),
+            Some("newer")
+        );
     }
 }
