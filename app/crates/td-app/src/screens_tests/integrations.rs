@@ -515,9 +515,10 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
     assert_eq!(field.accessible_value().unwrap(), "");
     assert!(!rig.text_containing(KEY));
     save(&rig, "Save the management key");
-    rig.until("a checked hub with the saved key", |r| {
-        page(r).tone == "bad"
-            && r.has("Couldn't read usage limits. Check your accounts in CLIProxyAPI.")
+    rig.until("connected with the saved key", |r| {
+        let page = page(r);
+        page.tone == "ok"
+            && page.header.starts_with("0 accounts · checked ")
             && r.has("Management key: Saved")
             && switch_enabled(r, "CLIProxyAPI on")
     });
@@ -710,8 +711,25 @@ fn hub() -> String {
     }))
 }
 
-/// A CLIProxyAPI hub on this PC with one account and a fixed usage reply.
+/// A CLIProxyAPI hub on this PC with one Codex account and a fixed usage reply.
 fn hub_with_usage(usage: serde_json::Value) -> String {
+    hub_with(
+        json!({
+            "provider": "codex",
+            "label": "Work account with a long name",
+            "status": "active",
+            "auth_index": "fixture-index",
+            "success": 1284567,
+            "failed": 2,
+            "recent_requests": [{"success": 5, "failed": 1}],
+            "id_token": {"chatgpt_account_id": "fixture-account"}
+        }),
+        usage,
+    )
+}
+
+/// A CLIProxyAPI hub on this PC with one account and a fixed usage reply.
+fn hub_with(account: serde_json::Value, usage: serde_json::Value) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -737,16 +755,7 @@ fn hub_with_usage(usage: serde_json::Value) -> String {
             let mut body = vec![0; length];
             let _ = reader.read_exact(&mut body);
             let reply = if line.starts_with("GET /v0/management/auth-files") {
-                json!({"files": [{
-                    "provider": "codex",
-                    "label": "Work account with a long name",
-                    "status": "active",
-                    "auth_index": "fixture-index",
-                    "success": 1284567,
-                    "failed": 2,
-                    "recent_requests": [{"success": 5, "failed": 1}],
-                    "id_token": {"chatgpt_account_id": "fixture-account"}
-                }]})
+                json!({"files": [account]})
             } else {
                 json!({"status_code": 200, "body": usage.to_string()})
             }
@@ -806,6 +815,39 @@ fn a_hub_without_usage_limits_shows_a_problem_and_keeps_its_accounts() {
     assert_eq!(page(&rig).tone, "bad");
     assert!(rig.has("Couldn't read usage limits. Check your accounts in CLIProxyAPI."));
     assert!(rig.has("Check now"));
+}
+
+#[test]
+fn a_hub_whose_accounts_have_no_limits_to_read_shows_no_problem() {
+    let rig = Rig::start(960.0);
+    let integrations = rig.handle().integrations().clone();
+    let url = hub_with(
+        json!({
+            "provider": "gemini-cli",
+            "label": "Gemini account",
+            "status": "active",
+            "auth_index": "fixture-index",
+            "success": 12,
+            "failed": 0
+        }),
+        json!({}),
+    );
+    integrations
+        .configure("cliproxyapi", json!({"url": url, "interval_s": 120}))
+        .unwrap();
+    integrations
+        .secret_put("cliproxyapi", "management_key", KEY)
+        .unwrap();
+    integrations.set_enabled("cliproxyapi", true).unwrap();
+    open_list(&rig);
+    open_plugin(&rig, "CLIProxyAPI", "cliproxyapi");
+    rig.until("the checked account", |r| {
+        r.has("Accounts") && r.has("Gemini account")
+    });
+    let page = page(&rig);
+    assert_eq!(page.tone, "ok");
+    assert!(page.header.starts_with("1 account · checked "));
+    assert!(!rig.has("Couldn't read usage limits. Check your accounts in CLIProxyAPI."));
 }
 
 #[test]

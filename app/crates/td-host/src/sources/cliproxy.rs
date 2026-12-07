@@ -64,20 +64,42 @@ struct IdToken {
     chatgpt_plan_type: Option<String>,
 }
 
+/// A `null` reads as the type's default, as a missing field does, so a hub that writes
+/// `"email": null` keeps the account.
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Entry {
+    #[serde(deserialize_with = "null_default")]
     id: String,
+    #[serde(deserialize_with = "null_default")]
     auth_index: String,
+    #[serde(deserialize_with = "null_default")]
     name: String,
+    #[serde(deserialize_with = "null_default")]
     label: String,
+    #[serde(deserialize_with = "null_default")]
     email: String,
+    #[serde(deserialize_with = "null_default")]
     provider: String,
+    #[serde(deserialize_with = "null_default")]
     r#type: String,
+    #[serde(deserialize_with = "null_default")]
     status: String,
+    #[serde(deserialize_with = "null_default")]
     disabled: bool,
+    #[serde(deserialize_with = "null_default")]
     unavailable: bool,
+    #[serde(deserialize_with = "null_default")]
     success: u64,
+    #[serde(deserialize_with = "null_default")]
     failed: u64,
     recent_requests: Option<Vec<Bucket>>,
     id_token: Option<IdToken>,

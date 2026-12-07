@@ -357,12 +357,21 @@ impl Screens {
         let notice = detail.notice.as_ref();
         let refresh = detail.refresh.as_ref();
         let usage = detail.usage.as_ref();
+        // Only Claude and Codex accounts that are on report limits. A hub with none of them
+        // works as it should and shows no problem.
         let no_limits = detail.status.tone == Some(Tone::Ok)
             && usage.is_some_and(|usage| {
-                usage
+                let mut limited = usage
                     .accounts
                     .iter()
-                    .all(|account| account.five_hour.is_none() && account.seven_day.is_none())
+                    .filter(|account| {
+                        matches!(account.provider.as_str(), "claude" | "codex")
+                            && account.status != "disabled"
+                    })
+                    .peekable();
+                limited.peek().is_some()
+                    && limited
+                        .all(|account| account.five_hour.is_none() && account.seven_day.is_none())
             });
         page.set_page(IntegrationPage {
             id: detail.id.as_str().into(),
