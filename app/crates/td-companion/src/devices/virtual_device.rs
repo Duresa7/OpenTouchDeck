@@ -90,7 +90,13 @@ pub struct VirtualDevices {
     shortcuts: Shortcuts,
     #[cfg(any(test, feature = "test-hooks"))]
     link_checkpoint: Mutex<Option<LinkCheckpoint>>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    carrier_fixture: Mutex<Option<CarrierFixture>>,
 }
+
+#[cfg(any(test, feature = "test-hooks"))]
+type CarrierFixture =
+    Box<dyn FnOnce(Box<dyn td_link::Carrier>) -> Box<dyn td_link::Carrier> + Send>;
 
 /// Holds the next link-up after its handshake and before it registers the session.
 #[cfg(any(test, feature = "test-hooks"))]
@@ -179,6 +185,8 @@ impl VirtualDevices {
             shortcuts: Shortcuts::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             link_checkpoint: Mutex::default(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            carrier_fixture: Mutex::default(),
         }
     }
 
@@ -564,6 +572,11 @@ impl VirtualDevices {
             initial_page,
             move || clock.now(),
         )?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        let carrier = match self.carrier_fixture.lock().take() {
+            Some(fixture) => fixture(carrier),
+            None => carrier,
+        };
         let (session, incoming) = Session::over(
             carrier,
             SessionConfig {
@@ -606,6 +619,15 @@ impl VirtualDevices {
             self.note_floating_ready(state, (width, height));
         }
         Ok(deck)
+    }
+
+    /// Wraps the next display link before the protocol handshake.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn wrap_next_carrier(
+        &self,
+        fixture: impl FnOnce(Box<dyn td_link::Carrier>) -> Box<dyn td_link::Carrier> + Send + 'static,
+    ) {
+        *self.carrier_fixture.lock() = Some(Box::new(fixture));
     }
 
     /// Pauses the next [`display_ready`](Self::display_ready) after its handshake. The first

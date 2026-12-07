@@ -1760,6 +1760,61 @@ mod tests {
     }
 
     #[test]
+    fn every_tile_style_preserves_its_builtin_fallback() {
+        let bytes = std::fs::read(schema_dir().join("examples/tile-styles.json")).unwrap();
+        let example = Layout::parse(&bytes).unwrap();
+        for (index, (bar, media)) in ["pill", "rail", "fader", "steps"]
+            .into_iter()
+            .zip(["split", "poster", "pads", "text"])
+            .enumerate()
+        {
+            let mut authored = example.clone();
+            let Page::Grid { rows, tiles, .. } = &mut authored.pages[0] else {
+                panic!("grid page")
+            };
+            *rows = 2;
+            tiles[0].style = Some(TileRender::LIMIT_STYLES[index].into());
+            tiles[2].style = Some(bar.into());
+            tiles[3].style = Some(media.into());
+            let mut pc_meter = tiles[1].clone();
+            pc_meter.id = "pc_meter".into();
+            pc_meter.row = 1;
+            pc_meter.col_span = 2;
+            pc_meter.render = Some(TileRender::Meter);
+            pc_meter.style = Some(TileRender::PC_STYLES[index].into());
+            pc_meter.unit = None;
+            pc_meter.warn = None;
+            tiles.push(pc_meter);
+            assert_eq!(
+                Layout::parse(&authored.to_canonical_json()).unwrap(),
+                authored
+            );
+
+            for schema in [2, 3] {
+                let wire = authored.for_schemas(&[schema]);
+                let mut expected = authored.clone();
+                expected.schema = schema as u8;
+                let Page::Grid { tiles, .. } = &mut expected.pages[0] else {
+                    panic!("grid page")
+                };
+                for index in [0, 4] {
+                    tiles[index].render = None;
+                    tiles[index].streams = None;
+                }
+                for index in [0, 2, 3, 4] {
+                    tiles[index].style = None;
+                }
+                if schema == 2 {
+                    tiles[1].unit = None;
+                    tiles[1].warn = None;
+                }
+                assert_eq!(*wire, expected);
+                assert_eq!(Layout::parse(&wire.to_canonical_json()).unwrap(), expected);
+            }
+        }
+    }
+
+    #[test]
     fn renderer_streams_match_the_shared_table() {
         let table: Value = serde_json::from_slice(
             &std::fs::read(schema_dir().join("live/renderers.json")).unwrap(),

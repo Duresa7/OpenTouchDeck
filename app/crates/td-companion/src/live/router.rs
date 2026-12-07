@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use td_core::layout::{Action, Page, StreamType, Tile, TileRender};
 use td_core::live::{ScreenSize, art_size, tile_rect};
-use td_core::{Layout, Orientation};
+use td_core::{Layout, Orientation, ReplyError, Request};
 use td_host::integrations::LiveSample;
 use td_link::asset::{AssetError, AssetReason};
 use td_link::live::{self, LiveError, LiveReason, LiveSet, LiveValue};
-use td_link::{Session, xfer};
+use td_link::{LinkError, Session, xfer};
 
 use super::covers::{COVER_SIDE_MIN, Cover, CoverStore};
 use crate::devices::{LayoutSource, ShownLayout};
@@ -21,6 +21,9 @@ use crate::integrations::Controls;
 
 /// How long a Device's `layout state` reply may take.
 const LAYOUT_STATE_TIMEOUT: Duration = Duration::from_secs(2);
+const WIDGET_SET_TIMEOUT: Duration = Duration::from_secs(2);
+// firmware/components/td_ui_core/include/ui_widget_state.h
+const WIDGET_VALUE_BYTES: usize = 24;
 /// The shortest gap between two values of one stream. A source that samples once a second lands just under a
 /// second apart, so the gap leaves it room.
 const STREAM_GAP: Duration = Duration::from_millis(900);
@@ -54,11 +57,12 @@ pub struct Binding {
     pub source: StreamKey,
     /// The Tile draws a Bar, whose `value` takes a fraction from 0 to 1.
     pub fraction: bool,
+    /// The Tile draws the built-in widget and takes its value through `widget.set`.
+    plain_widget: bool,
 }
 
-/// The Tile streams a Layout binds to Integration streams. A Tile binds through its `widget` action: `source` names
-/// the Integration and `account` the account. Its `value` stream reads the Integration stream `field`, and any other
-/// stream reads the Integration stream of the same id.
+/// The Tile values a Layout binds through its `widget` actions. The `value` stream and plain
+/// widgets read the action's `field`. Other streams usually read the Integration stream of the same id.
 pub fn bindings(layout: &Layout) -> Vec<Binding> {
     let mut out = Vec::new();
     for page in &layout.pages {
@@ -77,6 +81,18 @@ pub fn bindings(layout: &Layout) -> Vec<Binding> {
             else {
                 continue;
             };
+            if tile.render.is_none() {
+                out.push(Binding {
+                    page: page.clone(),
+                    tile: tile.id.clone(),
+                    stream: "value".into(),
+                    kind: StreamType::Text,
+                    source: source_of(source, account, field, "value"),
+                    fraction: false,
+                    plain_widget: true,
+                });
+                continue;
+            }
             for (stream, kind) in tile.streams.iter().flatten() {
                 out.push(Binding {
                     page: page.clone(),
@@ -85,6 +101,7 @@ pub fn bindings(layout: &Layout) -> Vec<Binding> {
                     kind: *kind,
                     source: source_of(source, account, field, stream),
                     fraction: stream == "value" && tile.render == Some(TileRender::Bar),
+                    plain_widget: false,
                 });
             }
         }
@@ -585,20 +602,23 @@ impl Router {
             }
             let integration = binding.source.integration.clone();
             let tile = tile_key(binding);
-            let percent = binding.fraction
+            let percent = (binding.fraction || binding.plain_widget)
                 && self
                     .percent
                     .contains(&(integration.clone(), binding.source.stream.clone()));
-            let value = match &sample.value {
-                LiveValue::Number(number) if percent => {
-                    LiveValue::Number((number / 100.0).clamp(0.0, 1.0))
-                }
-                value => value.clone(),
+            let fitted = if binding.plain_widget {
+                widget_value(&sample.value, percent).map(LiveValue::Text)
+            } else {
+                let value = match &sample.value {
+                    LiveValue::Number(number) if binding.fraction && percent => {
+                        LiveValue::Number((number / 100.0).clamp(0.0, 1.0))
+                    }
+                    value => value.clone(),
+                };
+                caps.fit(&value)
+                    .filter(|value| value.kind() == binding.kind)
             };
-            let Some(fitted) = caps
-                .fit(&value)
-                .filter(|value| value.kind() == binding.kind)
-            else {
+            let Some(fitted) = fitted else {
                 report.errors.insert(
                     integration,
                     format!(
@@ -782,6 +802,21 @@ impl Router {
     }
 }
 
+fn widget_value(value: &LiveValue, percent: bool) -> Option<String> {
+    let text = match value {
+        LiveValue::Text(text) => text.clone(),
+        LiveValue::Number(number) if number.is_finite() => {
+            if percent {
+                format!("{number:.0}%")
+            } else {
+                number.to_string()
+            }
+        }
+        _ => return None,
+    };
+    Some(td_core::live::fit_text(&text, WIDGET_VALUE_BYTES))
+}
+
 fn retry_cover(state: &mut DeviceState, gap: Duration, now: Instant) {
     state.cover_failures = state.cover_failures.saturating_add(1);
     state.cover_retry =
@@ -830,14 +865,35 @@ fn send(
         ttl_ms: ttl_ms.clamp(live::TTL_MIN_MS, live::TTL_MAX_MS),
         value,
     };
-    let cost = live::cost(set.to_payload().len());
+    let widget = if binding.plain_widget {
+        let LiveValue::Text(value) = value else {
+            unreachable!("plain widget values are formatted before sending");
+        };
+        Some(Request::WidgetSet {
+            tile: binding.tile.clone(),
+            value: value.clone(),
+            caption: String::new(),
+            bar: -1.0,
+            stale: delivered.is_none(),
+        })
+    } else {
+        None
+    };
+    let cost = live::cost(match &widget {
+        Some(widget) => widget.to_payload().len(),
+        None => set.to_payload().len(),
+    });
     if cost > *budget && !state.spent.is_empty() {
         return Sent::Stop;
     }
     *budget = budget.saturating_sub(cost);
     state.spent.push_back((now, cost));
     track.last_sent = Some(now);
-    match live::set_live(session, &set) {
+    let result = match widget {
+        Some(widget) => set_widget(session, &widget),
+        None => live::set_live(session, &set).map(|_| ()),
+    };
+    match result {
         Ok(_) => {
             track.delivered = delivered;
             track.unanswered = None;
@@ -899,6 +955,23 @@ fn send(
             report.errors.insert(integration, error.to_string());
             Sent::Stop
         }
+    }
+}
+
+fn set_widget(session: &Session, widget: &Request) -> Result<(), LiveError> {
+    let reply = session.request(widget, WIDGET_SET_TIMEOUT)?;
+    match reply.fields::<serde_json::Value>() {
+        Ok(_) => Ok(()),
+        Err(ReplyError::Failed(error)) => Err(LiveError::Refused {
+            reason: if error == "unknown tile" {
+                LiveReason::Tile
+            } else {
+                LiveReason::Other(widget.name().into())
+            },
+            error,
+            retry_ms: None,
+        }),
+        Err(error) => Err(LinkError::Reply(error).into()),
     }
 }
 
@@ -1180,6 +1253,7 @@ mod tests {
                 kind: StreamType::Number,
                 source: key("this_pc", "cpu_pct"),
                 fraction: false,
+                plain_widget: false,
             }]
         );
         let mut layout = graphs(&[("player", StreamType::Text)]);

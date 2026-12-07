@@ -374,23 +374,28 @@ async fn sending_schema_three_to_schema_two_firmware_preserves_the_authored_draf
 
 #[tokio::test]
 async fn sending_schema_four_to_schema_three_firmware_preserves_the_authored_draft() {
+    assert_schema_four_draft_survives_downgrade(3).await;
+}
+
+#[tokio::test]
+async fn sending_schema_four_to_schema_two_firmware_preserves_the_authored_draft() {
+    assert_schema_four_draft_survives_downgrade(2).await;
+}
+
+async fn assert_schema_four_draft_survives_downgrade(schema: u32) {
     use td_core::editing::Capabilities;
-    let td = td_companion::testing::TestCompanion::start().await;
-    let device = td.plug_device("mock0001").await;
+    let td = TestCompanion::start().await;
+    let device = td.plug_media_device("mock0001").await;
     let handle = td.handle();
-    let id = td_companion::devices::DeviceId::parse("mock0001").unwrap();
-    let mut caps = handle.devices().get(&id).unwrap().capabilities.unwrap();
-    caps.layout_schemas = vec![1, 2, 3];
-    handle.devices().set_capability_fixture(&id, Some(caps));
+    let mut caps = handle.devices().get(&device).unwrap().capabilities.unwrap();
+    let schemas: Vec<_> = (1..=schema).collect();
+    caps.layout_schemas.clone_from(&schemas);
+    handle.devices().set_capability_fixture(&device, Some(caps));
     let mut session = handle.open_editor(&device).unwrap();
-    let mut layout = Layout::parse(include_bytes!(
+    let layout = Layout::parse(include_bytes!(
         "../../../../schema/examples/tile-styles.json"
     ))
     .unwrap();
-    let Page::Grid { tiles, .. } = &mut layout.pages[0] else {
-        panic!("grid page")
-    };
-    tiles.truncate(2); // The legacy Device fixture has no cover-art slots.
     session.start(layout.clone()).unwrap();
     session.send(Capabilities::default()).await.unwrap();
 
@@ -399,15 +404,24 @@ async fn sending_schema_four_to_schema_three_firmware_preserves_the_authored_dra
         .read(device.to_string(), layout.orientation)
         .await
         .unwrap();
-    assert_eq!(read.layout, *layout.for_schemas(&[1, 2, 3]));
-    assert_eq!(read.layout.schema, 3);
+    assert_eq!(read.layout, *layout.for_schemas(&schemas));
+    assert_eq!(u32::from(read.layout.schema), schema);
     assert_eq!(session.push_report().unwrap().revision, read.revision);
-    assert_eq!(session.draft().unwrap().layout(), &layout);
-    assert!(session.draft().unwrap().is_sent());
 
-    let reopened = handle.open_editor(&device).unwrap();
-    assert_eq!(reopened.draft().unwrap().layout(), &layout);
-    assert!(reopened.draft().unwrap().is_sent());
+    let assert_authored = |session: &Session| {
+        let draft = session.draft().unwrap();
+        assert_eq!(draft.layout(), &layout);
+        assert!(draft.is_sent());
+        assert!(draft.conflict().is_none());
+    };
+    assert_authored(&session);
+    session.load().await.unwrap();
+    assert_authored(&session);
+
+    let mut reopened = handle.open_editor(&device).unwrap();
+    assert_authored(&reopened);
+    reopened.load().await.unwrap();
+    assert_authored(&reopened);
 }
 
 #[tokio::test]
