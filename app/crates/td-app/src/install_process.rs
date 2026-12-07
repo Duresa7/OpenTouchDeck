@@ -215,11 +215,26 @@ fn image(process: &OwnedHandle) -> io::Result<PathBuf> {
     Ok(OsString::from_wide(&path[..len as usize]).into())
 }
 
-fn stop_matching(pid: u32, exe: &Path, sid: &str, deadline: Instant) -> io::Result<()> {
+/// A running copy of the installed app, opened while it is checked and stopped.
+struct Running {
+    pid: u32,
+    process: OwnedHandle,
+}
+
+impl Running {
+    fn exited(&self, ms: u32) -> bool {
+        // SAFETY: the process handle stays open for this value's lifetime.
+        unsafe { WaitForSingleObject(self.process.as_raw_handle(), ms) == WAIT_OBJECT_0 }
+    }
+}
+
+/// Opens `pid` when it is this user's copy of `exe` and still running. Another account's
+/// process, one that exited, and one running another program are skipped.
+fn installed_copy(pid: u32, exe: &Path, sid: &str) -> io::Result<Option<Running>> {
     // SAFETY: OpenProcess returns an owned handle for a live PID or fails.
     let process = match handle(unsafe {
         OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
             0,
             pid,
         )
@@ -228,82 +243,112 @@ fn stop_matching(pid: u32, exe: &Path, sid: &str, deadline: Instant) -> io::Resu
         Err(error)
             if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) || not_ours(&error) =>
         {
-            return Ok(());
+            return Ok(None);
         }
         Err(error) => return Err(error),
     };
-    let signals = |ms| unsafe { WaitForSingleObject(process.as_raw_handle(), ms) };
-    if signals(0) == WAIT_OBJECT_0 {
-        return Ok(());
+    let running = Running { pid, process };
+    if running.exited(0) {
+        return Ok(None);
     }
-    let owner = match user_sid(process.as_raw_handle()) {
-        Ok(owner) => owner,
-        Err(error) if not_ours(&error) || signals(0) == WAIT_OBJECT_0 => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    if owner != sid {
-        return Ok(());
-    }
-    let candidate = match image(&process).and_then(|path| path.canonicalize()) {
-        Ok(path) => path,
-        Err(_) if signals(0) == WAIT_OBJECT_0 => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    if candidate != exe {
-        return Ok(());
-    }
-    // The verified process handle stays open during signaling and waiting.
-    let name = event_name(pid);
-    match handle(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) }) {
-        Ok(event) => last_error_unless(unsafe { SetEvent(event.as_raw_handle()) })?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    match user_sid(running.process.as_raw_handle()) {
+        Ok(owner) if owner == sid => {}
+        Ok(_) => return Ok(None),
+        Err(error) if not_ours(&error) || running.exited(0) => return Ok(None),
         Err(error) => return Err(error),
     }
-    match signals(
-        deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis() as u32,
-    ) {
-        WAIT_OBJECT_0 => Ok(()),
-        WAIT_TIMEOUT => Err(io::Error::other(
-            "Couldn't close Open TouchDeck. Quit it from the tray and retry uninstalling.",
-        )),
-        _ => Err(io::Error::last_os_error()),
+    match image(&running.process).and_then(|path| path.canonicalize()) {
+        Ok(path) if path == exe => Ok(Some(running)),
+        Ok(_) => Ok(None),
+        Err(_) if running.exited(0) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
-pub fn stop_installed() -> io::Result<()> {
-    let exe = std::env::current_exe()?.canonicalize()?;
-    let sid = user_sid(unsafe { GetCurrentProcess() })?;
-    let deadline = Instant::now() + STOP_TIMEOUT;
+/// Asks the app to quit through its quit event, as tray Quit does. Returns whether it was asked.
+fn ask_to_quit(pid: u32) -> io::Result<bool> {
+    let name = event_name(pid);
+    // SAFETY: the name is NUL-terminated; the handle is closed when dropped.
+    match handle(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) }) {
+        Ok(event) => {
+            last_error_unless(unsafe { SetEvent(event.as_raw_handle()) })?;
+            Ok(true)
+        }
+        // A copy still starting up hasn't registered its event yet.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn running_copies(exe: &Path, sid: &str) -> io::Result<Vec<Running>> {
     // SAFETY: the snapshot and PROCESSENTRY32W remain valid during enumeration.
     let snapshot = handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
-    let mut process = PROCESSENTRY32W {
+    let mut entry = PROCESSENTRY32W {
         dwSize: mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    last_error_unless(unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut process) })?;
+    let mut found = Vec::new();
+    last_error_unless(unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) })?;
     loop {
-        let end = process
+        let end = entry
             .szExeFile
             .iter()
             .position(|&c| c == 0)
-            .unwrap_or(process.szExeFile.len());
-        let name = OsString::from_wide(&process.szExeFile[..end]);
-        if process.th32ProcessID != std::process::id()
+            .unwrap_or(entry.szExeFile.len());
+        let name = OsString::from_wide(&entry.szExeFile[..end]);
+        if entry.th32ProcessID != std::process::id()
             && exe
                 .file_name()
                 .is_some_and(|file| file.eq_ignore_ascii_case(&name))
+            && let Some(running) = installed_copy(entry.th32ProcessID, exe, sid)?
         {
-            stop_matching(process.th32ProcessID, &exe, &sid, deadline)?;
+            found.push(running);
         }
-        if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut process) } == 0 {
+        if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } == 0 {
             let error = io::Error::last_os_error();
             return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
-                Ok(())
+                Ok(found)
             } else {
                 Err(error)
             };
         }
     }
+}
+
+/// Stops every running copy of the installed app for this user. Each is asked to quit first,
+/// all before any wait, and gets `STOP_TIMEOUT` to save and exit. A copy still running then is
+/// ended, as Windows Installer ends programs that hold files during a silent removal. Only a
+/// copy that can't be ended stops the uninstall.
+pub fn stop_installed(trace: &mut dyn FnMut(String)) -> io::Result<()> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let sid = user_sid(unsafe { GetCurrentProcess() })?;
+    let running = running_copies(&exe, &sid)?;
+    trace(format!("{} running copies", running.len()));
+    for copy in &running {
+        let asked = ask_to_quit(copy.pid)?;
+        trace(format!("pid {}: asked to quit: {asked}", copy.pid));
+    }
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    for copy in &running {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32;
+        if copy.exited(left) {
+            trace(format!("pid {}: quit", copy.pid));
+            continue;
+        }
+        // SAFETY: the handle was opened with PROCESS_TERMINATE and is still open.
+        last_error_unless(unsafe { TerminateProcess(copy.process.as_raw_handle(), 1) })?;
+        if !copy.exited(5_000) {
+            return Err(io::Error::other(
+                "Couldn't close Open TouchDeck. Quit it from the tray and retry uninstalling.",
+            ));
+        }
+        trace(format!(
+            "pid {}: ended after {} s",
+            copy.pid,
+            STOP_TIMEOUT.as_secs()
+        ));
+    }
+    Ok(())
 }

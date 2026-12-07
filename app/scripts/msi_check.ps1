@@ -105,6 +105,16 @@ function Invoke-Msiexec([string]$Name, [string[]]$Arguments) {
     $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
     Set-Content -LiteralPath (Join-Path $ArtifactDir "$Name.log") -Value (Protect-Text $text) -Encoding utf8
     Write-Host "msiexec $Name exited with $($process.ExitCode)"
+    # The uninstall cleanup writes its steps to the user's temporary folder. Keep each run's copy.
+    foreach ($folder in @($env:TEMP, (Join-Path $env:LOCALAPPDATA 'Temp'), (Join-Path $env:SystemRoot 'SystemTemp'), (Join-Path $env:SystemRoot 'Temp')) | Select-Object -Unique) {
+        $trace = Join-Path $folder 'OpenTouchDeck-uninstall.log'
+        if (Test-Path -LiteralPath $trace) {
+            $steps = Protect-Text (Get-Content -LiteralPath $trace -Raw)
+            Set-Content -LiteralPath (Join-Path $ArtifactDir "$Name-cleanup.log") -Value $steps -Encoding utf8
+            Write-Host "Cleanup steps for $Name ($folder):`n$steps"
+            Remove-Item -LiteralPath $trace -Force
+        }
+    }
     [pscustomobject]@{ ExitCode = $process.ExitCode; Log = $text }
 }
 

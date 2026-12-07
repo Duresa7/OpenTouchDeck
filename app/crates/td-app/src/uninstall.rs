@@ -261,19 +261,53 @@ pub fn run() -> io::Result<()> {
             "Run uninstall from the installed Open TouchDeck app.",
         ));
     }
+    let mut trace = Trace::open();
     let _gate = install_process::gate(5_000)?;
     // Only a running app stops the uninstall. After this, a failed step must not roll the
     // uninstall back: keys may already be gone, and a kept program would be half-cleaned.
-    install_process::stop_installed()?;
+    if let Err(error) = install_process::stop_installed(&mut |line| trace.line(&line)) {
+        trace.line(&error.to_string());
+        return Err(error);
+    }
     for failure in cleanup(
         || known_credentials(&roots.local, &roots.roaming),
         td_host::credentials::purge,
         td_companion::startup::clear_registration,
         || roots.purge(),
     ) {
-        eprintln!("{failure}");
+        trace.line(&failure);
     }
+    trace.line("done");
     Ok(())
+}
+
+/// Windows Installer doesn't keep a program action's output, so cleanup writes its steps to
+/// `OpenTouchDeck-uninstall.log` in the user's temporary folder, replacing the last one.
+struct Trace {
+    file: Option<File>,
+    started: Instant,
+}
+
+impl Trace {
+    fn open() -> Self {
+        Self {
+            file: File::create(std::env::temp_dir().join("OpenTouchDeck-uninstall.log")).ok(),
+            started: Instant::now(),
+        }
+    }
+
+    fn line(&mut self, text: &str) {
+        use std::io::Write;
+        let line = format!(
+            "{:>6} ms  {text}
+",
+            self.started.elapsed().as_millis()
+        );
+        eprint!("{line}");
+        if let Some(file) = &mut self.file {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
 }
 
 /// Runs every cleanup step even when one fails, and returns what failed.
