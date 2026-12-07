@@ -676,6 +676,15 @@ The Firmware draws these on the Device's own screen. A gear at the right end of 
 | Can't connect, details link | Details |
 | Custom Integration, command approval | Let this Integration run a command? |
 
+### Spotify sign-in page
+
+The browser page Spotify returns to after sign-in. It never shows anything from the request.
+
+| Element | String |
+| --- | --- |
+| Sign-in reached the app | Return to Open TouchDeck to finish. |
+| Callback the app refused (wrong state, method, path or host) | Couldn't use this sign-in link. Return to Open TouchDeck and connect again. |
+
 ### Settings
 
 | Element | String |
