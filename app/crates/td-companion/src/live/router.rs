@@ -1071,6 +1071,8 @@ mod tests {
                 row: (i / 8) as u8,
                 col: (i % 8) as u8,
                 streams: Some(BTreeMap::from([("value".to_owned(), *kind)])),
+                unit: None,
+                warn: None,
                 action: Action::Widget {
                     source: "test".into(),
                     field: (*field).into(),

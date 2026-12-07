@@ -71,6 +71,7 @@ impl Rejected {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceCopy {
     document: Document,
+    authored: Option<Document>,
     revision: String,
 }
 impl DeviceCopy {
@@ -79,6 +80,9 @@ impl DeviceCopy {
     }
     pub fn revision(&self) -> &str {
         &self.revision
+    }
+    fn matches_draft(&self, document: &Document) -> bool {
+        &self.document == document || self.authored.as_ref() == Some(document)
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +114,7 @@ impl Draft {
             && self
                 .known
                 .as_ref()
-                .is_some_and(|known| known.document == self.document)
+                .is_some_and(|known| known.matches_draft(&self.document))
     }
     /// One effective Tile value for every consumer, including values refused by admission.
     /// Diagnostics are available alongside it in rejected().
@@ -375,13 +379,22 @@ impl Editor {
     pub fn receive(&mut self, layout: Layout, revision: String) -> Result<(), EditorError> {
         let document = Document::admit(layout)?;
         let slot = &mut self.drafts[index(document.layout().orientation)];
-        let remote = DeviceCopy { document, revision };
+        let authored = slot
+            .as_ref()
+            .and_then(|draft| draft.known.as_ref())
+            .filter(|known| known.document == document)
+            .and_then(|known| known.authored.clone());
+        let remote = DeviceCopy {
+            document,
+            authored,
+            revision,
+        };
         self.receive_serial[index(remote.document.layout().orientation)] += 1;
         if let Some(draft) = slot {
             draft.unconfirmed = false;
         }
         match slot {
-            Some(draft) if draft.document != remote.document || !draft.rejected.is_empty() => {
+            Some(draft) if !remote.matches_draft(&draft.document) || !draft.rejected.is_empty() => {
                 draft.conflict = Some(remote)
             }
             Some(draft) => {
@@ -459,30 +472,57 @@ impl Editor {
         displayed: Layout,
         revision: String,
     ) -> Result<(), EditorError> {
+        self.finish_verified_push(plan, displayed, revision, false)
+    }
+
+    fn finish_verified_push(
+        &mut self,
+        plan: PushPlan,
+        displayed: Layout,
+        revision: String,
+        allow_downgrade: bool,
+    ) -> Result<(), EditorError> {
         if plan.device != self.device {
             return Err(EditorError::StalePush);
         }
         let received_since =
             self.receive_serial[index(plan.layout().orientation)] != plan.receive_serial;
         let draft = self.draft_mut(plan.layout().orientation)?;
+        let wire = Document::admit(displayed)?;
         let identical_receive = received_since
             && draft
                 .known
                 .as_ref()
-                .is_some_and(|known| known.document == plan.document)
+                .is_some_and(|known| known.document == wire)
             && draft.known != plan.baseline;
         if (draft.known != plan.baseline && !identical_receive) || draft.conflict.is_some() {
             return Err(EditorError::StalePush);
         }
-        if Document::admit(displayed)? != plan.document {
+        let authored = if wire == plan.document {
+            None
+        } else if allow_downgrade
+            && wire.layout()
+                == plan
+                    .layout()
+                    .for_schemas(&[u32::from(wire.layout().schema)])
+                    .as_ref()
+        {
+            Some(plan.document)
+        } else {
             return Err(EditorError::PushMismatch);
-        }
+        };
         draft.unconfirmed = false;
         if identical_receive {
+            if let Some(known) = &mut draft.known
+                && authored.is_some()
+            {
+                known.authored = authored;
+            }
             return Ok(());
         }
         draft.known = Some(DeviceCopy {
-            document: plan.document,
+            document: wire,
+            authored,
             revision,
         });
         Ok(())
@@ -572,12 +612,15 @@ struct StoredDraft {
 #[derive(Serialize, Deserialize)]
 struct StoredCopy {
     layout: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authored: Option<String>,
     revision: String,
 }
 impl From<&DeviceCopy> for StoredCopy {
     fn from(copy: &DeviceCopy) -> Self {
         Self {
             layout: text(&copy.document),
+            authored: copy.authored.as_ref().map(text),
             revision: copy.revision.clone(),
         }
     }
@@ -590,6 +633,10 @@ impl StoredCopy {
         }
         Ok(DeviceCopy {
             document,
+            authored: self
+                .authored
+                .map(|source| Document::parse(source.as_bytes()))
+                .transpose()?,
             revision: self.revision,
         })
     }

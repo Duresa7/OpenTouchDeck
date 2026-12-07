@@ -3,6 +3,28 @@ use crate::sources::{CliProxy, Config, Info, KeyStore, Source};
 use secrets::BoundKeys;
 use serde_json::json;
 use std::time::Instant;
+use td_core::live::LiveValue;
+
+const LIVE_TTL_MS: u64 = 60_000;
+
+fn graph_sample(reading: &crate::sources::Reading, now_ms: u64) -> Option<LiveSample> {
+    let remaining = LIVE_TTL_MS.saturating_sub(now_ms.saturating_sub(reading.updated));
+    if reading.stale || remaining == 0 {
+        return None;
+    }
+    let value = match reading.field.as_str() {
+        "five_hour_pct" | "seven_day_pct" => reading.bar * 100.0,
+        "success" | "failed" | "recent_10m" => reading.value.parse().ok()?,
+        _ => return None,
+    };
+    Some(LiveSample {
+        account: reading.account.clone(),
+        stream: reading.field.clone(),
+        sample: reading.updated,
+        ttl_ms: remaining.max(1_000) as u32,
+        value: LiveValue::Number(value),
+    })
+}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -195,6 +217,10 @@ impl Integration for CliProxyIntegration {
             action: json!({"type":"widget","source":"cliproxyapi","field":id,"account":""}),
             render: None,
             streams: None,
+            warn: match id {
+                "five_hour_pct" | "seven_day_pct" => td_core::layout::GraphWarning::new(80.0),
+                _ => None,
+            },
             input: false,
         })
         .collect();
@@ -334,7 +360,43 @@ impl Integration for CliProxyIntegration {
     fn readings(&self) -> Vec<crate::sources::Reading> {
         self.readings.clone()
     }
+    fn live(&self) -> Vec<LiveSample> {
+        if !self.settings.enabled {
+            return Vec::new();
+        }
+        let now_ms = crate::sources::unix_ms(std::time::SystemTime::now());
+        self.readings
+            .iter()
+            .filter_map(|reading| graph_sample(reading, now_ms))
+            .collect()
+    }
     fn delivered(&mut self, delivery: Delivery) {
         self.delivery.insert(delivery.device.clone(), delivery);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::Reading;
+
+    #[test]
+    fn limit_graphs_get_percent_samples_that_expire_with_the_reading() {
+        let mut reading = Reading::new(
+            "cliproxyapi",
+            "",
+            "five_hour_pct",
+            "42%",
+            0.42,
+            1_000,
+            false,
+        );
+        let sample = graph_sample(&reading, 2_000).unwrap();
+        assert_eq!(sample.value, LiveValue::Number(42.0));
+        assert_eq!(sample.ttl_ms, 59_000);
+        assert_eq!(sample.sample, 1_000);
+        assert!(graph_sample(&reading, 61_000).is_none());
+        reading.stale = true;
+        assert!(graph_sample(&reading, 2_000).is_none());
     }
 }
