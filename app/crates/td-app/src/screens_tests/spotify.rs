@@ -2034,12 +2034,11 @@ fn a_slider_drag_sends_one_level_when_let_go() {
     assert!(source.take_intents().is_empty());
 }
 
-/// The number beside the slider, read by its element ID (it is quiet to screen readers).
+/// The number beside the slider. The readout is quiet to screen readers, so this reads the
+/// slider's value text, which `spotify.slint` builds from the same `shown` level as the readout.
 fn volume_readout(rig: &Rig) -> String {
-    ElementHandle::find_by_element_id(&rig.app.ui, "SpotifyPage::volume-readout")
-        .next()
-        .expect("the volume readout")
-        .accessible_label()
+    rig.one("Volume", AccessibleRole::Slider)
+        .accessible_value()
         .unwrap_or_default()
         .to_string()
 }
@@ -2059,6 +2058,7 @@ fn the_volume_number_follows_a_drag_before_it_is_let_go() {
     let at = |fraction: f32| slint::LogicalPosition::new(origin.x + size.width * fraction, y);
     let window = rig.app.ui.window();
     let left = slint::platform::PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerMoved { position: at(0.2) });
     window.dispatch_event(WindowEvent::PointerPressed {
         position: at(0.2),
         button: left,
@@ -2120,6 +2120,7 @@ fn the_volume_sent_stays_shown_until_spotify_reports_or_the_hold_ends() {
     let window = rig.app.ui.window();
     let left = slint::platform::PointerEventButton::Left;
     let drag_to_80 = || {
+        window.dispatch_event(WindowEvent::PointerMoved { position: at(0.5) });
         window.dispatch_event(WindowEvent::PointerPressed {
             position: at(0.5),
             button: left,
