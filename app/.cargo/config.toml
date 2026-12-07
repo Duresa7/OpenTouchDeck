@@ -1,0 +1,5 @@
+# Link the C runtime into every Windows program. A clean Windows 11 has no VCRUNTIME140.dll, and the MSI
+# doesn't carry the Visual C++ redistributable. app/scripts/check_imports.ps1 checks the result in CI.
+# A RUSTFLAGS environment variable replaces this list, so CI doesn't set one.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
