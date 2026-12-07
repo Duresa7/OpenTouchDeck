@@ -350,9 +350,13 @@ async fn an_edit_queued_behind_a_load_is_saved_when_the_companion_stops() {
     assert_eq!(tile.label, "Renamed");
     // The second Load needed the Device, so it was skipped and says so.
     let stopped = worker.view().outcome.unwrap();
+    assert_eq!(stopped.number, 6);
     assert_eq!(stopped.command, CommandKind::Load);
-    assert!(matches!(
-        *stopped.result.unwrap_err().error,
-        SessionError::Editor(EditorError::Stopped)
-    ));
+    assert!(
+        matches!(
+            stopped.result.as_ref(),
+            Err(failure) if matches!(*failure.error, SessionError::Editor(EditorError::Stopped))
+        ),
+        "expected the queued Load to stop, got {stopped:?}"
+    );
 }

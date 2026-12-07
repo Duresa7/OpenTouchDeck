@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -129,6 +129,7 @@ struct Inner {
     device_id: DeviceId,
     addr: SocketAddr,
     state: Mutex<State>,
+    owner_released: Condvar,
     stopped: AtomicBool,
     connections: AtomicU64,
 }
@@ -147,6 +148,7 @@ impl FakeNetDevice {
             deck,
             addr: listener.local_addr().expect("a bound address"),
             state: Mutex::new(State::default()),
+            owner_released: Condvar::new(),
             stopped: AtomicBool::new(false),
             connections: AtomicU64::new(0),
         });
@@ -272,6 +274,16 @@ impl FakeNetDevice {
         if let Some((_, stream)) = self.state().owner.as_ref() {
             let _ = stream.shutdown(Shutdown::Both);
         }
+    }
+
+    /// Waits for the fake Device to release its connection slot.
+    pub fn wait_for_connection_release(&self, within: Duration) -> bool {
+        let (state, _) = self
+            .inner
+            .owner_released
+            .wait_timeout_while(self.state(), within, |state| state.owner.is_some())
+            .unwrap_or_else(|error| error.into_inner());
+        state.owner.is_none()
     }
 
     /// Commits the next Pairing but never sends `pair.stored`.
@@ -439,7 +451,7 @@ impl Drop for Owned<'_> {
     fn drop(&mut self) {
         let mut state = self.0.state();
         if state.owner.as_ref().is_some_and(|(id, _)| *id == self.1) {
-            state.owner = None;
+            drop(self.0.take_owner(&mut state));
             state.session = None;
             // A window dropped before a commit counts as a failed code, unless it expired;
             // Cancel on the Device and a counted proof already cleared it.
@@ -489,6 +501,14 @@ impl Announcer {
 impl Inner {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn take_owner(&self, state: &mut State) -> Option<(u64, TcpStream)> {
+        let owner = state.owner.take();
+        if owner.is_some() {
+            self.owner_released.notify_all();
+        }
+        owner
     }
 
     fn advert(&self, at: SocketAddr) -> mdns::Resolved {
@@ -570,7 +590,7 @@ impl Inner {
         state.order.retain(|id| id != companion_id);
         state.cooldowns.remove(companion_id);
         if state.peer.as_ref() == Some(companion_id)
-            && let Some((_, stream)) = state.owner.take()
+            && let Some((_, stream)) = self.take_owner(&mut state)
         {
             let _ = stream.shutdown(Shutdown::Both);
         }
@@ -585,7 +605,7 @@ impl Inner {
         state.pair_failures = 0;
         state.locked_until = None;
         state.window = None;
-        if let Some((_, stream)) = state.owner.take() {
+        if let Some((_, stream)) = self.take_owner(&mut state) {
             let _ = stream.shutdown(Shutdown::Both);
         }
     }

@@ -154,10 +154,15 @@ fn three_wrong_codes_lock_pairing_out() {
         device.open_window().is_err(),
         "the Device refuses to open a window"
     );
-    assert!(matches!(
-        pair(&addr(&device), &COMPANION, "Test workstation", TIMEOUT).err(),
-        Some(NetError::Refused(Refusal::Closed))
-    ));
+    assert!(
+        device.wait_for_connection_release(TIMEOUT),
+        "the fake Device releases the previous Pairing connection"
+    );
+    let refusal = pair(&addr(&device), &COMPANION, "Test workstation", TIMEOUT).err();
+    assert!(
+        matches!(refusal, Some(NetError::Refused(Refusal::Closed))),
+        "expected Closed, got {refusal:?}"
+    );
     assert_eq!(device.paired(), 0);
 }
 
