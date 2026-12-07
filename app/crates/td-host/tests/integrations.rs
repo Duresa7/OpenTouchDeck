@@ -33,6 +33,53 @@ fn config(url: &str) -> Value {
 }
 
 #[test]
+fn a_legacy_enabled_proxy_polls_on_startup_with_its_saved_key() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("sources.json");
+    std::fs::write(
+        &file,
+        r#"{"cliproxy":true,"cliproxy_url":"https://hub.example","cliproxy_interval_s":120}"#,
+    )
+    .unwrap();
+    let store = Arc::new(MemorySecrets::default());
+    store
+        .put(
+            "cliproxyapi",
+            "management_key",
+            Secret {
+                origin: "https://hub.example".into(),
+                value: "fixture-key".into(),
+            },
+        )
+        .unwrap();
+    let calls = Recorder::default();
+    let fetch = calls.clone();
+    let mut registry = Registry::new(Environment {
+        media_provider: Some(Arc::new(
+            td_host::integrations::media::fake::FakeMedia::default(),
+        )),
+        volume: Some(td_host::integrations::volume::fake::FakeVolume::default().factory()),
+        secrets: store,
+        config_file: Some(file),
+        fetch: Arc::new(move || Box::new(fetch.clone())),
+    })
+    .unwrap();
+    let proxy = registry.get("cliproxyapi").unwrap();
+    assert!(proxy.view().unwrap().summary.enabled);
+    let poll = proxy.prepare_poll().expect("the first poll is due now");
+    proxy.apply_poll(poll());
+    assert_eq!(
+        calls.0.lock().unwrap().as_slice(),
+        &[(
+            "https://hub.example/v0/management/auth-files".into(),
+            "fixture-key".into(),
+        )]
+    );
+    assert!(proxy.view().unwrap().detail.is_some());
+    assert!(proxy.prepare_poll().is_none());
+}
+
+#[test]
 fn refresh_during_proxy_poll_survives_apply_and_respects_spacing() {
     let calls = Recorder::default();
     let mut r = registry(calls.clone(), None);

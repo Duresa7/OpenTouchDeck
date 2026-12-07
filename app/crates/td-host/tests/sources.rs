@@ -280,6 +280,79 @@ fn usage_fetch() -> FakeFetch {
 }
 
 #[test]
+fn one_bad_auth_file_does_not_hide_the_other_accounts() {
+    let fetch = FakeFetch::default();
+    fetch.script(vec![Ok(r#"{"files":[
+        {"provider":"codex","name":"bad.json","id_token":false},
+        {"type":"codex","name":"work.json","auth_index":"fixture-index","status":"active","recent_requests":null}
+    ]}"#.to_owned())]);
+    fetch.usage.lock().unwrap().insert(
+        "fixture-index".into(),
+        api_reply(&fixture("usage-codex.json")),
+    );
+    let mut proxy = proxy_for_fake_hub(&fetch);
+    proxy.poll();
+    let info = proxy_info(&proxy);
+    assert_eq!(info.ok, Some(true));
+    assert_eq!(info.accounts.len(), 1);
+    assert_eq!(info.accounts[0].key, "codex:work.json");
+    assert_eq!(info.accounts[0].recent_10m, 0);
+    assert!(info.accounts[0].five_hour.is_some());
+}
+
+#[test]
+fn codex_reads_camel_case_usage_with_string_numbers() {
+    let fetch = usage_fetch();
+    fetch.usage.lock().unwrap().insert(
+        "codex-alice".into(),
+        api_reply(r#"{"planType":"pro","rateLimit":{
+            "primaryWindow":{"usedPercent":"10","limitWindowSeconds":"604800","resetAt":"1700003600"},
+            "secondaryWindow":{"usedPercent":"42.5","limitWindowSeconds":"18000"}
+        }}"#),
+    );
+    let mut proxy = proxy_for_fake_hub(&fetch);
+    proxy.poll_at(UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    let info = proxy_info(&proxy);
+    let account = &info.accounts[0];
+    assert_eq!(account.usage_error, None);
+    assert_eq!(account.plan.as_deref(), Some("pro"));
+    assert_eq!(account.five_hour.as_ref().unwrap().pct, 42.5);
+    let weekly = account.seven_day.as_ref().unwrap();
+    assert_eq!(weekly.pct, 10.0);
+    assert_eq!(weekly.resets_at, Some(1_700_003_600));
+}
+
+#[test]
+fn claude_reads_account_wide_windows_from_the_limits_list() {
+    let fetch = usage_fetch();
+    fetch.usage.lock().unwrap().insert(
+        "claude-alice".into(),
+        api_reply(
+            r#"{"five_hour":null,"limits":[
+            {"kind":"session","group":"session","percent":21,"is_active":false},
+            {"kind":"weekly_all","percent":5,"resets_at":"2023-11-15T01:13:20Z"},
+            {"kind":"weekly_scoped","percent":99,"scope":{"model":{"id":"fixture-model"}}}
+        ]}"#,
+        ),
+    );
+    let mut proxy = proxy_for_fake_hub(&fetch);
+    proxy.poll_at(UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    let info = proxy_info(&proxy);
+    let account = &info.accounts[1];
+    assert_eq!(account.usage_error, None);
+    assert_eq!(account.five_hour.as_ref().unwrap().pct, 21.0);
+    let weekly = account.seven_day.as_ref().unwrap();
+    assert_eq!(weekly.pct, 5.0);
+    assert_eq!(weekly.reset_in.as_deref(), Some("3h 0m"));
+}
+
+fn proxy_for_fake_hub(fetch: &FakeFetch) -> CliProxy {
+    let keys = Arc::new(MemoryKeys::default());
+    keys.set("fixture-key").unwrap();
+    CliProxy::new("https://hub.example", keys, Box::new(fetch.clone()))
+}
+
+#[test]
 fn usage_windows_keys_resets_and_aggregate_maxima_are_reported() {
     let fetch = usage_fetch();
     let (mut proxy, _) = proxy_with(&fetch, Some("fixture-key"));

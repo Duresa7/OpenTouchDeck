@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::{Host, Url};
@@ -79,7 +79,7 @@ struct Entry {
     unavailable: bool,
     success: u64,
     failed: u64,
-    recent_requests: Vec<Bucket>,
+    recent_requests: Option<Vec<Bucket>>,
     id_token: Option<IdToken>,
 }
 
@@ -123,6 +123,8 @@ impl Entry {
             failed: self.failed,
             recent_10m: self
                 .recent_requests
+                .as_deref()
+                .unwrap_or_default()
                 .last()
                 .map_or(0, |b| b.success.saturating_add(b.failed)),
             plan,
@@ -168,15 +170,22 @@ impl Entry {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Reply {
-    Files { files: Vec<Entry> },
-    Bare(Vec<Entry>),
+    Files { files: Vec<Value> },
+    Bare(Vec<Value>),
 }
 
 fn entries(body: &str) -> Result<Vec<Entry>, String> {
-    match serde_json::from_str::<Reply>(body) {
-        Ok(Reply::Files { files } | Reply::Bare(files)) => Ok(files),
-        Err(_) => Err("not an auth-files reply".to_owned()),
+    let (Reply::Files { files } | Reply::Bare(files)) =
+        serde_json::from_str(body).map_err(|_| "not an auth-files reply")?;
+    let had_files = !files.is_empty();
+    let entries: Vec<_> = files
+        .into_iter()
+        .filter_map(|file| serde_json::from_value(file).ok())
+        .collect();
+    if had_files && entries.is_empty() {
+        return Err("not an auth-files reply".to_owned());
     }
+    Ok(entries)
 }
 
 pub fn parse_accounts(body: &str) -> Result<Vec<Account>, String> {
@@ -197,21 +206,72 @@ struct ClaudeWindow {
 struct ClaudeUsage {
     five_hour: Option<ClaudeWindow>,
     seven_day: Option<ClaudeWindow>,
+    limits: Option<Vec<ClaudeLimit>>,
+}
+#[derive(Deserialize)]
+struct ClaudeLimit {
+    kind: Option<String>,
+    percent: Option<f64>,
+    resets_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum UsageNumber<T> {
+    Number(T),
+    Text(String),
+}
+impl<T: de::DeserializeOwned> UsageNumber<T> {
+    fn parse<E: de::Error>(self) -> Result<T, E> {
+        match self {
+            Self::Number(value) => Ok(value),
+            Self::Text(text) => serde_json::from_str(text.trim()).map_err(E::custom),
+        }
+    }
+}
+
+fn usage_number<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: de::DeserializeOwned,
+{
+    UsageNumber::deserialize(deserializer)?.parse()
+}
+
+fn optional_usage_number<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: de::DeserializeOwned,
+{
+    Option::<UsageNumber<T>>::deserialize(deserializer)?
+        .map(UsageNumber::parse)
+        .transpose()
 }
 #[derive(Deserialize)]
 struct CodexWindow {
+    #[serde(alias = "usedPercent", deserialize_with = "usage_number")]
     used_percent: f64,
+    #[serde(default, alias = "resetAt", deserialize_with = "optional_usage_number")]
     reset_at: Option<i64>,
+    #[serde(
+        default,
+        alias = "limitWindowSeconds",
+        deserialize_with = "optional_usage_number"
+    )]
     limit_window_seconds: Option<u64>,
 }
 #[derive(Deserialize)]
 struct CodexLimits {
+    #[serde(alias = "primaryWindow")]
     primary_window: Option<CodexWindow>,
+    #[serde(alias = "secondaryWindow")]
     secondary_window: Option<CodexWindow>,
 }
 #[derive(Deserialize)]
 struct CodexUsage {
+    #[serde(alias = "planType")]
     plan_type: Option<String>,
+    #[serde(alias = "rateLimit")]
     rate_limit: Option<CodexLimits>,
 }
 
@@ -240,8 +300,10 @@ fn window(pct: f64, resets_at: Option<i64>, now: i64) -> Window {
 fn apply_usage(account: &mut Account, body: &str, now: i64) -> Result<(), &'static str> {
     let document: Value = serde_json::from_str(body).map_err(|_| "malformed usage reply")?;
     let recognized = match account.provider.as_str() {
-        "claude" => document.get("five_hour").is_some() || document.get("seven_day").is_some(),
-        "codex" => document.get("rate_limit").is_some(),
+        "claude" => ["five_hour", "seven_day", "limits"]
+            .iter()
+            .any(|key| document.get(key).is_some()),
+        "codex" => document.get("rate_limit").is_some() || document.get("rateLimit").is_some(),
         _ => false,
     };
     if !recognized {
@@ -251,20 +313,32 @@ fn apply_usage(account: &mut Account, body: &str, now: i64) -> Result<(), &'stat
         "claude" => {
             let usage: ClaudeUsage =
                 serde_json::from_value(document).map_err(|_| "malformed usage reply")?;
-            let parse = |w: ClaudeWindow| -> Result<Window, &'static str> {
-                let reset = w
-                    .resets_at
+            let parse = |pct, resets_at: Option<String>| -> Result<Window, &'static str> {
+                let reset = resets_at
                     .map(|s| {
                         OffsetDateTime::parse(&s, &Rfc3339)
                             .map(|t| t.unix_timestamp())
                             .map_err(|_| "malformed reset time")
                     })
                     .transpose()?;
-                Ok(window(w.utilization, reset, now))
+                Ok(window(pct, reset, now))
             };
             // Commit both together so a malformed window cannot leave partial usage.
-            let five = usage.five_hour.map(parse).transpose()?;
-            let seven = usage.seven_day.map(parse).transpose()?;
+            let legacy = |w: ClaudeWindow| parse(w.utilization, w.resets_at);
+            let mut five = usage.five_hour.map(legacy).transpose()?;
+            let mut seven = usage.seven_day.map(legacy).transpose()?;
+            for limit in usage.limits.into_iter().flatten() {
+                let slot = match limit.kind.as_deref() {
+                    Some("session") => &mut five,
+                    Some("weekly_all") => &mut seven,
+                    _ => continue,
+                };
+                if slot.is_none()
+                    && let Some(pct) = limit.percent
+                {
+                    *slot = Some(parse(pct, limit.resets_at)?);
+                }
+            }
             account.five_hour = five;
             account.seven_day = seven;
         }
