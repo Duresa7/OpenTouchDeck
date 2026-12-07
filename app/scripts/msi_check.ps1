@@ -413,6 +413,23 @@ function Start-InstalledApp([string]$Name) {
     }
 }
 
+# The image section or an antivirus scan can hold the exe briefly after the process exits.
+function Remove-LockedFile([string]$Path) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ($true) {
+        try {
+            Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
+            return
+        } catch {
+            if ([DateTime]::UtcNow -ge $deadline) {
+                $running = @(Get-Process -Name 'td-app' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $($_.Path)" })
+                throw "$Path is still locked after 10 s. Running td-app processes: $(if ($running) { $running -join '; ' } else { 'none' }). $($_.Exception.Message)"
+            }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+
 function Finish-App([Diagnostics.Process]$App, [string]$Name) {
     if (-not $App.HasExited) {
         Stop-Process -Id $App.Id -Force
@@ -729,7 +746,7 @@ else {
     Finish-App $app 'exe-missing'
     $files = Write-DataFixtures
     [MsiFixtures]::WriteCredential($newTarget, $credentialBytes)
-    Remove-Item -LiteralPath $installedExe -Force
+    Remove-LockedFile $installedExe
     $result = Invoke-Msiexec 'uninstall-exe-missing' @('/x', $productCode)
     Assert-That ($result.ExitCode -eq 0) "Uninstall succeeds with td-app.exe missing (got $($result.ExitCode))."
     Assert-That ((Get-Registration $productCode).State -eq -1) 'Uninstall with td-app.exe missing removed the product.'
