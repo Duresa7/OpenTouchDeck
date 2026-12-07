@@ -4,7 +4,7 @@ use super::super::model::{
     BusyAction, ConnectionPhase, NoticeSeverity, PlaybackIntent, PlaybackState, PresetId,
     RepeatMode, RowKey, SavedState, SpotifyError, SpotifyPageIntent, UnavailableReason,
 };
-use super::engine::{FOLLOW_UP_DELAY, SKIP_RECHECK_DELAY};
+use super::engine::{FOLLOW_UP_DELAY, RequestKind, RequestMeter, SKIP_RECHECK_DELAY};
 use super::fake::{FakeClock, Rig, TARGET};
 use super::*;
 use std::time::{Duration, Instant};
@@ -283,7 +283,7 @@ fn a_new_session_does_not_inherit_the_last_ones_backoff() {
         rig.api.fail(SpotifyError::Transport);
     }
     now_playing(&spotify);
-    // Reads at 0, 5 and 15 s fail, which backs off to 20 s.
+    // Reads at 0, 2 and 7 s fail, which backs off to 17 s.
     run_for(&rig.clock, &spotify, S(16));
     assert_eq!(rig.api.count("playback"), 3);
     rig.tokens.set_phase(ConnectionPhase::Reconnect);
@@ -639,7 +639,7 @@ fn quota_exceeded_suspends_polling_until_a_manual_retry() {
 }
 
 #[test]
-fn transient_failures_back_off_from_5_to_120_seconds() {
+fn transient_failures_retry_once_then_back_off_from_5_to_120_seconds() {
     let (rig, spotify) = rig();
     playing(&rig, &spotify);
     for _ in 0..7 {
@@ -657,8 +657,121 @@ fn transient_failures_back_off_from_5_to_120_seconds() {
         }
     }
     let gaps: Vec<u64> = at.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    assert_eq!(gaps, [5, 10, 20, 40, 80, 120, 120]);
+    assert_eq!(gaps, [2, 5, 10, 20, 40, 80, 120]);
     assert!(!spotify.page().playback.stale);
+}
+
+#[test]
+fn a_single_failed_read_retries_quietly_and_keeps_the_page_fresh() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    rig.api.take_calls();
+    rig.api.fail_next("playback", SpotifyError::Transport);
+    // The poll at 15 s fails, as one Spotify 5xx or a dropped connection does.
+    run_for(&rig.clock, &spotify, S(13));
+    assert_eq!(rig.api.calls(), ["playback"]);
+    let page = spotify.page();
+    assert_eq!(page.status, copy::CONNECTED);
+    assert_eq!(page.details, None);
+    assert!(!page.playback.stale);
+    assert!(!page.can_retry);
+    assert_eq!(text(&spotify, "title"), "Track A");
+    // One retry, 2 s later.
+    run_for(&rig.clock, &spotify, READ_RETRY - MS(1));
+    assert_eq!(rig.api.count("playback"), 1);
+    run_for(&rig.clock, &spotify, MS(1));
+    assert_eq!(rig.api.count("playback"), 2);
+    let page = spotify.page();
+    assert_eq!(page.status, copy::CONNECTED);
+    assert!(!page.playback.stale);
+}
+
+#[test]
+fn a_second_failure_shows_the_error_and_stale_waits_for_two_missed_polls() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    for _ in 0..10 {
+        rig.api.fail_next("playback", SpotifyError::Transport);
+    }
+    // The poll at 15 s and its retry at 17 s fail.
+    run_for(&rig.clock, &spotify, S(15));
+    assert_eq!(rig.api.count("playback"), 3);
+    let page = spotify.page();
+    assert_eq!(page.status, copy::UNREACHABLE);
+    assert!(page.can_retry);
+    assert!(!page.playback.stale, "the last good read is 17 s old");
+    // Polls at 15 and 30 s were missed. Stale shows 2 intervals and the jitter after 0 s.
+    let stale_after = STALE_INTERVALS * PLAYING_INTERVAL + POLL_JITTER;
+    assert_eq!(stale_after, MS(31_500));
+    run_for(&rig.clock, &spotify, S(14));
+    assert!(
+        !spotify.page().playback.stale,
+        "31 s after the last good read"
+    );
+    run_for(&rig.clock, &spotify, S(1));
+    assert!(spotify.page().playback.stale, "32 s after it");
+}
+
+#[test]
+fn a_failed_liked_read_retries_once_and_leaves_playback_alone() {
+    let (rig, spotify) = rig();
+    *rig.api.saved.lock().unwrap() = true;
+    rig.api.fail_next("contains", SpotifyError::Transport);
+    // The Liked Songs read at 2 s fails.
+    playing(&rig, &spotify);
+    assert_eq!(rig.api.count("contains"), 1);
+    let page = spotify.page();
+    assert_eq!(page.status, copy::CONNECTED);
+    assert!(!page.playback.stale);
+    assert_eq!(number(&spotify, "liked"), None);
+    // Its one retry at 4 s answers.
+    run_for(&rig.clock, &spotify, READ_RETRY);
+    assert_eq!(rig.api.count("contains"), 2);
+    assert_eq!(number(&spotify, "liked"), Some(1.0));
+    // The poll keeps its 15 s cadence: no backoff held it.
+    run_for(&rig.clock, &spotify, S(11) - MS(1));
+    assert_eq!(rig.api.count("playback"), 1);
+    run_for(&rig.clock, &spotify, MS(1));
+    assert_eq!(rig.api.count("playback"), 2);
+}
+
+#[test]
+fn a_liked_read_that_fails_twice_leaves_like_unknown_until_the_next_track() {
+    let (rig, spotify) = rig();
+    rig.api.fail_next("contains", SpotifyError::Transport);
+    rig.api.fail_next("contains", SpotifyError::Transport);
+    playing(&rig, &spotify);
+    run_for(&rig.clock, &spotify, S(60));
+    assert_eq!(rig.api.count("contains"), 2);
+    assert_eq!(spotify.page().status, copy::CONNECTED);
+    assert_eq!(number(&spotify, "liked"), None);
+    rig.api
+        .play("spotify:track:fixtureb", "Track B", PlaybackState::Playing);
+    run_for(&rig.clock, &spotify, S(20));
+    assert_eq!(rig.api.count("contains"), 3);
+    assert_eq!(number(&spotify, "liked"), Some(0.0));
+}
+
+#[test]
+fn a_failed_up_next_read_retries_once_without_a_page_error() {
+    let (rig, spotify) = rig();
+    rig.api.set_up_next(&["Track B"]);
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    rig.api.fail_next("queue", SpotifyError::Transport);
+    show(
+        &spotify,
+        vec![page("virtual", Surface::VirtualDevice, false, true)],
+    );
+    // Playback at 0 s, cover art at 1 s and the failing queue read at 2 s.
+    run_for(&rig.clock, &spotify, S(3));
+    assert_eq!(rig.api.count("queue"), 1);
+    assert_eq!(spotify.page().status, copy::CONNECTED);
+    assert!(!spotify.page().playback.stale);
+    assert_eq!(text(&spotify, "up_next"), "");
+    run_for(&rig.clock, &spotify, S(1));
+    assert_eq!(rig.api.count("queue"), 2);
+    assert!(text(&spotify, "up_next").starts_with("Track B"));
 }
 
 #[test]
@@ -1273,12 +1386,8 @@ fn now_playing_publishes_its_numbers_with_each_sample() {
     assert_eq!(number(&spotify, "progress"), Some(32_000.0));
     assert_eq!(number(&spotify, "duration"), Some(200_000.0));
     assert_eq!(number(&spotify, "liked"), Some(1.0));
-    let live = spotify.live();
-    let title = live.iter().find(|sample| sample.stream == "title").unwrap();
-    for stream in ["progress", "duration"] {
-        let sample = live.iter().find(|sample| sample.stream == stream).unwrap();
-        assert_eq!(sample.sample, title.sample, "{stream}");
-    }
+    // Asked again with nothing new, every stream keeps its sample.
+    assert_eq!(spotify.live(), spotify.live());
 
     {
         let mut playback = rig.api.playback.lock().unwrap();
@@ -1327,6 +1436,102 @@ fn numbers_are_left_out_while_nothing_reports_them() {
             copy::UNAVAILABLE.into()
         ))
     );
+}
+
+/// A Now playing and an Up next Tile on the Virtual Device, settled after the reads at 0 to 3 s:
+/// playback, cover art, up next and Liked Songs. The heartbeat is due at 20 s.
+fn tiles_settled() -> (Rig, Spotify) {
+    let (rig, spotify) = rig();
+    rig.api.set_up_next(&["Track B"]);
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    show(
+        &spotify,
+        vec![page("virtual", Surface::VirtualDevice, true, true)],
+    );
+    run_for(&rig.clock, &spotify, S(4));
+    assert_eq!(
+        rig.api.take_calls().len(),
+        4,
+        "playback, artwork, queue, contains"
+    );
+    (rig, spotify)
+}
+
+fn sample_of(samples: &[crate::integrations::LiveSample], stream: &str) -> u64 {
+    samples
+        .iter()
+        .find(|sample| sample.stream == stream)
+        .unwrap_or_else(|| panic!("no {stream}"))
+        .sample
+}
+
+#[test]
+fn a_shuffle_change_alone_gives_only_shuffle_a_new_sample() {
+    let (rig, spotify) = tiles_settled();
+    let before = spotify.live();
+    assert_eq!(before.len(), 11, "every Now playing stream and up next");
+    rig.api.playback.lock().unwrap().as_mut().unwrap().shuffle = Some(true);
+    run_for(&rig.clock, &spotify, S(11));
+    assert_eq!(rig.api.calls(), ["playback"], "the poll at 15 s");
+    let after = spotify.live();
+    assert_eq!(after.len(), before.len());
+    for sample in &after {
+        let old = before
+            .iter()
+            .find(|old| old.stream == sample.stream)
+            .unwrap();
+        if sample.stream == "shuffle" {
+            assert_ne!(sample.sample, old.sample);
+            assert_eq!(sample.value, LiveValue::Number(1.0));
+        } else {
+            // Cover, title and the rest keep their samples, so no Device gets them again.
+            assert_eq!(sample, old, "{}", sample.stream);
+        }
+    }
+}
+
+#[test]
+fn an_unchanged_read_gives_no_stream_a_new_sample_until_the_heartbeat() {
+    let (rig, spotify) = tiles_settled();
+    let before = spotify.live();
+    run_for(&rig.clock, &spotify, S(11));
+    assert_eq!(rig.api.calls(), ["playback"], "the poll at 15 s");
+    // Progress ran on 11 s but didn't jump: the Tile ticks it, so it keeps its sample and value.
+    assert_eq!(spotify.live(), before);
+    // The heartbeat at 20 s sends every value again before its TTL runs out.
+    run_for(&rig.clock, &spotify, S(5));
+    let beat = spotify.live();
+    for sample in &before {
+        assert_ne!(
+            sample_of(&beat, &sample.stream),
+            sample.sample,
+            "{}",
+            sample.stream
+        );
+    }
+    assert_eq!(number(&spotify, "progress"), Some(20_000.0));
+    assert_eq!(spotify.live(), beat);
+}
+
+#[test]
+fn progress_gets_a_new_sample_when_it_jumps() {
+    let (rig, spotify) = tiles_settled();
+    let steady = spotify.live();
+    // Another Spotify app seeks to 2:00. The poll at 15 s finds 2:15 where 0:15 was due.
+    {
+        let mut playback = rig.api.playback.lock().unwrap();
+        playback.as_mut().unwrap().progress = Some(S(120));
+    }
+    run_for(&rig.clock, &spotify, S(11));
+    let jumped = spotify.live();
+    assert_ne!(
+        sample_of(&jumped, "progress"),
+        sample_of(&steady, "progress")
+    );
+    assert_eq!(number(&spotify, "progress"), Some(135_000.0));
+    assert_eq!(sample_of(&jumped, "title"), sample_of(&steady, "title"));
+    assert_eq!(sample_of(&jumped, "cover"), sample_of(&steady, "cover"));
 }
 
 #[test]
@@ -1429,7 +1634,8 @@ fn a_progress_drag_seeks_within_the_track_through_the_guard() {
     assert_eq!(rig.api.count("playback"), 0);
     run_for(&rig.clock, &spotify, MS(1));
     assert_eq!(rig.api.count("playback"), 1);
-    assert_eq!(number(&spotify, "progress"), Some(61_900.0));
+    // The read agrees with the seek, so progress keeps the sample the Tile already ticks from.
+    assert_eq!(number(&spotify, "progress"), Some(61_500.0));
 
     assert_eq!(press(&spotify, "progress", Some(999_999.0)), Ok(()));
     assert_eq!(press(&spotify, "progress", Some(-5.0)), Ok(()));
@@ -1553,6 +1759,177 @@ fn the_now_playing_preset_binds_the_tile_numbers() {
         .map(|data| data.id.as_str())
         .collect();
     assert_eq!(settable, ["volume", "progress"]);
+}
+
+#[test]
+fn an_old_now_playing_tile_gains_the_preset_numbers_once() {
+    let preset = Registered {
+        spotify: std::sync::Arc::new(rig().1),
+        delivery: Default::default(),
+    }
+    .summary()
+    .presets
+    .remove(0)
+    .streams
+    .unwrap();
+    let old = super::fake::old_now_playing_layout();
+    let tile = |layout: &td_core::Layout, id: &str| {
+        let td_core::layout::Page::Grid { tiles, .. } = &layout.pages[0] else {
+            panic!("a grid page");
+        };
+        tiles.iter().find(|tile| tile.id == id).unwrap().clone()
+    };
+    assert_eq!(tile(&old, "np").streams.unwrap().len(), 4);
+    let mut layout = old.clone();
+    assert!(upgrade_now_playing(&mut layout));
+    assert_eq!(tile(&layout, "np").streams, Some(preset));
+    // The Media Now playing Tile is left as it was, as is everything else of the Spotify one.
+    assert_eq!(tile(&layout, "media"), tile(&old, "media"));
+    let mut streams_only = tile(&layout, "np");
+    streams_only.streams = tile(&old, "np").streams;
+    assert_eq!(streams_only, tile(&old, "np"));
+    // Again, it changes nothing.
+    let upgraded = layout.clone();
+    assert!(!upgrade_now_playing(&mut layout));
+    assert_eq!(layout, upgraded);
+}
+
+// ---- Request budget -------------------------------------------------------------------------------
+
+#[test]
+fn the_request_counter_counts_kinds_only_and_writes_once_a_minute() {
+    let start = Instant::now();
+    let mut meter = RequestMeter::default();
+    for (kind, at) in [
+        (RequestKind::Playback, 0),
+        (RequestKind::Queue, 10),
+        (RequestKind::Liked, 20),
+        (RequestKind::Command, 30),
+        (RequestKind::Playback, 45),
+        (RequestKind::Artwork, 50),
+    ] {
+        assert_eq!(meter.record(kind, start + S(at)), None);
+    }
+    const LINE: &str = "td-spotify Web API requests/min 5.0 (5 in 60 s): playback 2, up next 1, \
+                        liked 1, devices 0, commands 1; artwork 1";
+    let line = meter.record(RequestKind::Playback, start + S(60));
+    assert_eq!(line.as_deref(), Some(LINE));
+    // The request that closed a window opens the next one.
+    assert_eq!(meter.record(RequestKind::Queue, start + S(119)), None);
+    let line = meter.record(RequestKind::Targets, start + S(120)).unwrap();
+    assert!(line.contains("(2 in 60 s): playback 1, up next 1,"));
+}
+
+/// Ten minutes of normal listening with a Now playing Tile and the Plugin page open: a skip every
+/// 3 minutes, two quick volume presses twice and a shuffle press.
+///
+/// The budget, per minute: at most 7 playback reads (4 polls, one more at the minute's edge and
+/// up to 2 follow-ups after presses), 2 up next reads and 12 Web API requests in all. Liked Songs
+/// is read once per track. Over the ten minutes: at most 41 polls plus one follow-up per burst of
+/// presses, and 90 Web API requests in all.
+#[test]
+fn ten_minutes_of_normal_playback_stay_within_the_request_budget() {
+    const PLAYBACK_PER_MINUTE: usize = 7;
+    const UP_NEXT_PER_MINUTE: usize = 2;
+    const WEB_API_PER_MINUTE: usize = 12;
+    const WEB_API_IN_TEN_MINUTES: usize = 90;
+    let (rig, spotify) = rig();
+    rig.api.set_up_next(&["Track B"]);
+    rig.api
+        .play("spotify:track:fixture0", "Track 0", PlaybackState::Playing);
+    now_playing(&spotify);
+    spotify
+        .dispatch(SpotifyPageIntent::PreviewVisible(true))
+        .unwrap();
+    let mut tracks = 1;
+    let mut bursts = 0;
+    let mut minutes = Vec::new();
+    for minute in 0..10 {
+        run_for(&rig.clock, &spotify, S(30));
+        match minute {
+            1 | 7 => {
+                bursts += 1;
+                for percent in [40, 45] {
+                    spotify
+                        .dispatch(SpotifyPageIntent::SetVolume {
+                            key: key(&spotify),
+                            percent,
+                        })
+                        .unwrap();
+                    spotify.engine().step();
+                    rig.clock.advance(MS(200));
+                }
+            }
+            4 => {
+                bursts += 1;
+                spotify
+                    .dispatch(SpotifyPageIntent::PlaybackAction {
+                        key: key(&spotify),
+                        action: PlaybackIntent::Shuffle(true),
+                    })
+                    .unwrap();
+            }
+            2 | 5 | 8 => {
+                bursts += 1;
+                spotify
+                    .dispatch(SpotifyPageIntent::PlaybackAction {
+                        key: key(&spotify),
+                        action: PlaybackIntent::Next,
+                    })
+                    .unwrap();
+                // Spotify moves on to the next track.
+                let uri = format!("spotify:track:fixture{tracks}");
+                let title = format!("Track {tracks}");
+                rig.api.play(&uri, &title, PlaybackState::Playing);
+                tracks += 1;
+            }
+            _ => {}
+        }
+        run_for(&rig.clock, &spotify, S(30));
+        let page = spotify.page();
+        assert_eq!(page.status, copy::CONNECTED, "minute {minute}");
+        assert!(!page.playback.stale, "minute {minute}");
+        minutes.push(rig.api.take_calls());
+    }
+    assert_eq!(text(&spotify, "title"), "Track 3");
+    let count = |calls: &[String], name: &str| {
+        calls
+            .iter()
+            .filter(|call| call.split(' ').next() == Some(name))
+            .count()
+    };
+    let web_api = |calls: &[String]| calls.len() - count(calls, "artwork");
+    for (minute, calls) in minutes.iter().enumerate() {
+        assert!(
+            count(calls, "playback") <= PLAYBACK_PER_MINUTE,
+            "minute {minute}: {calls:?}"
+        );
+        assert!(
+            count(calls, "queue") <= UP_NEXT_PER_MINUTE,
+            "minute {minute}: {calls:?}"
+        );
+        assert!(
+            web_api(calls) <= WEB_API_PER_MINUTE,
+            "minute {minute}: {calls:?}"
+        );
+        // Liked Songs only in the first minute and the minutes with a skip.
+        let liked = usize::from(matches!(minute, 0 | 2 | 5 | 8));
+        assert_eq!(
+            count(calls, "contains"),
+            liked,
+            "minute {minute}: {calls:?}"
+        );
+    }
+    let all: Vec<String> = minutes.concat();
+    let polls = 600 / PLAYING_INTERVAL.as_secs() as usize + 1;
+    assert!(count(&all, "playback") <= polls + bursts, "{all:?}");
+    assert_eq!(count(&all, "contains"), tracks);
+    assert_eq!(count(&all, "artwork"), tracks);
+    assert!(
+        web_api(&all) <= WEB_API_IN_TEN_MINUTES,
+        "{}",
+        web_api(&all)
+    );
 }
 
 // ---- Account lifecycle ----------------------------------------------------------------------------

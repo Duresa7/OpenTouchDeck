@@ -26,11 +26,12 @@ use std::{
     time::Duration,
 };
 use td_core::{
-    AppSettings,
+    AppSettings, Layout, Orientation,
     app_dirs::Dirs,
     live::ScreenSize,
     settings::{ClockSettings, VirtualDeviceSettings, VirtualDisplay},
 };
+use td_host::integrations::spotify::source::upgrade_now_playing;
 use td_host::monitors::{MonitorError, MonitorSource, report_screen};
 use td_link::{LinkError, Session, SessionConfig};
 use td_virtual::Deck;
@@ -564,11 +565,15 @@ impl VirtualDevices {
         } else {
             None
         };
+        let storage = self.data.join("virtual-device").join(id);
+        if let Err(error) = upgrade_spotify_tiles(&storage) {
+            eprintln!("Companion: couldn't update the Virtual Device's Spotify Tiles: {error}");
+        }
         let (deck, carrier) = Deck::open_configured(
             &saved,
             self.dirs.clone(),
             screen,
-            self.data.join("virtual-device").join(id),
+            storage,
             initial_page,
             move || clock.now(),
         )?;
@@ -758,6 +763,33 @@ impl VirtualDevices {
     }
 }
 
+/// Spotify Now playing Tiles saved before the preset gained its numbers declare only four
+/// streams, and the Virtual Device refuses values for any other. Brings its saved Layouts up to
+/// the preset before it opens them, so those Tiles get shuffle, volume and the rest. Only the
+/// Virtual Device's own files change: a physical Device never gets these streams.
+fn upgrade_spotify_tiles(storage: &Path) -> io::Result<()> {
+    for orientation in [Orientation::Landscape, Orientation::Portrait] {
+        let path = storage.join(format!("{}.json", crate::store::name(orientation)));
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        // A Layout the Virtual Device can't read stays as it is, for it to report.
+        let Ok(mut layout) = Layout::parse(&bytes) else {
+            continue;
+        };
+        if !upgrade_now_playing(&mut layout) {
+            continue;
+        }
+        let upgraded = layout.to_canonical_json();
+        if Layout::parse(&upgraded).is_ok() {
+            td_core::app_dirs::write_atomic(&path, &upgraded)?;
+        }
+    }
+    Ok(())
+}
+
 fn matching<'a>(
     configured: &'a mut Option<Configured>,
     id: &str,
@@ -766,4 +798,59 @@ fn matching<'a>(
         .as_mut()
         .filter(|state| state.id.as_str() == id)
         .ok_or(VirtualDeviceError::NotConfigured)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use td_core::layout::{Page, StreamType, Tile};
+    use td_host::integrations::spotify::source::fake::old_now_playing_layout;
+
+    fn tile(layout: &Layout, id: &str) -> Tile {
+        let Page::Grid { tiles, .. } = &layout.pages[0] else {
+            panic!("a grid page");
+        };
+        tiles.iter().find(|tile| tile.id == id).unwrap().clone()
+    }
+
+    #[test]
+    fn saved_spotify_tiles_gain_the_preset_numbers_before_the_virtual_device_opens() {
+        let storage = tempfile::tempdir().unwrap();
+        let old = old_now_playing_layout();
+        let path = storage.path().join("landscape.json");
+        std::fs::write(&path, old.to_canonical_json()).unwrap();
+        upgrade_spotify_tiles(storage.path()).unwrap();
+        let saved = Layout::parse(&std::fs::read(&path).unwrap()).unwrap();
+        let streams = tile(&saved, "np").streams.unwrap();
+        for stream in [
+            "shuffle", "repeat", "volume", "progress", "duration", "liked",
+        ] {
+            assert_eq!(streams.get(stream), Some(&StreamType::Number), "{stream}");
+        }
+        assert_eq!(tile(&saved, "media"), tile(&old, "media"));
+        // Again, the file stays byte for byte, and a missing slot is no error.
+        let bytes = std::fs::read(&path).unwrap();
+        upgrade_spotify_tiles(storage.path()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!storage.path().join("portrait.json").exists());
+    }
+
+    #[test]
+    fn a_layout_without_spotify_tiles_is_never_rewritten() {
+        let storage = tempfile::tempdir().unwrap();
+        let path = storage.path().join("landscape.json");
+        let bytes = br#"not a layout"#;
+        std::fs::write(&path, bytes).unwrap();
+        upgrade_spotify_tiles(storage.path()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let mut media = old_now_playing_layout();
+        let Page::Grid { tiles, .. } = &mut media.pages[0] else {
+            panic!("a grid page");
+        };
+        tiles.retain(|tile| tile.id == "media");
+        let bytes = media.to_canonical_json();
+        std::fs::write(&path, &bytes).unwrap();
+        upgrade_spotify_tiles(storage.path()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
 }

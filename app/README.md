@@ -127,6 +127,9 @@ the `mock` feature and can run alongside `--mock-devices`.
 With mock Devices, command approvals and Firmware consent are answered automatically. Set
 `TOUCHDECK_NATIVE_APPROVALS=1` to get the real dialogs instead, including the Firmware file picker.
 
+Set `TOUCHDECK_TRACE_SPOTIFY=1` to write the Spotify Web API requests per minute to stderr, once a
+minute while Spotify polls. The line counts requests by kind only, never a token, URI or title.
+
 ### Windows tray
 
 The program sets the fixed process AUMID `io.github.duresa7.touchdeck` before

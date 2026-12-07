@@ -2109,7 +2109,7 @@ What the Spotify source reports on the page, on Tiles and in Layout sends.
 | Stale action or superseded skip | What's playing changed. Check it, then retry. |
 | Device control timeout after the press was sent | Spotify didn't respond. Wait a moment, then retry. |
 | Device control, idle | Nothing playing |
-| Transport or invalid response, on the page and on a Device press | Couldn't reach Spotify. Check the internet connection, then retry. |
+| Transport or invalid response: a failed press on the page or a Device, or a second failed playback read in a row (the first retries quietly) | Couldn't reach Spotify. Check the internet connection, then retry. |
 | Control unavailable | This Spotify control isn't available now. |
 | Control busy, or a Device press dropped from the queue after its timeout | Spotify is still finishing the last action. Wait a moment, then retry. |
 | Control while Spotify is off | Turn on Spotify in Plugins, then retry. |

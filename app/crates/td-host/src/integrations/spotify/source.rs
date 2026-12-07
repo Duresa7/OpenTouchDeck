@@ -29,7 +29,8 @@ use std::{
     },
     time::Duration,
 };
-use td_core::layout::{Action, StreamType, Tile, TileRender};
+use td_core::Layout;
+use td_core::layout::{Action, Page, StreamType, Tile, TileRender};
 
 pub mod copy;
 mod engine;
@@ -40,9 +41,9 @@ mod tests;
 pub use engine::{
     BACKOFF_MAX, BACKOFF_MIN, CACHE_TTL, Clock, Deps, Done, Engine, FileSettings, HEARTBEAT,
     IDLE_INTERVAL, LIVE_TTL_MS, MemorySettings, PAUSED_INTERVAL, PLAYBACK_FLOOR, PLAYING_INTERVAL,
-    POLL_JITTER, QUEUE_FLOOR, RATE_LIMIT_CAP, RATE_LIMIT_DEFAULT, RECONCILE_DELAY, REQUEST_SPACING,
-    RETRY_AFTER_JITTER, SettingsStore, SystemClock, TARGETS_FLOOR, extrapolate, normalize_playlist,
-    valid_client_id,
+    POLL_JITTER, QUEUE_FLOOR, RATE_LIMIT_CAP, RATE_LIMIT_DEFAULT, READ_RETRY, RECONCILE_DELAY,
+    REQUEST_SPACING, RETRY_AFTER_JITTER, STALE_INTERVALS, SettingsStore, SystemClock, TARGETS_FLOOR,
+    TRACE_ENV, extrapolate, normalize_playlist, valid_client_id,
 };
 
 /// One switch for physical Device delivery and controls. Enable only after the
@@ -135,6 +136,36 @@ const NOW_PLAYING_STREAMS: [&str; 10] = [
 const TILE_NUMBERS: [&str; 6] = [
     "shuffle", "repeat", "volume", "progress", "duration", "liked",
 ];
+
+/// Brings saved Spotify Now playing Tiles up to the preset's streams. A Tile saved before the
+/// preset gained its numbers declares only title, artist, cover and state, and a Device takes
+/// only the streams a Tile declares. Adds the missing numbers and changes nothing else, and
+/// never touches another Tile. Returns whether a Tile changed. Physical Devices refuse Spotify
+/// Tiles, so never call it for a Layout bound for one.
+pub fn upgrade_now_playing(layout: &mut Layout) -> bool {
+    let mut changed = false;
+    for page in &mut layout.pages {
+        let Page::Grid { tiles, .. } = page else {
+            continue;
+        };
+        for tile in tiles {
+            let spotify = matches!(&tile.action, Action::Widget { source, .. } if source == ID);
+            if !spotify || tile.render != Some(TileRender::NowPlaying) {
+                continue;
+            }
+            let Some(streams) = tile.streams.as_mut() else {
+                continue;
+            };
+            for stream in TILE_NUMBERS {
+                if !streams.contains_key(stream) {
+                    streams.insert(stream.into(), StreamType::Number);
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
 
 /// What a Spotify Tile on a visible Page asks for: `(now_playing, up_next)`.
 pub fn tile_demand(tile: &Tile) -> Option<(bool, bool)> {

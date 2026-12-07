@@ -16,6 +16,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use td_core::Layout;
 use url::Url;
 
 pub const TARGET: &str = "fixture-target";
@@ -171,6 +172,8 @@ pub struct FakeApi {
     pub saved: Mutex<bool>,
     calls: Mutex<Vec<String>>,
     failures: Mutex<VecDeque<SpotifyError>>,
+    /// Failures for the next requests of one name, such as `contains`, left for other requests.
+    failures_for: Mutex<VecDeque<(String, SpotifyError)>>,
 }
 
 impl FakeApi {
@@ -183,6 +186,7 @@ impl FakeApi {
             saved: Mutex::new(false),
             calls: Mutex::default(),
             failures: Mutex::default(),
+            failures_for: Mutex::default(),
         }
     }
 
@@ -207,6 +211,15 @@ impl FakeApi {
         self.failures.lock().unwrap().push_back(error);
     }
 
+    /// Answers the next request named `name`, such as `playback` or `contains`, with `error`.
+    /// Requests of other names go through.
+    pub fn fail_next(&self, name: &str, error: SpotifyError) {
+        self.failures_for
+            .lock()
+            .unwrap()
+            .push_back((name.into(), error));
+    }
+
     pub fn play(&self, uri: &str, title: &str, state: PlaybackState) {
         *self.playback.lock().unwrap() = Some(snapshot(uri, title, state, self.clock.now()));
     }
@@ -225,7 +238,14 @@ impl FakeApi {
     }
 
     fn request(&self, call: String) -> Result<(), SpotifyError> {
+        let name = call.split(' ').next().unwrap_or_default().to_owned();
         self.calls.lock().unwrap().push(call);
+        let mut targeted = self.failures_for.lock().unwrap();
+        if let Some(index) = targeted.iter().position(|(failing, _)| *failing == name) {
+            let (_, error) = targeted.remove(index).expect("the position is in range");
+            return Err(error);
+        }
+        drop(targeted);
         match self.failures.lock().unwrap().pop_front() {
             Some(error) => Err(error),
             None => Ok(()),
@@ -536,4 +556,25 @@ impl Rig {
             settings: self.settings.clone(),
         }
     }
+}
+
+/// A Layout saved before the Spotify Now playing preset gained its numbers: a Spotify Now playing
+/// Tile that declares only title, artist, cover and state, beside a Media Now playing Tile.
+pub fn old_now_playing_layout() -> Layout {
+    let tile = |id: &str, row: u8, col_span: u8, source: &str| {
+        serde_json::json!({
+            "id": id, "label": id, "row": row, "col": 0, "rowSpan": 1, "colSpan": col_span,
+            "icon": null, "render": "now-playing",
+            "streams": {"title": "text", "artist": "text", "cover": "image", "state": "number"},
+            "action": {"type": "widget", "source": source, "account": "", "field": "title"}
+        })
+    };
+    let value = serde_json::json!({
+        "schema": 2, "name": "Spotify", "orientation": "landscape",
+        "pages": [{
+            "kind": "grid", "id": "main", "title": "Spotify", "rows": 2, "cols": 2,
+            "tiles": [tile("np", 0, 2, "spotify"), tile("media", 1, 1, "media")]
+        }]
+    });
+    Layout::parse(&serde_json::to_vec(&value).expect("JSON")).expect("a valid Layout")
 }
