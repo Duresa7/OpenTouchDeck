@@ -131,7 +131,17 @@ pub struct Deps {
     pub settings: Arc<dyn SettingsStore>,
 }
 
-pub type Done = SyncSender<Result<(), SpotifyError>>;
+/// Where a waiting Device press gets its answer. The ticket finds its queued command again.
+pub struct Done {
+    reply: SyncSender<Result<(), SpotifyError>>,
+    ticket: u64,
+}
+
+impl Done {
+    fn send(&self, result: Result<(), SpotifyError>) {
+        let _ = self.reply.try_send(result);
+    }
+}
 type Listener = Arc<dyn Fn() + Send + Sync>;
 
 /// A resolved action with what the user saw when they asked for it.
@@ -149,7 +159,7 @@ struct Command {
 impl Command {
     fn finish(self, result: Result<(), SpotifyError>) {
         if let Some(done) = self.done {
-            let _ = done.try_send(result);
+            done.send(result);
         }
     }
 }
@@ -1098,17 +1108,34 @@ impl Engine {
             .unwrap()
             .playback_key()
             .ok_or(SpotifyError::Idle)?;
-        let (done, answer) = std::sync::mpsc::sync_channel(1);
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        let ticket = self.state.lock().unwrap().next_generation();
         self.dispatch_with(
             SpotifyPageIntent::PlaybackAction {
                 key,
                 action: intent,
             },
-            Some(done),
+            Some(Done { reply, ticket }),
         )?;
-        answer
-            .recv_timeout(timeout)
-            .unwrap_or(Err(SpotifyError::Transport))
+        if let Ok(result) = answer.recv_timeout(timeout) {
+            return result;
+        }
+        // Still queued: drop it so a late press can't fire after the Device gave up.
+        let cancelled = {
+            let mut state = self.state.lock().unwrap();
+            let queued = state
+                .commands
+                .iter()
+                .position(|command| command.done.as_ref().is_some_and(|d| d.ticket == ticket));
+            queued.and_then(|index| state.commands.remove(index)).is_some()
+        };
+        if cancelled {
+            self.poke();
+            self.changed();
+            return Err(SpotifyError::Busy);
+        }
+        // Already sent: it may still land, so say only that Spotify hasn't answered.
+        answer.try_recv().unwrap_or(Err(SpotifyError::NoResponse))
     }
 
     fn dispatch_with(
@@ -1169,9 +1196,7 @@ impl Engine {
                 let now = self.deps.clock.now();
                 let mut state = self.state.lock().unwrap();
                 if let Some(wait) = state.cooling(now) {
-                    return Err(SpotifyError::RateLimited {
-                        retry_after: Some(wait),
-                    });
+                    return Err(Self::cooling_error(&state, wait));
                 }
                 state.quota = false;
                 state.halted = None;
@@ -1262,7 +1287,7 @@ impl Engine {
                     queued.action = SpotifyAction::Volume { target, percent };
                     queued.playback = Some(generation);
                     if let Some(old) = std::mem::replace(&mut queued.done, done) {
-                        let _ = old.try_send(Ok(()));
+                        old.send(Ok(()));
                     }
                 } else {
                     Self::enqueue(
@@ -1426,17 +1451,22 @@ impl Engine {
             return Err(SpotifyError::Reconnect);
         }
         if let Some(wait) = state.cooling(now) {
-            return Err(if state.quota {
-                SpotifyError::QuotaExceeded {
-                    retry_after: Some(wait),
-                }
-            } else {
-                SpotifyError::RateLimited {
-                    retry_after: Some(wait),
-                }
-            });
+            return Err(Self::cooling_error(&state, wait));
         }
         Ok(state)
+    }
+
+    /// Why a request waits during a cooldown: the developer quota or a rate limit.
+    fn cooling_error(state: &State, wait: Duration) -> SpotifyError {
+        if state.quota {
+            SpotifyError::QuotaExceeded {
+                retry_after: Some(wait),
+            }
+        } else {
+            SpotifyError::RateLimited {
+                retry_after: Some(wait),
+            }
+        }
     }
 
     fn scope(&self, scope: &str) -> Result<(), SpotifyError> {

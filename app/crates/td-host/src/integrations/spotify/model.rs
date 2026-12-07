@@ -40,6 +40,8 @@ pub enum SpotifyError {
     NoActiveTarget,
     Idle,
     Transport,
+    /// A Device press was sent, but Spotify didn't answer before the Device stopped waiting.
+    NoResponse,
     InvalidResponse,
     InvalidClientId,
     Credentials,

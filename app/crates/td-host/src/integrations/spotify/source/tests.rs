@@ -497,10 +497,15 @@ fn quota_exceeded_suspends_polling_until_a_manual_retry() {
     rig.api.take_calls();
     run_for(&rig.clock, &spotify, S(16));
     assert_eq!(rig.api.calls(), ["playback"]);
-    assert!(matches!(
-        spotify.dispatch(SpotifyPageIntent::Retry),
-        Err(SpotifyError::RateLimited { .. })
-    ));
+    assert!(
+        matches!(
+            spotify.dispatch(SpotifyPageIntent::Retry),
+            Err(SpotifyError::QuotaExceeded {
+                retry_after: Some(_)
+            })
+        ),
+        "Retry during the quota cooldown reports the quota"
+    );
     run_for(&rig.clock, &spotify, S(3600));
     assert_eq!(rig.api.calls(), ["playback"]);
     let page = spotify.page();
@@ -812,6 +817,23 @@ fn a_device_press_waits_for_spotify() {
         crate::integrations::Control::act(&*spotify, "", "mute", S(1)),
         Err(crate::integrations::ControlError::UnknownAction)
     );
+}
+
+#[test]
+fn a_device_press_that_times_out_in_the_queue_never_runs() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    rig.api.take_calls();
+    // Nothing steps the source while the Device waits, so the press is still queued.
+    assert_eq!(
+        crate::integrations::Control::act(&spotify, "", "next", Duration::from_millis(50)),
+        Err(crate::integrations::ControlError::Unavailable(
+            copy::BUSY.into()
+        ))
+    );
+    run_for(&rig.clock, &spotify, S(2));
+    assert_eq!(rig.api.count("next"), 0, "the late press never fires");
+    assert_eq!(spotify.page().busy_action, None);
 }
 
 #[test]

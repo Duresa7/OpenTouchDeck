@@ -401,6 +401,7 @@ fn spotify_error_message(error: SpotifyError) -> String {
         SpotifyError::Transport => {
             "Can't reach Spotify. Check the internet connection, then retry.".into()
         }
+        SpotifyError::NoResponse => "Spotify didn't respond. Wait a moment, then retry.".into(),
         SpotifyError::InvalidResponse => {
             "Spotify didn't answer as expected. Retry in a moment.".into()
         }

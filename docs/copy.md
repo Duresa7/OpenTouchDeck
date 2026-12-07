@@ -2054,10 +2054,12 @@ What the Spotify source reports on the page, on Tiles and in Layout sends.
 | Browser failed to open | Couldn't open the browser. Open it, then reconnect Spotify. |
 | Sign-in declined | Spotify sign-in was declined. Reconnect Spotify to allow access. |
 | Stale action or superseded skip | What's playing changed. Check it, then retry. |
-| Device control timeout | Spotify didn't respond. Wait a moment, then retry. |
+| Device control timeout after the press was sent | Spotify didn't respond. Wait a moment, then retry. |
 | Device control, idle | Nothing playing |
-| Transport or invalid response | Couldn't reach Spotify. Check the internet connection, then retry. |
-| Control unavailable, disabled or busy | This Spotify control isn't available now. |
+| Transport or invalid response, on the page and on a Device press | Couldn't reach Spotify. Check the internet connection, then retry. |
+| Control unavailable | This Spotify control isn't available now. |
+| Control busy, or a Device press dropped from the queue after its timeout | Spotify is still finishing the last action. Wait a moment, then retry. |
+| Control while Spotify is off | Turn on Spotify in Plugins, then retry. |
 | Invalid playlist input | Paste a Spotify playlist link or URI. |
 | Saved to Liked Songs notice | Added to Liked Songs |
 | Removed from Liked Songs notice | Removed from Liked Songs |

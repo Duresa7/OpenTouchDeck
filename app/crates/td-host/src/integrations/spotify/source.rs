@@ -260,7 +260,7 @@ impl Control for Spotify {
         }
         self.engine
             .act(action, timeout)
-            .map_err(|error| ControlError::Unavailable(control_message(error)))
+            .map_err(|error| ControlError::Unavailable(copy::error(error)))
     }
 
     fn set(&self, account: &str, _: &str, _: f64) -> Result<(), ControlError> {
@@ -273,13 +273,6 @@ impl Control for Spotify {
 
     fn picture(&self, id: &str) -> Option<Arc<[u8]>> {
         self.engine.picture(id)
-    }
-}
-
-fn control_message(error: SpotifyError) -> String {
-    match error {
-        SpotifyError::Transport => copy::NO_RESPONSE.into(),
-        error => copy::error(error),
     }
 }
 

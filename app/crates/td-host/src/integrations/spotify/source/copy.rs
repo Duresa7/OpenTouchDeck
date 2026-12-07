@@ -34,6 +34,8 @@ pub const STALE: &str = "What's playing changed. Check it, then retry.";
 pub const NO_RESPONSE: &str = "Spotify didn't respond. Wait a moment, then retry.";
 pub const UNREACHABLE: &str = "Couldn't reach Spotify. Check the internet connection, then retry.";
 pub const UNAVAILABLE: &str = "This Spotify control isn't available now.";
+pub const BUSY: &str = "Spotify is still finishing the last action. Wait a moment, then retry.";
+pub const DISABLED: &str = "Turn on Spotify in Plugins, then retry.";
 pub const PLAYLIST: &str = "Paste a Spotify playlist link or URI.";
 pub const SAVED: &str = "Added to Liked Songs";
 pub const REMOVED: &str = "Removed from Liked Songs";
@@ -86,6 +88,7 @@ pub fn error(error: SpotifyError) -> String {
         SpotifyError::NoActiveTarget => NO_TARGET.into(),
         SpotifyError::Idle => IDLE.into(),
         SpotifyError::Transport | SpotifyError::InvalidResponse => UNREACHABLE.into(),
+        SpotifyError::NoResponse => NO_RESPONSE.into(),
         SpotifyError::InvalidClientId => CLIENT_ID.into(),
         SpotifyError::Credentials => CREDENTIALS.into(),
         SpotifyError::Storage => STORAGE.into(),
@@ -95,9 +98,9 @@ pub fn error(error: SpotifyError) -> String {
         SpotifyError::Denied => DENIED.into(),
         SpotifyError::Stale => STALE.into(),
         SpotifyError::InvalidPlaylist => PLAYLIST.into(),
-        SpotifyError::Disabled | SpotifyError::Busy | SpotifyError::Unavailable => {
-            UNAVAILABLE.into()
-        }
+        SpotifyError::Disabled => DISABLED.into(),
+        SpotifyError::Busy => BUSY.into(),
+        SpotifyError::Unavailable => UNAVAILABLE.into(),
     }
 }
 
