@@ -4,7 +4,7 @@ Proves the Open TouchDeck MSI on a GitHub-hosted Windows runner: either that it 
 uninstalls cleanly, or that an older Windows refuses it.
 
 .DESCRIPTION
--Expect install            Checks installation, upgrade from the released MSI and full uninstall of a running app.
+-Expect install            Checks installation, upgrades, upgrade rollback and full uninstall of a running app.
 -Expect refuse-old-windows Runs on a Windows older than Windows 11 (build 22000) and checks the install is refused
                            with the message that names Windows 11, and that nothing was installed.
 
@@ -23,7 +23,9 @@ param(
     # Released MSI with the startup deletion bug. Needed for -Expect install.
     [string]$PreviousMsi,
     # This build again with a higher patch version, never released: upgrades from this build onward. Needed for -Expect install.
-    [string]$NextMsi
+    [string]$NextMsi,
+    # The next-version MSI with a deferred failure for the upgrade rollback check. Needed for -Expect install.
+    [string]$RollbackMsi
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -266,21 +268,44 @@ public static class MsiFixtures
     private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ShowWindowAsync(IntPtr window, int command);
 
-    // Whether the process shows a top-level window with this title. Process.MainWindowHandle can be
-    // winit's hidden event window, which exists before the app window does.
-    public static bool ShowsWindow(uint pid, string title)
+    // Process.MainWindowHandle can be winit's event window, which exists before the app window does.
+    public static IntPtr FindAppWindow(uint pid, string title)
     {
-        var found = false;
+        var found = IntPtr.Zero;
         EnumWindows((window, data) => {
             uint owner;
             GetWindowThreadProcessId(window, out owner);
+            if (owner != pid) return true;
             var text = new System.Text.StringBuilder(256);
             GetWindowText(window, text, text.Capacity);
-            if (owner == pid && IsWindowVisible(window) && text.ToString() == title) found = true;
-            return !found;
+            if (text.ToString() != title) return true;
+            found = window;
+            return false;
         }, IntPtr.Zero);
         return found;
+    }
+
+    public static bool ShowsWindow(uint pid, string title) => IsWindowVisible(FindAppWindow(pid, title));
+
+    public static string HideAppWindow(IntPtr window, bool forceHide = false)
+    {
+        var taskbar = forceHide ? IntPtr.Zero : FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null);
+        if (taskbar != IntPtr.Zero && FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null) != IntPtr.Zero)
+        {
+            if (!PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero)) // WM_CLOSE
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return "closed to the tray";
+        }
+        if (!ShowWindowAsync(window, 0)) // SW_HIDE
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return "hidden without a notification area";
     }
 
     public static int EndSession(uint pid)
@@ -388,6 +413,23 @@ function Start-InstalledApp([string]$Name) {
     }
 }
 
+# The image section or an antivirus scan can hold the exe briefly after the process exits.
+function Remove-LockedFile([string]$Path) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ($true) {
+        try {
+            Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
+            return
+        } catch {
+            if ([DateTime]::UtcNow -ge $deadline) {
+                $running = @(Get-Process -Name 'td-app' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $($_.Path)" })
+                throw "$Path is still locked after 10 s. Running td-app processes: $(if ($running) { $running -join '; ' } else { 'none' }). $($_.Exception.Message)"
+            }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+
 function Finish-App([Diagnostics.Process]$App, [string]$Name) {
     if (-not $App.HasExited) {
         Stop-Process -Id $App.Id -Force
@@ -480,8 +522,8 @@ if ($Expect -eq 'refuse-old-windows') {
     $summary.refusedMessage = ([regex]::Match($result.Log, 'Open TouchDeck needs Windows 11[^\r\n]*')).Value
 }
 else {
-    if (-not $Version -or $ExeSha256 -notmatch '^[a-f0-9]{64}$' -or -not $PreviousMsi -or -not $NextMsi) {
-        throw '-Expect install needs -Version, -ExeSha256, -PreviousMsi and -NextMsi.'
+    if (-not $Version -or $ExeSha256 -notmatch '^[a-f0-9]{64}$' -or -not $PreviousMsi -or -not $NextMsi -or -not $RollbackMsi) {
+        throw '-Expect install needs -Version, -ExeSha256, -PreviousMsi, -NextMsi and -RollbackMsi.'
     }
     $previousPath = (Resolve-Path -LiteralPath $PreviousMsi).Path
     $previous = Read-Package $previousPath
@@ -512,6 +554,7 @@ else {
     Assert-That ($package.Properties['ARPHELPLINK'] -ceq 'https://github.com/Duresa7/OpenTouchDeck/issues') 'Installed apps links to the project issue tracker.'
     Assert-That ($package.Properties['ARPNOREPAIR'] -ceq '1') 'Installed apps hides Repair.'
     $sequence = $package.Sequence
+    Assert-That (-not $package.Actions.ContainsKey('FailUpgrade')) 'The release MSI has no injected failure action.'
     $fullRemove = 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE'
     Assert-That ($sequence.RemoveAppRun.Text -ceq $fullRemove -and $sequence.RemoveAppStartupApproved.Text -ceq $fullRemove) 'Outgoing startup actions run only on a full uninstall.'
     $cleanup = $sequence.UninstallCleanup
@@ -520,15 +563,25 @@ else {
         $package.Actions.UninstallCleanup.Number -eq (0x400 + 18) -and
         $package.Actions.UninstallCleanup.Text -ceq '--uninstall-cleanup') 'The installed-exe cleanup is checked, deferred and impersonated before RemoveFiles.'
     Assert-That ($sequence.FindRelatedProducts.Number -lt $sequence.SnapshotStartup.Number -and
-        $sequence.SnapshotStartup.Number -lt $sequence.RemoveExistingProducts.Number -and
-        $sequence.InstallValidate.Number -lt $sequence.RemoveExistingProducts.Number -and
-        $sequence.RemoveExistingProducts.Number -lt $sequence.InstallInitialize.Number -and
-        $sequence.InstallInitialize.Number -lt $sequence.RestoreStartup.Number -and
+        $sequence.SnapshotStartup.Number -lt $sequence.InstallInitialize.Number -and
+        $sequence.InstallInitialize.Number -lt $sequence.RemoveExistingProducts.Number -and
+        $sequence.RemoveExistingProducts.Number -lt $sequence.RollbackStartup.Number -and
+        $sequence.RollbackStartup.Number -lt $sequence.InstallFiles.Number -and
+        $sequence.InstallFiles.Number -lt $sequence.RestoreStartup.Number -and
         $sequence.RestoreStartup.Number -lt $sequence.InstallFinalize.Number -and
+        $sequence.InstallFinalize.Number -lt $sequence.ForgetStartup.Number -and
+        $sequence.ForgetStartup.Number -lt $sequence.RestartUpdatedApp.Number -and
         $sequence.SnapshotStartup.Text -ceq 'WIX_UPGRADE_DETECTED AND NOT Installed' -and
+        $sequence.RollbackStartup.Text -ceq $sequence.SnapshotStartup.Text -and
         $sequence.RestoreStartup.Text -ceq $sequence.SnapshotStartup.Text -and
+        $sequence.ForgetStartup.Text -ceq $sequence.SnapshotStartup.Text -and
+        $sequence.ForgetStartupOnError.Number -eq -3 -and
+        $sequence.ForgetStartupOnError.Text -ceq $sequence.SnapshotStartup.Text -and
+        $package.Actions.ForgetStartupOnError.Number -eq (0x40 + 2) -and
         $package.Actions.SnapshotStartup.Number -eq 2 -and
-        $package.Actions.RestoreStartup.Number -eq (0x400 + 2)) 'The generated MSI captures startup state before old-product removal and restores it during the incoming execute script.'
+        $package.Actions.RollbackStartup.Number -eq (0x500 + 2) -and
+        $package.Actions.RestoreStartup.Number -eq (0x400 + 2) -and
+        $package.Actions.ForgetStartup.Number -eq (0x40 + 2)) 'The MSI removes the old product inside the transaction and retains the startup snapshot until commit or rollback.'
 
     # Beside Open TouchDeck 1.x: refuse, and leave its folder alone.
     $null = New-Item -ItemType Directory -Force -Path $installDir
@@ -586,27 +639,65 @@ else {
     $sentinel = Join-Path $outside 'keep.txt'
     Set-Content -LiteralPath $sentinel -Value 'Keep the junction target'
     $decoyRun = 'Open TouchDeck MSI decoy'
-    # Restart Manager closes a running app before an uninstall or update. The app must quit, not show its
-    # first-close notice or hide to the tray, or the installer waits for it.
-    $app = Start-InstalledApp 'session-end'
-    try {
-        # Restart Manager closes apps that are running, not starting: wait for the app window, then for the
-        # UI thread to finish starting up and wait for input.
-        $deadline = [DateTime]::UtcNow.AddSeconds(30)
-        while (-not [MsiFixtures]::ShowsWindow([uint32]$app.Id, $productName) -and [DateTime]::UtcNow -lt $deadline) {
-            Start-Sleep -Milliseconds 100
+    foreach ($name in 'session-end', 'session-end-hidden') {
+        if ($name -eq 'session-end-hidden') {
+            # Skip the one-time close notice so WM_CLOSE takes the normal close-to-tray path.
+            Set-Content -LiteralPath (Join-Path $localRoot 'window.json') -Value '{"close_notice_shown":true}'
         }
-        Assert-That ([MsiFixtures]::ShowsWindow([uint32]$app.Id, $productName)) 'The app shows its Open TouchDeck window.'
-        Assert-That ($app.WaitForInputIdle(10000)) 'The app finishes starting up.'
-        $null = [MsiFixtures]::EndSession([uint32]$app.Id)
-        Assert-That ($app.WaitForExit(5000)) 'Restart Manager''s session-end messages end the running app within 5 s.'
-    } finally {
-        Finish-App $app 'session-end'
+        $app = Start-InstalledApp $name
+        try {
+            $pidOfApp = [uint32]$app.Id
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            while (-not [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
+                Start-Sleep -Milliseconds 100
+            }
+            Assert-That ([MsiFixtures]::ShowsWindow($pidOfApp, $productName)) "$name shows its Open TouchDeck window."
+            Assert-That ($app.WaitForInputIdle(10000)) "$name finishes starting up."
+            if ($name -eq 'session-end-hidden') {
+                $window = [MsiFixtures]::FindAppWindow($pidOfApp, $productName)
+                $summary.sessionEndHiddenMode = [MsiFixtures]::HideAppWindow($window)
+                $deadline = [DateTime]::UtcNow.AddSeconds(10)
+                while (-not $app.HasExited -and [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
+                    Start-Sleep -Milliseconds 100
+                }
+                # Hiding can be the first step of a quit, so give a quitting app time to exit.
+                Start-Sleep -Milliseconds 1000
+                if ($app.HasExited) {
+                    # The shell had a taskbar but the app found no working notification area, so
+                    # WM_CLOSE quit it. Start again and hide the window directly instead.
+                    $summary.sessionEndHiddenFallback = "WM_CLOSE ended the app (exit code $($app.ExitCode)); used SW_HIDE"
+                    Write-Host "::warning::session-end-hidden: $($summary.sessionEndHiddenFallback)"
+                    Finish-App $app $name
+                    $app = Start-InstalledApp "$name-sw-hide"
+                    $pidOfApp = [uint32]$app.Id
+                    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                    while (-not [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
+                        Start-Sleep -Milliseconds 100
+                    }
+                    Assert-That ($app.WaitForInputIdle(10000) -and [MsiFixtures]::ShowsWindow($pidOfApp, $productName)) "$name-sw-hide shows its window."
+                    $window = [MsiFixtures]::FindAppWindow($pidOfApp, $productName)
+                    $summary.sessionEndHiddenMode = [MsiFixtures]::HideAppWindow($window, $true)
+                    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+                    while (-not $app.HasExited -and [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
+                        Start-Sleep -Milliseconds 100
+                    }
+                    Start-Sleep -Milliseconds 1000
+                }
+                Assert-That (-not $app.HasExited) "The app is still running after it was $($summary.sessionEndHiddenMode)."
+                Assert-That (-not $app.HasExited -and -not [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and
+                    [MsiFixtures]::FindAppWindow($pidOfApp, $productName) -eq $window) "The app is $($summary.sessionEndHiddenMode) and still owns the same window."
+            }
+            Assert-That ([MsiFixtures]::EndSession($pidOfApp) -gt 0) "$name has top-level windows for the session-end messages."
+            # Exit code 0 holds in both states: WM_ENDSESSION runs session_end's quit hook, which
+            # saves and quits the event loop, so run() returns Ok and main returns ExitCode::SUCCESS.
+            Assert-That ($app.WaitForExit(5000) -and $app.ExitCode -eq 0) "$name exits cleanly within 5 s of the session-end messages (exit code $(if ($app.HasExited) { $app.ExitCode } else { 'none' }))."
+        } finally {
+            Finish-App $app $name
+        }
     }
     $app = Start-InstalledApp 'fresh-install'
     try {
-        # A hosted runner may have no notification area, and then closing the window quits the app. The window
-        # stays open here: uninstall must close a running app either way. Closing to the tray is a desktop check.
+        # Leave the window visible to exercise Restart Manager during a normal uninstall.
         $null = Write-DataFixtures
         $junction = Join-Path $localRoot 'msi-check-junction'
         $null = New-Item -ItemType Junction -Path $junction -Target $outside
@@ -655,7 +746,7 @@ else {
     Finish-App $app 'exe-missing'
     $files = Write-DataFixtures
     [MsiFixtures]::WriteCredential($newTarget, $credentialBytes)
-    Remove-Item -LiteralPath $installedExe -Force
+    Remove-LockedFile $installedExe
     $result = Invoke-Msiexec 'uninstall-exe-missing' @('/x', $productCode)
     Assert-That ($result.ExitCode -eq 0) "Uninstall succeeds with td-app.exe missing (got $($result.ExitCode))."
     Assert-That ((Get-Registration $productCode).State -eq -1) 'Uninstall with td-app.exe missing removed the product.'
@@ -672,8 +763,21 @@ else {
     # From this build onward the outgoing product runs this package's own conditions. Upgrade
     # to the same binaries packaged with a higher patch version: nothing may be cleaned up.
     $nextPath = (Resolve-Path -LiteralPath $NextMsi).Path
-    $nextCode = (Read-Package $nextPath).Properties['ProductCode']
+    $nextPackage = Read-Package $nextPath
+    $nextCode = $nextPackage.Properties['ProductCode']
     Assert-That ($nextCode -ine $productCode) 'The next-version fixture is a related product with its own ProductCode.'
+    $rollbackPath = (Resolve-Path -LiteralPath $RollbackMsi).Path
+    $rollbackPackage = Read-Package $rollbackPath
+    $rollbackCode = $rollbackPackage.Properties['ProductCode']
+    $rollbackSequence = $rollbackPackage.Sequence
+    Assert-That ($rollbackCode -ine $nextCode -and $rollbackCode -ine $productCode -and
+        $rollbackCode -ine $previousCode -and $rollbackPackage.Properties['UpgradeCode'] -ieq $upgradeCode -and
+        $rollbackPackage.Properties['ProductVersion'] -eq $nextPackage.Properties['ProductVersion']) 'The rollback fixture is a next-version upgrade with its own ProductCode.'
+    Assert-That ($rollbackPackage.Actions.FailUpgrade.Number -eq (0x400 + 34) -and
+        $rollbackSequence.FailUpgrade.Text -ceq 'WIX_UPGRADE_DETECTED AND NOT Installed' -and
+        $rollbackSequence.RemoveExistingProducts.Number -lt $rollbackSequence.PublishProduct.Number -and
+        $rollbackSequence.PublishProduct.Number -lt $rollbackSequence.FailUpgrade.Number -and
+        $rollbackSequence.FailUpgrade.Number -lt $rollbackSequence.RestoreStartup.Number) 'The rollback fixture fails after old-product removal and new-product registration, before forward startup restore.'
     $result = Invoke-Msiexec 'install-current-before-next' @('/i', ('"{0}"' -f $msiPath))
     Assert-That ($result.ExitCode -eq 0) 'The current MSI installs before the upgrade to the next version.'
     $app = Start-InstalledApp 'current-before-next'
@@ -685,6 +789,7 @@ else {
     [MsiFixtures]::WriteCredential($newTarget, $credentialBytes)
     $result = Invoke-Msiexec 'upgrade-to-next' @('/i', ('"{0}"' -f $nextPath))
     Assert-That ($result.ExitCode -eq 0) "The upgrade from this build to the next version succeeds (got $($result.ExitCode))."
+    Assert-That (-not (Test-Path -LiteralPath (Join-Path $env:TEMP "OpenTouchDeck-$nextCode.startup"))) 'The upgrade to the next version deleted its startup snapshot.'
     Assert-That ((Get-Registration $productCode).State -eq -1 -and (Get-Registration $nextCode).State -eq 5) 'The next version replaces this build.'
     Assert-That ($result.Log -notmatch 'CustomActionSchedule\(Action=UninstallCleanup,') 'The outgoing build did not run its cleanup action during the upgrade.'
     Assert-That ([MsiFixtures]::ReadStartupValue($runKey) -ceq $beforeRun) 'The upgrade to the next version preserves the exact Run value.'
@@ -712,8 +817,51 @@ else {
         foreach ($target in $newTarget, $legacyTarget) {
             [MsiFixtures]::WriteCredential($target, $credentialBytes)
         }
+        if ($state -eq 'enabled') {
+            # The released package deletes startup values during removal. Use it as the rollback
+            # target so the rollback has to restore those values as well as a different executable.
+            $previousExeHash = (Get-FileHash -LiteralPath $installedExe).Hash
+            Assert-That ($previousExeHash -ine $ExeSha256 -and $beforeRun -and $beforeApproved) 'The rollback starts with the released executable and both startup values.'
+            $failed = Invoke-Msiexec 'upgrade-rollback' @('/i', ('"{0}"' -f $rollbackPath))
+            $summary.rollbackExitCode = $failed.ExitCode
+            Assert-That ($failed.ExitCode -eq 1603) "The rollback fixture fails the upgrade with exit code 1603 (got $($failed.ExitCode))."
+            # The "Action ended ... RemoveExistingProducts" line is logged while the script is
+            # generated, so it says nothing about the removal. The nested uninstall's own deferred
+            # startup deletion is logged only when the old product is actually being removed.
+            $removed = [regex]::Match($failed.Log, 'CustomActionSchedule\(Action=RemoveAppRun,')
+            $injected = [regex]::Match($failed.Log, 'CustomAction FailUpgrade returned actual error code 77\b')
+            Assert-That ($removed.Success -and $injected.Success -and $removed.Index -lt $injected.Index) 'The old product ran its removal before the injected failure.'
+            $snapshot = Join-Path $env:TEMP "OpenTouchDeck-$rollbackCode.startup"
+            Assert-That (-not (Test-Path -LiteralPath $snapshot)) 'The failed upgrade left no startup snapshot behind.'
+            Assert-That ($failed.Log -match 'Action start [^\r\n]*: ForgetStartupOnError\.') 'The error exit forgets the startup snapshot.'
+            Assert-That ($failed.Log -match 'CustomActionSchedule\(Action=RemoveAppRun,' -and
+                $failed.Log -match 'CustomActionSchedule\(Action=RemoveAppStartupApproved,') 'The old product ran both startup deletions.'
+            Assert-That ($failed.Log -match 'CustomActionRollback\(Action=RollbackStartup,') 'Windows Installer ran the startup rollback action.'
+            $old = Get-Registration $previousCode
+            $rejected = Get-Registration $rollbackCode
+            Assert-That ($old.State -eq 5 -and $old.Info['AssignmentType'] -eq '0' -and
+                $old.Info['VersionString'] -ceq $previous.Properties['ProductVersion'] -and $rejected.State -eq -1 -and
+                -not $rejected.UninstallKeys -and -not $rejected.PublishedForUser -and -not $rejected.PublishedForPc) 'Rollback restored the old per-user product registration and removed the failed product registration.'
+            Assert-That ((Get-FileHash -LiteralPath $installedExe).Hash -ceq $previousExeHash) 'Rollback restored the old executable byte for byte.'
+            Assert-That (Test-Path -LiteralPath $shortcut) 'Rollback restored the Start menu shortcut.'
+            $restoredLink = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+            $restoredItem = $shell.Namespace((Split-Path $shortcut)).ParseName((Split-Path -Leaf $shortcut))
+            Assert-That ($restoredLink.TargetPath -ieq $installedExe -and $restoredLink.Arguments -ceq '--packaged' -and
+                $restoredItem.ExtendedProperty('System.AppUserModel.ID') -ceq $appId) 'The restored shortcut targets the old executable with its packaged argument and AUMID.'
+            Assert-That ([MsiFixtures]::ReadStartupValue($runKey) -ceq $beforeRun -and
+                [MsiFixtures]::ReadStartupValue($approvedKey) -ceq $beforeApproved) 'Rollback restored both startup values byte for byte.'
+            foreach ($file in $files.GetEnumerator()) {
+                Assert-That ((Test-Path -LiteralPath $file.Key) -and
+                    (Get-FileHash -LiteralPath $file.Key).Hash -ceq $file.Value) 'Rollback preserved a seeded app data file byte for byte.'
+            }
+            foreach ($target in $newTarget, $legacyTarget) {
+                Assert-That ([MsiFixtures]::ReadCredential($target) -ceq $expectedCredential) 'Rollback preserved the exact seeded credential bytes.'
+            }
+        }
         $result = Invoke-Msiexec "upgrade-$state" @('/i', ('"{0}"' -f $msiPath))
         Assert-That ($result.ExitCode -eq 0) "The $state upgrade succeeds."
+        Assert-That ($result.Log -notmatch 'Action start [^\r\n]*: ForgetStartupOnError\.') "The $state upgrade does not run the error-exit snapshot cleanup."
+        Assert-That (-not (Test-Path -LiteralPath (Join-Path $env:TEMP "OpenTouchDeck-$productCode.startup"))) "The $state upgrade deleted its startup snapshot."
         Assert-That ((Get-Registration $previousCode).State -eq -1 -and (Get-Registration $productCode).State -eq 5) 'The new registration replaces the previous product.'
         Assert-That ((Get-FileHash -LiteralPath $installedExe).Hash -ieq $ExeSha256 -and (Test-Path -LiteralPath $shortcut)) 'The upgrade installed the new executable and shortcut.'
         Assert-That (-not (Get-Process -Name 'td-app' -ErrorAction SilentlyContinue)) 'The new app has not started during the upgrade.'
