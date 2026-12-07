@@ -425,6 +425,9 @@ pub struct NowPlayingLayout {
     /// The volume slider track (`"volume"`), between the `volume_down` and `volume_up` parts.
     /// 2-row Spotify Tiles only.
     pub volume: Option<PixelRect>,
+    /// The volume down and up steps (`"volume_down"`, `"volume_up"`): either side of the slider
+    /// on a 2-row Spotify Tile, or on their own beside the controls of a wide one-row one.
+    pub volume_steps: Option<[PixelRect; 2]>,
     /// The Like heart (`"like"`), at the right end of the header. 2-row Spotify Tiles only.
     pub like: Option<PixelRect>,
     /// Wire part name and its half-open rectangle. A Spotify Tile's cover and title/artist area
@@ -491,6 +494,7 @@ pub fn now_playing_layout(w: u16, h: u16) -> NowPlayingLayout {
         progress: None,
         time: None,
         volume: None,
+        volume_steps: None,
         like: None,
         parts,
     }
@@ -523,6 +527,15 @@ const SPOTIFY_SLIDER_MIN_W: u16 = 80;
 const SPOTIFY_LIKE_S: u16 = 40;
 /// The volume row over the progress row, as a 2-row Tile stacks them.
 const SPOTIFY_ROWS_H: u16 = SPOTIFY_VOLUME_H + SPOTIFY_ROW_GAP + SPOTIFY_PROGRESS_H;
+/// The volume down and up steps side by side.
+const SPOTIFY_STEPS_W: u16 = 2 * SPOTIFY_STEP_W + 8;
+/// The text width a one-row Tile needs to give the volume steps room beside its controls and
+/// still keep twice the title's minimum, so the title isn't cramped.
+const SPOTIFY_ROW_STEPS_MIN_W: u16 = SPOTIFY_STEPS_W + 12 + 2 * SPOTIFY_TEXT_MIN_W;
+/// The gap between the progress row and the volume row when they share one line.
+const SPOTIFY_BESIDE_GAP: u16 = 16;
+/// The widest volume row beside the progress row; the seek bar takes the rest of the line.
+const SPOTIFY_BESIDE_VOLUME_MAX_W: u16 = 320;
 
 struct SpotifyHeader {
     mark: PixelRect,
@@ -545,8 +558,9 @@ enum Room {
 }
 
 struct SpotifyRows {
-    progress: PixelRect,
-    time: PixelRect,
+    /// The seek bar and the time. None when only the volume row fits.
+    progress: Option<PixelRect>,
+    time: Option<PixelRect>,
     /// `volume_down`, the slider track and `volume_up`.
     volume: Option<[PixelRect; 3]>,
     top: i32,
@@ -573,43 +587,102 @@ fn spotify_rows(region: PixelRect, volume: bool, keep: u16) -> Option<SpotifyRow
     let bottom = region.y + i32::from(region.h);
     let progress_y = bottom - i32::from(SPOTIFY_PROGRESS_H);
     let top = bottom - i32::from(rows_h);
-    let volume = volume.then(|| {
-        [
-            PixelRect {
-                x: region.x,
-                y: top,
-                w: SPOTIFY_STEP_W,
-                h: SPOTIFY_VOLUME_H,
-            },
-            PixelRect {
-                x: region.x + i32::from(SPOTIFY_STEP_W + 8),
-                y: top,
-                w: slider_w,
-                h: SPOTIFY_VOLUME_H,
-            },
-            PixelRect {
-                x: region.x + i32::from(region.w - SPOTIFY_STEP_W),
-                y: top,
-                w: SPOTIFY_STEP_W,
-                h: SPOTIFY_VOLUME_H,
-            },
-        ]
-    });
+    let volume = volume.then(|| spotify_volume_parts(region.x, top, region.w));
     Some(SpotifyRows {
-        progress: PixelRect {
+        progress: Some(PixelRect {
             x: region.x,
             y: progress_y,
             w: bar_w,
             h: SPOTIFY_PROGRESS_H,
-        },
-        time: PixelRect {
+        }),
+        time: Some(PixelRect {
             x: region.x + i32::from(region.w - SPOTIFY_TIME_W),
             y: progress_y,
             w: SPOTIFY_TIME_W,
             h: SPOTIFY_PROGRESS_H,
-        },
+        }),
         volume,
         top: top - i32::from(gap),
+    })
+}
+
+/// The volume row (down, slider, up) `w` wide from `x`, with its top at `top`.
+fn spotify_volume_parts(x: i32, top: i32, w: u16) -> [PixelRect; 3] {
+    [
+        PixelRect {
+            x,
+            y: top,
+            w: SPOTIFY_STEP_W,
+            h: SPOTIFY_VOLUME_H,
+        },
+        PixelRect {
+            x: x + i32::from(SPOTIFY_STEP_W + 8),
+            y: top,
+            w: w - 2 * (SPOTIFY_STEP_W + 8),
+            h: SPOTIFY_VOLUME_H,
+        },
+        PixelRect {
+            x: x + i32::from(w - SPOTIFY_STEP_W),
+            y: top,
+            w: SPOTIFY_STEP_W,
+            h: SPOTIFY_VOLUME_H,
+        },
+    ]
+}
+
+/// The progress row and the volume row side by side on one line at the bottom of `region`, for
+/// a wide 2-row Tile too short to stack them (a 3x2 or 4x2 Tile on a 4-row grid). `keep` is the
+/// height left above them for the title. None without room.
+fn spotify_rows_beside(region: PixelRect, keep: u16) -> Option<SpotifyRows> {
+    let half = region.w.checked_sub(SPOTIFY_BESIDE_GAP)? / 2;
+    let volume_w = half.min(SPOTIFY_BESIDE_VOLUME_MAX_W);
+    let progress_w = region.w - SPOTIFY_BESIDE_GAP - volume_w;
+    let bar_w = progress_w.saturating_sub(SPOTIFY_TIME_W + 8);
+    let slider_w = volume_w.saturating_sub(2 * (SPOTIFY_STEP_W + 8));
+    if bar_w < SPOTIFY_SLIDER_MIN_W
+        || slider_w < SPOTIFY_SLIDER_MIN_W
+        || region.h < SPOTIFY_VOLUME_H + SPOTIFY_ROW_GAP + keep
+    {
+        return None;
+    }
+    let top = region.y + i32::from(region.h - SPOTIFY_VOLUME_H);
+    let progress_y = top + i32::from((SPOTIFY_VOLUME_H - SPOTIFY_PROGRESS_H) / 2);
+    Some(SpotifyRows {
+        progress: Some(PixelRect {
+            x: region.x,
+            y: progress_y,
+            w: bar_w,
+            h: SPOTIFY_PROGRESS_H,
+        }),
+        time: Some(PixelRect {
+            x: region.x + i32::from(progress_w - SPOTIFY_TIME_W),
+            y: progress_y,
+            w: SPOTIFY_TIME_W,
+            h: SPOTIFY_PROGRESS_H,
+        }),
+        volume: Some(spotify_volume_parts(
+            region.x + i32::from(progress_w + SPOTIFY_BESIDE_GAP),
+            top,
+            volume_w,
+        )),
+        top: top - i32::from(SPOTIFY_ROW_GAP),
+    })
+}
+
+/// The volume row alone at the bottom of `region`, for a 2-row Tile with room for one row under
+/// the title but too narrow to put the progress row beside it. Volume comes first: every 2-row
+/// Tile shows the slider. None without room.
+fn spotify_volume_row(region: PixelRect, keep: u16) -> Option<SpotifyRows> {
+    let slider_w = region.w.saturating_sub(2 * (SPOTIFY_STEP_W + 8));
+    if slider_w < SPOTIFY_SLIDER_MIN_W || region.h < SPOTIFY_VOLUME_H + SPOTIFY_ROW_GAP + keep {
+        return None;
+    }
+    let top = region.y + i32::from(region.h - SPOTIFY_VOLUME_H);
+    Some(SpotifyRows {
+        progress: None,
+        time: None,
+        volume: Some(spotify_volume_parts(region.x, top, region.w)),
+        top: top - i32::from(SPOTIFY_ROW_GAP),
     })
 }
 
@@ -745,15 +818,36 @@ fn spotify_build_layout(
     } else {
         vec![("play_pause", controls_rect)]
     };
+    let mut text = text;
+    // A wide one-row Tile has no room for the volume slider, but puts the volume steps between
+    // its title and its controls when the title keeps room to read.
+    let mut row_steps = None;
+    if shuffle_repeat && matches!(room, Room::Row) && text.w >= SPOTIFY_ROW_STEPS_MIN_W {
+        let right = text.x + i32::from(text.w);
+        let step = |x: i32| PixelRect {
+            x,
+            y: controls_rect.y,
+            w: SPOTIFY_STEP_W,
+            h: controls_rect.h,
+        };
+        row_steps = Some([
+            step(right - i32::from(SPOTIFY_STEPS_W)),
+            step(right - i32::from(SPOTIFY_STEP_W)),
+        ]);
+        text.w -= SPOTIFY_STEPS_W + 12;
+    }
     // Only a Tile with room for five controls draws progress; a 2-row one adds volume and Like.
+    // A 2-row Tile too short to stack the rows under its title puts them side by side, or keeps
+    // the volume row alone, so it always has the slider.
     let rows = match room {
         _ if !shuffle_repeat => None,
         Room::Row => spotify_rows(text, false, SPOTIFY_TEXT_MIN_H),
         Room::Tall => spotify_rows(text, true, SPOTIFY_TEXT_MIN_H)
+            .or_else(|| spotify_rows_beside(text, SPOTIFY_TEXT_MIN_H))
+            .or_else(|| spotify_volume_row(text, SPOTIFY_TEXT_MIN_H))
             .or_else(|| spotify_rows(text, false, SPOTIFY_TEXT_MIN_H)),
         Room::Rows(region) => region.and_then(|region| spotify_rows(region, true, 0)),
     };
-    let mut text = text;
     if let Some(rows) = &rows
         && !matches!(room, Room::Rows(_))
     {
@@ -761,7 +855,8 @@ fn spotify_build_layout(
     }
     let volume = rows.as_ref().and_then(|rows| rows.volume);
     let like = volume.and_then(|_| spotify_like(&header));
-    if let Some([down, _, up]) = volume {
+    let volume_steps = volume.map(|[down, _, up]| [down, up]).or(row_steps);
+    if let Some([down, up]) = volume_steps {
         parts.push(("volume_down", down));
         parts.push(("volume_up", up));
     }
@@ -786,9 +881,10 @@ fn spotify_build_layout(
         mark: Some(header.mark),
         mark_kind: Some(header.mark_kind),
         shuffle_repeat,
-        progress: rows.as_ref().map(|rows| rows.progress),
-        time: rows.as_ref().map(|rows| rows.time),
+        progress: rows.as_ref().and_then(|rows| rows.progress),
+        time: rows.as_ref().and_then(|rows| rows.time),
         volume: volume.map(|[_, slider, _]| slider),
+        volume_steps,
         like,
         parts,
     }
@@ -928,24 +1024,41 @@ pub fn spotify_now_playing_layout(
                     let five = inner_w >= SPOTIFY_FIVE_W + 14 + SPOTIFY_TEXT_MIN_W;
                     let rows_y = dock_y - i32::from(SPOTIFY_ROWS_H + SPOTIFY_ROW_GAP);
                     let art_room = rows_y - header.bottom >= i32::from(SPOTIFY_ART_MIN + 16);
-                    let rows = (five && art_room).then_some(PixelRect {
+                    let below = (five && art_room).then_some(PixelRect {
                         x: i32::from(pad),
                         y: rows_y,
                         w: inner_w,
                         h: SPOTIFY_ROWS_H,
                     });
-                    let stage_bottom = rows.map_or(dock_y, |rows| rows.y);
+                    let stage_bottom = below.map_or(dock_y, |rows| rows.y);
                     let stage_h = u16::try_from(stage_bottom - header.bottom).ok()?;
                     let art_s = stage_h.saturating_sub(16).min(inner_w).min(SPOTIFY_ART_MAX);
                     if art_s < SPOTIFY_ART_MIN {
                         return None;
                     }
+                    // A short wide Poster (two rows of a 4-row grid) has no room for the rows
+                    // under the art, so the art moves to the left of the stage and the rows sit
+                    // beside it, above the dock.
+                    let beside = PixelRect {
+                        x: i32::from(pad + art_s + 16),
+                        y: header.bottom,
+                        w: inner_w.saturating_sub(art_s + 16),
+                        h: stage_h.saturating_sub(8),
+                    };
+                    let fits = five && below.is_none() && spotify_rows(beside, true, 0).is_some();
+                    let beside = fits.then_some(beside);
+                    let art_x = if beside.is_some() {
+                        i32::from(pad)
+                    } else {
+                        i32::from((w - art_s) / 2)
+                    };
                     let art = PixelRect {
-                        x: i32::from((w - art_s) / 2),
+                        x: art_x,
                         y: header.bottom + i32::from((stage_h - art_s) / 2),
                         w: art_s,
                         h: art_s,
                     };
+                    let rows = below.or(beside);
                     // Room for five controls beside text of the minimum width: shuffle and repeat.
                     let ctrl_w = if five {
                         (inner_w / 2).clamp(SPOTIFY_FIVE_W, 280)
@@ -1465,6 +1578,7 @@ pub fn now_playing_layout_for(w: u16, h: u16, style: &str, variant: &str) -> Now
         progress: None,
         time: None,
         volume: None,
+        volume_steps: None,
         like: None,
         parts: Vec::new(),
     })

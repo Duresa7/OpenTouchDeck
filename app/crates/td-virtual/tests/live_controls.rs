@@ -517,11 +517,13 @@ fn a_tap_on_each_drawn_spotify_part_returns_that_part() {
         link.feed_spotify();
         let drawn = link.spotify_layout(style);
         let names: Vec<&str> = drawn.parts.iter().map(|(name, _)| *name).collect();
-        // Both have room for shuffle and repeat. The 2x2 Tile adds the volume steps and Like.
+        // Both have room for shuffle and repeat and the volume steps. The 2x2 Tile adds Like;
+        // the 4x1 row has no slider, so its steps sit beside the controls.
         // The cover and the title/artist area open what's playing; the header has no pill.
         let mut expected = vec!["shuffle", "previous", "play_pause", "next", "repeat"];
+        expected.extend(["volume_down", "volume_up"]);
         if !one_row {
-            expected.extend(["volume_down", "volume_up", "like"]);
+            expected.push("like");
         }
         if drawn.art.is_some() {
             expected.push("open");

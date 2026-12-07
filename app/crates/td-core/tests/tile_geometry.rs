@@ -316,6 +316,12 @@ fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_open_from_cover_and
         (722, 145), // 4x3 grid 3x1 (very wide short)
         (968, 145), // 4x3 grid 4x1 (widest one-row)
         (968, 306), // 4x3 grid 4x2 (very large)
+        (968, 226), // 4x4 grid 4x2 (short and wide)
+        (722, 226), // 4x4 grid 3x2
+        (476, 226), // 4x4 grid 2x2
+        (968, 105), // 4x4 grid 4x1 (short one-row)
+        (722, 105), // 4x4 grid 3x1
+        (476, 105), // 4x4 grid 2x1
     ];
 
     for style in styles {
@@ -618,7 +624,7 @@ fn two_row_spotify_tiles_draw_everything_and_one_row_tiles_add_progress_only() {
             assert_eq!(layout.part_at(x, y, 2), None, "not a tap part");
             assert!(layout.text_h >= 44, "{style} {w}x{h} keeps the title");
         }
-        // 3x1 and 4x1: the control row plus progress, no volume or Like.
+        // 3x1 and 4x1: the control row plus progress, no volume slider or Like.
         for (w, h) in [(722, 145), (968, 145)] {
             let layout = now_playing_layout_for(w, h, style, "spotify");
             assert_eq!(
@@ -800,5 +806,79 @@ fn now_playing_layout_for_keeps_plain_geometry_for_empty_and_unknown_variants() 
             assert_eq!(now_playing_layout_for(w, h, style, ""), plain);
             assert_eq!(now_playing_layout_for(w, h, style, "other"), plain);
         }
+    }
+}
+
+#[test]
+fn wide_spotify_tiles_on_a_4x4_grid_get_volume() {
+    use td_core::live::now_playing_layout_for;
+
+    let screen = ScreenSize { w: 1024, h: 600 };
+    let size = |cell| {
+        let rect = cell_rect(screen, false, [4, 4], cell).unwrap();
+        (rect.w, rect.h)
+    };
+    // The operator's Tiles: 4x2 and 4x1 on a 4x4 grid.
+    assert_eq!(size([0, 0, 2, 4]), (968, 226));
+    assert_eq!(size([0, 0, 1, 4]), (968, 105));
+
+    for style in ["split", "poster", "pads", "text"] {
+        // A 2-row Tile, 4, 3 or 2 columns wide: the volume slider, its steps and Like.
+        for cols in [4, 3, 2] {
+            let (w, h) = size([0, 0, 2, cols]);
+            let layout = now_playing_layout_for(w, h, style, "spotify");
+            assert!(layout.shuffle_repeat, "{style} {w}x{h}");
+            let volume = layout
+                .volume
+                .unwrap_or_else(|| panic!("{style} {w}x{h} draws the volume slider"));
+            let (x, y) = center(volume);
+            assert_eq!(layout.slider_at(x, y, 2), Some(("volume", volume)));
+            let [down, up] = layout.volume_steps.expect("the steps beside the slider");
+            for (rect, part) in [(down, "volume_down"), (up, "volume_up")] {
+                let (x, y) = center(rect);
+                assert_eq!(layout.part_at(x, y, 2), Some(part), "{style} {w}x{h}");
+            }
+            assert!(layout.like.is_some(), "{style} {w}x{h} Like");
+            assert!(layout.text_h >= 44, "{style} {w}x{h} keeps the title");
+            // 4 and 3 columns keep the seek bar beside or under the volume row.
+            if cols > 2 {
+                assert!(
+                    layout.progress.is_some() && layout.time.is_some(),
+                    "{style} {w}x{h} seek bar"
+                );
+            }
+        }
+
+        // The 4x1 row: no slider, but the volume steps between the title and the controls.
+        let (w, h) = size([0, 0, 1, 4]);
+        let layout = now_playing_layout_for(w, h, style, "spotify");
+        assert_eq!(layout.volume, None, "{style} {w}x{h}");
+        let controls = spotify_controls(&layout);
+        assert_eq!(controls.len(), 5, "{style} {w}x{h} five controls");
+        let [down, up] = layout
+            .volume_steps
+            .unwrap_or_else(|| panic!("{style} {w}x{h} draws the volume steps"));
+        let text_right = layout.text_x + i32::from(layout.text_w);
+        assert!(
+            down.x >= text_right,
+            "{style} {w}x{h} {down:?} right of the title"
+        );
+        assert!(
+            up.x + i32::from(up.w) <= controls[0].1.x,
+            "{style} {w}x{h} {up:?} left of the controls"
+        );
+        for (rect, part) in [(down, "volume_down"), (up, "volume_up")] {
+            assert!(
+                rect.w >= 44 && rect.h >= 44,
+                "{style} {w}x{h} {part} {rect:?}"
+            );
+            let (x, y) = center(rect);
+            assert_eq!(layout.part_at(x, y, 2), Some(part), "{style} {w}x{h}");
+            assert_eq!(layout.part_at(x, y, 0), None, "{style} {w}x{h} idle");
+        }
+        assert!(
+            layout.text_w >= 2 * 140,
+            "{style} {w}x{h} the title keeps room to read"
+        );
     }
 }
