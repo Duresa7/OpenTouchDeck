@@ -654,3 +654,31 @@ fn cliproxy_set_enabled_keeps_the_saved_url_as_written_and_its_key() {
         "fixture-key"
     );
 }
+
+/// A Bar Tile takes a fraction from 0 to 1, and the Device refuses anything else. No "Draw as"
+/// choice may pair a Bar with a percent stream, which runs from 0 to 100.
+#[test]
+fn draw_as_never_offers_a_bar_for_a_percent_stream() {
+    use td_core::tile_catalog::{Draw, ENTRIES};
+    let r = registry(Recorder::default(), None);
+    let mut checked = 0;
+    for summary in r.list() {
+        for entry in ENTRIES.iter().filter(|e| e.source == summary.id) {
+            for shows in entry.shows.iter().filter(|s| s.draw.contains(&Draw::Bar)) {
+                let stream = summary.streams.iter().find(|d| d.id == shows.field);
+                assert_ne!(
+                    stream.and_then(|d| d.unit.as_deref()),
+                    Some("%"),
+                    "{} offers a Bar for the percent stream {}",
+                    entry.id,
+                    shows.field
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(
+        checked > 0,
+        "the catalog has entries for the registered Integrations"
+    );
+}

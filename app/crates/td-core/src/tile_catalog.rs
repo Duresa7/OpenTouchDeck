@@ -82,8 +82,9 @@ impl Entry {
 }
 
 const NUM_GRAPH: &[Draw] = &[Draw::Number, Draw::Graph];
-// A usage limit: its number, a bar, or a graph with the limit's warn line.
-const LIMIT: &[Draw] = &[Draw::Number, Draw::Bar, Draw::Graph];
+// A usage limit: its number, or a graph with the limit's warn line. Not a bar: a limit's stream
+// is a percent from 0 to 100, and a bar takes a fraction from 0 to 1.
+const LIMIT: &[Draw] = &[Draw::Number, Draw::Graph];
 const TEXT: &[Draw] = &[];
 
 const fn one(field: &'static str, old: &'static str, draw: &'static [Draw]) -> [Shows; 1] {
@@ -574,10 +575,11 @@ mod tests {
         assert_eq!(names("this_pc:disk"), ["Busy", "Read", "Write"]);
         assert_eq!(names("cliproxyapi:requests"), ["All", "OK", "Failed"]);
         assert_eq!(names("cliproxyapi:status"), ["Status", "Plan"]);
-        // A usage limit can be drawn as a graph, which carries its warn line.
+        // A usage limit can be drawn as a graph, which carries its warn line, but not as a bar,
+        // which takes a fraction rather than its percent.
         assert_eq!(
             entry("cliproxyapi:limit5").unwrap().shows[0].draw,
-            [Draw::Number, Draw::Bar, Draw::Graph]
+            [Draw::Number, Draw::Graph]
         );
         let ram_used = classify(&widget("this_pc", "ram_used_bytes", None)).unwrap();
         assert_eq!(
