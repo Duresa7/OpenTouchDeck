@@ -6,6 +6,7 @@ import { Focus } from "page.slint";
 import { InfoTip } from "info-tip.slint";
 import { IconPicker, IconResults } from "editor-icon-picker.slint";
 import { ActionGlyph, Icons } from "action-glyphs.slint";
+import { LookPreview } from "look-picker.slint";
 
 // Keyboard tests read the focused editor area, including the toolbar.
 export global EditorFocus {
@@ -23,6 +24,8 @@ export global EditorFocus {
 export struct EditorField { key: string, label: string, value: string, hint: string }
 export struct PresetChoice { integration: string, id: string, label: string }
 export struct GifSupport { enabled: bool, reason: string }
+// One look the selected Tile can take: its id ("bar", "graph", …) and its name ("Bar").
+export struct LookChoice { id: string, name: string }
 // The Tile action picker. Rust filters the rows; a header row names the source below it.
 export struct PickerSource { id: string, name: string }
 export struct PickerRow {
@@ -75,6 +78,11 @@ export global EditorTools {
     callback gif(string);
     callback done();
     callback open-picker(int, int);
+    // The selected Tile's looks, in order, or none when its kind has no looks. `look` is the
+    // current one. set-look applies one as an undoable edit (a style, or Graph for a PC meter).
+    in property <[LookChoice]> looks;
+    in property <string> look;
+    callback set-look(string);
     // The docked picker: "" closed, "add" (titled Add Tile) or "action" (the selected Tile).
     in-out property <string> picker;
     // The picker shows the chosen action's page instead of the list.
@@ -704,6 +712,258 @@ component LocalSegmented inherits Rectangle {
                 }
             }
             LocalRing { show: keys.has-focus; width: parent.width + 8px; height: parent.height + 8px; }
+        }
+    }
+}
+
+// One visual Look choice: a scaled 1x1 live Tile preview with its name underneath.
+component LookOption inherits Rectangle {
+    in property <LookChoice> choice;
+    in property <bool> selected;
+    in property <bool> tab-stop;
+    in property <bool> inert;
+    in property <bool> now-playing;
+    in property <string> tile-label;
+    in property <length> preview-w;
+    in property <length> preview-h;
+    in-out property <bool> moving;
+    callback chosen();
+    callback move(int);
+    callback jump(int);
+
+    changed selected => {
+        if self.selected && self.moving {
+            self.moving = false;
+            keys.focus();
+        }
+    }
+
+    accessible-role: radio-button;
+    accessible-label: self.inert ? "" : "Look: " + self.choice.name;
+    accessible-checkable: true;
+    accessible-checked: self.selected;
+    accessible-enabled: !self.inert;
+    accessible-action-default => {
+        if !root.inert {
+            root.chosen();
+        }
+    }
+    forward-focus: keys;
+
+    border-radius: Theme.radius + 4px;
+    background: self.selected
+        ? Theme.selected
+        : touch.has-hover && !self.inert
+        ? Theme.hover
+        : Theme.high-contrast
+        ? Theme.contrast.window
+        : transparent;
+    border-width: self.selected
+        ? 2px
+        : (Theme.high-contrast || (touch.has-hover && !self.inert)) ? 1px : 0px;
+    border-color: self.selected
+        ? Theme.accent
+        : Theme.high-contrast
+        ? Theme.contrast.window-text
+        : Theme.stroke-strong;
+    animate background, border-color {
+        duration: Theme.fade(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    transform-scale: touch.pressed && !self.inert && !Theme.reduce-motion ? 0.97 : 1;
+    animate transform-scale {
+        duration: Theme.move(120ms);
+        easing: cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
+    VerticalLayout {
+        padding: 4px;
+        spacing: 4px;
+        alignment: start;
+
+        LookPreview {
+            width: root.preview-w;
+            height: root.preview-h;
+            style: root.choice.id;
+            now-playing: root.now-playing;
+            selected: root.selected;
+            tile-label: root.tile-label;
+            unit: root.preview-w / 230;
+        }
+
+        Text {
+            accessible-role: none;
+            width: root.preview-w;
+            text: root.choice.name;
+            font-size: Theme.caption;
+            color: root.selected
+                ? Theme.selected-text
+                : touch.has-hover && !root.inert
+                ? Theme.text
+                : Theme.secondary-text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    keys := FocusScope {
+        enabled: !root.inert;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.tab-stop;
+        key-pressed(event) => {
+            if root.inert { return reject; }
+            if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                Theme.keyboard();
+                root.chosen();
+                return accept;
+            }
+            if event.text == Key.RightArrow || event.text == Key.DownArrow {
+                Theme.keyboard();
+                root.move(1);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.UpArrow {
+                Theme.keyboard();
+                root.move(-1);
+                return accept;
+            }
+            if event.text == Key.Home {
+                Theme.keyboard();
+                root.jump(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                Theme.keyboard();
+                root.jump(-1);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            EditorFocus.report("picker", self.has-focus);
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            } else {
+                root.moving = false;
+            }
+        }
+    }
+
+    // Above the focus scope, so the first click applies immediately.
+    touch := TouchArea {
+        enabled: !root.inert;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => {
+            Theme.pointer();
+            root.moving = false;
+            root.chosen();
+            keys.focus();
+        }
+    }
+
+    LocalRing {
+        show: keys.has-focus;
+        radius: root.border-radius;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+    }
+}
+
+// A wrapping radio group of live Tile look previews. One tab stop; arrow keys move and apply.
+component LookPicker inherits Rectangle {
+    in property <[LookChoice]> looks;
+    in property <string> current;
+    in property <string> tile-label;
+    in property <string> action-source;
+    in property <bool> inert;
+    callback chose(string);
+
+    property <bool> moving;
+    property <length> pad: 4px;
+    property <length> gap: 8px;
+    property <length> inner-w: max(56px, self.width - 2 * self.pad);
+    // About 88 px at 1x text (96 px with card chrome), scaled gently for large text, clamped to
+    // the available width so narrow panels never overflow horizontally.
+    property <length> preview-w: min(88px * min(1.5, Theme.icon-scale), max(48px, self.inner-w - 8px));
+    property <length> preview-h: self.preview-w * 145 / 230;
+    property <length> card-w: self.preview-w + 8px;
+    property <length> label-h: max(Theme.caption * 1.35, label-tallest.preferred-height);
+    property <length> card-h: self.preview-h + self.label-h + 12px;
+    property <int> cols: max(1, floor((self.inner-w + self.gap) / (self.card-w + self.gap)));
+    property <int> rows: max(1, ceil(self.looks.length / self.cols));
+
+    // Disambiguate the shared "split" id between PC meter and Now playing.
+    property <bool> is-now-playing-family:
+        self.action-source == "media"
+        || (self.looks.length > 0 && (
+            self.looks[0].id == "poster"
+            || self.looks[0].id == "pads"
+            || self.looks[0].id == "text"
+        ))
+        || (self.looks.length > 1 && (
+            self.looks[1].id == "poster"
+            || self.looks[1].id == "pads"
+            || self.looks[1].id == "text"
+        ));
+
+    // Ensure at least one item stays in the tab order even if `current` is absent or unmatched.
+    property <bool> has-current:
+        (self.looks.length > 0 && self.looks[0].id == self.current)
+        || (self.looks.length > 1 && self.looks[1].id == self.current)
+        || (self.looks.length > 2 && self.looks[2].id == self.current)
+        || (self.looks.length > 3 && self.looks[3].id == self.current)
+        || (self.looks.length > 4 && self.looks[4].id == self.current)
+        || (self.looks.length > 5 && self.looks[5].id == self.current);
+
+    accessible-role: radio-group;
+    accessible-label: self.inert ? "" : "Look";
+    min-width: 0px;
+    height: 2 * self.pad + self.rows * self.card-h + max(0, self.rows - 1) * self.gap;
+
+    Rectangle {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        label-tallest := HorizontalLayout {
+            for item in root.looks: Text {
+                accessible-role: none;
+                width: root.preview-w;
+                text: item.name;
+                font-size: Theme.caption;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    for item[i] in root.looks: LookOption {
+        x: root.pad + mod(i, root.cols) * (root.card-w + root.gap);
+        y: root.pad + floor(i / root.cols) * (root.card-h + root.gap);
+        width: root.card-w;
+        height: root.card-h;
+        choice: item;
+        selected: item.id == root.current;
+        tab-stop: item.id == root.current || (i == 0 && !root.has-current);
+        inert: root.inert;
+        now-playing: root.is-now-playing-family || item.name == "Classic";
+        tile-label: root.tile-label;
+        preview-w: root.preview-w;
+        preview-h: root.preview-h;
+        moving <=> root.moving;
+        chosen => { root.chose(item.id); }
+        move(step) => {
+            if !root.inert && root.looks.length > 1 {
+                root.moving = true;
+                root.chose(root.looks[mod(i + step + root.looks.length, root.looks.length)].id);
+            }
+        }
+        jump(target) => {
+            if !root.inert && root.looks.length > 0 {
+                let next = target < 0 ? root.looks.length - 1 : min(target, root.looks.length - 1);
+                if next != i {
+                    root.moving = true;
+                    root.chose(root.looks[next].id);
+                }
+            }
         }
     }
 }
@@ -1339,6 +1599,18 @@ export component TilePicker inherits Rectangle {
                                     index: EditorTools.picker-page.draw-index;
                                     chose(i) => { EditorTools.picker-draw(i); }
                                 }
+                            }
+                        }
+                        if EditorTools.looks.length > 0: VerticalLayout {
+                            spacing: 4px;
+                            Body { accessible-role: none; text: "Look"; }
+                            LookPicker {
+                                inert: root.closing;
+                                looks: EditorTools.looks;
+                                current: EditorTools.look;
+                                tile-label: EditorTools.state.label;
+                                action-source: EditorTools.state.action-source;
+                                chose(id) => { EditorTools.set-look(id); }
                             }
                         }
                         for field in EditorTools.fields: VerticalLayout {

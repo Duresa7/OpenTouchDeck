@@ -69,6 +69,7 @@ fn page(assets: &[&str]) -> View {
                 render: None,
                 unit: None,
                 warn: None,
+                style: None,
                 live: Vec::new(),
                 asset: Some((*asset).into()),
                 gif: false,
@@ -77,6 +78,7 @@ fn page(assets: &[&str]) -> View {
                 pressed: false,
                 modifier: ModifierLook::Off,
                 dim_when_offline: false,
+                widget: None,
             })
             .collect(),
         modifiers: [ModState::Off; 4],

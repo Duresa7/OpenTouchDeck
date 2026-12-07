@@ -8,8 +8,9 @@ mod worker;
 use serde::{Deserialize, Serialize};
 pub(crate) use session::GifSource;
 pub use session::{
-    AddKind, AddTarget, GifEdit, GifPreview, GifProblem, GifWork, NewLayout, Notice, PendingSend,
-    SaveState, SendReceipt, Session, SessionError, StreamChoice,
+    AddKind, AddTarget, GifEdit, GifPreview, GifProblem, GifWork, Look, NewLayout, Notice,
+    PendingSend, SaveState, SendReceipt, Session, SessionError, StreamChoice, current_look,
+    family_looks, tile_looks,
 };
 use std::{collections::BTreeMap, io, path::PathBuf};
 use td_core::{

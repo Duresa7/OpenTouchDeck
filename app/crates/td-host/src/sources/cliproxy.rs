@@ -776,6 +776,10 @@ impl CliProxy {
         }
         self.last.clone()
     }
+
+    pub(crate) fn accounts(&self) -> &[Account] {
+        &self.info.accounts
+    }
 }
 
 impl Source for CliProxy {

@@ -272,9 +272,9 @@ An invalid file supplied from elsewhere keeps its first line, so it fails with
 
 ## Rule keys
 
-Every failure carries one of these keys. The firmware parser and the Rust validator
-emit the same keys, so all three run the same invalid examples. Keys name the rule,
-and the message names the place. A layout that breaks several rules reports several
+Every failure carries one of these keys. Firmware, Rust and Node run the shared
+invalid examples. Rust and Node also run the fixtures in `examples/invalid/schema4/`.
+Keys name the rule, and the message names the place. A layout that breaks several rules reports several
 keys. Rules whose key starts with `file.` or `json.` apply to the file's text, and
 `schema/check-layouts.test.mjs` checks this table against the validator.
 
@@ -311,6 +311,7 @@ keys. Rules whose key starts with `file.` or `json.` apply to the file's text, a
 | `tile.streams` | A Live tile declares a stream or type its renderer does not accept, or omits a required stream. Other Tiles declare no streams. |
 | `tile.input` | A Tile sets `input` to something other than `true` or sets it outside a `bar` with a `widget` action. |
 | `tile.unit` | The graph's `unit` exceeds 8 UTF-8 bytes. |
+| `tile.style` | The Tile's renderer does not support the supplied style. |
 | `icon.format` | `icon` must be `null`, a known `lv:` name, or `file:` and 16 lowercase hexadecimal digits. This rule also covers invalid `asset` or `render` values, a `gif` without an Asset, and an Asset on a `bar` or `now-playing` Tile. |
 | `action.sink` | A key or consumer action has a sink other than `link` or `bluetooth`, or target validation finds Bluetooth unsupported. |
 | `action.type` | An action `type` is missing, or is not one of the nine types. |

@@ -30,6 +30,7 @@ fn command_layout() -> Vec<u8> {
                 streams: None,
                 unit: None,
                 warn: None,
+                style: None,
                 input: false,
                 action: Action::Command {
                     program: "example-command".into(),

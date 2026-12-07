@@ -15,7 +15,8 @@
       "enum": [
         1,
         2,
-        3
+        3,
+        4
       ],
       "x-rules": {
         "enum": "layout.schema-version"
@@ -276,7 +277,8 @@
             "gif",
             "graph",
             "bar",
-            "now-playing"
+            "now-playing",
+            "meter"
           ],
           "x-rules": {
             "enum": "icon.format"
@@ -297,6 +299,7 @@
         "warn": {
           "type": "number"
         },
+        "style": true,
         "input": {
           "const": true,
           "x-rules": {
@@ -566,7 +569,8 @@
                       "asset": false,
                       "render": false,
                       "streams": false,
-                      "input": false
+                      "input": false,
+                      "style": false
                     },
                     "type": "object"
                   },
@@ -584,7 +588,7 @@
       "if": {
         "properties": {
           "schema": {
-            "enum": [2, 3]
+            "enum": [2, 3, 4]
           }
         }
       },
@@ -716,6 +720,134 @@
                   },
                   "else": {
                     "properties": { "unit": false, "warn": false }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "schema": { "const": 4 } } },
+      "then": {
+        "properties": {
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tiles": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "style": {
+                        "type": "string",
+                        "pattern": "^[^\\x00-\\x1F\\x7F]*$",
+                        "x-rules": {
+                          "pattern": "string.control-character"
+                        }
+                      }
+                    },
+                    "allOf": [
+                      {
+                        "if": { "required": ["style"], "properties": { "style": { "type": "string" } } },
+                        "then": {
+                          "required": ["render"],
+                          "x-rules": { "required": "tile.style" },
+                          "properties": {
+                            "render": {
+                              "enum": ["meter", "bar", "now-playing"],
+                              "x-rules": { "enum": "tile.style" }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "required": ["render", "style"],
+                          "properties": {
+                            "render": { "const": "meter" },
+                            "style": { "type": "string" }
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "style": {
+                              "enum": ["ring", "bar", "hero", "blocks", "arc", "level", "split", "matrix"],
+                              "x-rules": { "enum": "tile.style" }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "required": ["render", "style"],
+                          "properties": {
+                            "render": { "const": "bar" },
+                            "style": { "type": "string" }
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "style": {
+                              "enum": ["pill", "rail", "fader", "steps"],
+                              "x-rules": { "enum": "tile.style" }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "required": ["render", "style"],
+                          "properties": {
+                            "render": { "const": "now-playing" },
+                            "style": { "type": "string" }
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "style": {
+                              "enum": ["split", "poster", "pads", "text"],
+                              "x-rules": { "enum": "tile.style" }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schema": { "enum": [2, 3] }
+        }
+      },
+      "then": {
+        "properties": {
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tiles": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "style": false,
+                      "render": {
+                        "not": { "const": "meter" },
+                        "x-rules": { "not": "icon.format" }
+                      }
+                    }
                   }
                 }
               }

@@ -208,14 +208,22 @@ impl Integration for ThisPc {
             actions: vec!["refresh".into()],
             presets: STREAMS
                 .iter()
-                .map(|(id, name, _)| PresetTile {
-                    id: (*id).into(),
-                    name: (*name).into(),
-                    action: json!({"type":"widget","source":"this_pc","field":id,"account":""}),
-                    render: Some(TileRender::Graph),
-                    streams: None,
-                    warn: None,
-                    input: false,
+                .map(|(id, name, _)| {
+                    let meter = matches!(*id, "cpu_pct" | "ram_pct");
+                    PresetTile {
+                        id: (*id).into(),
+                        name: (*name).into(),
+                        action: json!({"type":"widget","source":"this_pc","field":id,"account":""}),
+                        render: Some(if meter {
+                            TileRender::Meter
+                        } else {
+                            TileRender::Graph
+                        }),
+                        streams: None,
+                        warn: None,
+                        style: meter.then(|| "split".into()),
+                        input: false,
+                    }
                 })
                 .collect(),
         }

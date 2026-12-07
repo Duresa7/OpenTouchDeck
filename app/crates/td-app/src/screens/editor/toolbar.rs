@@ -1,10 +1,10 @@
 //! Toolbar fields map directly to typed edits. File picking and reads run off the UI thread.
 use super::*;
-use crate::{EditorField, EditorTools, GifSupport, PresetChoice, ToolbarState};
+use crate::{EditorField, EditorTools, GifSupport, LookChoice, PresetChoice, ToolbarState};
 use slint::ComponentHandle;
 use td_companion::{
     devices::{ControlLayout, ControlLayoutUnavailable},
-    editor::{ActionField, GifEdit, GifWork},
+    editor::{ActionField, GifEdit, GifWork, current_look, tile_looks},
     features::assets::Fit,
 };
 use td_core::{
@@ -18,6 +18,7 @@ impl Screens {
         let tools = ui.global::<EditorTools>();
         tools.set_fields(ModelRc::from(self.editor.models.fields.clone()));
         tools.set_presets(ModelRc::from(self.editor.models.presets.clone()));
+        tools.set_looks(ModelRc::from(self.editor.models.looks.clone()));
         on!(
             self,
             tools,
@@ -99,6 +100,14 @@ impl Screens {
             }
         });
         on!(self, tools, on_pick_gif, |s, add: bool| s.pick_gif(add));
+        on!(self, tools, on_set_look, |s, look: SharedString| {
+            if let Some(tile) = s.with_shown(|view, _| view.tile.clone()).flatten() {
+                s.dispatch(Command::SetLook {
+                    tile,
+                    look: look.into(),
+                });
+            }
+        });
     }
 
     pub(super) fn open_picker(&self, row: i32, col: i32) {
@@ -170,6 +179,11 @@ impl Screens {
                 }
             }
             self.show_picker();
+        }
+        let (looks, look) = self.with_shown(|view, _| looks(view)).unwrap_or_default();
+        sync(&self.editor.models.looks, looks);
+        if tools.get_look() != look.as_str() {
+            tools.set_look(look.into());
         }
         let presets = self
             .handle
@@ -475,6 +489,25 @@ fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<Ed
         _ => {}
     }
     (state, fields)
+}
+/// The selected Tile's looks and its current one; none for a Tile without looks.
+pub(super) fn looks(view: &EditorView) -> (Vec<LookChoice>, String) {
+    let Some(tile) = current(view).and_then(|(_, _, page)| {
+        page.tiles
+            .iter()
+            .find(|t| Some(&t.tile.id) == view.tile.as_ref())
+    }) else {
+        return Default::default();
+    };
+    let tile = &tile.tile;
+    let looks = tile_looks(tile)
+        .iter()
+        .map(|look| LookChoice {
+            id: look.id.into(),
+            name: look.name.into(),
+        })
+        .collect();
+    (looks, current_look(tile).unwrap_or_default().to_owned())
 }
 fn field(key: &str, label: &str, value: impl Into<String>, hint: &str) -> EditorField {
     EditorField {

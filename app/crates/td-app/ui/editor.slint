@@ -4,6 +4,7 @@
 import { EditorTools, EditorToolbar, EditorPopover, EditorFocus, TilePicker } from "editor-toolbar.slint";
 import { ApprovalNotice } from "editor-approvals.slint";
 import { DeckTheme } from "deck-theme.slint";
+import { SampleTileLook } from "look-picker.slint";
 export { EditorFocus }
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
@@ -40,6 +41,13 @@ export struct CanvasTile {
     label: string,
     icon: image,
     has-icon: bool,
+    // Live renderer ("meter", "bar", "now-playing", "graph", "gif"), or "" for a plain Tile.
+    render: string,
+    // Resolved look id ("ring", "bar", "pill", "poster", "graph", ...), or "" when none applies.
+    style: string,
+    // Stream unit ("%", "bytes/s", "bytes", ...) for Graph Tiles, or "".
+    unit: string,
+    now-playing: bool,
     x: float,
     y: float,
     w: float,
@@ -749,6 +757,8 @@ component DeviceCanvas inherits Rectangle {
 
                 for tile in root.tiles: tile-box := Rectangle {
                     property <bool> dragged: root.dragging == tile.id;
+                    property <bool> styled: tile.render == "meter" || tile.render == "bar"
+                        || tile.render == "now-playing" || tile.render == "graph";
                     property <length> base-x: tile.x * root.sw;
                     property <length> base-y: tile.y * root.sh;
                     accessible-role: button;
@@ -766,50 +776,80 @@ component DeviceCanvas inherits Rectangle {
                         easing: cubic-bezier(0.23, 1, 0.32, 1);
                     }
                     opacity: self.dragged ? 0.85 : 1;
-                    border-radius: 8px * root.scale;
-                    background: tile.selected && !root.preview ? Device.tile-selected : Device.tile;
-                    border-width: tile.selected && !root.preview ? 2px : Theme.high-contrast ? 1px : 0;
+                    border-radius: self.styled ? DeckTheme.tile-radius * 1px * root.scale : 8px * root.scale;
+                    background: self.styled
+                        ? DeckTheme.tile
+                        : (tile.selected && !root.preview ? Device.tile-selected : Device.tile);
+                    border-width: self.styled ? 0px : (tile.selected && !root.preview ? 2px : Theme.high-contrast ? 1px : 0);
                     border-color: tile.selected ? Theme.canvas-mark : Theme.canvas-line;
+
+                    if tile-box.styled: SampleTileLook {
+                        width: parent.width;
+                        height: parent.height;
+                        render: tile.render;
+                        style: tile.style;
+                        now-playing: tile.now-playing;
+                        tile-label: tile.label;
+                        tile-unit: tile.unit;
+                        unit: root.scale * 1px;
+                    }
+
+                    if !tile-box.styled: plain-face := Rectangle {
+                        accessible-role: none;
+                        width: parent.width;
+                        height: parent.height;
+                        property <length> caption-height: tile.label == "" ? 0px : min(self.height * 0.4, caption.preferred-height);
+                        property <length> icon-gap: tile.label == "" ? 0px : min(self.height * 0.1, DeckTheme.media-gap * 1px * root.scale);
+                        property <length> icon-size: min(DeckTheme.image-icon-size * 1px * root.scale,
+                            min(self.width - 8px, self.height - self.caption-height - self.icon-gap));
+                        property <length> icon-top: (self.height - self.icon-size - self.icon-gap - self.caption-height) / 2;
+                        if tile.has-icon: Image {
+                            accessible-role: none;
+                            source: tile.icon;
+                            image-fit: contain;
+                            x: (plain-face.width - self.width) / 2;
+                            y: plain-face.icon-top;
+                            width: plain-face.icon-size;
+                            height: plain-face.icon-size;
+                        }
+                        caption := Text {
+                            accessible-role: none;
+                            x: 4px;
+                            y: tile.has-icon ? plain-face.icon-top + plain-face.icon-size + plain-face.icon-gap : 0px;
+                            width: parent.width - 8px;
+                            height: tile.has-icon ? plain-face.caption-height : parent.height;
+                            text: tile.label;
+                            color: Device.text;
+                            font-size: max(7px, 18px * root.scale);
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            overflow: elide;
+                        }
+                    }
+
+                    // Styled Tiles paint fills out to their edge, so the selection and contrast
+                    // outlines sit on top of the look.
+                    if tile-box.styled && ((tile.selected && !root.preview) || Theme.high-contrast): Rectangle {
+                        accessible-role: none;
+                        width: parent.width;
+                        height: parent.height;
+                        border-radius: tile-box.border-radius;
+                        border-width: tile.selected && !root.preview ? 2px : 1px;
+                        border-color: tile.selected && !root.preview ? Theme.canvas-mark : Theme.canvas-line;
+                    }
 
                     // In a contrast theme the selection is two-tone: the light mark, then a black
                     // line inside it, so it reads on the Tile's fill and on the canvas alike.
                     if Theme.high-contrast && tile.selected && !root.preview: Rectangle {
+                        accessible-role: none;
                         x: 2px;
                         y: 2px;
                         width: parent.width - 4px;
                         height: parent.height - 4px;
-                        border-radius: max(0px, 8px * root.scale - 2px);
+                        border-radius: max(0px, tile-box.border-radius - 2px);
                         border-width: 1px;
                         border-color: Device.bezel;
-                    }
-
-                    property <length> caption-height: tile.label == "" ? 0px : min(self.height * 0.4, caption.preferred-height);
-                    property <length> icon-gap: tile.label == "" ? 0px : min(self.height * 0.1, DeckTheme.media-gap * 1px * root.scale);
-                    property <length> icon-size: min(DeckTheme.image-icon-size * 1px * root.scale,
-                        min(self.width - 8px, self.height - self.caption-height - self.icon-gap));
-                    property <length> icon-top: (self.height - self.icon-size - self.icon-gap - self.caption-height) / 2;
-                    if tile.has-icon: Image {
-                        accessible-role: none;
-                        source: tile.icon;
-                        image-fit: contain;
-                        x: (tile-box.width - self.width) / 2;
-                        y: tile-box.icon-top;
-                        width: tile-box.icon-size;
-                        height: tile-box.icon-size;
-                    }
-                    caption := Text {
-                        accessible-role: none;
-                        x: 4px;
-                        y: tile.has-icon ? tile-box.icon-top + tile-box.icon-size + tile-box.icon-gap : 0px;
-                        width: parent.width - 8px;
-                        height: tile.has-icon ? tile-box.caption-height : parent.height;
-                        text: tile.label;
-                        color: Device.text;
-                        font-size: max(7px, 18px * root.scale);
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                        overflow: elide;
                     }
 
                     if tile.gif-status != "": Text {
@@ -881,12 +921,13 @@ component DeviceCanvas inherits Rectangle {
                     }
 
                     if tile.selected && keys.has-focus && !root.preview && Theme.via-keyboard: Rectangle {
+                        accessible-role: none;
                         x: -4px;
                         y: -4px;
                         width: parent.width + 8px;
                         height: parent.height + 8px;
                         border-width: 2px;
-                        border-radius: 8px * root.scale + 4px;
+                        border-radius: tile-box.border-radius + 4px;
                         border-color: Theme.canvas-focus;
                     }
                 }

@@ -32,6 +32,8 @@ pub enum EditError {
     SinkNotApplicable,
     LiveActionRequired,
     BarRequired,
+    /// The look isn't one the Tile's renderer offers, such as `fader` on a graph.
+    LookNotApplicable(String),
 }
 impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -59,6 +61,9 @@ pub enum Appearance {
         unit: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warn: Option<GraphWarning>,
+        /// The renderer's style, written only when set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<String>,
         input: bool,
         action: Action,
     },
@@ -126,11 +131,24 @@ pub enum Edit {
         tile: String,
         appearance: Appearance,
     },
+    /// Sets a live Tile's look: a style its renderer offers, or [`GRAPH_LOOK`] to turn a meter
+    /// back into a graph. A meter style on a graph turns it into a meter on the same `value`
+    /// stream. The renderer's default style is stored as no style, so picking it again restores
+    /// the Tile exactly. `unit` is written when the look turns a meter into a graph, from its
+    /// stream; the other looks ignore it.
+    Look {
+        tile: String,
+        look: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+    },
     /// Simultaneous, one-step replacements; keys and values are full wire references.
     ReplaceAssets {
         replacements: BTreeMap<String, String>,
     },
 }
+/// The look that draws a PC meter as the graph it can switch back to.
+pub const GRAPH_LOOK: &str = "graph";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Document(Layout);
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -323,6 +341,7 @@ impl Document {
                 tile.streams = None;
                 tile.unit = None;
                 tile.warn = None;
+                tile.style = None;
                 tile.input = false;
                 match appearance {
                     Appearance::Plain {
@@ -348,6 +367,7 @@ impl Document {
                         streams,
                         unit,
                         warn,
+                        style,
                         input,
                         action,
                     } => {
@@ -358,9 +378,58 @@ impl Document {
                         tile.streams = Some(streams.clone());
                         tile.unit = unit.clone();
                         tile.warn = *warn;
+                        tile.style = style.clone();
                         tile.input = *input;
                         tile.action = action.clone();
                     }
+                }
+            }
+            Edit::Look { tile, look, unit } => {
+                let target = tile_mut(&mut next, tile)?;
+                let refuse = || EditError::LookNotApplicable(look.clone());
+                let from = target.render.ok_or_else(refuse)?;
+                if look == GRAPH_LOOK {
+                    if !matches!(from, TileRender::Graph | TileRender::Meter) {
+                        return Err(refuse());
+                    }
+                    target.style = None;
+                    if from == TileRender::Meter {
+                        target.render = Some(TileRender::Graph);
+                        target.streams =
+                            Some(BTreeMap::from([("value".to_owned(), StreamType::Number)]));
+                        target.unit = unit.clone();
+                    }
+                } else {
+                    let to = if from == TileRender::Graph {
+                        TileRender::Meter
+                    } else {
+                        from
+                    };
+                    if !to.supports_style(look) {
+                        return Err(refuse());
+                    }
+                    if from == TileRender::Graph {
+                        target.render = Some(TileRender::Meter);
+                        // A graph may bind `value` as a series; a meter reads one number.
+                        target.streams =
+                            Some(BTreeMap::from([("value".to_owned(), StreamType::Number)]));
+                    }
+                    target.style =
+                        (to.default_style() != Some(look.as_str())).then(|| look.clone());
+                }
+                next.schema = next.required_schema();
+                // Graph-only fields go only when the meter can't keep them.
+                if from == TileRender::Graph && look != GRAPH_LOOK {
+                    if let Ok(document) = Self::admit(next.clone()) {
+                        return Ok(Change {
+                            document,
+                            created_tile,
+                        });
+                    }
+                    let target = tile_mut(&mut next, tile)?;
+                    target.unit = None;
+                    target.warn = None;
+                    next.schema = next.required_schema();
                 }
             }
             Edit::ReplaceAssets { replacements } => {
@@ -385,6 +454,7 @@ impl Document {
         if matches!(
             edit,
             Edit::Renderer { .. }
+                | Edit::Look { .. }
                 | Edit::Place { .. }
                 | Edit::AddPage { .. }
                 | Edit::RemoveTile { .. }

@@ -193,6 +193,7 @@ mod tests {
             render: None,
             unit: None,
             warn: None,
+            style: None,
             live: Vec::new(),
             asset: None,
             gif: false,
@@ -201,6 +202,7 @@ mod tests {
             pressed: false,
             modifier: ModifierLook::Off,
             dim_when_offline: false,
+            widget: None,
         }
     }
 
@@ -557,5 +559,57 @@ mod tests {
             label.absolute_position().y >= headline.absolute_position().y + headline.size().height
         );
         assert!(status.absolute_position().x >= label.absolute_position().x + label.size().width);
+    }
+
+    #[test]
+    fn a_plain_widget_tile_draws_its_value_and_reads_stale_with_a_word() {
+        let mut widget = tile("CPU", TileIcon::None);
+        widget.widget = Some(td_virtual::WidgetValue {
+            value: "62%".into(),
+            caption: "Load".into(),
+            bar: 0.62,
+            stale: false,
+        });
+        let (ui, rows) = shown(vec![widget.clone()]);
+        assert_eq!(rows[0].live.kind, crate::DeckLiveKind::Widget);
+        assert_eq!(rows[0].live.headline, "62%");
+        assert_eq!(rows[0].live.caption, "Load");
+        assert_eq!(rows[0].live.widget_bar, 0.62);
+        assert!(!rows[0].live.stale);
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(800.0, 450.0));
+        mock_elapsed_time(Duration::ZERO);
+        let find = |ui: &VirtualWindow, id: &str| ElementHandle::find_by_element_id(ui, id).next();
+        let value = find(&ui, "WidgetTile::widget-value").expect("the value draws");
+        let caption = find(&ui, "WidgetTile::widget-caption").expect("the caption draws");
+        assert!(value.size().width > 0.0 && caption.size().width > 0.0);
+        assert!(caption.absolute_position().y >= value.absolute_position().y + value.size().height);
+        assert!(find(&ui, "WidgetTile::widget-status").is_none());
+        // The Tile is still one button named for its label, and the value doesn't leak into it.
+        let button = ElementHandle::find_by_accessible_label(&ui, "CPU")
+            .next()
+            .expect("the Tile stays one button");
+        assert_eq!(button.accessible_label().unwrap(), "CPU");
+
+        widget.widget.as_mut().unwrap().stale = true;
+        render(&ui, &view(vec![widget]));
+        mock_elapsed_time(Duration::from_millis(16));
+        let row = ui.get_tiles().row_data(0).unwrap();
+        assert!(row.live.stale);
+        assert_eq!(row.live.status, "Stale");
+        let status = find(&ui, "WidgetTile::widget-status").expect("stale shows a word");
+        assert!(status.size().width > 0.0);
+        assert!(find(&ui, "WidgetTile::widget-value").is_some());
+    }
+
+    #[test]
+    fn a_plain_widget_tile_without_a_value_shows_dashes_and_its_label() {
+        let mut widget = tile("CPU", TileIcon::None);
+        widget.widget = Some(td_virtual::WidgetValue::default());
+        let (_ui, rows) = shown(vec![widget]);
+        assert_eq!(rows[0].live.kind, crate::DeckLiveKind::Widget);
+        assert_eq!(rows[0].live.headline, "");
+        assert_eq!(rows[0].live.caption, "");
+        assert_eq!(rows[0].live.widget_bar, -1.0);
     }
 }

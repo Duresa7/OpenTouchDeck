@@ -20,6 +20,7 @@ pub fn system_clock_locale() -> ClockLocale {
 }
 use parking_lot::Mutex;
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
@@ -107,6 +108,7 @@ pub struct TileView {
     pub render: Option<TileRender>,
     pub unit: Option<String>,
     pub warn: Option<GraphWarning>,
+    pub style: Option<String>,
     pub live: Vec<LiveStreamView>,
     pub asset: Option<String>,
     pub gif: bool,
@@ -118,6 +120,30 @@ pub struct TileView {
     pub modifier: ModifierLook,
     /// Launch, Open, Command and Widget Tiles fade while the Companion is offline.
     pub dim_when_offline: bool,
+    /// A plain Widget Tile (no renderer) draws the built-in widget: its latest `widget.set`
+    /// value, or the empty widget until one arrives. `None` for every other Tile.
+    pub widget: Option<WidgetValue>,
+}
+
+/// The latest value of a Tile that uses the built-in widget.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct WidgetValue {
+    pub value: String,
+    pub caption: String,
+    pub bar: f64,
+    pub stale: bool,
+}
+
+impl Default for WidgetValue {
+    /// The Firmware's empty widget: no value or caption, and no bar.
+    fn default() -> Self {
+        Self {
+            value: String::new(),
+            caption: String::new(),
+            bar: -1.0,
+            stale: false,
+        }
+    }
 }
 
 /// The Page on screen, its title and the pager.
@@ -256,6 +282,7 @@ impl Deck {
             slots,
             builtin,
             live,
+            widgets: Default::default(),
             view: watch::Sender::new(Arc::new(View {
                 name,
                 screen,
@@ -305,6 +332,12 @@ impl Deck {
         let mut state = self.0.state.lock();
         state.expire_live();
         state.view.borrow().clone()
+    }
+
+    /// Returns the last `widget.set` value accepted for a Tile in the active Layout.
+    pub fn widget_value(&self, tile: &str) -> Option<WidgetValue> {
+        let state = self.0.state.lock();
+        state.widgets[slot(state.orientation)].get(tile).cloned()
     }
 
     /// The id of the Page currently on screen.
@@ -523,6 +556,9 @@ struct State {
     slots: [Option<Stored>; 2],
     builtin: Layout,
     live: live::Live,
+    /// `widget.set` values, one map per orientation's Layout slot, so a Layout never shows
+    /// values that belong to the other orientation's.
+    widgets: [HashMap<String, WidgetValue>; 2],
     view: watch::Sender<Arc<View>>,
     idle: idle::Idle,
     target: Option<usize>,
@@ -713,6 +749,7 @@ impl State {
                     render: tile.render,
                     unit: tile.unit.clone(),
                     warn: tile.warn,
+                    style: tile.style.clone(),
                     live: self.live.views(
                         index,
                         position,
@@ -732,6 +769,13 @@ impl State {
                     pressed: self.target == Some(position) && control.is_none(),
                     modifier: self.modifier_look(&tile.action),
                     dim_when_offline: dim_when_offline(&tile.action),
+                    widget: (tile.render.is_none() && matches!(tile.action, Action::Widget { .. }))
+                        .then(|| {
+                            self.widgets[slot(self.orientation)]
+                                .get(&tile.id)
+                                .cloned()
+                                .unwrap_or_default()
+                        }),
                 })
                 .collect(),
             Page::Dashboard { .. } => Vec::new(),

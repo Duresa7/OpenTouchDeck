@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Weak};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
 use td_core::live::LiveValue;
@@ -16,6 +16,7 @@ use td_host::integrations::{Delivery, LiveSample};
 
 pub use router::{Binding, LiveCaps, Report, Router, StreamKey, bindings, stream_source};
 
+use crate::clock::Clock;
 use crate::devices::{DeviceManager, LinkState};
 use crate::integrations::{Controls, Service};
 use crate::layouts::LayoutAuthority;
@@ -31,6 +32,8 @@ const LINK_WAIT: Duration = Duration::from_millis(50);
 
 struct Shared {
     stopped: std::sync::atomic::AtomicBool,
+    /// The Companion's clock, so a test can move the live rounds past a value's TTL.
+    clock: Clock,
     authority: LayoutAuthority,
     wake: Mutex<bool>,
     woken: Condvar,
@@ -47,9 +50,10 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(authority: LayoutAuthority) -> Self {
+    fn new(authority: LayoutAuthority, clock: Clock) -> Self {
         Self {
             stopped: Default::default(),
+            clock,
             authority,
             wake: Mutex::default(),
             woken: Condvar::new(),
@@ -88,13 +92,14 @@ impl Live {
         self.0.router.lock().forget_cover(device, id);
     }
 
-    pub fn start(
+    pub(crate) fn start(
         devices: DeviceManager,
         links: Links,
         integrations: Service,
         authority: LayoutAuthority,
+        clock: Clock,
     ) -> Live {
-        let live = Live(Arc::new(Shared::new(authority)));
+        let live = Live(Arc::new(Shared::new(authority, clock)));
         let shared = Arc::downgrade(&live.0);
         live.0.authority.on_change(Arc::new(move || {
             if let Some(shared) = shared.upgrade() {
@@ -196,15 +201,14 @@ fn round(
         let mut router = shared.router.lock();
         router.set_covers(covers);
         let summaries = integrations.summaries();
-        router.set_percent(
+        router.set_units(
             summaries
                 .iter()
                 .flat_map(|summary| {
-                    summary
-                        .streams
-                        .iter()
-                        .filter(|stream| stream.unit.as_deref() == Some("%"))
-                        .map(|stream| (summary.id.clone(), stream.id.clone()))
+                    summary.streams.iter().filter_map(|stream| {
+                        let unit = stream.unit.clone()?;
+                        Some(((summary.id.clone(), stream.id.clone()), unit))
+                    })
                 })
                 .collect(),
         );
@@ -230,10 +234,14 @@ fn round(
     samples.extend(shared.injected.lock().clone());
     for (device, session, caps) in &connected {
         let delivered = links.within(device, LINK_WAIT, |link| {
-            shared
-                .router
-                .lock()
-                .deliver(device, *session, link, *caps, &samples, Instant::now())
+            shared.router.lock().deliver(
+                device,
+                *session,
+                link,
+                *caps,
+                &samples,
+                shared.clock.now(),
+            )
         });
         if let Some(Ok(report)) = delivered {
             record(shared, integrations, device, report);

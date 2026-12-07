@@ -151,7 +151,13 @@ mod control_tests {
             Arc::new(|_| false),
             devices.clone(),
         );
-        let live = Live::start(devices.clone(), links, service.clone(), authority);
+        let live = Live::start(
+            devices.clone(),
+            links,
+            service.clone(),
+            authority,
+            crate::clock::Clock::default(),
+        );
         Running {
             service,
             fake,

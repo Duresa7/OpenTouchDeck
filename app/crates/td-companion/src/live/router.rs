@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use td_core::layout::{Action, Page, StreamType, Tile, TileRender};
 use td_core::live::{ScreenSize, art_size, tile_rect};
-use td_core::{Layout, Orientation};
+use td_core::{Layout, Orientation, ReplyError, Request};
 use td_host::integrations::LiveSample;
 use td_link::asset::{AssetError, AssetReason};
 use td_link::live::{self, LiveError, LiveReason, LiveSet, LiveValue};
-use td_link::{Session, xfer};
+use td_link::{LinkError, Session, xfer};
 
 use super::covers::{COVER_SIDE_MIN, Cover, CoverStore};
 use crate::devices::{LayoutSource, ShownLayout};
@@ -21,6 +21,10 @@ use crate::integrations::Controls;
 
 /// How long a Device's `layout state` reply may take.
 const LAYOUT_STATE_TIMEOUT: Duration = Duration::from_secs(2);
+const WIDGET_SET_TIMEOUT: Duration = Duration::from_secs(2);
+/// The longest `widget.set` value text: `UI_WIDGET_VALUE_MAX` in
+/// firmware/components/td_ui_core/include/ui_widget_state.h. The firmware adds a NUL after it.
+const WIDGET_VALUE_BYTES: usize = 24;
 /// The shortest gap between two values of one stream. A source that samples once a second lands just under a
 /// second apart, so the gap leaves it room.
 const STREAM_GAP: Duration = Duration::from_millis(900);
@@ -54,11 +58,12 @@ pub struct Binding {
     pub source: StreamKey,
     /// The Tile draws a Bar, whose `value` takes a fraction from 0 to 1.
     pub fraction: bool,
+    /// The Tile draws the built-in widget and takes its value through `widget.set`.
+    plain_widget: bool,
 }
 
-/// The Tile streams a Layout binds to Integration streams. A Tile binds through its `widget` action: `source` names
-/// the Integration and `account` the account. Its `value` stream reads the Integration stream `field`, and any other
-/// stream reads the Integration stream of the same id.
+/// The Tile values a Layout binds through its `widget` actions. The `value` stream and plain
+/// widgets read the action's `field`. Other streams usually read the Integration stream of the same id.
 pub fn bindings(layout: &Layout) -> Vec<Binding> {
     let mut out = Vec::new();
     for page in &layout.pages {
@@ -77,6 +82,18 @@ pub fn bindings(layout: &Layout) -> Vec<Binding> {
             else {
                 continue;
             };
+            if tile.render.is_none() {
+                out.push(Binding {
+                    page: page.clone(),
+                    tile: tile.id.clone(),
+                    stream: "value".into(),
+                    kind: StreamType::Text,
+                    source: source_of(source, account, field, "value"),
+                    fraction: false,
+                    plain_widget: true,
+                });
+                continue;
+            }
             for (stream, kind) in tile.streams.iter().flatten() {
                 out.push(Binding {
                     page: page.clone(),
@@ -85,6 +102,7 @@ pub fn bindings(layout: &Layout) -> Vec<Binding> {
                     kind: *kind,
                     source: source_of(source, account, field, stream),
                     fraction: stream == "value" && tile.render == Some(TileRender::Bar),
+                    plain_widget: false,
                 });
             }
         }
@@ -93,10 +111,17 @@ pub fn bindings(layout: &Layout) -> Vec<Binding> {
 }
 
 fn source_of(source: &str, account: &str, field: &str, stream: &str) -> StreamKey {
+    let stream = match (source, stream) {
+        (_, "value") => field,
+        ("cliproxyapi", "caption") => {
+            td_host::integrations::limit_reset_stream(field).unwrap_or(stream)
+        }
+        _ => stream,
+    };
     StreamKey {
         integration: source.to_owned(),
         account: account.to_owned(),
-        stream: if stream == "value" { field } else { stream }.to_owned(),
+        stream: stream.to_owned(),
     }
 }
 
@@ -196,6 +221,9 @@ struct Track {
     held: Option<(u64, LiveValue)>,
     /// The Device was told the held value is no longer current, so it shows it stale.
     expired: bool,
+    /// When the held value of a plain widget is no longer current. `widget.set` takes no TTL, so the router tells
+    /// the Device itself.
+    lapses_at: Option<Instant>,
 }
 
 /// The Layout a Device shows and its bindings.
@@ -252,8 +280,8 @@ pub struct Router {
     controls: Controls,
     covers: Prepared,
     off: BTreeSet<String>,
-    /// The Integration streams, as (integration, stream), whose unit is a percent from 0 to 100.
-    percent: BTreeSet<(String, String)>,
+    /// The unit of each Integration stream that names one, by (integration, stream).
+    units: HashMap<(String, String), String>,
 }
 
 enum Sent {
@@ -307,11 +335,11 @@ impl Router {
         self.off = off;
     }
 
-    /// Names the Integration streams whose values are percents. A Bar Tile bound to one gets the
-    /// value as a fraction, which is what a Bar takes, so a Layout that draws a percent as a Bar
-    /// keeps working.
-    pub(super) fn set_percent(&mut self, percent: BTreeSet<(String, String)>) {
-        self.percent = percent;
+    /// The unit of each Integration stream, by (integration, stream). A Bar Tile bound to a percent
+    /// ("%") gets the value as a fraction, which is what a Bar takes, so a Layout that draws a
+    /// percent as a Bar keeps working. A plain widget prints its number in the stream's unit.
+    pub(super) fn set_units(&mut self, units: HashMap<(String, String), String>) {
+        self.units = units;
     }
 
     pub(super) fn cover_jobs(&self, samples: &HashMap<StreamKey, LiveSample>) -> Vec<CoverJob> {
@@ -508,15 +536,23 @@ impl Router {
             }
         }
         for binding in &bindings {
-            if binding.kind == StreamType::Image
-                || samples.contains_key(&binding.source)
-                || !self.off.contains(&binding.source.integration)
-            {
+            if binding.kind == StreamType::Image {
                 continue;
             }
             let Some(track) = state.tracks.get(&key(binding)) else {
                 continue;
             };
+            let off = !samples.contains_key(&binding.source)
+                && self.off.contains(&binding.source.integration);
+            // A plain widget's value outlived its TTL and no newer sample came.
+            let lapsed = track.lapses_at.is_some_and(|at| now >= at)
+                && samples
+                    .get(&binding.source)
+                    .is_none_or(|s| track.delivered == Some(s.sample));
+            if !off && !lapsed {
+                continue;
+            }
+            let was_delivered = track.delivered;
             let Some((sample, value)) = track.held.clone().filter(|_| !track.expired) else {
                 continue;
             };
@@ -547,6 +583,10 @@ impl Router {
                 Sent::Accepted | Sent::AssetRefused | Sent::Refused => {
                     if let Some(track) = state.tracks.get_mut(&key(binding)) {
                         track.expired = true;
+                        if !off {
+                            // The sample stays delivered, so only a newer one goes again.
+                            track.delivered = was_delivered;
+                        }
                     }
                 }
             }
@@ -578,20 +618,30 @@ impl Router {
             }
             let integration = binding.source.integration.clone();
             let tile = tile_key(binding);
-            let percent = binding.fraction
-                && self
-                    .percent
-                    .contains(&(integration.clone(), binding.source.stream.clone()));
-            let value = match &sample.value {
-                LiveValue::Number(number) if percent => {
-                    LiveValue::Number((number / 100.0).clamp(0.0, 1.0))
+            let unit = self
+                .units
+                .get(&(integration.clone(), binding.source.stream.clone()))
+                .map_or("", String::as_str);
+            let percent = binding.fraction && unit == "%";
+            let fitted = if binding.plain_widget {
+                if matches!(sample.value, LiveValue::Number(n) if !n.is_finite()) {
+                    // No reading to show. It is skipped once, quietly, and the held value goes stale when its TTL
+                    // lapses.
+                    state.tracks.entry(key(binding)).or_default().delivered = Some(sample.sample);
+                    continue;
                 }
-                value => value.clone(),
+                widget_value(&sample.value, unit).map(LiveValue::Text)
+            } else {
+                let value = match &sample.value {
+                    LiveValue::Number(number) if binding.fraction && percent => {
+                        LiveValue::Number((number / 100.0).clamp(0.0, 1.0))
+                    }
+                    value => value.clone(),
+                };
+                caps.fit(&value)
+                    .filter(|value| value.kind() == binding.kind)
             };
-            let Some(fitted) = caps
-                .fit(&value)
-                .filter(|value| value.kind() == binding.kind)
-            else {
+            let Some(fitted) = fitted else {
                 report.errors.insert(
                     integration,
                     format!(
@@ -775,6 +825,21 @@ impl Router {
     }
 }
 
+/// The text a plain widget shows for a value of a stream in `unit`, printed as the Device's meter caption and graph
+/// headline print it: seconds as the time left, other numbers as `td_core::live::format_number`. None for a value
+/// it can't show.
+fn widget_value(value: &LiveValue, unit: &str) -> Option<String> {
+    let text = match value {
+        LiveValue::Text(text) => text.clone(),
+        LiveValue::Number(number) if number.is_finite() => match unit {
+            "s" => td_core::live::format_time_left(number.max(0.0)),
+            unit => td_core::live::format_number(*number, unit, false),
+        },
+        _ => return None,
+    };
+    Some(td_core::live::fit_text(&text, WIDGET_VALUE_BYTES))
+}
+
 fn retry_cover(state: &mut DeviceState, gap: Duration, now: Instant) {
     state.cover_failures = state.cover_failures.saturating_add(1);
     state.cover_retry =
@@ -823,19 +888,45 @@ fn send(
         ttl_ms: ttl_ms.clamp(live::TTL_MIN_MS, live::TTL_MAX_MS),
         value,
     };
-    let cost = live::cost(set.to_payload().len());
+    let widget = if binding.plain_widget {
+        let LiveValue::Text(value) = value else {
+            unreachable!("plain widget values are formatted before sending");
+        };
+        Some(Request::WidgetSet {
+            tile: binding.tile.clone(),
+            value: value.clone(),
+            caption: String::new(),
+            bar: -1.0,
+            stale: delivered.is_none(),
+        })
+    } else {
+        None
+    };
+    let cost = live::cost(match &widget {
+        Some(widget) => widget.to_payload().len(),
+        None => set.to_payload().len(),
+    });
     if cost > *budget && !state.spent.is_empty() {
         return Sent::Stop;
     }
     *budget = budget.saturating_sub(cost);
     state.spent.push_back((now, cost));
     track.last_sent = Some(now);
-    match live::set_live(session, &set) {
+    let result = match widget {
+        Some(widget) => set_widget(session, &widget),
+        None => live::set_live(session, &set).map(|_| ()),
+    };
+    match result {
         Ok(_) => {
             track.delivered = delivered;
             track.unanswered = None;
             track.held = Some((sample, value.clone()));
             track.expired = false;
+            track.lapses_at = (binding.plain_widget && delivered.is_some()).then(|| {
+                now + Duration::from_millis(u64::from(
+                    ttl_ms.clamp(live::TTL_MIN_MS, live::TTL_MAX_MS),
+                ))
+            });
             state.rate_strikes = 0;
             *report.sent.entry(integration).or_default() += 1;
             Sent::Accepted
@@ -892,6 +983,25 @@ fn send(
             report.errors.insert(integration, error.to_string());
             Sent::Stop
         }
+    }
+}
+
+fn set_widget(session: &Session, widget: &Request) -> Result<(), LiveError> {
+    let reply = session.request(widget, WIDGET_SET_TIMEOUT)?;
+    match reply.fields::<serde_json::Value>() {
+        Ok(_) => Ok(()),
+        // "unknown tile" means the Device shows another Layout, so it is read again. Any other refusal, such as
+        // "display not ready", drops this value: the next sample goes as usual.
+        Err(ReplyError::Failed(error)) => Err(LiveError::Refused {
+            reason: if error == "unknown tile" {
+                LiveReason::Tile
+            } else {
+                LiveReason::Other(widget.name().into())
+            },
+            error,
+            retry_ms: None,
+        }),
+        Err(error) => Err(LinkError::Reply(error).into()),
     }
 }
 
@@ -1095,6 +1205,7 @@ mod tests {
                 streams: Some(BTreeMap::from([("value".to_owned(), *kind)])),
                 unit: None,
                 warn: None,
+                style: None,
                 action: Action::Widget {
                     source: "test".into(),
                     field: (*field).into(),
@@ -1123,6 +1234,32 @@ mod tests {
     }
 
     #[test]
+    fn each_limit_meter_binds_its_reset_stream_to_caption() {
+        let mut layout = Layout::parse(include_bytes!(
+            "../../../../../schema/examples/tile-styles.json"
+        ))
+        .unwrap();
+        let Page::Grid { tiles, .. } = &mut layout.pages[0] else {
+            panic!("grid page")
+        };
+        let meter = &mut tiles[0];
+        for (percent, reset) in [
+            ("five_hour_pct", "five_hour_reset"),
+            ("seven_day_pct", "seven_day_reset"),
+        ] {
+            meter.action = Action::Widget {
+                source: "cliproxyapi".into(),
+                field: percent.into(),
+                account: "fixture".into(),
+            };
+            let binding = stream_source(meter, "caption").unwrap();
+            assert_eq!(binding.stream, reset);
+            assert_eq!(binding.account, "fixture");
+            assert_eq!(stream_source(meter, "value").unwrap().stream, percent);
+        }
+    }
+
+    #[test]
     fn device_text_is_composed_folded_and_bounded() {
         let caps = LiveCaps {
             text_bytes: 6,
@@ -1132,6 +1269,40 @@ mod tests {
             caps.fit(&LiveValue::Text("  Ło\u{301}dź\nnext".into())),
             Some(LiveValue::Text("Lódz".into()))
         );
+    }
+
+    #[test]
+    fn a_plain_widget_prints_a_number_in_its_streams_unit() {
+        for (value, unit, text) in [
+            (62.4, "%", "62%"),
+            (130.0, "%", "130%"),
+            (3600.0, "s", "1 hr left"),
+            (3.0 * 3600.0 + 59.0, "s", "3 hr left"),
+            (90.0, "s", "1 min left"),
+            (2.0 * 86400.0, "s", "Resets in 2 days"),
+            (-5.0, "s", "0 min left"),
+            (3_145_728.0, "bytes/s", "3.1 MB/s"),
+            (512.0, "bytes/s", "512 B/s"),
+            (8_589_934_592.0, "bytes", "8.6 GB"),
+            (61.371234, "°C", "61.371 °C"),
+            (1234.0, "requests", "1,234 requests"),
+            (61.371234, "", "61.371"),
+        ] {
+            assert_eq!(
+                widget_value(&LiveValue::Number(value), unit).as_deref(),
+                Some(text),
+                "{value} {unit}"
+            );
+        }
+        assert_eq!(
+            widget_value(&LiveValue::Text("Pro".into()), "").as_deref(),
+            Some("Pro")
+        );
+        let long = widget_value(&LiveValue::Text("x".repeat(40)), "").unwrap();
+        assert_eq!(long.len(), WIDGET_VALUE_BYTES);
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(widget_value(&LiveValue::Number(value), "%"), None);
+        }
     }
 
     #[test]
@@ -1146,6 +1317,7 @@ mod tests {
                 kind: StreamType::Number,
                 source: key("this_pc", "cpu_pct"),
                 fraction: false,
+                plain_widget: false,
             }]
         );
         let mut layout = graphs(&[("player", StreamType::Text)]);
@@ -1201,9 +1373,9 @@ mod tests {
         assert!(report.errors.contains_key("cliproxyapi"));
 
         let mut router = Router::default();
-        router.set_percent(BTreeSet::from([(
-            "cliproxyapi".to_owned(),
-            "five_hour_pct".to_owned(),
+        router.set_units(HashMap::from([(
+            ("cliproxyapi".to_owned(), "five_hour_pct".to_owned()),
+            "%".to_owned(),
         )]));
         let report = router.deliver("d", 2, &session, CAPS, &limit(1, 42.0), t0);
         assert!(report.errors.is_empty(), "{:?}", report.errors);

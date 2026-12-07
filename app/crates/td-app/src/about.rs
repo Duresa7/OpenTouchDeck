@@ -107,6 +107,18 @@ pub(crate) const LOOK_CREDITS: &[(&str, &[&str])] = &[
 /// Licences' Trademarks line. The marks it names are in `ui/marks` (see its README).
 pub const TRADEMARKS: &str = "These marks belong to their owners. Windows is a trademark of Microsoft. Apple and macOS are trademarks of Apple. Linux is a trademark of Linus Torvalds. CLIProxyAPI, Brandfetch and OpenAI belong to their owners, as do the logos in Icon packs. Showing them doesn't mean they endorse Open TouchDeck.";
 
+/// Sources for adapted Tile looks, shown alongside the crate licences.
+const TILE_LOOK_CREDITS: &[(&str, &[&str])] = &[(
+    "Tile looks",
+    &[
+        "Untitled UI React (free) · MIT · untitledui.com/react",
+        "Uiverse.io · MIT · uiverse.io/elements",
+        "beUI · MIT · beui.dev",
+        "Kumo · MIT · kumo-ui.com",
+        "Lightswind · Terms at lightswind.com/license",
+    ],
+)];
+
 pub(crate) fn fill(ui: &AppWindow) {
     ui.set_version(VERSION.into());
     // Licences' Third-party software. The bundled clock fonts have their own card there.
@@ -116,10 +128,15 @@ pub(crate) fn fill(ui: &AppWindow) {
             name: (*name).into(),
             license: (*license).into(),
         })
-        .chain(LOOK_CREDITS.iter().map(|(name, sources)| Component {
-            name: (*name).into(),
-            license: sources.join("\n").into(),
-        }))
+        .chain(
+            LOOK_CREDITS
+                .iter()
+                .chain(TILE_LOOK_CREDITS)
+                .map(|(name, sources)| Component {
+                    name: (*name).into(),
+                    license: sources.join("\n").into(),
+                }),
+        )
         .collect();
     ui.set_components(ModelRc::from(Rc::new(VecModel::from(components))));
     ui.set_trademarks(TRADEMARKS.into());

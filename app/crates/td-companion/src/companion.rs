@@ -155,6 +155,7 @@ impl Handle {
             links.clone(),
             integrations.clone(),
             authority.clone(),
+            clock.clone(),
         );
         let turned_on = integrations.clone();
         actions.attach(

@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use td_core::{
     layout::TileRender,
-    live::{LiveValue, ScreenSize, now_playing_layout},
+    live::{LiveValue, ScreenSize, format_number, format_time_left, now_playing_layout},
 };
 use td_virtual::{LiveStreamView, TileView};
 
@@ -16,6 +16,12 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
     let reading = stream("value");
     let unit = f64::from(screen.w.min(screen.h)) / 600.0;
     let mut data = DeckLiveData {
+        style: tile
+            .style
+            .as_deref()
+            .or_else(|| tile.render.and_then(TileRender::default_style))
+            .unwrap_or_default()
+            .into(),
         pressed_part: tile.pressed_part().unwrap_or_default().into(),
         ..DeckLiveData::default()
     };
@@ -42,20 +48,12 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             });
             data.available = latest.is_some();
             data.headline = latest
-                .map_or_else(
-                    || "--".into(),
-                    |value| format_graph_value(value, unit, false),
-                )
+                .map_or_else(|| "--".into(), |value| format_number(value, unit, false))
                 .into();
-            data.status = match (data.available, data.stale) {
-                (false, _) => "No data",
-                (true, true) => "Stale",
-                (true, false) => "",
-            }
-            .into();
+            data.status = status(data.available, data.stale).into();
             let newest = graph.points(w, h).flatten().last();
             if !percent && newest.is_some() {
-                data.ceiling = format_graph_value(graph.high, unit, true).into();
+                data.ceiling = format_number(graph.high, unit, true).into();
             }
             (data.dot_x, data.dot_y) =
                 newest.map_or((-1.0, -1.0), |(x, y)| (f32::from(x), f32::from(y)));
@@ -69,6 +67,29 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
                         && (graph.low..=graph.high).contains(warn)
                 })
                 .map_or(-1.0, |warn| f32::from(graph.y(warn, h)));
+        }
+        Some(TileRender::Meter) => {
+            data.kind = DeckLiveKind::Meter;
+            let latest = number(reading);
+            data.available = latest.is_some();
+            data.stale = stale(reading);
+            data.status = status(data.available, data.stale).into();
+            data.headline = latest
+                .map_or_else(|| "--".into(), |value| format_number(value, "%", false))
+                .into();
+            data.meter_level = latest.unwrap_or_default().clamp(0.0, 100.0) as f32;
+            data.caption = stream("caption")
+                .map(|caption| format_meter_caption(&caption.value))
+                .unwrap_or_default()
+                .into();
+            if TileRender::LIMIT_STYLES.contains(&data.style.as_str()) {
+                data.tone = match latest.unwrap_or_default() {
+                    level if level >= 90.0 => "critical",
+                    level if level >= 80.0 => "warn",
+                    _ => "",
+                }
+                .into();
+            }
         }
         Some(TileRender::Bar) => {
             data.kind = DeckLiveKind::Bar;
@@ -112,6 +133,17 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             data.controls_y = layout.parts[0].1.y as f32;
             // #435 resolves the "cover" stream's Asset reference into data.cover.
         }
+        None => {
+            if let Some(widget) = &tile.widget {
+                data.kind = DeckLiveKind::Widget;
+                data.available = !widget.value.is_empty();
+                data.headline = widget.value.as_str().into();
+                data.caption = widget.caption.as_str().into();
+                data.widget_bar = widget.bar as f32;
+                data.stale = widget.stale;
+                data.status = if widget.stale { "Stale" } else { "" }.into();
+            }
+        }
         _ => {}
     }
     data
@@ -135,85 +167,20 @@ fn stale(stream: Option<&LiveStreamView>) -> bool {
     stream.is_some_and(|stream| stream.stale)
 }
 
-fn format_graph_value(value: f64, unit: &str, is_ceiling: bool) -> String {
-    // Negative zero reads as zero.
-    let value = if value == 0.0 { 0.0 } else { value };
-    if unit == "%" {
-        let whole = value.round() as i64;
-        return format!("{whole}%");
+fn status(available: bool, stale: bool) -> &'static str {
+    match (available, stale) {
+        (false, _) => "No data",
+        (true, true) => "Stale",
+        (true, false) => "",
     }
+}
 
-    const RATES: [&str; 4] = ["B/s", "KB/s", "MB/s", "GB/s"];
-    const SIZES: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let unit = match unit {
-        "bytes/s" => "B/s",
-        "bytes" => "B",
-        unit => unit,
-    };
-    let ladder = if RATES.contains(&unit) {
-        Some(RATES)
-    } else if SIZES.contains(&unit) {
-        Some(SIZES)
-    } else {
-        None
-    };
-    if let Some((rates, mut scale)) =
-        ladder.and_then(|rates| Some((rates, rates.iter().position(|&rate| rate == unit)?)))
-    {
-        let mut rate = value;
-        // Steps up a unit when the value, as it will print, reaches 1000: 999.96 KB/s prints
-        // as "1.0 MB/s", not "1000 KB/s".
-        let shown = |rate: f64| {
-            if (rate * 10.0).round().abs() < 100.0 {
-                (rate * 10.0).round() / 10.0
-            } else {
-                rate.round()
-            }
-        };
-        while shown(rate).abs() >= 1_000.0 && scale + 1 < rates.len() {
-            rate /= 1_000.0;
-            scale += 1;
-        }
-        // A small negative value that rounds to zero reads as zero: adding 0.0 turns -0.0 into 0.0.
-        let tenths = (rate * 10.0).round() / 10.0 + 0.0;
-        let whole = rate.round() + 0.0;
-        let rate_unit = rates[scale];
-        return if tenths.abs() < 10.0 && (!is_ceiling || tenths.fract() != 0.0) {
-            format!("{tenths:.1} {rate_unit}")
-        } else {
-            format!("{whole:.0} {rate_unit}")
-        };
+fn format_meter_caption(value: &LiveValue) -> String {
+    match value {
+        LiveValue::Text(text) => text.clone(),
+        LiveValue::Number(seconds) => format_time_left(*seconds),
+        _ => String::new(),
     }
-
-    let mut formatted = if value != 0.0 && value.abs() < 0.001 {
-        format!("{value:.2e}")
-    } else {
-        let decimal = format!("{value:.3}");
-        let decimal = decimal.trim_end_matches('0').trim_end_matches('.');
-        let decimal = if decimal == "-0" { "0" } else { decimal };
-        let (whole, fraction) = decimal.split_once('.').unwrap_or((decimal, ""));
-        let digits = whole.trim_start_matches('-');
-        let mut grouped = String::new();
-        if whole.starts_with('-') {
-            grouped.push('-');
-        }
-        for (index, digit) in digits.chars().enumerate() {
-            if index != 0 && (digits.len() - index).is_multiple_of(3) {
-                grouped.push(',');
-            }
-            grouped.push(digit);
-        }
-        if !fraction.is_empty() {
-            grouped.push('.');
-            grouped.push_str(fraction);
-        }
-        grouped
-    };
-    if !unit.is_empty() {
-        formatted.push(' ');
-        formatted.push_str(unit);
-    }
-    formatted
 }
 
 // The Firmware (ui_graph.c) rounds the positive and negative bounds independently
@@ -377,16 +344,119 @@ mod tests {
     }
 
     #[test]
-    fn graph_text_matches_shared_vectors() {
-        #[derive(serde::Deserialize)]
-        struct Vectors {
-            graph_values: Vec<(f64, String, bool, String)>,
+    fn styled_tiles_render_live_meter_values_and_preserve_media_styles() {
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicU64, Ordering},
+            },
+            time::{Duration, Instant},
+        };
+        use td_core::Layout;
+        use td_link::{
+            Session, SessionConfig,
+            live::{LiveSet, layout_ref, set_live},
+            xfer,
+        };
+
+        let layout = Layout::parse(include_bytes!(
+            "../../../../../schema/examples/tile-styles.json"
+        ))
+        .unwrap();
+        let screen = ScreenSize { w: 1024, h: 600 };
+        let elapsed = Arc::new(AtomicU64::new(0));
+        let clock = elapsed.clone();
+        let start = Instant::now();
+        let (deck, carrier) = td_virtual::Deck::open_with_clock(
+            "020000000001".into(),
+            "Deck".into(),
+            screen,
+            None,
+            move || start + Duration::from_millis(clock.load(Ordering::Relaxed)),
+        )
+        .unwrap();
+        let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+        session.identity(Duration::from_secs(2)).unwrap();
+        xfer::put_layout(&session, layout.orientation, &layout).unwrap();
+        let reference = layout_ref(&layout.to_canonical_json());
+        let mut count = 0;
+        let mut send = |stream, number| {
+            count += 1;
+            set_live(
+                &session,
+                &LiveSet {
+                    layout: &reference,
+                    page: "page",
+                    tile: "limits",
+                    stream,
+                    n: count,
+                    ttl_ms: 1000,
+                    value: &LiveValue::Number(number),
+                },
+            )
+            .unwrap();
+            elapsed.fetch_add(500, Ordering::Relaxed);
+        };
+        let missing = render(&deck.view().tiles[0], screen);
+        assert_eq!(missing.kind, DeckLiveKind::Meter);
+        assert_eq!(missing.status, "No data");
+        assert_eq!(missing.headline, "--");
+
+        send("caption", 1080.0);
+        for (raw, level, tone, headline) in [
+            (-1.0, 0.0, "", "-1%"),
+            (79.0, 79.0, "", "79%"),
+            (80.0, 80.0, "warn", "80%"),
+            (90.0, 90.0, "critical", "90%"),
+            (101.0, 100.0, "critical", "101%"),
+        ] {
+            send("value", raw);
+            let live = render(&deck.view().tiles[0], screen);
+            assert_eq!(live.style, "bar");
+            assert_eq!(live.meter_level, level);
+            assert_eq!(live.tone, tone);
+            assert_eq!(live.headline, headline);
+            assert!(live.status.is_empty());
         }
-        let vectors: Vectors =
-            serde_json::from_str(include_str!("../../../../../schema/live/text-vectors.json"))
-                .expect("graph text vectors are valid JSON");
-        for (value, unit, is_ceiling, expected) in vectors.graph_values {
-            assert_eq!(format_graph_value(value, &unit, is_ceiling), expected);
+        let view = deck.view();
+        let mut meter = view.tiles[0].clone();
+        meter.style = Some("split".into());
+        assert!(render(&meter, screen).tone.is_empty());
+        meter.style = None;
+        assert_eq!(render(&meter, screen).style, "bar");
+        let mut bar = view.tiles[2].clone();
+        let mut playing = view.tiles[3].clone();
+        assert_eq!(render(&bar, screen).style, "rail");
+        assert_eq!(render(&playing, screen).style, "poster");
+        bar.style = None;
+        playing.style = None;
+        assert_eq!(render(&bar, screen).style, "pill");
+        assert_eq!(render(&playing, screen).style, "split");
+
+        elapsed.fetch_add(500, Ordering::Relaxed);
+        let stale = render(&deck.view().tiles[0], screen);
+        assert_eq!(stale.status, "Stale");
+        assert_eq!(stale.caption, "18 min left");
+    }
+
+    #[test]
+    fn meter_caption_formats_seconds_and_preserves_text() {
+        for (seconds, caption) in [
+            (0.0, "0 min left"),
+            (1.0, "1 min left"),
+            (18.0 * 60.0, "18 min left"),
+            (3599.0, "59 min left"),
+            (3600.0, "1 hr left"),
+            (3.0 * 3600.0, "3 hr left"),
+            (86399.0, "23 hr left"),
+            (86400.0, "Resets in 1 day"),
+            (4.0 * 86400.0, "Resets in 4 days"),
+        ] {
+            assert_eq!(format_meter_caption(&LiveValue::Number(seconds)), caption);
         }
+        assert_eq!(
+            format_meter_caption(&LiveValue::Text("At midnight".into())),
+            "At midnight"
+        );
     }
 }

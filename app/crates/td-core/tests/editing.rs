@@ -22,6 +22,7 @@ fn tile(id: &str, row: u8, col: u8) -> Tile {
         streams: None,
         unit: None,
         warn: None,
+        style: None,
         input: false,
         action: Action::None,
     }
@@ -203,6 +204,7 @@ fn renderer_transitions_drop_incompatible_fields_and_choose_the_schema() {
                 streams: BTreeMap::from([("value".into(), StreamType::Number)]),
                 unit: None,
                 warn: None,
+                style: None,
                 input: true,
                 action: action.clone(),
             },
@@ -246,6 +248,7 @@ fn renderer_transitions_drop_incompatible_fields_and_choose_the_schema() {
                 streams: BTreeMap::new(),
                 unit: None,
                 warn: None,
+                style: None,
                 input: false,
                 action,
             },
@@ -371,6 +374,7 @@ fn all_live_renderers_replace_the_previous_bindings_and_input_policy() {
                 streams: BTreeMap::from([("value".into(), StreamType::Number)]),
                 unit: None,
                 warn: None,
+                style: None,
                 input: true,
                 action: action.clone(),
             },
@@ -385,6 +389,7 @@ fn all_live_renderers_replace_the_previous_bindings_and_input_policy() {
                 streams: BTreeMap::from([("value".into(), StreamType::Series)]),
                 unit: None,
                 warn: None,
+                style: None,
                 input: false,
                 action: action.clone(),
             },
@@ -406,6 +411,7 @@ fn all_live_renderers_replace_the_previous_bindings_and_input_policy() {
                 streams: streams.clone(),
                 unit: None,
                 warn: None,
+                style: None,
                 input: false,
                 action,
             },
@@ -565,6 +571,7 @@ fn input_requires_bar_and_plain_can_replace_widget_binding() {
                 streams: BTreeMap::from([("value".into(), StreamType::Number)]),
                 unit: None,
                 warn: None,
+                style: None,
                 input: true,
                 action,
             },
@@ -642,4 +649,152 @@ fn page_toolbar_edits_validate_names_grid_and_full_screen_atomically() {
     assert_eq!(doc.layout().name, "Renamed");
     assert!(doc.layout().full_screen);
     assert!(matches!(&doc.layout().pages[0], Page::Grid { title, .. } if title == "Page title"));
+}
+fn live(
+    doc: &Document,
+    render: TileRender,
+    streams: &[(&str, StreamType)],
+    unit: Option<&str>,
+) -> Document {
+    apply(
+        doc,
+        Edit::Renderer {
+            tile: "t".into(),
+            appearance: Appearance::Live {
+                render,
+                streams: streams.iter().map(|(k, t)| ((*k).to_owned(), *t)).collect(),
+                unit: unit.map(str::to_owned),
+                warn: None,
+                style: None,
+                input: false,
+                action: Action::Widget {
+                    source: "this_pc".into(),
+                    field: "cpu_pct".into(),
+                    account: "".into(),
+                },
+            },
+        },
+    )
+}
+fn look(doc: &Document, look: &str) -> Result<td_core::editing::Change, EditError> {
+    doc.apply(&Edit::Look {
+        tile: "t".into(),
+        look: look.into(),
+        unit: None,
+    })
+}
+#[test]
+fn a_look_sets_the_style_and_picking_the_old_one_undoes_it_exactly() {
+    let bar = live(
+        &place(&document(), tile("t", 0, 0)),
+        TileRender::Bar,
+        &[("value", StreamType::Number)],
+        None,
+    );
+    assert_eq!(bar.layout().schema, 2);
+    let fader = look(&bar, "fader").unwrap().document;
+    assert_eq!(tiles(&fader)[0].style.as_deref(), Some("fader"));
+    assert_eq!(tiles(&fader)[0].render, Some(TileRender::Bar));
+    assert_eq!(fader.layout().schema, 4);
+    // Undo: the default look is stored as no style, so the Layout is back to schema 2.
+    let undone = look(&fader, "pill").unwrap().document;
+    assert_eq!(undone, bar);
+    // Redo gives the same Tile again.
+    assert_eq!(look(&undone, "fader").unwrap().document, fader);
+}
+#[test]
+fn a_pc_tile_moves_between_graph_and_meter_on_the_same_stream() {
+    let graph = live(
+        &place(&document(), tile("t", 0, 0)),
+        TileRender::Graph,
+        &[("value", StreamType::Series)],
+        Some("%"),
+    );
+    assert_eq!(graph.layout().schema, 3);
+    let split = look(&graph, "split").unwrap().document;
+    let t = &tiles(&split)[0];
+    assert_eq!(t.render, Some(TileRender::Meter));
+    assert_eq!(t.style.as_deref(), Some("split"));
+    assert_eq!(
+        t.streams,
+        Some(BTreeMap::from([("value".into(), StreamType::Number)]))
+    );
+    // A meter can't carry the graph's unit, so it goes.
+    assert_eq!(t.unit, None);
+    assert!(matches!(&t.action, Action::Widget { field, .. } if field == "cpu_pct"));
+    assert_eq!(split.layout().schema, 4);
+
+    let back = split
+        .apply(&Edit::Look {
+            tile: "t".into(),
+            look: "graph".into(),
+            unit: Some("%".into()),
+        })
+        .unwrap()
+        .document;
+    let t = &tiles(&back)[0];
+    assert_eq!(t.render, Some(TileRender::Graph));
+    assert_eq!(t.style, None);
+    assert_eq!(t.unit.as_deref(), Some("%"));
+    assert_eq!(back.layout().schema, 3);
+    // Redo lands on the same meter.
+    assert_eq!(look(&back, "split").unwrap().document, split);
+    // Graph on a graph changes nothing.
+    assert_eq!(look(&back, "graph").unwrap().document, back);
+}
+#[test]
+fn a_meter_keeps_its_caption_between_styles_and_drops_it_for_graph() {
+    let meter = live(
+        &place(&document(), tile("t", 0, 0)),
+        TileRender::Meter,
+        &[
+            ("value", StreamType::Number),
+            ("caption", StreamType::Number),
+        ],
+        None,
+    );
+    let ring = look(&meter, "ring").unwrap().document;
+    assert!(
+        tiles(&ring)[0]
+            .streams
+            .as_ref()
+            .unwrap()
+            .contains_key("caption")
+    );
+    assert_eq!(look(&ring, "bar").unwrap().document, meter);
+    let graph = look(&ring, "graph").unwrap().document;
+    assert!(
+        !tiles(&graph)[0]
+            .streams
+            .as_ref()
+            .unwrap()
+            .contains_key("caption")
+    );
+}
+#[test]
+fn a_look_the_renderer_does_not_offer_is_refused_and_changes_nothing() {
+    let doc = place(&document(), tile("t", 0, 0));
+    let bar = live(
+        &doc,
+        TileRender::Bar,
+        &[("value", StreamType::Number)],
+        None,
+    );
+    for (doc, id) in [
+        (&bar, "nope"),
+        (&bar, "graph"),
+        (&bar, "split"),
+        (&doc, "pill"),
+        (&doc, "graph"),
+    ] {
+        assert_eq!(look(doc, id), Err(EditError::LookNotApplicable(id.into())));
+    }
+    assert!(matches!(
+        bar.apply(&Edit::Look {
+            tile: "missing".into(),
+            look: "pill".into(),
+            unit: None,
+        }),
+        Err(EditError::MissingTile(_))
+    ));
 }
