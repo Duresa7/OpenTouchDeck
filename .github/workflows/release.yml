@@ -23,6 +23,7 @@ on:
       - app/crates/td-app/**
       - app/crates/td-updater/**
       - app/crates/td-companion/**
+      - app/crates/td-host/**
       - app/Cargo.lock
       - app/scripts/check_exe.ps1
       - app/scripts/msi_check.ps1
@@ -293,13 +294,13 @@ jobs:
           VERSION: ${{ steps.identity.outputs.version }}
         run: ./app/scripts/check_exe.ps1 -Path app/target/release/td-app.exe -Subsystem gui -Version $env:VERSION
 
-      - name: Collect the unsigned program
+      - name: Collect the unsigned programs
         id: stage
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $out = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/unsigned-binaries"
-          Copy-Item -LiteralPath app/target/release/td-app.exe -Destination $out
+          Copy-Item -LiteralPath app/target/release/td-app.exe, app/target/release/td-msi-startup.exe -Destination $out
           $hash = (Get-FileHash -LiteralPath "$out/td-app.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           "sha256=$hash" >> $env:GITHUB_OUTPUT
           "td-app.exe sha256 $hash"
@@ -371,6 +372,7 @@ jobs:
           $out = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/unsigned-installer"
           & "$env:RUNNER_TEMP/wix/wix.exe" build -acceptEula wix7 -arch x64 `
             -d "AppIcon=$(Resolve-Path app/icons/app/open-touchdeck.ico)" -d "Version=$env:MSI_VERSION" -d "AppExe=$(Resolve-Path binaries/td-app.exe)" `
+            -d "StartupBridge=$(Resolve-Path binaries/td-msi-startup.exe)" `
             -o "$out/$name" app/installer/OpenTouchDeck.wxs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # WiX leaves a .wixpdb beside the MSI. Only the MSI moves on.
@@ -577,22 +579,30 @@ jobs:
           if ($msiHash -ne $env:SIGNED_SHA256) { throw 'The installer is not the one that got the update signature.' }
           $exe = 'binaries/td-app.exe'
           $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          # With no provider both files are unsigned, and the program is byte for byte the built one.
-          # With a provider both carry a valid signature.
+          # With no provider the files are unsigned, and td-app.exe is byte for byte the built one.
+          # With a provider each file carries a valid signature.
           $want = if ($env:AUTHENTICODE) { 'Valid' } else { 'NotSigned' }
           if (-not $env:AUTHENTICODE -and $exeHash -ne $env:EXE_SHA256) { throw 'The program is not the one the build job made.' }
-          foreach ($file in @($exe, $msi)) {
+          foreach ($file in @($exe, 'binaries/td-msi-startup.exe', $msi)) {
             $status = (Get-AuthenticodeSignature -LiteralPath $file).Status
             "$(Split-Path -Leaf $file): Authenticode $status"
             if ($status -ne $want) { throw "$file is $status, expected $want." }
           }
           "exe-sha256=$exeHash" >> $env:GITHUB_OUTPUT
+      - name: Download the released MSI with the startup deletion bug
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v2.0.1 --repo Duresa7/OpenTouchDeck --pattern OpenTouchDeck-2.0.1-windows-x64.msi --dir previous-release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install for the current user, check, and uninstall
         shell: pwsh
         env:
           PACKAGED_EXE_SHA256: ${{ steps.files.outputs.exe-sha256 }}
         run: |
           ./app/scripts/msi_check.ps1 -Msi "release-assets/$env:MSI" -Expect install -Version $env:VERSION `
+            -PreviousMsi 'previous-release/OpenTouchDeck-2.0.1-windows-x64.msi' `
             -ExeSha256 $env:PACKAGED_EXE_SHA256 -ArtifactDir "$env:RUNNER_TEMP/msi-check"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
