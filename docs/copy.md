@@ -278,6 +278,16 @@ Controls status says **Checking Controls…**, then clears when the Pushed copy
 matches. Otherwise it explains that Controls are paused and asks for a send or
 reconnection. The editor never offers approve or deny buttons.
 
+| Element | String |
+| --- | --- |
+| Draw as choices | Meter, Number, Bar, Graph |
+| Tile panel row for Live tile appearances | Look |
+| Limit meter looks | Ring, Bar, Number, Blocks |
+| CPU and memory looks | Arc, Level, Split, Dots, Graph |
+| Volume looks | Pill, Rail, Fader, Steps |
+| Now playing looks | Classic, Poster, Pads, Text |
+| Look choice accessible name | `Look: {name}`, for example `Look: Bar` |
+
 ## Patterns
 
 **Action, progress, result.** Every action that takes time names one verb three ways.
@@ -1668,6 +1678,18 @@ GIF Tiles; Add Tile offers GIF only to a Device whose capabilities have `anim`.
 
 The stream picker groups streams by Integration and names each by its Preset
 tile. A stale graph keeps its last line at 60% opacity, as on the Device.
+
+## Live tile meters
+
+| State | Copy |
+| --- | --- |
+| Limit reading at 80% or higher, below 90% | Near limit, with a status light |
+| Limit reading at 90% or higher | At limit, with a status light |
+| Expired reading | Stale |
+| Missing reading | `--` with No data |
+| Reset caption in minutes | {n} min left (18 min left) |
+| Reset caption in hours | {n} hr left (3 hr left) |
+| Reset caption in days | Resets in {n} days (Resets in 4 days) |
 
 ## Custom Integration
 
