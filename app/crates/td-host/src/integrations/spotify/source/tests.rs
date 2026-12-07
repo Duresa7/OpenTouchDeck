@@ -1233,6 +1233,33 @@ fn playlist_links_and_client_ids_are_validated() {
     assert!(!valid_client_id("0123456789abcdef0123456789abcdeg"));
 }
 
+/// A `spotify.json` that can't be parsed at load is its own read failure with its own words,
+/// never the save failure's advice about disk space.
+#[test]
+fn a_settings_file_that_does_not_parse_is_unreadable_not_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spotify.json");
+    std::fs::write(&file, r#"{"broken": tru"#).unwrap();
+    assert_eq!(
+        FileSettings(file.clone()).load(),
+        Err(SpotifyError::SettingsUnreadable)
+    );
+    assert_eq!(
+        copy::error(SpotifyError::SettingsUnreadable),
+        copy::SETTINGS_UNREADABLE
+    );
+    assert_ne!(copy::SETTINGS_UNREADABLE, copy::STORAGE);
+
+    let rig = Rig::default();
+    let mut deps = rig.deps();
+    deps.settings = std::sync::Arc::new(FileSettings(file));
+    let spotify = Spotify::manual(deps);
+    let page = spotify.page();
+    assert_eq!(page.phase, ConnectionPhase::Error);
+    assert_eq!(page.status, copy::SETTINGS_UNREADABLE);
+    assert_eq!(page.details.as_deref(), Some("SettingsUnreadable"));
+}
+
 impl Spotify {
     fn settings_for_test(&self) -> SpotifySettings {
         self.engine.settings()

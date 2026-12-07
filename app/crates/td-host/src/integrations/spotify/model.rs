@@ -55,7 +55,10 @@ pub enum SpotifyError {
     Stale,
     Unavailable,
     InvalidPlaylist,
+    /// Saving the Plugin settings failed.
     Storage,
+    /// The settings file was there at load but couldn't be read or parsed. Nothing failed to save.
+    SettingsUnreadable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

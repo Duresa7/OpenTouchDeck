@@ -98,13 +98,17 @@ pub trait SettingsStore: Send + Sync {
 pub struct FileSettings(pub PathBuf);
 
 impl SettingsStore for FileSettings {
+    /// A missing file is the defaults. One that can't be read or parsed is
+    /// [`SpotifyError::SettingsUnreadable`], never the save error.
     fn load(&self) -> Result<SpotifySettings, SpotifyError> {
         match std::fs::read(&self.0) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| SpotifyError::Storage),
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|_| SpotifyError::SettingsUnreadable)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(SpotifySettings::default())
             }
-            Err(_) => Err(SpotifyError::Storage),
+            Err(_) => Err(SpotifyError::SettingsUnreadable),
         }
     }
 
@@ -1722,7 +1726,8 @@ impl Engine {
             },
             (ConnectionPhase::Reconnect, _) => (copy::RECONNECT.to_owned(), None),
             (ConnectionPhase::Error, _) if state.unreadable => {
-                (copy::STORAGE.to_owned(), Some("Storage".into()))
+                let error = SpotifyError::SettingsUnreadable;
+                (copy::error(error), Some(format!("{error:?}")))
             }
             (ConnectionPhase::Error, _) => {
                 let error = state

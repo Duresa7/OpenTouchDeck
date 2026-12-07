@@ -2072,7 +2072,8 @@ What the Spotify source reports on the page, on Tiles and in Layout sends.
 | Keychain unavailable, Windows | Windows Credential Manager isn't available. Restart Open TouchDeck, then retry. |
 | Keychain unavailable, Linux | No system keychain is available. Start GNOME Keyring or KWallet, then retry. |
 | Keychain unavailable, elsewhere | No system keychain is available. Start it, then retry. |
-| Settings couldn't be saved or read | Couldn't save the Spotify settings on this PC. Check that the disk has free space, then retry. |
+| Settings couldn't be saved | Couldn't save the Spotify settings on this PC. Check that the disk has free space, then retry. |
+| Settings couldn't be read when Open TouchDeck started | Spotify's settings on this PC couldn't be read. Paste your Client ID again, then reconnect. |
 | Sign-in failed or cancelled | Couldn't sign in to Spotify. Reconnect Spotify. |
 | Browser failed to open | Couldn't open the browser. Open it, then reconnect Spotify. |
 | Sign-in declined | Spotify sign-in was declined. Reconnect Spotify to allow access. |

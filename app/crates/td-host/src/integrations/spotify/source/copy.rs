@@ -27,6 +27,8 @@ pub const CREDENTIALS: &str =
 #[cfg(not(any(windows, target_os = "linux")))]
 pub const CREDENTIALS: &str = "No system keychain is available. Start it, then retry.";
 pub const STORAGE: &str = "Couldn't save the Spotify settings on this PC. Check that the disk has free space, then retry.";
+pub const SETTINGS_UNREADABLE: &str =
+    "Spotify's settings on this PC couldn't be read. Paste your Client ID again, then reconnect.";
 pub const SIGN_IN: &str = "Couldn't sign in to Spotify. Reconnect Spotify.";
 pub const BROWSER: &str = "Couldn't open the browser. Open it, then reconnect Spotify.";
 pub const DENIED: &str = "Spotify sign-in was declined. Reconnect Spotify to allow access.";
@@ -92,6 +94,7 @@ pub fn error(error: SpotifyError) -> String {
         SpotifyError::InvalidClientId => CLIENT_ID.into(),
         SpotifyError::Credentials => CREDENTIALS.into(),
         SpotifyError::Storage => STORAGE.into(),
+        SpotifyError::SettingsUnreadable => SETTINGS_UNREADABLE.into(),
         SpotifyError::SignIn | SpotifyError::Cancelled => SIGN_IN.into(),
         SpotifyError::SignInTimeout => TIMEOUT.into(),
         SpotifyError::Browser => BROWSER.into(),
