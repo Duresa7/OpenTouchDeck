@@ -891,21 +891,18 @@ fn error_body(status: u16, message: &str, reason: Option<&str>) -> String {
     json!({ "error": error }).to_string()
 }
 
+/// One adapter call under test, with its result reduced to success or the error.
+type StatusCall = fn(&HttpSpotifyApi) -> Result<(), SpotifyError>;
+
 #[test]
 fn statuses_map_to_typed_errors() {
-    let play: fn(&HttpSpotifyApi) -> Result<(), SpotifyError> = |a| a.play(&token(), None);
-    let next: fn(&HttpSpotifyApi) -> Result<(), SpotifyError> = |a| a.next(&token(), None);
-    let read: fn(&HttpSpotifyApi) -> Result<(), SpotifyError> = |a| a.playback(&token()).map(drop);
-    let save: fn(&HttpSpotifyApi) -> Result<(), SpotifyError> = |a| a.save(&token(), &track());
-    let start: fn(&HttpSpotifyApi) -> Result<(), SpotifyError> =
-        |a| a.start_context(&token(), &device(), &playlist());
+    let play: StatusCall = |a| a.play(&token(), None);
+    let next: StatusCall = |a| a.next(&token(), None);
+    let read: StatusCall = |a| a.playback(&token()).map(drop);
+    let save: StatusCall = |a| a.save(&token(), &track());
+    let start: StatusCall = |a| a.start_context(&token(), &device(), &playlist());
     let secs = |s| Some(Duration::from_secs(s));
-    let cases: Vec<(
-        &str,
-        Reply,
-        fn(&HttpSpotifyApi) -> Result<(), SpotifyError>,
-        SpotifyError,
-    )> = vec![
+    let cases: Vec<(&str, Reply, StatusCall, SpotifyError)> = vec![
         (
             "401 expired",
             Reply::json(401, &error_body(401, "The access token expired", None)),
