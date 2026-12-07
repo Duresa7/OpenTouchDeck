@@ -127,7 +127,8 @@ pub struct Named {
     pub terms: Vec<String>,
 }
 
-/// Windows reserves these stems even with an extension. See Microsoft's naming conventions:
+/// Windows reserves these stems even with an extension. They're refused on every OS so a pack
+/// imports the same everywhere. See Microsoft's naming conventions:
 /// <https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions>.
 fn windows_reserves(prefix: &str) -> bool {
     let stem = prefix
@@ -559,6 +560,13 @@ mod tests {
                 .into_bytes()
         };
         let mut reserved = [
+            "con",
+            "aux",
+            "nul",
+            "com1",
+            "com9",
+            "lpt1",
+            "lpt9",
             "nul.json",
             "CON",
             "prn",
