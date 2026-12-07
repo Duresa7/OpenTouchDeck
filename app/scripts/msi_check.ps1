@@ -294,9 +294,9 @@ public static class MsiFixtures
 
     public static bool ShowsWindow(uint pid, string title) => IsWindowVisible(FindAppWindow(pid, title));
 
-    public static string HideAppWindow(IntPtr window)
+    public static string HideAppWindow(IntPtr window, bool forceHide = false)
     {
-        var taskbar = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null);
+        var taskbar = forceHide ? IntPtr.Zero : FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null);
         if (taskbar != IntPtr.Zero && FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null) != IntPtr.Zero)
         {
             if (!PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero)) // WM_CLOSE
@@ -558,6 +558,9 @@ else {
         $sequence.RollbackStartup.Text -ceq $sequence.SnapshotStartup.Text -and
         $sequence.RestoreStartup.Text -ceq $sequence.SnapshotStartup.Text -and
         $sequence.ForgetStartup.Text -ceq $sequence.SnapshotStartup.Text -and
+        $sequence.ForgetStartupOnError.Number -eq -3 -and
+        $sequence.ForgetStartupOnError.Text -ceq $sequence.SnapshotStartup.Text -and
+        $package.Actions.ForgetStartupOnError.Number -eq (0x40 + 2) -and
         $package.Actions.SnapshotStartup.Number -eq 2 -and
         $package.Actions.RollbackStartup.Number -eq (0x500 + 2) -and
         $package.Actions.RestoreStartup.Number -eq (0x400 + 2) -and
@@ -637,14 +640,37 @@ else {
                 $window = [MsiFixtures]::FindAppWindow($pidOfApp, $productName)
                 $summary.sessionEndHiddenMode = [MsiFixtures]::HideAppWindow($window)
                 $deadline = [DateTime]::UtcNow.AddSeconds(10)
-                while ([MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
+                while (-not $app.HasExited -and [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
                     Start-Sleep -Milliseconds 100
                 }
+                if ($app.HasExited) {
+                    # The shell had a taskbar but the app found no working notification area, so
+                    # WM_CLOSE quit it. Start again and hide the window directly instead.
+                    $summary.sessionEndHiddenFallback = "WM_CLOSE ended the app (exit code $($app.ExitCode)); used SW_HIDE"
+                    Write-Host "::warning::session-end-hidden: $($summary.sessionEndHiddenFallback)"
+                    Finish-App $app $name
+                    $app = Start-InstalledApp "$name-sw-hide"
+                    $pidOfApp = [uint32]$app.Id
+                    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                    while (-not [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
+                        Start-Sleep -Milliseconds 100
+                    }
+                    Assert-That ($app.WaitForInputIdle(10000) -and [MsiFixtures]::ShowsWindow($pidOfApp, $productName)) "$name-sw-hide shows its window."
+                    $window = [MsiFixtures]::FindAppWindow($pidOfApp, $productName)
+                    $summary.sessionEndHiddenMode = [MsiFixtures]::HideAppWindow($window, $true)
+                    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+                    while (-not $app.HasExited -and [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and [DateTime]::UtcNow -lt $deadline) {
+                        Start-Sleep -Milliseconds 100
+                    }
+                }
+                Assert-That (-not $app.HasExited) "The app is still running after it was $($summary.sessionEndHiddenMode)."
                 Assert-That (-not $app.HasExited -and -not [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and
                     [MsiFixtures]::FindAppWindow($pidOfApp, $productName) -eq $window) "The app is $($summary.sessionEndHiddenMode) and still owns the same window."
             }
             Assert-That ([MsiFixtures]::EndSession($pidOfApp) -gt 0) "$name has top-level windows for the session-end messages."
-            Assert-That ($app.WaitForExit(5000) -and $app.ExitCode -eq 0) "$name exits cleanly within 5 s of the session-end messages."
+            # Exit code 0 holds in both states: WM_ENDSESSION runs session_end's quit hook, which
+            # saves and quits the event loop, so run() returns Ok and main returns ExitCode::SUCCESS.
+            Assert-That ($app.WaitForExit(5000) -and $app.ExitCode -eq 0) "$name exits cleanly within 5 s of the session-end messages (exit code $(if ($app.HasExited) { $app.ExitCode } else { 'none' }))."
         } finally {
             Finish-App $app $name
         }
@@ -778,9 +804,14 @@ else {
             $failed = Invoke-Msiexec 'upgrade-rollback' @('/i', ('"{0}"' -f $rollbackPath))
             $summary.rollbackExitCode = $failed.ExitCode
             Assert-That ($failed.ExitCode -eq 1603) "The rollback fixture fails the upgrade with exit code 1603 (got $($failed.ExitCode))."
-            $removed = [regex]::Match($failed.Log, '(?m)^Action ended .*: RemoveExistingProducts\. Return value 1\.')
+            # The "Action ended ... RemoveExistingProducts" line is logged while the script is
+            # generated, so it says nothing about the removal. The nested uninstall's own deferred
+            # startup deletion is logged only when the old product is actually being removed.
+            $removed = [regex]::Match($failed.Log, 'CustomActionSchedule\(Action=RemoveAppRun,')
             $injected = [regex]::Match($failed.Log, 'CustomAction FailUpgrade returned actual error code 77\b')
-            Assert-That ($removed.Success -and $injected.Success -and $removed.Index -lt $injected.Index) 'Old-product removal succeeded before the injected failure.'
+            Assert-That ($removed.Success -and $injected.Success -and $removed.Index -lt $injected.Index) 'The old product ran its removal before the injected failure.'
+            $snapshot = Join-Path $env:TEMP "OpenTouchDeck-$rollbackCode.startup"
+            Assert-That (-not (Test-Path -LiteralPath $snapshot)) 'The failed upgrade left no startup snapshot behind.'
             Assert-That ($failed.Log -match 'CustomActionSchedule\(Action=RemoveAppRun,' -and
                 $failed.Log -match 'CustomActionSchedule\(Action=RemoveAppStartupApproved,') 'The old product ran both startup deletions.'
             Assert-That ($failed.Log -match 'CustomActionRollback\(Action=RollbackStartup,') 'Windows Installer ran the startup rollback action.'
