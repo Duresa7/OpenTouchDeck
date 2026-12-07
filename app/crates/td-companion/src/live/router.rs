@@ -280,8 +280,8 @@ pub struct Router {
     controls: Controls,
     covers: Prepared,
     off: BTreeSet<String>,
-    /// The Integration streams, as (integration, stream), whose unit is a percent from 0 to 100.
-    percent: BTreeSet<(String, String)>,
+    /// The unit of each Integration stream that names one, by (integration, stream).
+    units: HashMap<(String, String), String>,
 }
 
 enum Sent {
@@ -335,11 +335,11 @@ impl Router {
         self.off = off;
     }
 
-    /// Names the Integration streams whose values are percents. A Bar Tile bound to one gets the
-    /// value as a fraction, which is what a Bar takes, so a Layout that draws a percent as a Bar
-    /// keeps working.
-    pub(super) fn set_percent(&mut self, percent: BTreeSet<(String, String)>) {
-        self.percent = percent;
+    /// The unit of each Integration stream, by (integration, stream). A Bar Tile bound to a percent
+    /// ("%") gets the value as a fraction, which is what a Bar takes, so a Layout that draws a
+    /// percent as a Bar keeps working. A plain widget prints its number in the stream's unit.
+    pub(super) fn set_units(&mut self, units: HashMap<(String, String), String>) {
+        self.units = units;
     }
 
     pub(super) fn cover_jobs(&self, samples: &HashMap<StreamKey, LiveSample>) -> Vec<CoverJob> {
@@ -618,12 +618,19 @@ impl Router {
             }
             let integration = binding.source.integration.clone();
             let tile = tile_key(binding);
-            let percent = (binding.fraction || binding.plain_widget)
-                && self
-                    .percent
-                    .contains(&(integration.clone(), binding.source.stream.clone()));
+            let unit = self
+                .units
+                .get(&(integration.clone(), binding.source.stream.clone()))
+                .map_or("", String::as_str);
+            let percent = binding.fraction && unit == "%";
             let fitted = if binding.plain_widget {
-                widget_value(&sample.value, percent).map(LiveValue::Text)
+                if matches!(sample.value, LiveValue::Number(n) if !n.is_finite()) {
+                    // No reading to show. It is skipped once, quietly, and the held value goes stale when its TTL
+                    // lapses.
+                    state.tracks.entry(key(binding)).or_default().delivered = Some(sample.sample);
+                    continue;
+                }
+                widget_value(&sample.value, unit).map(LiveValue::Text)
             } else {
                 let value = match &sample.value {
                     LiveValue::Number(number) if binding.fraction && percent => {
@@ -818,16 +825,16 @@ impl Router {
     }
 }
 
-fn widget_value(value: &LiveValue, percent: bool) -> Option<String> {
+/// The text a plain widget shows for a value of a stream in `unit`, printed as the Device's meter caption and graph
+/// headline print it: seconds as the time left, other numbers as `td_core::live::format_number`. None for a value
+/// it can't show.
+fn widget_value(value: &LiveValue, unit: &str) -> Option<String> {
     let text = match value {
         LiveValue::Text(text) => text.clone(),
-        LiveValue::Number(number) if number.is_finite() => {
-            if percent {
-                format!("{number:.0}%")
-            } else {
-                number.to_string()
-            }
-        }
+        LiveValue::Number(number) if number.is_finite() => match unit {
+            "s" => td_core::live::format_time_left(number.max(0.0)),
+            unit => td_core::live::format_number(*number, unit, false),
+        },
         _ => return None,
     };
     Some(td_core::live::fit_text(&text, WIDGET_VALUE_BYTES))
@@ -1265,6 +1272,40 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_widget_prints_a_number_in_its_streams_unit() {
+        for (value, unit, text) in [
+            (62.4, "%", "62%"),
+            (130.0, "%", "130%"),
+            (3600.0, "s", "1 hr left"),
+            (3.0 * 3600.0 + 59.0, "s", "3 hr left"),
+            (90.0, "s", "1 min left"),
+            (2.0 * 86400.0, "s", "Resets in 2 days"),
+            (-5.0, "s", "0 min left"),
+            (3_145_728.0, "bytes/s", "3.1 MB/s"),
+            (512.0, "bytes/s", "512 B/s"),
+            (8_589_934_592.0, "bytes", "8.6 GB"),
+            (61.371234, "°C", "61.371 °C"),
+            (1234.0, "requests", "1,234 requests"),
+            (61.371234, "", "61.371"),
+        ] {
+            assert_eq!(
+                widget_value(&LiveValue::Number(value), unit).as_deref(),
+                Some(text),
+                "{value} {unit}"
+            );
+        }
+        assert_eq!(
+            widget_value(&LiveValue::Text("Pro".into()), "").as_deref(),
+            Some("Pro")
+        );
+        let long = widget_value(&LiveValue::Text("x".repeat(40)), "").unwrap();
+        assert_eq!(long.len(), WIDGET_VALUE_BYTES);
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(widget_value(&LiveValue::Number(value), "%"), None);
+        }
+    }
+
+    #[test]
     fn a_tile_binds_its_widget_actions_integration_stream() {
         let graph = Layout::parse(GRAPH).unwrap();
         assert_eq!(
@@ -1332,9 +1373,9 @@ mod tests {
         assert!(report.errors.contains_key("cliproxyapi"));
 
         let mut router = Router::default();
-        router.set_percent(BTreeSet::from([(
-            "cliproxyapi".to_owned(),
-            "five_hour_pct".to_owned(),
+        router.set_units(HashMap::from([(
+            ("cliproxyapi".to_owned(), "five_hour_pct".to_owned()),
+            "%".to_owned(),
         )]));
         let report = router.deliver("d", 2, &session, CAPS, &limit(1, 42.0), t0);
         assert!(report.errors.is_empty(), "{:?}", report.errors);

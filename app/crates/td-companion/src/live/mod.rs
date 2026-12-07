@@ -201,15 +201,14 @@ fn round(
         let mut router = shared.router.lock();
         router.set_covers(covers);
         let summaries = integrations.summaries();
-        router.set_percent(
+        router.set_units(
             summaries
                 .iter()
                 .flat_map(|summary| {
-                    summary
-                        .streams
-                        .iter()
-                        .filter(|stream| stream.unit.as_deref() == Some("%"))
-                        .map(|stream| (summary.id.clone(), stream.id.clone()))
+                    summary.streams.iter().filter_map(|stream| {
+                        let unit = stream.unit.clone()?;
+                        Some(((summary.id.clone(), stream.id.clone()), unit))
+                    })
                 })
                 .collect(),
         );
