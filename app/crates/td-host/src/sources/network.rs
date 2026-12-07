@@ -180,7 +180,10 @@ mod tests {
     use std::{
         io::Write,
         net::{TcpListener, TcpStream},
-        sync::atomic::{AtomicBool, Ordering},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
         thread,
     };
 
@@ -360,21 +363,35 @@ mod tests {
 
     #[test]
     fn a_trickled_body_times_out_at_the_whole_request_deadline() {
-        let url = local(|mut socket| {
-            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n");
-            for _ in 0..20 {
-                if socket.write_all(b"x").is_err() {
-                    return;
+        const BODY_BYTES: usize = 20;
+        let (stop, client_done) = mpsc::channel::<()>();
+        let (progress, sent) = mpsc::channel();
+        let url = local(move |mut socket| {
+            let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {BODY_BYTES}\r\n\r\n");
+            let mut bytes = 0;
+            if socket.write_all(headers.as_bytes()).is_ok() {
+                while bytes < BODY_BYTES && socket.write_all(b"x").is_ok() {
+                    bytes += 1;
+                    if client_done.recv_timeout(Duration::from_millis(300))
+                        != Err(mpsc::RecvTimeoutError::Timeout)
+                    {
+                        break;
+                    }
                 }
-                thread::sleep(Duration::from_millis(300));
             }
+            let _ = progress.send(bytes);
         });
-        let start = Instant::now();
-        assert_eq!(
-            fetch(&url, Duration::from_secs(1)),
-            Err(FetchError::Timeout)
+        // A per-read timeout would let the whole body through at this cadence.
+        let result = fetch(&url, Duration::from_secs(1));
+        drop(stop);
+        let bytes = sent
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the server reports how much of the body it sent");
+        assert_eq!(result, Err(FetchError::Timeout));
+        assert!(
+            (1..BODY_BYTES).contains(&bytes),
+            "the server sent {bytes} of {BODY_BYTES} body bytes"
         );
-        assert!(start.elapsed() < Duration::from_millis(1500));
     }
 
     #[test]
