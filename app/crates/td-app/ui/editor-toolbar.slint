@@ -583,9 +583,6 @@ component LocalSegmented inherits Rectangle {
             drop-shadow-offset-y: 1px;
             drop-shadow-color: #0000001f;
             animate background { duration: Theme.fade(120ms); easing: cubic-bezier(0.23, 1, 0.32, 1); }
-            touch := TouchArea {
-                clicked => { Theme.pointer(); root.chose(i); keys.focus(); }
-            }
             keys := FocusScope {
                 key-pressed(event) => {
                     if event.text == Key.RightArrow || event.text == Key.DownArrow {
@@ -598,6 +595,10 @@ component LocalSegmented inherits Rectangle {
                     }
                     return reject;
                 }
+            }
+            // Above the focus scope, so the first click chooses.
+            touch := TouchArea {
+                clicked => { Theme.pointer(); root.chose(i); keys.focus(); }
             }
             changed accessible-checked => { if self.accessible-checked && Theme.via-keyboard { keys.focus(); } }
             HorizontalLayout {
@@ -632,11 +633,6 @@ component PickerItem inherits Rectangle {
     border-radius: Theme.radius;
     background: !self.item.header && self.item.current ? Theme.selected : !self.item.header && touch.has-hover && self.item.enabled ? Theme.hover : transparent;
     animate background { duration: Theme.fade(100ms); }
-    touch := TouchArea {
-        enabled: !root.item.header && root.item.enabled;
-        mouse-cursor: self.enabled ? pointer : default;
-        clicked => { Theme.pointer(); root.chosen(); }
-    }
     keys := FocusScope {
         enabled: !root.item.header && root.item.enabled;
         key-pressed(event) => {
@@ -647,6 +643,12 @@ component PickerItem inherits Rectangle {
             EditorFocus.report("picker", self.has-focus);
             if self.has-focus { Focus.show(root.absolute-position.y, root.height); }
         }
+    }
+    // Above the focus scope, so the first click chooses the row.
+    touch := TouchArea {
+        enabled: !root.item.header && root.item.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { Theme.pointer(); root.chosen(); }
     }
     HorizontalLayout {
         padding-left: 8px;
@@ -740,9 +742,6 @@ component RailItem inherits Rectangle {
     border-radius: Theme.radius;
     background: self.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.fade(100ms); }
-    touch := TouchArea {
-        clicked => { Theme.pointer(); root.chosen(); }
-    }
     keys := FocusScope {
         key-pressed(event) => {
             // Up and Down in the rail, Left and Right when it runs along the top.
@@ -752,6 +751,10 @@ component RailItem inherits Rectangle {
             return reject;
         }
         changed has-focus => { EditorFocus.report("picker", self.has-focus); }
+    }
+    // Above the focus scope, so the first click picks the source instead of only taking focus.
+    touch := TouchArea {
+        clicked => { Theme.pointer(); root.chosen(); }
     }
     changed selected => { if self.selected && Theme.via-keyboard { keys.focus(); } }
     // The selection pill; a contrast theme fills the row instead.
