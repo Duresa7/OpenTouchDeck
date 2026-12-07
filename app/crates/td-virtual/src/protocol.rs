@@ -433,7 +433,7 @@ impl DeckState {
                 pages: 8,
                 tiles: 64,
                 layout_bytes: UPLOAD_MAX as u32,
-                layout_schemas: vec![1, 2, 3],
+                layout_schemas: vec![1, 2, 3, 4],
                 free_bytes: u32::try_from(self.assets.lock().store.stat().free_bytes)
                     .unwrap_or(u32::MAX),
                 tile_kinds: [
@@ -442,6 +442,7 @@ impl DeckState {
                     "graph",
                     "bar",
                     "now-playing",
+                    "meter",
                     "photo-frame",
                     "clock"
                 ]

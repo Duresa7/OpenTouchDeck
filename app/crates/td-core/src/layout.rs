@@ -58,6 +58,7 @@ rules! {
     TileStreams => "tile.streams",
     TileInput => "tile.input",
     TileUnit => "tile.unit",
+    TileStyle => "tile.style",
     IconFormat => "icon.format",
     ActionSink => "action.sink",
     ActionType => "action.type",
@@ -153,6 +154,7 @@ pub enum TileRender {
     Bar,
     #[serde(rename = "now-playing")]
     NowPlaying,
+    Meter,
 }
 
 /// The value type of one stream a Live tile declares, as `v2.live.set` sends it.
@@ -200,6 +202,10 @@ const GRAPH_STREAMS: &[RenderStream] = &[stream(
     &[StreamType::Number, StreamType::Series],
     true,
 )];
+const METER_STREAMS: &[RenderStream] = &[
+    stream("value", &[StreamType::Number], true),
+    stream("caption", &[StreamType::Number, StreamType::Text], false),
+];
 const BAR_STREAMS: &[RenderStream] = &[
     stream("value", &[StreamType::Number], true),
     stream("muted", &[StreamType::Number], false),
@@ -212,7 +218,13 @@ const NOW_PLAYING_STREAMS: &[RenderStream] = &[
 ];
 
 impl TileRender {
-    pub const ALL: [TileRender; 4] = [Self::Gif, Self::Graph, Self::Bar, Self::NowPlaying];
+    pub const ALL: [TileRender; 5] = [
+        Self::Gif,
+        Self::Graph,
+        Self::Bar,
+        Self::NowPlaying,
+        Self::Meter,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -220,6 +232,28 @@ impl TileRender {
             Self::Graph => "graph",
             Self::Bar => "bar",
             Self::NowPlaying => "now-playing",
+            Self::Meter => "meter",
+        }
+    }
+
+    pub const LIMIT_STYLES: &'static [&'static str] = &["ring", "bar", "hero", "blocks"];
+    pub const PC_STYLES: &'static [&'static str] = &["arc", "level", "split", "matrix"];
+
+    pub fn supports_style(self, style: &str) -> bool {
+        match self {
+            Self::Meter => Self::LIMIT_STYLES.contains(&style) || Self::PC_STYLES.contains(&style),
+            Self::Bar => ["pill", "rail", "fader", "steps"].contains(&style),
+            Self::NowPlaying => ["split", "poster", "pads", "text"].contains(&style),
+            Self::Gif | Self::Graph => false,
+        }
+    }
+
+    pub fn default_style(self) -> Option<&'static str> {
+        match self {
+            Self::Meter => Some("bar"),
+            Self::Bar => Some("pill"),
+            Self::NowPlaying => Some("split"),
+            Self::Gif | Self::Graph => None,
         }
     }
 
@@ -227,6 +261,7 @@ impl TileRender {
     pub fn streams(render: Option<&TileRender>) -> &'static [RenderStream] {
         match render {
             Some(TileRender::Graph) => GRAPH_STREAMS,
+            Some(TileRender::Meter) => METER_STREAMS,
             Some(TileRender::Bar) => BAR_STREAMS,
             Some(TileRender::NowPlaying) => NOW_PLAYING_STREAMS,
             Some(TileRender::Gif) | None => &[],
@@ -255,6 +290,8 @@ pub struct Tile {
     pub unit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warn: Option<GraphWarning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     /// A `bar` Tile the finger can drag to set its `value` stream. Written only when true.
     #[serde(default, skip_serializing_if = "is_false")]
     pub input: bool,
@@ -389,7 +426,9 @@ impl Layout {
             })
             .flatten()
             .map(|tile| {
-                if tile.unit.is_some() || tile.warn.is_some() {
+                if tile.render == Some(TileRender::Meter) || tile.style.is_some() {
+                    4
+                } else if tile.unit.is_some() || tile.warn.is_some() {
                     3
                 } else if tile.asset.is_some()
                     || tile.render.is_some()
@@ -405,20 +444,28 @@ impl Layout {
             .unwrap_or(1)
     }
 
-    /// Adapts a schema 3 Layout for Firmware that lacks schema 3: the same Layout as schema 2,
-    /// without the graph `unit` and `warn`. A Device without schema 2 still refuses it, as it
-    /// refuses any schema 2 Layout, so images and live Tiles are never dropped without a word.
+    /// Adapts newer Layouts to the Device's supported schemas. Schema 2 is the floor for
+    /// these conversions; the sender refuses the transfer if the Device cannot accept it.
     pub fn for_schemas(&self, supported: &[u32]) -> Cow<'_, Self> {
-        if self.schema != 3 || supported.contains(&3) {
+        if !matches!(self.schema, 3 | 4) || supported.contains(&u32::from(self.schema)) {
             return Cow::Borrowed(self);
         }
         let mut layout = self.clone();
-        layout.schema = 2;
+        layout.schema = if supported.contains(&3) { 3 } else { 2 };
         for page in &mut layout.pages {
             if let Page::Grid { tiles, .. } = page {
                 for tile in tiles {
-                    tile.unit = None;
-                    tile.warn = None;
+                    tile.style = None;
+                    if tile.render == Some(TileRender::Meter) {
+                        tile.render = None;
+                        // Plain widgets receive their value via widget.set, using the action.
+                        // Their layout cannot declare renderer-specific streams.
+                        tile.streams = None;
+                    }
+                    if layout.schema == 2 {
+                        tile.unit = None;
+                        tile.warn = None;
+                    }
                 }
             }
         }
@@ -1148,10 +1195,14 @@ impl Check {
         };
         if let Some(schema) = obj.get("schema") {
             match schema {
-                Json::Number { value, .. } if matches!(value, 1.0 | 2.0 | 3.0) => {
+                Json::Number { value, .. } if matches!(value, 1.0 | 2.0 | 3.0 | 4.0) => {
                     self.schema = *value as u8;
                 }
-                _ => self.fail(Rule::SchemaVersion, "/schema", "must be 1, 2 or 3 (enum)"),
+                _ => self.fail(
+                    Rule::SchemaVersion,
+                    "/schema",
+                    "must be 1, 2, 3 or 4 (enum)",
+                ),
             }
         }
         if let Some(name) = obj.get("name") {
@@ -1253,6 +1304,9 @@ impl Check {
             pointer,
             &fields,
             match self.schema {
+                4 => &[
+                    "asset", "render", "streams", "input", "unit", "warn", "style",
+                ],
                 3 => &["asset", "render", "streams", "input", "unit", "warn"],
                 2 => &["asset", "render", "streams", "input"],
                 _ => &[],
@@ -1304,17 +1358,32 @@ impl Check {
                 Some(TileRender::Gif) => asset,
                 Some(TileRender::Bar | TileRender::NowPlaying) => !asset,
                 Some(TileRender::Graph) => true,
+                Some(TileRender::Meter) => self.schema >= 4,
                 None => false,
             };
             if !valid {
                 self.fail(
                     Rule::IconFormat,
                     at,
-                    "render must be graph, bar or now-playing, or gif with an Asset reference; bar and now-playing take no Asset",
+                    "render must be graph, bar, now-playing, gif with an Asset reference, or meter in schema 4; bar and now-playing take no Asset",
                 );
             }
         }
-        if self.schema == 3 {
+        if self.schema >= 4
+            && let Some((style, at)) = self.field(obj, pointer, "style")
+            && let Some(style) = self.string(style, &at)
+            && !render
+                .as_ref()
+                .and_then(|(kind, _)| *kind)
+                .is_some_and(|kind| kind.supports_style(style))
+        {
+            self.fail(
+                Rule::TileStyle,
+                &at,
+                "must be a style supported by the renderer",
+            );
+        }
+        if self.schema >= 3 {
             let graph = matches!(&render, Some((Some(TileRender::Graph), _)));
             for name in ["unit", "warn"] {
                 if let Some((value, at)) = self.field(obj, pointer, name) {
@@ -1549,6 +1618,7 @@ mod tests {
             "gif.json",
             "graph.json",
             "media.json",
+            "tile-styles.json",
         ] {
             let bytes = std::fs::read(schema_dir().join("examples").join(name)).unwrap();
             let layout =
@@ -1643,6 +1713,53 @@ mod tests {
     }
 
     #[test]
+    fn schema_four_downgrades_for_every_capability_set() {
+        let bytes = std::fs::read(schema_dir().join("examples/tile-styles.json")).unwrap();
+        let original = Layout::parse(&bytes).unwrap();
+        assert_eq!(original.required_schema(), 4);
+        let Page::Grid {
+            tiles: authored, ..
+        } = &original.pages[0]
+        else {
+            panic!("grid page")
+        };
+        for mask in 0..16 {
+            let schemas: Vec<u32> = (1..=4)
+                .filter(|version| mask & (1 << (version - 1)) != 0)
+                .collect();
+            let wire = original.for_schemas(&schemas);
+            let expected = if schemas.contains(&4) {
+                assert!(matches!(wire, Cow::Borrowed(_)));
+                4
+            } else if schemas.contains(&3) {
+                3
+            } else {
+                // The sender refuses if the Device does not advertise this floor.
+                2
+            };
+            assert_eq!(wire.schema, expected, "{schemas:?}");
+            let Page::Grid { tiles, .. } = &wire.pages[0] else {
+                panic!("grid page")
+            };
+            if expected < 4 {
+                assert!(tiles.iter().all(|tile| tile.style.is_none()));
+                assert_eq!(tiles[0].render, None);
+                assert_eq!(tiles[0].streams, None);
+                assert_eq!(tiles[0].action, authored[0].action);
+                assert_eq!(tiles[0].label, authored[0].label);
+                assert_eq!(tiles[1].render, authored[1].render);
+                assert_eq!(tiles[1].streams, authored[1].streams);
+                assert_eq!(tiles[1].unit.is_some(), expected == 3);
+                assert_eq!(tiles[1].warn.is_some(), expected == 3);
+                assert_eq!(tiles[2].input, authored[2].input);
+                assert_eq!(tiles[3].streams, authored[3].streams);
+            }
+            assert_eq!(Layout::parse(&wire.to_canonical_json()).unwrap(), *wire);
+        }
+        assert_eq!(original, Layout::parse(&bytes).unwrap());
+    }
+
+    #[test]
     fn renderer_streams_match_the_shared_table() {
         let table: Value = serde_json::from_slice(
             &std::fs::read(schema_dir().join("live/renderers.json")).unwrap(),
@@ -1715,8 +1832,14 @@ mod tests {
     fn each_invalid_example_fails_with_its_rule_key() {
         let directory = schema_dir().join("examples/invalid");
         let mut checked = HashSet::new();
-        for entry in std::fs::read_dir(&directory).unwrap() {
+        for entry in std::fs::read_dir(&directory)
+            .unwrap()
+            .chain(std::fs::read_dir(directory.join("schema4")).unwrap())
+        {
             let path = entry.unwrap().path();
+            if path.is_dir() {
+                continue;
+            }
             let bytes = std::fs::read(&path).unwrap();
             let end = bytes.iter().position(|&b| b == b'\n').unwrap();
             let first = String::from_utf8_lossy(&bytes[..end]);

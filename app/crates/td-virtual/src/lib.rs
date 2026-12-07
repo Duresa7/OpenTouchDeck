@@ -107,6 +107,7 @@ pub struct TileView {
     pub render: Option<TileRender>,
     pub unit: Option<String>,
     pub warn: Option<GraphWarning>,
+    pub style: Option<String>,
     pub live: Vec<LiveStreamView>,
     pub asset: Option<String>,
     pub gif: bool,
@@ -713,6 +714,7 @@ impl State {
                     render: tile.render,
                     unit: tile.unit.clone(),
                     warn: tile.warn,
+                    style: tile.style.clone(),
                     live: self.live.views(
                         index,
                         position,

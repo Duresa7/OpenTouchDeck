@@ -146,6 +146,9 @@ fn gif_caps_are_typed_opt_in_and_match_golden_hello() {
         expected.tile_kinds.sort();
         expected.formats.sort();
         expected.layout_schemas.sort();
+        assert_eq!(expected.layout_schemas, [1, 2, 3], "firmware hello");
+        assert_eq!(caps.layout_schemas, [1, 2, 3, 4], "mock hello");
+        expected.layout_schemas.push(4);
         assert_eq!(caps, expected, "gif {gif}, media {media}");
     }
     let mut caps: td_link::Capabilities =

@@ -34,6 +34,9 @@ export function* schemaNodes(node, property) {
   for (const [name, child] of Object.entries(node.properties ?? {})) yield* schemaNodes(child, name);
   for (const child of Object.values(node.$defs ?? {})) yield* schemaNodes(child);
   for (const child of node.oneOf ?? []) yield* schemaNodes(child);
+  for (const child of node.allOf ?? []) yield* schemaNodes(child);
+  if (node.then) yield* schemaNodes(node.then);
+  if (node.else) yield* schemaNodes(node.else);
   if (node.items) yield* schemaNodes(node.items);
 }
 

@@ -1,5 +1,5 @@
 {
-  "about": "The streams each Live tile renderer binds, and the parts its taps can name. schema/check-layouts.mjs reads this table; td_core::layout::TileRender::streams, RENDER_STREAMS in app/ui/src/lib/editor/validate.ts and firmware/components/td_layout/td_layout_parse.c must match it. A Tile declares every required stream, may declare the optional ones, and declares no others.",
+  "about": "The streams and parts for each Live tile renderer. The Node and Rust validators use this contract. Firmware supports graph, bar and now-playing. A Tile declares every required stream, may declare the optional ones, and declares no others.",
   "renderers": {
     "graph": {
       "streams": {
@@ -69,6 +69,25 @@
         "play_pause",
         "next"
       ],
+      "input": false
+    },
+    "meter": {
+      "streams": {
+        "value": {
+          "types": [
+            "number"
+          ],
+          "required": true
+        },
+        "caption": {
+          "types": [
+            "number",
+            "text"
+          ],
+          "required": false
+        }
+      },
+      "parts": [],
       "input": false
     }
   }

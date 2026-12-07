@@ -1,0 +1,39 @@
+expected: shape.unknown-field
+{
+  "schema": 3,
+  "name": "Tile styles",
+  "orientation": "landscape",
+  "pages": [
+    {
+      "id": "page",
+      "title": "Page",
+      "kind": "grid",
+      "rows": 1,
+      "cols": 1,
+      "tiles": [
+        {
+          "id": "volume",
+          "label": "Volume",
+          "row": 0,
+          "col": 0,
+          "rowSpan": 1,
+          "colSpan": 2,
+          "icon": null,
+          "render": "bar",
+          "streams": {
+            "value": "number",
+            "muted": "number"
+          },
+          "input": true,
+          "action": {
+            "type": "widget",
+            "source": "volume",
+            "field": "level",
+            "account": ""
+          },
+          "style": "pill"
+        }
+      ]
+    }
+  ]
+}
