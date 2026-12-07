@@ -1539,13 +1539,17 @@ component Detail inherits VerticalLayout {
     property <bool> checked: self.live ? Integrations.page.checked : self.plugin.checked;
     property <length> art: 72px * Theme.icon-scale;
     property <length> names: 148px * Theme.text-scale;
+    // The art goes above the name when the two don't fit side by side: a one-word name such as
+    // CLIProxyAPI can't wrap, so a wide font would push the page past a narrow window.
+    property <bool> art-above: self.avail < self.art + 16px + title.preferred-width;
+    property <length> art-beside: self.art-above ? 0px : self.art + 16px;
     // The head line by measured fit: the art, the name and the switch, 16 px apart, while they
     // fit; else the switch goes under the name. "Connected" and late health status join them on
     // the right of the switch only when they fit too, so the switch and the cards below never move.
-    property <length> head: self.art + 16px + title.preferred-width + 16px + 40px * Theme.icon-scale;
+    property <length> head: self.art-beside + title.preferred-width + 16px + 40px * Theme.icon-scale;
     property <bool> switch-beside: self.avail >= self.head;
     property <bool> wide: self.switch-beside && self.avail >= self.head + 16px + connected-word.preferred-width;
-    property <bool> problem-beside: self.switch-beside && self.avail >= self.art + 16px + head-text.preferred-width + 16px + 40px * Theme.icon-scale + 16px + 200px * Theme.text-scale;
+    property <bool> problem-beside: self.switch-beside && self.avail >= self.art-beside + head-text.preferred-width + 16px + 40px * Theme.icon-scale + 16px + 200px * Theme.text-scale;
     // The Accounts table needs a wide column; the cards below it reflow on their own.
     property <bool> table: self.avail >= 620px && self.avail >= 440px * Theme.text-scale;
     // The Tiles it adds to the picker.
@@ -1583,9 +1587,18 @@ component Detail inherits VerticalLayout {
         }
     }
 
+    if root.art-above: HorizontalLayout {
+        alignment: start;
+        TileArt {
+            key: Catalogue.nav-of(root.plugin.id);
+            mark: Catalogue.nav-of(root.plugin.id);
+            box: root.art;
+        }
+    }
+
     HorizontalLayout {
         spacing: 16px;
-        VerticalLayout {
+        if !root.art-above: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
             TileArt {
