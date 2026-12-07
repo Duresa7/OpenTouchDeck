@@ -379,7 +379,6 @@ export component EmptyArt inherits Rectangle {
         }
     }
 
-    // Option D: Quiet minimal surface with bare monochrome line glyph (Kumo Empty, MIT).
     // Plain (today's look) is words only, so the art's space stays empty. A preview shows two
     // faint text lines.
     if root.effective-look == "plain" && root.preview: VerticalLayout {
@@ -407,6 +406,7 @@ export component EmptyArt inherits Rectangle {
         }
     }
 
+    // Option D: Quiet minimal surface with bare monochrome line glyph (Kumo Empty, MIT).
     if root.effective-look == "quiet": Rectangle {
         width: root.width;
         height: root.height;

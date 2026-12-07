@@ -1132,7 +1132,7 @@ export component SendButton inherits Rectangle {
     }
     // When a non-ring look draws its own sending/sent face (or plane return), hide ActionButton's
     // own text/icon while keeping its exact size, focus ring, hit area and accessible semantics.
-    property <bool> custom-face: root.effective-look != "ring" && (root.phase == "sending" || root.phase == "sent" || (root.effective-look == "plane" && root.phase == "idle" && root.plane-returning && !Theme.reduce-motion));
+    property <bool> custom-face: root.effective-look != "ring" && (root.phase == "sending" || root.phase == "sent" || (root.effective-look == "plane" && root.phase == "idle" && root.plane-returning && !root.still));
 
     horizontal-stretch: 0;
     vertical-stretch: 0;
