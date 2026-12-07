@@ -515,10 +515,9 @@ fn cliproxyapi_sets_up_switches_and_is_removed() {
     assert_eq!(field.accessible_value().unwrap(), "");
     assert!(!rig.text_containing(KEY));
     save(&rig, "Save the management key");
-    rig.until("connected with the saved key", |r| {
-        let page = page(r);
-        page.tone == "ok"
-            && page.header.starts_with("0 accounts · checked ")
+    rig.until("a checked hub with the saved key", |r| {
+        page(r).tone == "bad"
+            && r.has("Couldn't read usage limits. Check your accounts in CLIProxyAPI.")
             && r.has("Management key: Saved")
             && switch_enabled(r, "CLIProxyAPI on")
     });
@@ -696,13 +695,23 @@ fn the_open_page_follows_a_change_made_elsewhere() {
     });
 }
 
-/// A CLIProxyAPI hub on this PC with one account, answering every request the same way.
 fn hub() -> String {
     // The limits reset in 3 hours and 2 days.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
+    hub_with_usage(json!({
+        "plan_type": "pro",
+        "rate_limit": {
+            "primary_window": {"used_percent": 42, "reset_at": now + 3 * 3600},
+            "secondary_window": {"used_percent": 10, "reset_at": now + 2 * 86400}
+        }
+    }))
+}
+
+/// A CLIProxyAPI hub on this PC with one account and a fixed usage reply.
+fn hub_with_usage(usage: serde_json::Value) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -739,13 +748,6 @@ fn hub() -> String {
                     "id_token": {"chatgpt_account_id": "fixture-account"}
                 }]})
             } else {
-                let usage = json!({
-                    "plan_type": "pro",
-                    "rate_limit": {
-                        "primary_window": {"used_percent": 42, "reset_at": now + 3 * 3600},
-                        "secondary_window": {"used_percent": 10, "reset_at": now + 2 * 86400}
-                    }
-                });
                 json!({"status_code": 200, "body": usage.to_string()})
             }
             .to_string();
@@ -782,6 +784,28 @@ fn a_hub_lists_its_accounts_as_stacked_rows() {
     assert!(rig.text_containing("5-hour limit: 42%. Resets in "));
     assert!(rig.text_containing("Status: Active. 1,284,567 OK · 2 failed"));
     assert!(page(&rig).header.starts_with("1 account · checked "));
+}
+
+#[test]
+fn a_hub_without_usage_limits_shows_a_problem_and_keeps_its_accounts() {
+    let rig = Rig::start(960.0);
+    let integrations = rig.handle().integrations().clone();
+    let url = hub_with_usage(json!({"plan_type": "pro", "rate_limit": null}));
+    integrations
+        .configure("cliproxyapi", json!({"url": url, "interval_s": 120}))
+        .unwrap();
+    integrations
+        .secret_put("cliproxyapi", "management_key", KEY)
+        .unwrap();
+    integrations.set_enabled("cliproxyapi", true).unwrap();
+    open_list(&rig);
+    open_plugin(&rig, "CLIProxyAPI", "cliproxyapi");
+    rig.until("the checked account", |r| {
+        r.has("Accounts") && r.has("Work account with a long name")
+    });
+    assert_eq!(page(&rig).tone, "bad");
+    assert!(rig.has("Couldn't read usage limits. Check your accounts in CLIProxyAPI."));
+    assert!(rig.has("Check now"));
 }
 
 #[test]

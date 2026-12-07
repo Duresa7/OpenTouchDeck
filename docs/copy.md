@@ -97,6 +97,7 @@ Classic, Space Mono, all SIL OFL 1.1) and a Trademarks line.
 | Download | Install | One verb for every pack. |
 | "Installed" on Media, Volume, This PC | On / Off (and Connected for CLIProxyAPI) | They are built in and can't be removed. Installed stays for Icon packs. |
 | "● On" beside the switch on a plugin's page | The switch alone, accessible name "PC on". "Connected" stays on CLIProxyAPI | **R3.** The word repeated the switch. It stays where it says more than on or off. |
+| CLIProxyAPI finishes a check with no usage limits | Couldn't read usage limits. Check your accounts in CLIProxyAPI. | Plugin page status |
 | Save (Custom, Brandfetch) | Custom applies as you type. Brandfetch: **Save keys** | **R3.** One rule: changes apply at once; only typed secrets have a button. |
 | Value (Custom) | Value path | **R3.** "Value" read as a place to type the value. |
 | (Custom) | Name | **R3.** The name the picker shows for it. |

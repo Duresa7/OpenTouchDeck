@@ -357,6 +357,13 @@ impl Screens {
         let notice = detail.notice.as_ref();
         let refresh = detail.refresh.as_ref();
         let usage = detail.usage.as_ref();
+        let no_limits = detail.status.tone == Some(Tone::Ok)
+            && usage.is_some_and(|usage| {
+                usage
+                    .accounts
+                    .iter()
+                    .all(|account| account.five_hour.is_none() && account.seven_day.is_none())
+            });
         page.set_page(IntegrationPage {
             id: detail.id.as_str().into(),
             name: detail.name.as_str().into(),
@@ -368,8 +375,17 @@ impl Screens {
                 Load::Failed => "failed",
             }
             .into(),
-            header: detail.header_line(now).into(),
-            tone: tone(detail.status.tone).into(),
+            header: if no_limits {
+                "Couldn't read usage limits. Check your accounts in CLIProxyAPI.".into()
+            } else {
+                detail.header_line(now).into()
+            },
+            tone: tone(if no_limits {
+                Some(Tone::Bad)
+            } else {
+                detail.status.tone
+            })
+            .into(),
             status_detail: detail.status.detail.clone().unwrap_or_default().into(),
             checked: detail.switch.checked,
             switch_locked: detail.switch.locked,
