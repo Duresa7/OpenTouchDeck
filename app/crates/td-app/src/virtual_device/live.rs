@@ -234,7 +234,9 @@ pub(super) fn apply_now_playing_layout(data: &mut DeckLiveData, layout: &NowPlay
     data.volume_width = volume[2];
     data.volume_height = volume[3];
     // The volume steps: beside the slider, or on their own on a wide one-row Tile.
-    let [down, up] = layout.volume_steps.map_or([None; 2], |steps| steps.map(Some));
+    let [down, up] = layout
+        .volume_steps
+        .map_or([None; 2], |steps| steps.map(Some));
     let down = rect_fields(down);
     data.volume_down_x = down[0];
     data.volume_steps_y = down[1];
@@ -1133,10 +1135,7 @@ mod tests {
         // 4x2 (968x226): the slider and its steps, the seek bar and Like.
         let ui = SpotifyDeck::open(4, [0, 0, 2, 4], &playing_values(true)).window();
         assert_eq!(accessible_values(&ui, "Volume"), ["36%"]);
-        assert_eq!(
-            accessible_values(&ui, "Playback position"),
-            ["1:12 / 3:20"]
-        );
+        assert_eq!(accessible_values(&ui, "Playback position"), ["1:12 / 3:20"]);
         for label in ["Volume down", "Volume up", "Liked"] {
             assert_eq!(count(&ui, label), 1, "4x2 {label}");
         }

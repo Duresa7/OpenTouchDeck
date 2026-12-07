@@ -611,7 +611,7 @@ impl Playing {
         self.set("cover", value);
     }
 
-    fn view(&self) -> View {
+    fn view(&self) -> std::sync::Arc<View> {
         self.deck.view()
     }
 
@@ -624,7 +624,10 @@ impl Playing {
 /// The width of the image the Tile draws (0 for none) and whether it draws the skeleton.
 fn drawn(state: &State) -> (u32, bool) {
     (
-        state.model.row_data(0).map_or(0, |image| image.size().width),
+        state
+            .model
+            .row_data(0)
+            .map_or(0, |image| image.size().width),
         state.loading.row_data(0).unwrap_or_default(),
     )
 }
