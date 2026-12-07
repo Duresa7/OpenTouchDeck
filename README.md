@@ -25,7 +25,7 @@ You need a **Waveshare ESP32-S3-Touch-LCD-5B** (16 MB flash, 8 MB PSRAM, 1024 ×
 
 If you have Open TouchDeck 1.x installed on Windows 11, quit it and uninstall it from Windows **Installed apps** first (choose **No** when asked whether to delete your Layouts and settings), then install the 2.0 MSI.
 
-1. Download and run `OpenTouchDeck-2.0.0-windows-x64.msi` from the [latest release](https://github.com/Duresa7/OpenTouchDeck/releases/latest). It installs for the current user without administrator rights.
+1. Download and run `OpenTouchDeck-2.0.1-windows-x64.msi` from the [latest release](https://github.com/Duresa7/OpenTouchDeck/releases/latest). It installs for the current user without administrator rights.
 2. Open Open TouchDeck and connect the Device through its USB-Serial/JTAG port. It connects automatically.
 3. For a New board, open **Setup**, choose **Install Firmware** and confirm in the native dialog on this PC. This replaces the board's existing project.
 4. Follow setup to update Firmware if offered, name the Device and choose **Landscape** or **Portrait**.
