@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use td_core::{
     layout::TileRender,
-    live::{LiveValue, ScreenSize, now_playing_layout},
+    live::{LiveValue, NowPlayingLayout, ScreenSize, SpotifyMarkKind, now_playing_layout_for},
 };
 use td_virtual::{LiveStreamView, TileView};
 
@@ -16,6 +16,12 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
     let reading = stream("value");
     let unit = f64::from(screen.w.min(screen.h)) / 600.0;
     let mut data = DeckLiveData {
+        style: tile
+            .style
+            .as_deref()
+            .or_else(|| tile.render.and_then(TileRender::default_style))
+            .unwrap_or_default()
+            .into(),
         pressed_part: tile.pressed_part().unwrap_or_default().into(),
         ..DeckLiveData::default()
     };
@@ -47,12 +53,7 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
                     |value| format_graph_value(value, unit, false),
                 )
                 .into();
-            data.status = match (data.available, data.stale) {
-                (false, _) => "No data",
-                (true, true) => "Stale",
-                (true, false) => "",
-            }
-            .into();
+            data.status = status(data.available, data.stale).into();
             let newest = graph.points(w, h).flatten().last();
             if !percent && newest.is_some() {
                 data.ceiling = format_graph_value(graph.high, unit, true).into();
@@ -69,6 +70,32 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
                         && (graph.low..=graph.high).contains(warn)
                 })
                 .map_or(-1.0, |warn| f32::from(graph.y(warn, h)));
+        }
+        Some(TileRender::Meter) => {
+            data.kind = DeckLiveKind::Meter;
+            let latest = number(reading);
+            data.available = latest.is_some();
+            data.stale = stale(reading);
+            data.status = status(data.available, data.stale).into();
+            data.headline = latest
+                .map_or_else(
+                    || "--".into(),
+                    |value| format_graph_value(value, "%", false),
+                )
+                .into();
+            data.meter_level = latest.unwrap_or_default().clamp(0.0, 100.0) as f32;
+            data.caption = stream("caption")
+                .map(|caption| format_meter_caption(&caption.value))
+                .unwrap_or_default()
+                .into();
+            if TileRender::LIMIT_STYLES.contains(&data.style.as_str()) {
+                data.tone = match latest.unwrap_or_default() {
+                    level if level >= 90.0 => "critical",
+                    level if level >= 80.0 => "warn",
+                    _ => "",
+                }
+                .into();
+            }
         }
         Some(TileRender::Bar) => {
             data.kind = DeckLiveKind::Bar;
@@ -97,24 +124,87 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
             }
             .into();
             data.artist = text(stream("artist")).unwrap_or_default().into();
-            let layout = now_playing_layout(
+            let layout = now_playing_layout_for(
                 (f64::from(tile.rect.w) / unit) as u16,
                 (f64::from(tile.rect.h) / unit) as u16,
+                data.style.as_str(),
+                data.variant.as_str(),
             );
-            if let Some(art) = layout.art {
-                data.art_x = art.x as f32;
-                data.art_y = art.y as f32;
-                data.art_size = f32::from(art.w);
-            }
-            data.text_x = layout.text_x as f32;
-            data.text_width = f32::from(layout.text_w);
-            data.controls = layout.controls;
-            data.controls_y = layout.parts[0].1.y as f32;
+            apply_now_playing_layout(&mut data, &layout);
             // #435 resolves the "cover" stream's Asset reference into data.cover.
         }
         _ => {}
     }
     data
+}
+
+/// Copies Rust-computed now-playing geometry onto `DeckLiveData` so Slint draws art, mark,
+/// track link, full-metadata trigger and transport parts at the exact hit-tested rectangles.
+pub(super) fn apply_now_playing_layout(data: &mut DeckLiveData, layout: &NowPlayingLayout) {
+    if let Some(art) = layout.art {
+        data.art_x = art.x as f32;
+        data.art_y = art.y as f32;
+        data.art_size = f32::from(art.w);
+    } else {
+        data.art_x = 0.0;
+        data.art_y = 0.0;
+        data.art_size = 0.0;
+    }
+    data.art_radius = f32::from(layout.art_radius);
+    data.text_x = layout.text_x as f32;
+    data.text_y = layout.text_y as f32;
+    data.text_width = f32::from(layout.text_w);
+    data.text_height = f32::from(layout.text_h);
+    data.controls = layout.controls;
+    if let Some(controls) = layout.controls_rect {
+        data.controls_x = controls.x as f32;
+        data.controls_y = controls.y as f32;
+        data.controls_width = f32::from(controls.w);
+        data.controls_height = f32::from(controls.h);
+    } else {
+        data.controls_x = 0.0;
+        data.controls_y = layout
+            .parts
+            .first()
+            .map_or(0.0, |(_, first)| first.y as f32);
+        data.controls_width = 0.0;
+        data.controls_height = 0.0;
+    }
+    if let Some(mark) = layout.mark {
+        data.mark_x = mark.x as f32;
+        data.mark_y = mark.y as f32;
+        data.mark_width = f32::from(mark.w);
+        data.mark_height = f32::from(mark.h);
+        data.mark_full = matches!(layout.mark_kind, Some(SpotifyMarkKind::FullLogo));
+    } else {
+        data.mark_x = 0.0;
+        data.mark_y = 0.0;
+        data.mark_width = 0.0;
+        data.mark_height = 0.0;
+        data.mark_full = false;
+    }
+    if let Some(link) = layout.link {
+        data.link_x = link.x as f32;
+        data.link_y = link.y as f32;
+        data.link_width = f32::from(link.w);
+        data.link_height = f32::from(link.h);
+    } else {
+        data.link_x = 0.0;
+        data.link_y = 0.0;
+        data.link_width = 0.0;
+        data.link_height = 0.0;
+    }
+    if let Some(meta) = layout.metadata {
+        data.meta_x = meta.x as f32;
+        data.meta_y = meta.y as f32;
+        data.meta_width = f32::from(meta.w);
+        data.meta_height = f32::from(meta.h);
+    } else {
+        data.meta_x = 0.0;
+        data.meta_y = 0.0;
+        data.meta_width = 0.0;
+        data.meta_height = 0.0;
+    }
 }
 
 fn number(stream: Option<&LiveStreamView>) -> Option<f64> {
@@ -133,6 +223,34 @@ fn text(stream: Option<&LiveStreamView>) -> Option<&str> {
 
 fn stale(stream: Option<&LiveStreamView>) -> bool {
     stream.is_some_and(|stream| stream.stale)
+}
+
+fn status(available: bool, stale: bool) -> &'static str {
+    match (available, stale) {
+        (false, _) => "No data",
+        (true, true) => "Stale",
+        (true, false) => "",
+    }
+}
+
+fn format_meter_caption(value: &LiveValue) -> String {
+    match value {
+        LiveValue::Text(text) => text.clone(),
+        LiveValue::Number(seconds) => {
+            let seconds = *seconds as u64;
+            match seconds {
+                0 => "0 min left".into(),
+                1..3600 => format!("{} min left", (seconds / 60).max(1)),
+                3600..86400 => format!("{} hr left", seconds / 3600),
+                _ => {
+                    let days = seconds / 86400;
+                    let unit = if days == 1 { "day" } else { "days" };
+                    format!("Resets in {days} {unit}")
+                }
+            }
+        }
+        _ => String::new(),
+    }
 }
 
 fn format_graph_value(value: f64, unit: &str, is_ceiling: bool) -> String {
@@ -377,6 +495,123 @@ mod tests {
     }
 
     #[test]
+    fn styled_tiles_render_live_meter_values_and_preserve_media_styles() {
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicU64, Ordering},
+            },
+            time::{Duration, Instant},
+        };
+        use td_core::Layout;
+        use td_link::{
+            Session, SessionConfig,
+            live::{LiveSet, layout_ref, set_live},
+            xfer,
+        };
+
+        let layout = Layout::parse(include_bytes!(
+            "../../../../../schema/examples/tile-styles.json"
+        ))
+        .unwrap();
+        let screen = ScreenSize { w: 1024, h: 600 };
+        let elapsed = Arc::new(AtomicU64::new(0));
+        let clock = elapsed.clone();
+        let start = Instant::now();
+        let (deck, carrier) = td_virtual::Deck::open_with_clock(
+            "020000000001".into(),
+            "Deck".into(),
+            screen,
+            None,
+            move || start + Duration::from_millis(clock.load(Ordering::Relaxed)),
+        )
+        .unwrap();
+        let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
+        session.identity(Duration::from_secs(2)).unwrap();
+        xfer::put_layout(&session, layout.orientation, &layout).unwrap();
+        let reference = layout_ref(&layout.to_canonical_json());
+        let mut count = 0;
+        let mut send = |stream, number| {
+            count += 1;
+            set_live(
+                &session,
+                &LiveSet {
+                    layout: &reference,
+                    page: "page",
+                    tile: "limits",
+                    stream,
+                    n: count,
+                    ttl_ms: 1000,
+                    value: &LiveValue::Number(number),
+                },
+            )
+            .unwrap();
+            elapsed.fetch_add(500, Ordering::Relaxed);
+        };
+        let missing = render(&deck.view().tiles[0], screen);
+        assert_eq!(missing.kind, DeckLiveKind::Meter);
+        assert_eq!(missing.status, "No data");
+        assert_eq!(missing.headline, "--");
+
+        send("caption", 1080.0);
+        for (raw, level, tone, headline) in [
+            (-1.0, 0.0, "", "-1%"),
+            (79.0, 79.0, "", "79%"),
+            (80.0, 80.0, "warn", "80%"),
+            (90.0, 90.0, "critical", "90%"),
+            (101.0, 100.0, "critical", "101%"),
+        ] {
+            send("value", raw);
+            let live = render(&deck.view().tiles[0], screen);
+            assert_eq!(live.style, "bar");
+            assert_eq!(live.meter_level, level);
+            assert_eq!(live.tone, tone);
+            assert_eq!(live.headline, headline);
+            assert!(live.status.is_empty());
+        }
+        let view = deck.view();
+        let mut meter = view.tiles[0].clone();
+        meter.style = Some("split".into());
+        assert!(render(&meter, screen).tone.is_empty());
+        meter.style = None;
+        assert_eq!(render(&meter, screen).style, "bar");
+        let mut bar = view.tiles[2].clone();
+        let mut playing = view.tiles[3].clone();
+        assert_eq!(render(&bar, screen).style, "rail");
+        assert_eq!(render(&playing, screen).style, "poster");
+        bar.style = None;
+        playing.style = None;
+        assert_eq!(render(&bar, screen).style, "pill");
+        assert_eq!(render(&playing, screen).style, "split");
+
+        elapsed.fetch_add(500, Ordering::Relaxed);
+        let stale = render(&deck.view().tiles[0], screen);
+        assert_eq!(stale.status, "Stale");
+        assert_eq!(stale.caption, "18 min left");
+    }
+
+    #[test]
+    fn meter_caption_formats_seconds_and_preserves_text() {
+        for (seconds, caption) in [
+            (0.0, "0 min left"),
+            (1.0, "1 min left"),
+            (18.0 * 60.0, "18 min left"),
+            (3599.0, "59 min left"),
+            (3600.0, "1 hr left"),
+            (3.0 * 3600.0, "3 hr left"),
+            (86399.0, "23 hr left"),
+            (86400.0, "Resets in 1 day"),
+            (4.0 * 86400.0, "Resets in 4 days"),
+        ] {
+            assert_eq!(format_meter_caption(&LiveValue::Number(seconds)), caption);
+        }
+        assert_eq!(
+            format_meter_caption(&LiveValue::Text("At midnight".into())),
+            "At midnight"
+        );
+    }
+
+    #[test]
     fn graph_text_matches_shared_vectors() {
         #[derive(serde::Deserialize)]
         struct Vectors {
@@ -388,5 +623,147 @@ mod tests {
         for (value, unit, is_ceiling, expected) in vectors.graph_values {
             assert_eq!(format_graph_value(value, &unit, is_ceiling), expected);
         }
+    }
+
+    #[test]
+    fn apply_now_playing_layout_maps_spotify_geometry_fields() {
+        let layout = now_playing_layout_for(476, 306, "poster", "spotify");
+        let mut data = DeckLiveData {
+            kind: DeckLiveKind::NowPlaying,
+            style: "poster".into(),
+            variant: "spotify".into(),
+            ..DeckLiveData::default()
+        };
+        apply_now_playing_layout(&mut data, &layout);
+        assert_eq!(data.art_radius, 8.0);
+        assert!(data.art_size >= 48.0);
+        assert!(data.mark_width >= 70.0);
+        assert!(data.mark_full);
+        assert!(data.link_width > 0.0 && data.link_height > 0.0);
+        assert!(data.meta_width > 0.0 && data.meta_height > 0.0);
+        assert!(data.controls);
+        assert!(data.controls_width > 0.0 && data.controls_height > 0.0);
+
+        // Applying a too-small (1x1) layout zeroes every stale Spotify rect.
+        let small = now_playing_layout_for(230, 145, "poster", "spotify");
+        apply_now_playing_layout(&mut data, &small);
+        assert_eq!(data.art_size, 0.0);
+        assert_eq!(data.mark_width, 0.0);
+        assert_eq!(data.mark_height, 0.0);
+        assert!(!data.mark_full);
+        assert_eq!(data.link_width, 0.0);
+        assert_eq!(data.meta_width, 0.0);
+        assert_eq!(data.controls_width, 0.0);
+    }
+
+    #[test]
+    fn too_small_spotify_tile_draws_mark_and_copy_and_never_blank() {
+        use crate::{DeckTile, VirtualWindow};
+        use i_slint_backend_testing::ElementHandle;
+        use slint::{ComponentHandle, LogicalSize, ModelRc, VecModel};
+
+        crate::ui_tests::init();
+        let ui = VirtualWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1024.0, 600.0));
+        ui.set_screen_w(1024.0);
+        ui.set_screen_h(600.0);
+
+        let layout = now_playing_layout_for(230, 145, "split", "spotify");
+        let mut live = DeckLiveData {
+            kind: DeckLiveKind::NowPlaying,
+            style: "split".into(),
+            variant: "spotify".into(),
+            state: 2,
+            ..DeckLiveData::default()
+        };
+        apply_now_playing_layout(&mut live, &layout);
+        ui.set_tiles(ModelRc::new(VecModel::from(vec![DeckTile {
+            left: 0.05,
+            top: 0.15,
+            width: 230.0 / 1024.0,
+            height: 145.0 / 600.0,
+            name: "Spotify".into(),
+            label: "Spotify".into(),
+            live,
+            ..DeckTile::default()
+        }])));
+        ui.show().unwrap();
+
+        let marks: Vec<_> =
+            ElementHandle::find_by_element_id(&ui, "NowPlayingSpotify::too-small-mark").collect();
+        let reasons: Vec<_> =
+            ElementHandle::find_by_element_id(&ui, "NowPlayingSpotify::too-small-reason").collect();
+        assert_eq!(
+            marks.len(),
+            1,
+            "1x1 Spotify tile must draw the Spotify mark"
+        );
+        assert_eq!(
+            reasons.len(),
+            1,
+            "1x1 Spotify tile must draw the resize reason"
+        );
+        assert!(marks[0].size().width >= 21.0 && marks[0].size().height >= 21.0);
+        assert!(reasons[0].size().width > 0.0 && reasons[0].size().height > 0.0);
+    }
+
+    #[test]
+    fn plain_poster_keeps_cached_cover_when_state_stream_is_missing() {
+        use crate::{DeckTile, VirtualWindow};
+        use i_slint_backend_testing::ElementHandle;
+        use slint::{
+            ComponentHandle, Image, LogicalSize, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel,
+        };
+
+        crate::ui_tests::init();
+        let ui = VirtualWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(1024.0, 600.0));
+        ui.set_screen_w(1024.0);
+        ui.set_screen_h(600.0);
+
+        let cover = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(32, 32));
+        let layout = now_playing_layout_for(476, 306, "poster", "");
+        let mut live = DeckLiveData {
+            kind: DeckLiveKind::NowPlaying,
+            style: "poster".into(),
+            variant: "".into(),
+            state: -1,
+            cover: cover.clone(),
+            ..DeckLiveData::default()
+        };
+        apply_now_playing_layout(&mut live, &layout);
+        ui.set_tiles(ModelRc::new(VecModel::from(vec![DeckTile {
+            left: 0.05,
+            top: 0.15,
+            width: 476.0 / 1024.0,
+            height: 306.0 / 600.0,
+            name: "Poster".into(),
+            label: "Poster".into(),
+            live: live.clone(),
+            ..DeckTile::default()
+        }])));
+        ui.show().unwrap();
+        assert_eq!(
+            ElementHandle::find_by_element_id(&ui, "NowPlayingPoster::poster-cover").count(),
+            1,
+            "plain Poster must keep cached cover when state is -1"
+        );
+
+        live.state = 0;
+        ui.set_tiles(ModelRc::new(VecModel::from(vec![DeckTile {
+            left: 0.05,
+            top: 0.15,
+            width: 476.0 / 1024.0,
+            height: 306.0 / 600.0,
+            name: "Poster".into(),
+            label: "Poster".into(),
+            live,
+            ..DeckTile::default()
+        }])));
+        assert_eq!(
+            ElementHandle::find_by_element_id(&ui, "NowPlayingPoster::poster-cover").count(),
+            0,
+            "plain Poster hides cover when stopped (state == 0)"
+        );
     }
 }

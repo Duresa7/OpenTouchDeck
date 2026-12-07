@@ -42,6 +42,7 @@ impl Link {
         .unwrap();
         let (session, _incoming) = Session::over(carrier, SessionConfig::default()).unwrap();
         let caps = session.identity(WAIT).unwrap().capabilities.unwrap();
+        assert_eq!(caps.layout_schemas, [1, 2, 3, 4]);
         assert_eq!(
             caps.tile_kinds,
             [
@@ -50,6 +51,7 @@ impl Link {
                 "graph",
                 "bar",
                 "now-playing",
+                "meter",
                 "photo-frame",
                 "clock"
             ]

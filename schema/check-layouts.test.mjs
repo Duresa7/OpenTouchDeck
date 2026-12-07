@@ -17,13 +17,13 @@ const keys = (layout) => validateLayout(layout).map(({ key }) => key);
 const messages = (layout) => validateLayout(layout).map(({ message }) => message);
 const sourceKeys = (text) => validateSource(Buffer.from(text)).map(({ key }) => key);
 const invalidDirectory = join(directory, 'examples/invalid');
-const invalidFiles = readdirSync(invalidDirectory).filter((name) => name.endsWith('.json'));
+const invalidFiles = readdirSync(invalidDirectory, { recursive: true }).filter((name) => name.endsWith('.json'));
 const splitExpectation = (bytes) => {
   const end = bytes.indexOf(0x0a);
   return { expected: bytes.subarray(0, end).toString('utf8').replace(/\r$/, '').replace(/^expected: /, ''), body: bytes.subarray(end + 1) };
 };
 
-for (const name of ['builtin', 'dev', 'full-screen', 'gif', 'graph', 'media']) {
+for (const name of ['builtin', 'dev', 'full-screen', 'gif', 'graph', 'media', 'tile-styles']) {
   test(`${name} is valid without mutating the layout`, () => {
     const layout = read(`examples/${name}.json`);
     const before = structuredClone(layout);
@@ -202,7 +202,7 @@ test('64 tiles fit and a 65th tile fails the tile count', () => {
 });
 
 for (const [name, mutate, key] of [
-  ['unsupported version', (x) => { x.schema = 4; }, 'layout.schema-version'],
+  ['unsupported version', (x) => { x.schema = 5; }, 'layout.schema-version'],
   ['string version', (x) => { x.schema = '1'; }, 'layout.schema-version'],
   ['unknown orientation', (x) => { x.orientation = 'upside_down'; }, 'layout.orientation'],
   ['no pages', (x) => { x.pages = []; }, 'layout.page-count'],
@@ -514,8 +514,8 @@ test('widget account is required and may be empty', () => {
 test('default checker reports each fixture and the exact acceptance summary', () => {
   const lines = [];
   assert.equal(checkLayouts([], (line) => lines.push(line)), 0);
-  assert.equal(lines.filter((line) => line.startsWith('ok ')).length, 7 + invalidFiles.length);
-  assert.equal(lines.at(-1), `7 valid, ${invalidFiles.length} invalid as expected, 0 problems`);
+  assert.equal(lines.filter((line) => line.startsWith('ok ')).length, 8 + invalidFiles.length);
+  assert.equal(lines.at(-1), `8 valid, ${invalidFiles.length} invalid as expected, 0 problems`);
 });
 
 test('compact UTF-8 JSON accepts exactly 32768 bytes and rejects 32769 bytes', () => {
@@ -546,7 +546,7 @@ test('CLI ignores formatting whitespace and counts whitespace inside strings', (
     writeFileSync(path, source);
     let result = run();
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, new RegExp(`8 valid, ${invalidFiles.length} invalid as expected, 0 problems`));
+    assert.match(result.stdout, new RegExp(`9 valid, ${invalidFiles.length} invalid as expected, 0 problems`));
     action.target += ' ';
     writeFileSync(path, JSON.stringify(layout));
     result = run();
@@ -565,7 +565,7 @@ test('CLI checks extra paths, rejects JSON and file errors, and runs from anothe
     writeFileSync(good, JSON.stringify(dev));
     let result = run(good);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, new RegExp(`8 valid, ${invalidFiles.length} invalid as expected, 0 problems`));
+    assert.match(result.stdout, new RegExp(`9 valid, ${invalidFiles.length} invalid as expected, 0 problems`));
     assert.match(result.stdout, /wall time: \d+\.\d+ ms/);
     const bad = join(temporary, 'bad.json');
     writeFileSync(bad, splitExpectation(readFileSync(join(invalidDirectory, 'overlap.json'))).body);
@@ -606,7 +606,7 @@ test('CLI dedupes paths and finds invalid/ whatever the drive-letter and folder 
     { encoding: 'utf8' },
   );
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, new RegExp(`7 valid, ${invalidFiles.length} invalid as expected, 0 problems`));
+  assert.match(result.stdout, new RegExp(`8 valid, ${invalidFiles.length} invalid as expected, 0 problems`));
 });
 
 test('schema 2 accepts Asset references and forbids mixing icons', () => {
@@ -630,7 +630,7 @@ test('schema 2 accepts Asset references and forbids mixing icons', () => {
 test('bar and now-playing Tiles bind the streams the shared renderer table lists', () => {
   const media = read('examples/media.json');
   const [volume, level, playing] = media.pages[0].tiles;
-  assert.deepEqual(Object.keys(renderers), ['graph', 'bar', 'now-playing']);
+  assert.deepEqual(Object.keys(renderers), ['graph', 'bar', 'now-playing', 'meter']);
   assert.deepEqual(schemaNodes(read('layout.schema.json')).next().value[0].$defs.tile.properties.render.enum, ['gif', ...Object.keys(renderers)]);
   assert.deepEqual(keys(media), []);
   const required = (render) => Object.entries(renderers[render].streams).filter(([, stream]) => stream.required).map(([id]) => id);
@@ -658,4 +658,28 @@ test('input is true only on a bar Tile with a widget action, and schema 1 has no
   assert.deepEqual(keys(withVolume((tile) => ({ ...tile, render: 'graph', streams: { value: 'number' } }))), ['tile.input']);
   assert.deepEqual(keys(withVolume((tile) => ({ ...tile, asset: `sha256:${'a'.repeat(64)}` }))), ['icon.format']);
   assert.deepEqual(keys(withVolume((tile) => ({ ...tile, asset: null }))), []);
+});
+
+test('schema 4 validates meter streams and styles for each renderer', () => {
+  const layout = read('examples/tile-styles.json');
+  const [meter, graph, bar, playing] = layout.pages[0].tiles;
+  const check = (tile) => keys({ ...layout, pages: [{ ...layout.pages[0], tiles: [tile] }] });
+  for (const [tile, styles] of [
+    [meter, ['ring', 'bar', 'hero', 'blocks', 'arc', 'level', 'split', 'matrix']],
+    [bar, ['pill', 'rail', 'fader', 'steps']],
+    [playing, ['split', 'poster', 'pads', 'text']],
+  ]) {
+    for (const style of styles) assert.deepEqual(check({ ...tile, style }), [], style);
+    assert.deepEqual(check({ ...tile, style: '' }), ['tile.style']);
+    const { style, ...unstyled } = tile;
+    assert.deepEqual(check(unstyled), []);
+  }
+  assert.deepEqual(check({ ...graph, style: 'bar' }), ['tile.style']);
+  assert.deepEqual(check({ ...meter, style: null }), ['shape.type']);
+  assert.deepEqual(check({ ...meter, streams: { value: 'number' } }), []);
+  assert.deepEqual(check({ ...meter, streams: { value: 'number', caption: 'text' } }), []);
+  assert.deepEqual(check({ ...meter, streams: { value: 'series' } }), ['tile.streams']);
+  assert.deepEqual(check({ ...meter, streams: { value: 'number', caption: 'image' } }), ['tile.streams']);
+  assert.deepEqual(renderers.meter.parts, []);
+  assert.equal(renderers.meter.input, false);
 });

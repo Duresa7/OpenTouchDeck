@@ -1,0 +1,38 @@
+expected: tile.style
+{
+  "schema": 4,
+  "name": "Tile styles",
+  "orientation": "landscape",
+  "pages": [
+    {
+      "id": "page",
+      "title": "Page",
+      "kind": "grid",
+      "rows": 1,
+      "cols": 1,
+      "tiles": [
+        {
+          "id": "limits",
+          "label": "5-hour used",
+          "row": 0,
+          "col": 0,
+          "rowSpan": 1,
+          "colSpan": 1,
+          "icon": null,
+          "render": "meter",
+          "style": "fader",
+          "streams": {
+            "value": "number",
+            "caption": "number"
+          },
+          "action": {
+            "type": "widget",
+            "source": "cliproxyapi",
+            "field": "five_hour_pct",
+            "account": ""
+          }
+        }
+      ]
+    }
+  ]
+}

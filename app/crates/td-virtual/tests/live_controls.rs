@@ -374,6 +374,39 @@ fn mute_and_now_playing_send_the_firmware_part_names() {
 }
 
 #[test]
+fn schema_four_styles_keep_volume_and_transport_hit_regions() {
+    for (bar, playing) in [
+        ("pill", "split"),
+        ("rail", "poster"),
+        ("fader", "pads"),
+        ("steps", "text"),
+    ] {
+        let mut layout = Layout::parse(MEDIA).unwrap();
+        layout.schema = 4;
+        let Page::Grid { tiles, .. } = &mut layout.pages[0] else {
+            panic!("media grid")
+        };
+        tiles[0].style = Some(bar.into());
+        tiles[2].style = Some(playing.into());
+        let link = Link::open_layout(&layout);
+        link.feed_controls();
+        let (x, y) = link.drag_volume_to(238);
+        link.deck.pointer_up(x, y);
+        let end = link.event();
+        assert_eq!(end["phase"], "end");
+        assert_eq!(end["value"], 0.5);
+
+        link.tap(0, 30, 30);
+        assert_eq!(link.event()["part"], "mute");
+        let row = i32::from(link.deck.view().tiles[2].rect.h) - 48;
+        for (x, part) in [(250, "previous"), (330, "play_pause"), (410, "next")] {
+            link.tap(2, x, row);
+            assert_eq!(link.event()["part"], part);
+        }
+    }
+}
+
+#[test]
 fn a_replaced_layout_cannot_use_the_previous_layouts_live_controls() {
     let link = Link::open();
     link.feed_controls();

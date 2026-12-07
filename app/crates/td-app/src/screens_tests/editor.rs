@@ -33,6 +33,7 @@ fn tile(id: &str, label: &str, row: u8, col: u8, row_span: u8, col_span: u8) -> 
             streams: None,
             unit: None,
             warn: None,
+            style: None,
             input: false,
             action: Action::None,
         },
@@ -1723,4 +1724,548 @@ fn a_click_on_a_page_after_typing_draws_no_keyboard_outline() {
         !rig.app.ui.global::<Theme>().get_via_keyboard(),
         "a click on a Page is pointer use, so no keyboard outline shows"
     );
+}
+
+#[test]
+fn a_volume_tile_offers_its_four_looks_and_set_look_restyles_it() {
+    use slint::Model;
+    use td_core::{
+        editing::Appearance,
+        layout::{StreamType, TileRender},
+    };
+
+    let rig = Rig::start(800.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+    add_at(&rig, 0, 0, "Press a key");
+    let tools = rig.app.ui.global::<EditorTools>();
+    assert_eq!(tools.get_looks().row_count(), 0);
+    let tile = tools.get_state().tile.to_string();
+    worker(&rig).dispatch(Command::Edit(Edit::Renderer {
+        tile: tile.clone(),
+        appearance: Appearance::Live {
+            render: TileRender::Bar,
+            streams: [("value".to_owned(), StreamType::Number)].into(),
+            unit: None,
+            warn: None,
+            style: None,
+            input: false,
+            action: Action::Widget {
+                source: "media".into(),
+                field: "volume".into(),
+                account: String::new(),
+            },
+        },
+    }));
+    rig.until("the Volume looks", |r| {
+        r.app.ui.global::<EditorTools>().get_looks().row_count() == 4
+    });
+    let looks: Vec<_> = tools
+        .get_looks()
+        .iter()
+        .map(|look| (look.id.to_string(), look.name.to_string()))
+        .collect();
+    assert_eq!(
+        looks,
+        [
+            ("pill".to_owned(), "Pill".to_owned()),
+            ("rail".to_owned(), "Rail".to_owned()),
+            ("fader".to_owned(), "Fader".to_owned()),
+            ("steps".to_owned(), "Steps".to_owned()),
+        ]
+    );
+    assert_eq!(tools.get_look(), "pill");
+
+    tools.invoke_set_look("fader".into());
+    rig.until("the Fader look", |r| {
+        r.app.ui.global::<EditorTools>().get_look() == "fader"
+    });
+    let view = worker(&rig).view();
+    let styled = &view.layout.as_ref().unwrap().pages[0].tiles[0].tile;
+    assert_eq!(styled.id, tile);
+    assert_eq!(styled.style.as_deref(), Some("fader"));
+    assert_eq!(styled.render, Some(TileRender::Bar));
+}
+
+fn rect_of(element: &ElementHandle) -> [f32; 4] {
+    let at = element.absolute_position();
+    let size = element.size();
+    [at.x, at.y, size.width, size.height]
+}
+
+fn assert_same_rect(a: [f32; 4], b: [f32; 4], label: &str) {
+    assert!(
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05),
+        "{label}: {a:?} != {b:?}"
+    );
+}
+
+#[test]
+fn canvas_maps_tile_look_fields_for_each_renderer() {
+    use td_core::layout::TileRender;
+
+    let mut limits = tile("limits", "5-hour", 0, 0, 1, 1);
+    limits.tile.render = Some(TileRender::Meter);
+    limits.tile.style = Some("ring".into());
+
+    let mut default_meter = tile("default_meter", "7-day", 0, 1, 1, 1);
+    default_meter.tile.render = Some(TileRender::Meter);
+
+    let mut graph = tile("cpu", "CPU", 0, 2, 1, 1);
+    graph.tile.render = Some(TileRender::Graph);
+    graph.tile.unit = Some("%".into());
+
+    let mut volume = tile("vol", "Volume", 0, 3, 1, 1);
+    volume.tile.render = Some(TileRender::Bar);
+    volume.tile.style = Some("steps".into());
+
+    let mut playing = tile("np", "Now playing", 1, 0, 1, 1);
+    playing.tile.render = Some(TileRender::NowPlaying);
+
+    let plain = tile("plain", "Mute", 1, 1, 1, 1);
+
+    let mut gif_tile = tile("gif", "Cat", 1, 2, 1, 1);
+    gif_tile.tile.render = Some(TileRender::Gif);
+
+    let shown = view(vec![grid(
+        "main",
+        "Main",
+        vec![
+            limits,
+            default_meter,
+            graph,
+            volume,
+            playing,
+            plain,
+            gif_tile,
+        ],
+    )]);
+    let mapped = map(&shown, SCREEN, "Desk", false);
+    let by_id = |id: &str| {
+        mapped
+            .tiles
+            .iter()
+            .find(|t| t.id == id)
+            .expect("mapped tile")
+    };
+
+    let c = by_id("limits");
+    assert_eq!(
+        (
+            c.render.as_str(),
+            c.style.as_str(),
+            c.unit.as_str(),
+            c.now_playing
+        ),
+        ("meter", "ring", "", false)
+    );
+    let c = by_id("default_meter");
+    assert_eq!(
+        (c.render.as_str(), c.style.as_str(), c.now_playing),
+        ("meter", "bar", false)
+    );
+    let c = by_id("cpu");
+    assert_eq!(
+        (
+            c.render.as_str(),
+            c.style.as_str(),
+            c.unit.as_str(),
+            c.now_playing
+        ),
+        ("graph", "graph", "%", false)
+    );
+    let c = by_id("vol");
+    assert_eq!(
+        (c.render.as_str(), c.style.as_str(), c.now_playing),
+        ("bar", "steps", false)
+    );
+    let c = by_id("np");
+    assert_eq!(
+        (c.render.as_str(), c.style.as_str(), c.now_playing),
+        ("now-playing", "split", true)
+    );
+    let c = by_id("plain");
+    assert_eq!(
+        (
+            c.render.as_str(),
+            c.style.as_str(),
+            c.unit.as_str(),
+            c.now_playing
+        ),
+        ("", "", "", false)
+    );
+    let c = by_id("gif");
+    assert_eq!(
+        (c.render.as_str(), c.style.as_str(), c.now_playing),
+        ("gif", "", false)
+    );
+}
+
+#[test]
+fn canvas_draws_styled_tiles_with_their_deck_components_and_stays_decorative() {
+    use td_core::{
+        editing::Appearance,
+        layout::{StreamType, TileRender},
+    };
+
+    let rig = Rig::start(960.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+    let count = |r: &Rig, ty: &str| ElementHandle::find_by_element_type_name(&r.app.ui, ty).count();
+
+    // Place a limits Meter Tile styled "ring" and close the picker so only the canvas draws it.
+    add_at(&rig, 0, 0, "Press a key");
+    let meter_id = tools(&rig).tile.to_string();
+    worker(&rig).dispatch(Command::Edit(Edit::Label {
+        tile: meter_id.clone(),
+        label: "5-hour".into(),
+    }));
+    worker(&rig).dispatch(Command::Edit(Edit::Renderer {
+        tile: meter_id.clone(),
+        appearance: Appearance::Live {
+            render: TileRender::Meter,
+            streams: [
+                ("value".to_owned(), StreamType::Number),
+                ("caption".to_owned(), StreamType::Number),
+            ]
+            .into(),
+            unit: None,
+            warn: None,
+            style: Some("ring".into()),
+            input: false,
+            action: Action::Widget {
+                source: "cliproxyapi".into(),
+                field: "five_hour_pct".into(),
+                account: String::new(),
+            },
+        },
+    }));
+    rig.app.ui.invoke_editor_clear_selection();
+    rig.until("MeterRing on the canvas", |r| {
+        !r.app.ui.get_editor().tile_selected
+            && count(r, "MeterTile") == 1
+            && count(r, "MeterRing") == 1
+    });
+    assert_eq!(count(&rig, "MeterBar"), 0);
+    let tile_button = rig.one("5-hour, row 1, column 1, 1 by 1", AccessibleRole::Button);
+    let meter_el = ElementHandle::find_by_element_type_name(&rig.app.ui, "MeterTile")
+        .next()
+        .expect("MeterTile on canvas");
+    assert_same_rect(rect_of(&meter_el), rect_of(&tile_button), "MeterTile rect");
+
+    // Restyling via SetLook swaps the drawn meter variant in place.
+    worker(&rig).dispatch(Command::SetLook {
+        tile: meter_id.clone(),
+        look: "blocks".into(),
+    });
+    rig.until("MeterBlocks on the canvas", |r| {
+        count(r, "MeterTile") == 1 && count(r, "MeterBlocks") == 1 && count(r, "MeterRing") == 0
+    });
+
+    // PC meter look (arc -> split).
+    worker(&rig).dispatch(Command::Edit(Edit::Renderer {
+        tile: meter_id.clone(),
+        appearance: Appearance::Live {
+            render: TileRender::Meter,
+            streams: [("value".to_owned(), StreamType::Number)].into(),
+            unit: None,
+            warn: None,
+            style: Some("arc".into()),
+            input: false,
+            action: Action::Widget {
+                source: "this_pc".into(),
+                field: "cpu_pct".into(),
+                account: String::new(),
+            },
+        },
+    }));
+    rig.until("MeterArc on the canvas", |r| {
+        count(r, "MeterTile") == 1 && count(r, "MeterArc") == 1 && count(r, "MeterBlocks") == 0
+    });
+    worker(&rig).dispatch(Command::SetLook {
+        tile: meter_id,
+        look: "split".into(),
+    });
+    rig.until("MeterSplit on the canvas", |r| {
+        count(r, "MeterTile") == 1 && count(r, "MeterSplit") == 1 && count(r, "MeterArc") == 0
+    });
+
+    // Add a Volume bar Tile and a Now playing Tile alongside it.
+    add_at(&rig, 0, 1, "Press a key");
+    let vol_id = tools(&rig).tile.to_string();
+    worker(&rig).dispatch(Command::Edit(Edit::Renderer {
+        tile: vol_id,
+        appearance: Appearance::Live {
+            render: TileRender::Bar,
+            streams: [
+                ("value".to_owned(), StreamType::Number),
+                ("muted".to_owned(), StreamType::Number),
+            ]
+            .into(),
+            unit: None,
+            warn: None,
+            style: Some("rail".into()),
+            input: true,
+            action: Action::Widget {
+                source: "volume".into(),
+                field: "level".into(),
+                account: String::new(),
+            },
+        },
+    }));
+    add_at(&rig, 0, 2, "Press a key");
+    let np_id = tools(&rig).tile.to_string();
+    worker(&rig).dispatch(Command::Edit(Edit::Renderer {
+        tile: np_id,
+        appearance: Appearance::Live {
+            render: TileRender::NowPlaying,
+            streams: [
+                ("title".to_owned(), StreamType::Text),
+                ("artist".to_owned(), StreamType::Text),
+                ("cover".to_owned(), StreamType::Image),
+                ("state".to_owned(), StreamType::Number),
+            ]
+            .into(),
+            unit: None,
+            warn: None,
+            style: Some("poster".into()),
+            input: false,
+            action: Action::Widget {
+                source: "media".into(),
+                field: "title".into(),
+                account: String::new(),
+            },
+        },
+    }));
+    rig.app.ui.invoke_editor_clear_selection();
+    rig.until("all three styled families on the canvas", |r| {
+        !r.app.ui.get_editor().tile_selected
+            && count(r, "MeterTile") == 1
+            && count(r, "VolumeTile") == 1
+            && count(r, "NowPlayingStyled") == 1
+            && count(r, "NowPlayingPoster") == 1
+    });
+
+    // The sample decoration stays out of the accessibility tree.
+    for sample in ["62%", "3 hr left", "Midnight", "Nova"] {
+        let leaked: Vec<_> = rig
+            .labelled(sample)
+            .into_iter()
+            .filter(|e| !matches!(e.accessible_role(), None | Some(AccessibleRole::None)))
+            .collect();
+        assert!(
+            leaked.is_empty(),
+            "canvas look leaked {sample:?} into the accessibility tree"
+        );
+    }
+}
+
+#[test]
+fn canvas_draws_graph_tiles_as_graphs_and_plain_tiles_with_the_plain_face() {
+    use td_core::{
+        editing::Appearance,
+        layout::{StreamType, TileRender},
+    };
+
+    let rig = Rig::start(960.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+    let count = |r: &Rig, ty: &str| ElementHandle::find_by_element_type_name(&r.app.ui, ty).count();
+
+    // A plain Tile draws today's face with no live deck components.
+    add_at(&rig, 0, 0, "Press a key");
+    let plain_id = tools(&rig).tile.to_string();
+    worker(&rig).dispatch(Command::Edit(Edit::Label {
+        tile: plain_id,
+        label: "Plain".into(),
+    }));
+    rig.app.ui.invoke_editor_clear_selection();
+    rig.until("the plain Tile on the canvas", |r| {
+        !r.app.ui.get_editor().tile_selected && r.has("Plain, row 1, column 1, 1 by 1")
+    });
+    assert_eq!(count(&rig, "SampleTileLook"), 0);
+    assert_eq!(count(&rig, "GraphTile"), 0);
+    assert_eq!(count(&rig, "MeterTile"), 0);
+    assert_eq!(count(&rig, "VolumeTile"), 0);
+    assert_eq!(count(&rig, "NowPlayingStyled"), 0);
+
+    // Add a Graph Tile beside it: only the Graph Tile draws a GraphTile.
+    add_at(&rig, 0, 1, "Press a key");
+    let graph_id = tools(&rig).tile.to_string();
+    worker(&rig).dispatch(Command::Edit(Edit::Label {
+        tile: graph_id.clone(),
+        label: "CPU".into(),
+    }));
+    worker(&rig).dispatch(Command::Edit(Edit::Renderer {
+        tile: graph_id,
+        appearance: Appearance::Live {
+            render: TileRender::Graph,
+            streams: [("value".to_owned(), StreamType::Number)].into(),
+            unit: Some("%".into()),
+            warn: None,
+            style: None,
+            input: false,
+            action: Action::Widget {
+                source: "this_pc".into(),
+                field: "cpu_pct".into(),
+                account: String::new(),
+            },
+        },
+    }));
+    rig.app.ui.invoke_editor_clear_selection();
+    rig.until("the GraphTile on the canvas", |r| {
+        !r.app.ui.get_editor().tile_selected
+            && count(r, "GraphTile") == 1
+            && r.has("CPU, row 1, column 2, 1 by 1")
+    });
+    assert_eq!(count(&rig, "SampleTileLook"), 1);
+    assert_eq!(count(&rig, "MeterTile"), 0);
+    let graph_button = rig.one("CPU, row 1, column 2, 1 by 1", AccessibleRole::Button);
+    let graph_el = ElementHandle::find_by_element_type_name(&rig.app.ui, "GraphTile")
+        .next()
+        .expect("GraphTile on canvas");
+    assert_same_rect(rect_of(&graph_el), rect_of(&graph_button), "GraphTile rect");
+}
+
+#[test]
+fn selecting_moving_and_resizing_a_styled_tile_works_and_matches_a_plain_tiles_rect() {
+    use td_core::{
+        editing::Appearance,
+        layout::{StreamType, TileRender},
+    };
+
+    let rig = Rig::start(960.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+
+    // A plain reference Tile at row 1, column 4 stays put, so rects compare against it: a
+    // live Tile can add a notice above the canvas, which moves the whole Device.
+    add_at(&rig, 0, 3, "Press a key");
+    let ref_id = tools(&rig).tile.to_string();
+    worker(&rig).dispatch(Command::Edit(Edit::Label {
+        tile: ref_id,
+        label: "Ref".into(),
+    }));
+    let reference =
+        |r: &Rig| rect_of(&r.one("Ref, row 1, column 4, 1 by 1", AccessibleRole::Button));
+    let offset = |a: [f32; 4], b: [f32; 4]| [a[0] - b[0], a[1] - b[1], a[2], a[3]];
+
+    // Measure a plain Tile at row 1, column 1 (1x1).
+    add_at(&rig, 0, 0, "Press a key");
+    let tile_id = tools(&rig).tile.to_string();
+    worker(&rig).dispatch(Command::Edit(Edit::Label {
+        tile: tile_id.clone(),
+        label: "CPU".into(),
+    }));
+    rig.app.ui.invoke_editor_clear_selection();
+    rig.until("plain Tile ready", |r| {
+        !r.app.ui.get_editor().tile_selected && r.has("CPU, row 1, column 1, 1 by 1")
+    });
+    let plain_rect = offset(
+        rect_of(&rig.one("CPU, row 1, column 1, 1 by 1", AccessibleRole::Button)),
+        reference(&rig),
+    );
+    let toolbar_before = offset(
+        rect_of(&rig.one("Page: Page 1", AccessibleRole::Groupbox)),
+        reference(&rig),
+    );
+
+    // Restyle that Tile into a styled PC meter ("level") and verify identical rect & toolbar.
+    worker(&rig).dispatch(Command::Edit(Edit::Renderer {
+        tile: tile_id,
+        appearance: Appearance::Live {
+            render: TileRender::Meter,
+            streams: [("value".to_owned(), StreamType::Number)].into(),
+            unit: None,
+            warn: None,
+            style: Some("level".into()),
+            input: false,
+            action: Action::Widget {
+                source: "this_pc".into(),
+                field: "cpu_pct".into(),
+                account: String::new(),
+            },
+        },
+    }));
+    rig.until("MeterLevel on the canvas", |r| {
+        ElementHandle::find_by_element_type_name(&r.app.ui, "MeterLevel").count() == 1
+    });
+    let styled_rect = offset(
+        rect_of(&rig.one("CPU, row 1, column 1, 1 by 1", AccessibleRole::Button)),
+        reference(&rig),
+    );
+    assert_same_rect(styled_rect, plain_rect, "styled vs plain 1x1 rect");
+    assert_same_rect(
+        offset(
+            rect_of(&rig.one("Page: Page 1", AccessibleRole::Groupbox)),
+            reference(&rig),
+        ),
+        toolbar_before,
+        "toolbar stayed still",
+    );
+
+    // Select, nudge right, grow down, and drag to another cell.
+    rig.one("CPU, row 1, column 1, 1 by 1", AccessibleRole::Button)
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    rig.until("styled Tile selected", |r| {
+        r.app.ui.get_editor().tile_selected
+    });
+    let key = |key: Key, shift: bool| {
+        let window = rig.app.ui.window();
+        if shift {
+            window.dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Shift.into(),
+            });
+        }
+        window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        if shift {
+            window.dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Shift.into(),
+            });
+        }
+    };
+    key(Key::RightArrow, false);
+    rig.until("styled Tile moved right", |r| {
+        r.has("CPU, row 1, column 2, 1 by 1")
+    });
+    key(Key::DownArrow, true);
+    rig.until("styled Tile resized 2x1", |r| {
+        r.has("CPU, row 1, column 2, 2 by 1")
+    });
+    let styled_2x1 = rect_of(&rig.one("CPU, row 1, column 2, 2 by 1", AccessibleRole::Button));
+    let meter_2x1 = rect_of(
+        &ElementHandle::find_by_element_type_name(&rig.app.ui, "MeterTile")
+            .next()
+            .expect("MeterTile after resize"),
+    );
+    assert_same_rect(meter_2x1, styled_2x1, "MeterTile matches resized 2x1 rect");
+
+    // Drag to row 2, column 3.
+    let tile_el = rig.one("CPU, row 1, column 2, 2 by 1", AccessibleRole::Button);
+    let target = rig.one("Add Tile, row 2, column 3", AccessibleRole::Button);
+    let corner = target.absolute_position();
+    let size = target.size();
+    tile_el.mock_drag(
+        slint::LogicalPosition::new(corner.x + size.width / 2.0, corner.y + size.height / 2.0),
+        slint::platform::PointerEventButton::Left,
+    );
+    rig.until("styled Tile dragged to row 2, column 3", |r| {
+        r.has("CPU, row 2, column 3, 2 by 1")
+    });
+
+    // Place a plain Tile at row 1, column 2 resized to 2x1 and verify its rect matches styled_2x1.
+    add_at(&rig, 0, 1, "Press a key");
+    let plain_id = tools(&rig).tile.to_string();
+    worker(&rig).dispatch(Command::Edit(Edit::Resize {
+        tile: plain_id,
+        row_span: 2,
+        col_span: 1,
+    }));
+    rig.app.ui.invoke_editor_clear_selection();
+    rig.until("plain 2x1 at row 1, column 2", |r| {
+        !r.app.ui.get_editor().tile_selected && r.has("Tile, row 1, column 2, 2 by 1")
+    });
+    let plain_2x1 = rect_of(&rig.one("Tile, row 1, column 2, 2 by 1", AccessibleRole::Button));
+    assert_same_rect(styled_2x1, plain_2x1, "styled vs plain 2x1 rect");
 }

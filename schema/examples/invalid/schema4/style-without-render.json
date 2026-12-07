@@ -1,0 +1,30 @@
+expected: tile.style
+{
+  "schema": 4,
+  "name": "Tile styles",
+  "orientation": "landscape",
+  "pages": [
+    {
+      "id": "page",
+      "title": "Page",
+      "kind": "grid",
+      "rows": 1,
+      "cols": 1,
+      "tiles": [
+        {
+          "id": "plain",
+          "label": "Volume",
+          "row": 0,
+          "col": 0,
+          "rowSpan": 1,
+          "colSpan": 1,
+          "icon": null,
+          "style": "pill",
+          "action": {
+            "type": "none"
+          }
+        }
+      ]
+    }
+  ]
+}

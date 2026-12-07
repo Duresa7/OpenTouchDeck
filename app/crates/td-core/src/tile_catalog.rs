@@ -13,6 +13,8 @@ pub enum Draw {
     Number,
     Graph,
     Bar,
+    /// A `meter` Tile, in its Preset's style.
+    Meter,
 }
 
 impl Draw {
@@ -21,6 +23,7 @@ impl Draw {
             Self::Number => "Number",
             Self::Graph => "Graph",
             Self::Bar => "Bar",
+            Self::Meter => "Meter",
         }
     }
     /// The renderer a Tile stores for this choice. A Number is a plain Tile.
@@ -29,6 +32,7 @@ impl Draw {
             Self::Number => None,
             Self::Graph => Some(TileRender::Graph),
             Self::Bar => Some(TileRender::Bar),
+            Self::Meter => Some(TileRender::Meter),
         }
     }
 }
@@ -82,9 +86,11 @@ impl Entry {
 }
 
 const NUM_GRAPH: &[Draw] = &[Draw::Number, Draw::Graph];
-// A usage limit: its number, or a graph with the limit's warn line. Not a bar: a limit's stream
-// is a percent from 0 to 100, and a bar takes a fraction from 0 to 1.
-const LIMIT: &[Draw] = &[Draw::Number, Draw::Graph];
+/// A usage limit. The meter comes first: it is what placing the Preset makes. Not a bar: a
+/// limit's stream is a percent from 0 to 100, and a bar takes a fraction from 0 to 1.
+const LIMIT: &[Draw] = &[Draw::Meter, Draw::Number, Draw::Graph];
+/// CPU and memory use as a percent. The meter comes first: it is what placing the Preset makes.
+const PC_PCT: &[Draw] = &[Draw::Meter, Draw::Number, Draw::Graph];
 const TEXT: &[Draw] = &[];
 
 const fn one(field: &'static str, old: &'static str, draw: &'static [Draw]) -> [Shows; 1] {
@@ -221,7 +227,7 @@ pub const ENTRIES: &[Entry] = &[
         source: "this_pc",
         old: &["CPU usage"],
         keywords: &["processor"],
-        shows: &one("cpu_pct", "CPU usage", NUM_GRAPH),
+        shows: &one("cpu_pct", "CPU usage", PC_PCT),
         info: "",
     },
     Entry {
@@ -235,7 +241,7 @@ pub const ENTRIES: &[Entry] = &[
                 name: "Percent",
                 field: "ram_pct",
                 old: "RAM usage",
-                draw: NUM_GRAPH,
+                draw: PC_PCT,
             },
             Shows {
                 name: "Used",
@@ -483,6 +489,7 @@ pub fn classify(tile: &Tile) -> Option<Selection> {
             let draw = match tile.render {
                 Some(TileRender::Graph) => Draw::Graph,
                 Some(TileRender::Bar) => Draw::Bar,
+                Some(TileRender::Meter) => Draw::Meter,
                 _ => Draw::Number,
             };
             if source == "custom" {
@@ -594,12 +601,6 @@ mod tests {
         assert_eq!(names("this_pc:disk"), ["Busy", "Read", "Write"]);
         assert_eq!(names("cliproxyapi:requests"), ["All", "OK", "Failed"]);
         assert_eq!(names("cliproxyapi:status"), ["Status", "Plan"]);
-        // A usage limit can be drawn as a graph, which carries its warn line, but not as a bar,
-        // which takes a fraction rather than its percent.
-        assert_eq!(
-            entry("cliproxyapi:limit5").unwrap().shows[0].draw,
-            [Draw::Number, Draw::Graph]
-        );
         let ram_used = classify(&widget("this_pc", "ram_used_bytes", None)).unwrap();
         assert_eq!(
             (ram_used.entry.as_str(), ram_used.shows),
@@ -644,6 +645,48 @@ mod tests {
         assert_eq!(find("cpu"), [("CPU use", Match::Name)]);
         assert!(find("zzz").is_empty());
         assert_eq!(find("").len(), ENTRIES.len());
+    }
+
+    #[test]
+    fn limits_and_pc_percents_offer_the_meter_first() {
+        let draws = |id, shows: usize| entry(id).unwrap().shows[shows].draw;
+        for limit in ["cliproxyapi:limit5", "cliproxyapi:limit7"] {
+            assert_eq!(draws(limit, 0), [Draw::Meter, Draw::Number, Draw::Graph]);
+            assert!(draws(limit, 1).is_empty());
+        }
+        assert_eq!(
+            draws("this_pc:cpu", 0),
+            [Draw::Meter, Draw::Number, Draw::Graph]
+        );
+        assert_eq!(
+            draws("this_pc:memory", 0),
+            [Draw::Meter, Draw::Number, Draw::Graph]
+        );
+        for (id, shows) in [
+            ("this_pc:memory", 1),
+            ("this_pc:memory", 2),
+            ("this_pc:gpu", 0),
+            ("this_pc:disk", 0),
+            ("this_pc:download", 0),
+            ("cliproxyapi:requests", 0),
+        ] {
+            assert_eq!(draws(id, shows), [Draw::Number, Draw::Graph], "{id}");
+        }
+        assert_eq!(Draw::Meter.name(), "Meter");
+        assert_eq!(Draw::Meter.render(), Some(TileRender::Meter));
+        let meter = classify(&widget(
+            "cliproxyapi",
+            "seven_day_pct",
+            Some(TileRender::Meter),
+        ))
+        .unwrap();
+        assert_eq!(
+            (meter.entry.as_str(), meter.shows, meter.draw),
+            ("cliproxyapi:limit7", 0, Draw::Meter)
+        );
+        // A meter where the value offers none reads as the value's first draw on the way back.
+        let gpu = classify(&widget("this_pc", "gpu_pct", Some(TileRender::Meter))).unwrap();
+        assert_eq!(gpu.target().unwrap().draw, Draw::Number);
     }
 
     #[test]

@@ -381,12 +381,18 @@ fn about_shows_the_version_and_licences_lists_crates_fonts_trademarks_and_looks(
         &app.ui,
         "These marks belong to their owners."
     ));
+    assert!(text_containing(
+        &app.ui,
+        "Spotify and the Spotify logo are trademarks of Spotify AB."
+    ));
     for logo in [
         "Windows logo",
         "Apple logo",
         "Linux (Tux)",
         "Brandfetch logo",
         "CLIProxyAPI icon",
+        "Spotify full logo",
+        "Spotify icon",
     ] {
         assert!(text_containing(&app.ui, logo), "{logo} on Licences");
     }
@@ -404,7 +410,7 @@ fn about_shows_the_version_and_licences_lists_crates_fonts_trademarks_and_looks(
     let list = with_role(&app.ui, "Third-party software", AccessibleRole::List);
     assert_eq!(
         list.accessible_item_count(),
-        Some(about::COMPONENTS.len() + about::LOOK_CREDITS.len())
+        Some(about::COMPONENTS.len() + about::LOOK_CREDITS.len() + 1)
     );
     let slint = with_role(&app.ui, "slint", AccessibleRole::ListItem);
     assert_eq!(slint.accessible_description().unwrap(), "GPL-3.0-only");
@@ -414,6 +420,15 @@ fn about_shows_the_version_and_licences_lists_crates_fonts_trademarks_and_looks(
         let look = with_role(&app.ui, name, AccessibleRole::ListItem);
         assert_eq!(look.accessible_description().unwrap(), sources.join("\n"));
     }
+    let tile_looks = with_role(&app.ui, "Tile looks", AccessibleRole::ListItem);
+    let credits = tile_looks.accessible_description().unwrap();
+    assert!(credits.lines().eq([
+        "Untitled UI React (free) · MIT · untitledui.com/react",
+        "Uiverse.io · MIT · uiverse.io/elements",
+        "beUI · MIT · beui.dev",
+        "Kumo · MIT · kumo-ui.com",
+        "Lightswind · Terms at lightswind.com/license",
+    ]));
     // The bundled clock fonts have their own list, each with its foundry and licence.
     let fonts = with_role(&app.ui, "Fonts", AccessibleRole::List);
     assert_eq!(fonts.accessible_item_count(), Some(12));

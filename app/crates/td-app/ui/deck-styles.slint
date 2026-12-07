@@ -1,0 +1,4205 @@
+// Live Tile style variants for Open TouchDeck (schema 4).
+// All dimensions are design pixels of the 1024 x 600 Device screen, scaled by `unit`
+// (1x1 = 230x145, 2x1 = 476x145, 2x2 = 476x306). Colours and fonts come from DeckTheme;
+// StyleTheme adds flat RGB565 reservoir tints for the liquid-level meter style, and
+// SpotifyTheme holds the light, dark and High contrast tokens for the Spotify variant.
+import { DeckTheme } from "deck-theme.slint";
+import { Theme } from "theme.slint";
+
+export global StyleTheme {
+    // Shared typography weights and sizes matching deck-live.slint / ui_theme.c.
+    out property <int> weight-medium: 520;
+    out property <int> weight-semibold: 600;
+    out property <float> font-label: 26;
+    out property <float> font-sub: 22;
+    out property <float> font-value: 32;
+    out property <float> font-big: 40;
+    out property <float> font-glyph: 32;
+
+    // Bar / VolumeTile hit-geometry constants (must stay identical to BarTile / bar_layout).
+    out property <float> bar-pad: 20;
+    out property <float> bar-gap: 12;
+    out property <float> bar-value-w: 84;
+    out property <float> bar-line-h: 32;
+    out property <float> bar-track-bottom: 48;
+    out property <float> bar-track-h: 28;
+    out property <float> bar-track-radius: 10;
+
+    // Now-playing layout constants (must stay identical to NowPlayingTile / now_playing_layout).
+    out property <float> np-title-h: 38;
+    out property <float> np-artist-h: 28;
+    out property <float> np-art-radius: 12;
+    out property <float> np-controls-h: 56;
+
+    // Status light sizing (docs/design.md: status is a light plus words, never colour alone).
+    out property <float> status-dot: 9;
+    out property <float> status-gap: 6;
+
+    // Flat RGB565-exact reservoir tints for the `level` meter style (zero gradients).
+    // Every pair against DeckTheme.ink (#f0f0f8) and DeckTheme.ink-2 (#9098b0) exceeds 4.5:1:
+    //   #203048 -> ink 11.74:1, ink-2 4.63:1, accent 5.31:1
+    //   #302c20 -> ink 12.29:1, ink-2 4.85:1, signal 7.45:1
+    //   #302028 -> ink 13.59:1, ink-2 5.36:1, danger 4.81:1
+    out property <color> reservoir-normal: #203048;
+    out property <color> reservoir-warn: #302c20;
+    out property <color> reservoir-critical: #302028;
+}
+
+export global SpotifyTheme {
+    // Theme-aware tokens for the Spotify Now playing variant (light, dark and High contrast).
+    // Pure #000000 in dark and #ffffff in light keep the unmodified official Spotify mark
+    // compliant. Primary play/pause and playing cues use neutral ink so green stays reserved
+    // for connection status (docs/design.md) and the official Spotify mark.
+    out property <bool> high-contrast: Theme.high-contrast;
+    out property <bool> dark: Theme.dark;
+    out property <bool> high-contrast-light: Theme.high-contrast && Theme.luminance(Theme.contrast.window) >= 0.5;
+
+    out property <color> bg: high-contrast ? Theme.contrast.window : dark ? #000000 : #ffffff;
+    out property <color> panel-bg: high-contrast ? Theme.contrast.button-face : dark ? #191414 : #f3f4f6;
+    out property <color> pad-bg: high-contrast ? Theme.contrast.button-face : dark ? #202020 : #eef0f3;
+    out property <color> tile-border: high-contrast ? Theme.contrast.window-text : dark ? #3c3c3c : #d4d8df;
+    out property <color> hairline: high-contrast ? Theme.contrast.window-text : dark ? #2c2c2c : #e2e5ea;
+    // Clears 3:1 non-text contrast against bg and panel-bg in dark (#666666) and light (#7d838c).
+    out property <color> control-border: high-contrast ? Theme.contrast.button-text : dark ? #666666 : #7d838c;
+    out property <color> ink: high-contrast ? Theme.contrast.window-text : dark ? #ffffff : #121212;
+    out property <color> ink-2: high-contrast ? Theme.contrast.window-text : dark ? #b3b3b3 : #535353;
+    out property <color> primary-bg: high-contrast ? Theme.contrast.highlight : dark ? #ffffff : #121212;
+    out property <color> primary-fg: high-contrast ? Theme.contrast.highlight-text : dark ? #000000 : #ffffff;
+    out property <color> indicator: high-contrast ? Theme.contrast.highlight : dark ? #ffffff : #121212;
+    out property <color> pressed-bg: high-contrast ? Theme.contrast.highlight : dark ? #303030 : #dfe3e8;
+    out property <color> pressed-fg: high-contrast ? Theme.contrast.highlight-text : dark ? #ffffff : #121212;
+    out property <color> pressed-border: high-contrast ? Theme.contrast.highlight : dark ? #ffffff : #121212;
+    out property <color> link-fg: high-contrast ? Theme.contrast.hotlight : dark ? #ffffff : #121212;
+    out property <color> link-border: high-contrast ? Theme.contrast.hotlight : dark ? #666666 : #7d838c;
+    out property <color> meta-fg: high-contrast ? Theme.contrast.button-text : dark ? #ffffff : #121212;
+    out property <color> button-bg: high-contrast ? Theme.contrast.button-face : transparent;
+    out property <color> button-fg: high-contrast ? Theme.contrast.button-text : dark ? #ffffff : #121212;
+    out property <color> button-border-primary: high-contrast ? Theme.contrast.highlight : dark ? #ffffff : #121212;
+}
+
+component StyleText inherits Text {
+    font-family: DeckTheme.text-font;
+    font-weight: StyleTheme.weight-medium;
+    color: DeckTheme.ink-2;
+    vertical-alignment: center;
+    overflow: elide;
+    accessible-role: none;
+}
+
+component StyleGlyph inherits Text {
+    font-family: DeckTheme.symbol-font;
+    font-weight: 900;
+    color: DeckTheme.ink;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+// Status light (filled circle) + word, used for Stale, No data, Near limit and At limit.
+// Always drawn at full contrast (never dimmed by stale-opacity) and never a bare "!".
+component StatusCue inherits HorizontalLayout {
+    in property <string> text;
+    in property <color> light-color;
+    in property <color> text-color: DeckTheme.ink-2;
+    in property <length> font-size;
+    in property <length> unit;
+    in property <bool> align-right: false;
+    in property <bool> align-center: false;
+    in property <length> max-text-width: 1000px;
+
+    private property <length> dot-size: max(4px, StyleTheme.status-dot * root.unit);
+
+    spacing: max(3px, StyleTheme.status-gap * root.unit);
+    alignment: root.align-center ? center : root.align-right ? end : start;
+
+    Rectangle {
+        width: root.dot-size;
+        horizontal-stretch: 0;
+        accessible-role: none;
+
+        Rectangle {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: root.dot-size;
+            height: root.dot-size;
+            border-radius: self.width / 2;
+            background: root.light-color;
+            accessible-role: none;
+        }
+    }
+
+    StyleText {
+        min-width: 0px;
+        max-width: root.max-text-width;
+        horizontal-stretch: 0;
+        text: root.text;
+        color: root.text-color;
+        font-size: root.font-size;
+        horizontal-alignment: root.align-center ? center : root.align-right ? right : left;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. MeterTile — 8 styles for one bounded 0..100 value
+//    Limits family: ring, bar, hero, blocks
+//    PC family:     arc, level, split, matrix
+// ---------------------------------------------------------------------------
+
+// Limits A: Radial ring gauge with an 80% threshold notch and centred figure.
+component MeterRing inherits Rectangle {
+    in property <string> label;
+    in property <float> fraction;
+    in property <string> headline;
+    in property <string> caption;
+    in property <bool> is-no-data;
+    in property <bool> is-stale;
+    in property <bool> has-cue;
+    in property <string> cue-text;
+    in property <color> cue-light;
+    in property <color> cue-ink;
+    in property <color> meter-color;
+    in property <color> headline-color;
+    in property <length> unit;
+
+    private property <bool> wide: root.width >= 340 * root.unit;
+    private property <bool> tall: root.height >= 210 * root.unit;
+    private property <bool> compact: root.width < 180 * root.unit || root.height < 120 * root.unit;
+    private property <length> pad: (root.compact ? 12 : 18) * root.unit;
+    private property <float> content-opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
+    private property <float> arc-done: clamp(root.fraction, 0.001, 0.999);
+    private property <bool> show-fill: !root.is-no-data && root.fraction > 0;
+    private property <string> fill-commands: root.fraction >= 0.999
+        ? "M50 8 A42 42 0 1 1 50 92 A42 42 0 1 1 50 8"
+        : "M50 8 A42 42 0 " + (root.arc-done > 0.5 ? "1" : "0") + " 1 "
+            + (50 + 42 * sin(root.arc-done * 360deg)) + " "
+            + (50 - 42 * cos(root.arc-done * 360deg));
+
+    // 1x1 layout: label + caption/cue on the left, ring on the right.
+    if !root.wide && !root.tall: ring-small := Rectangle {
+        private property <length> side-pad: (root.compact ? 10 : 16) * root.unit;
+        // On narrow grids (5 columns) the ring gives up width so the label and caption still fit.
+        private property <length> ring-d: min(root.height - 2 * self.side-pad, 86 * root.unit, root.width * 0.38);
+        private property <length> left-w: max(0px, root.width - 2 * self.side-pad - self.ring-d - 8 * root.unit);
+        private property <bool> narrow: root.width < 220 * root.unit;
+        private property <length> stroke-w: max(2px, 8.5 * root.unit);
+
+        StyleText {
+            x: ring-small.side-pad;
+            y: ring-small.side-pad;
+            width: ring-small.left-w;
+            height: 26 * root.unit;
+            text: root.label;
+            color: DeckTheme.ink-2;
+            font-size: (ring-small.narrow ? 14 : root.compact ? 16 : 20) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        if root.has-cue: StatusCue {
+            x: ring-small.side-pad;
+            y: root.height - ring-small.side-pad - 24 * root.unit;
+            width: ring-small.left-w;
+            height: 24 * root.unit;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: (root.compact ? 13 : 15) * root.unit;
+            unit: root.unit;
+            max-text-width: max(0px, ring-small.left-w - 15 * root.unit);
+        }
+
+        if !root.has-cue && root.caption != "": StyleText {
+            x: ring-small.side-pad;
+            y: root.height - ring-small.side-pad - 24 * root.unit;
+            width: ring-small.left-w;
+            height: 24 * root.unit;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 14 : 17) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        Rectangle {
+            x: root.width - ring-small.side-pad - ring-small.ring-d;
+            y: (root.height - ring-small.ring-d) / 2;
+            width: ring-small.ring-d;
+            height: ring-small.ring-d;
+            opacity: root.content-opacity;
+            accessible-role: none;
+
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 100;
+                commands: "M50 8 A42 42 0 1 1 50 92 A42 42 0 1 1 50 8";
+                fill: transparent;
+                stroke: DeckTheme.track;
+                stroke-width: ring-small.stroke-w;
+                accessible-role: none;
+            }
+
+            if root.show-fill: Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 100;
+                commands: root.fill-commands;
+                fill: transparent;
+                stroke: root.meter-color;
+                stroke-width: ring-small.stroke-w;
+                stroke-line-cap: round;
+                accessible-role: none;
+            }
+
+            // 80% threshold notch at 288 deg clockwise from 12 o'clock.
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 100;
+                commands: "M15.76 38.88 L4.35 35.17";
+                fill: transparent;
+                stroke: DeckTheme.tile;
+                stroke-width: max(1.5px, 2.5 * root.unit);
+                accessible-role: none;
+            }
+
+            StyleText {
+                x: 8 * root.unit;
+                y: 0px;
+                width: max(0px, parent.width - 16 * root.unit);
+                height: parent.height;
+                text: root.headline;
+                color: root.headline-color;
+                font-family: DeckTheme.value-font;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: min((root.compact ? 18 : 22) * root.unit, ring-small.ring-d * 0.21);
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // 2x1 layout: ring on the left, stacked label, caption and status cue on the right.
+    if root.wide && !root.tall: ring-wide := Rectangle {
+        private property <length> ring-d: min(root.height - 2 * root.pad, 108 * root.unit);
+        private property <length> text-x: root.pad + self.ring-d + 24 * root.unit;
+        private property <length> text-w: max(0px, root.width - self.text-x - root.pad);
+        private property <length> stroke-w: max(2px, 10 * root.unit);
+
+        Rectangle {
+            x: root.pad;
+            y: (root.height - ring-wide.ring-d) / 2;
+            width: ring-wide.ring-d;
+            height: ring-wide.ring-d;
+            opacity: root.content-opacity;
+            accessible-role: none;
+
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 100;
+                commands: "M50 8 A42 42 0 1 1 50 92 A42 42 0 1 1 50 8";
+                fill: transparent;
+                stroke: DeckTheme.track;
+                stroke-width: ring-wide.stroke-w;
+                accessible-role: none;
+            }
+
+            if root.show-fill: Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 100;
+                commands: root.fill-commands;
+                fill: transparent;
+                stroke: root.meter-color;
+                stroke-width: ring-wide.stroke-w;
+                stroke-line-cap: round;
+                accessible-role: none;
+            }
+
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 100;
+                commands: "M15.76 38.88 L4.35 35.17";
+                fill: transparent;
+                stroke: DeckTheme.tile;
+                stroke-width: max(1.5px, 2.5 * root.unit);
+                accessible-role: none;
+            }
+
+            StyleText {
+                x: 10 * root.unit;
+                y: 0px;
+                width: max(0px, parent.width - 20 * root.unit);
+                height: parent.height;
+                text: root.headline;
+                color: root.headline-color;
+                font-family: DeckTheme.value-font;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: min(26 * root.unit, ring-wide.ring-d * 0.21);
+                horizontal-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            x: ring-wide.text-x;
+            y: root.pad;
+            width: ring-wide.text-w;
+            height: max(0px, root.height - 2 * root.pad);
+            alignment: center;
+            spacing: 6 * root.unit;
+
+            StyleText {
+                min-width: 0px;
+                text: root.label;
+                color: DeckTheme.ink;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: 24 * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.has-cue: StatusCue {
+                height: 24 * root.unit;
+                text: root.cue-text;
+                light-color: root.cue-light;
+                text-color: root.cue-ink;
+                font-size: 20 * root.unit;
+                unit: root.unit;
+                max-text-width: max(0px, ring-wide.text-w - 18 * root.unit);
+            }
+
+            if root.caption != "": StyleText {
+                min-width: 0px;
+                text: root.caption;
+                color: DeckTheme.ink-2;
+                font-size: 20 * root.unit;
+                opacity: root.content-opacity;
+            }
+        }
+    }
+
+    // 2x2 / tall layout: header at top, large centred ring, caption at bottom.
+    if root.tall: ring-tall := Rectangle {
+        private property <length> ring-d: min(root.width - 2 * root.pad, root.height - 116 * root.unit);
+        private property <length> stroke-w: max(3px, 14 * root.unit);
+
+        HorizontalLayout {
+            x: root.pad;
+            y: root.pad;
+            width: max(0px, root.width - 2 * root.pad);
+            height: 30 * root.unit;
+            spacing: 8 * root.unit;
+
+            StyleText {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text: root.label;
+                color: DeckTheme.ink-2;
+                font-size: 24 * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.has-cue && root.wide: StatusCue {
+                horizontal-stretch: 0;
+                text: root.cue-text;
+                light-color: root.cue-light;
+                text-color: root.cue-ink;
+                font-size: 20 * root.unit;
+                unit: root.unit;
+                align-right: true;
+                max-text-width: max(0px, (root.width - 2 * root.pad) * 0.48);
+            }
+        }
+
+        Rectangle {
+            x: (root.width - ring-tall.ring-d) / 2;
+            y: root.pad + 38 * root.unit + max(0px, (root.height - 2 * root.pad - 74 * root.unit - ring-tall.ring-d) / 2);
+            width: ring-tall.ring-d;
+            height: ring-tall.ring-d;
+            opacity: root.content-opacity;
+            accessible-role: none;
+
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 100;
+                commands: "M50 8 A42 42 0 1 1 50 92 A42 42 0 1 1 50 8";
+                fill: transparent;
+                stroke: DeckTheme.track;
+                stroke-width: ring-tall.stroke-w;
+                accessible-role: none;
+            }
+
+            if root.show-fill: Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 100;
+                commands: root.fill-commands;
+                fill: transparent;
+                stroke: root.meter-color;
+                stroke-width: ring-tall.stroke-w;
+                stroke-line-cap: round;
+                accessible-role: none;
+            }
+
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 100;
+                commands: "M15.76 38.88 L4.35 35.17";
+                fill: transparent;
+                stroke: DeckTheme.tile;
+                stroke-width: max(2px, 3 * root.unit);
+                accessible-role: none;
+            }
+
+            StyleText {
+                x: 16 * root.unit;
+                y: 0px;
+                width: max(0px, parent.width - 32 * root.unit);
+                height: parent.height;
+                text: root.headline;
+                color: root.headline-color;
+                font-family: DeckTheme.value-font;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: min(42 * root.unit, ring-tall.ring-d * 0.21);
+                horizontal-alignment: center;
+            }
+        }
+
+        // 1x2: the cue replaces the caption, as on 1x1.
+        if root.has-cue && !root.wide: StatusCue {
+            x: root.pad;
+            y: root.height - root.pad - 28 * root.unit;
+            width: max(0px, root.width - 2 * root.pad);
+            height: 28 * root.unit;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 20 * root.unit;
+            unit: root.unit;
+            align-center: true;
+            max-text-width: max(0px, root.width - 2 * root.pad - 16 * root.unit);
+        }
+
+        if root.caption != "" && (root.wide || !root.has-cue): StyleText {
+            x: root.pad;
+            y: root.height - root.pad - 28 * root.unit;
+            width: max(0px, root.width - 2 * root.pad);
+            height: 28 * root.unit;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: 22 * root.unit;
+            horizontal-alignment: center;
+            opacity: root.content-opacity;
+        }
+    }
+}
+
+// Limits B: Horizon bar meter with an 80% threshold notch (default meter style).
+component MeterBar inherits Rectangle {
+    in property <string> label;
+    in property <float> fraction;
+    in property <string> headline;
+    in property <string> caption;
+    in property <bool> is-no-data;
+    in property <bool> is-stale;
+    in property <bool> has-cue;
+    in property <string> cue-text;
+    in property <color> cue-light;
+    in property <color> cue-ink;
+    in property <color> meter-color;
+    in property <color> headline-color;
+    in property <length> unit;
+
+    private property <bool> wide: root.width >= 340 * root.unit;
+    private property <bool> tall: root.height >= 210 * root.unit;
+    private property <bool> compact: root.width < 180 * root.unit || root.height < 120 * root.unit;
+    private property <length> pad-x: (root.compact ? 12 : 20) * root.unit;
+    private property <length> pad-y: (root.compact ? 10 : root.tall ? 22 : 16) * root.unit;
+    private property <length> inner-w: max(0px, root.width - 2 * root.pad-x);
+    private property <length> bar-h: (root.compact ? 10 : root.tall ? 20 : root.wide ? 16 : 14) * root.unit;
+    private property <float> content-opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
+
+    // Row 1: label on left; on wide/tall tiles show status cue or caption on right.
+    HorizontalLayout {
+        x: root.pad-x;
+        y: root.pad-y;
+        width: root.inner-w;
+        height: (root.compact ? 22 : root.tall ? 30 : 26) * root.unit;
+        spacing: 8 * root.unit;
+
+        StyleText {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.label;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 16 : root.wide || root.tall ? 24 : 20) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        if root.wide && root.has-cue: StatusCue {
+            horizontal-stretch: 0;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 20 * root.unit;
+            unit: root.unit;
+            align-right: true;
+            max-text-width: root.inner-w * 0.45;
+        }
+
+        if root.wide && !root.has-cue && root.caption != "": StyleText {
+            min-width: 0px;
+            max-width: root.inner-w * 0.48;
+            horizontal-stretch: 0;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: 20 * root.unit;
+            horizontal-alignment: right;
+            opacity: root.content-opacity;
+        }
+    }
+
+    // Row 2: headline value on left; on 1x1 status cue replaces caption on right;
+    // on wide/tall with a cue, caption stays visible on the right.
+    HorizontalLayout {
+        x: root.pad-x;
+        y: root.tall && !root.wide
+            ? root.pad-y + 30 * root.unit + max(0px, (root.height - 2 * root.pad-y - root.bar-h - 66 * root.unit - self.height) / 2)
+            : root.tall ? (root.height - self.height - root.bar-h) / 2 : root.pad-y + (root.compact ? 26 : 34) * root.unit;
+        width: root.inner-w;
+        height: (root.compact ? 30 : root.tall ? (root.wide ? 68 : 60) : root.wide ? 44 : 38) * root.unit;
+        spacing: 8 * root.unit;
+
+        StyleText {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.headline;
+            color: root.headline-color;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: (root.compact ? 26 : root.tall ? (root.wide ? 60 : 52) : root.wide ? 40 : 34) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        if !root.wide && !root.tall && root.has-cue: StatusCue {
+            horizontal-stretch: 0;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: (root.compact ? 14 : 16) * root.unit;
+            unit: root.unit;
+            align-right: true;
+            max-text-width: root.inner-w * 0.54;
+        }
+
+        if !root.wide && !root.tall && !root.has-cue && root.caption != "": StyleText {
+            min-width: 0px;
+            max-width: root.inner-w * 0.52;
+            horizontal-stretch: 0;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 14 : 18) * root.unit;
+            horizontal-alignment: right;
+            opacity: root.content-opacity;
+        }
+
+        if root.wide && root.has-cue && root.caption != "": StyleText {
+            min-width: 0px;
+            max-width: root.inner-w * 0.48;
+            horizontal-stretch: 0;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: (root.tall ? 24 : 20) * root.unit;
+            horizontal-alignment: right;
+            opacity: root.content-opacity;
+        }
+    }
+
+    // 1x2: the cue, or else the caption, on its own line above the bar.
+    if !root.wide && root.tall && (root.has-cue || root.caption != ""): Rectangle {
+        x: root.pad-x;
+        y: root.height - root.pad-y - root.bar-h - 36 * root.unit;
+        width: root.inner-w;
+        height: 26 * root.unit;
+        accessible-role: none;
+
+        if root.has-cue: StatusCue {
+            width: parent.width;
+            height: parent.height;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 20 * root.unit;
+            unit: root.unit;
+            max-text-width: max(0px, root.inner-w - 16 * root.unit);
+        }
+
+        if !root.has-cue: StyleText {
+            width: parent.width;
+            height: parent.height;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: 20 * root.unit;
+            opacity: root.content-opacity;
+        }
+    }
+
+    // Row 3: Horizon bar with flat fill and an 80% threshold notch.
+    Rectangle {
+        x: root.pad-x;
+        y: root.height - root.pad-y - root.bar-h;
+        width: root.inner-w;
+        height: root.bar-h;
+        border-radius: self.height / 2;
+        background: DeckTheme.track;
+        clip: true;
+        opacity: root.content-opacity;
+        accessible-role: none;
+
+        if !root.is-no-data && root.fraction > 0: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.fraction;
+            height: parent.height;
+            border-radius: self.height / 2;
+            background: root.meter-color;
+            accessible-role: none;
+        }
+
+        // 80% warning notch cutting cleanly across both track and fill.
+        Rectangle {
+            x: parent.width * 0.8 - self.width / 2;
+            y: 0px;
+            width: max(2px, 2.5 * root.unit);
+            height: parent.height;
+            background: DeckTheme.tile;
+            accessible-role: none;
+        }
+    }
+}
+
+// Limits C: Hero figure & caption with a flat 4px edge strip.
+component MeterHero inherits Rectangle {
+    in property <string> label;
+    in property <string> headline;
+    in property <string> caption;
+    in property <bool> is-no-data;
+    in property <bool> is-stale;
+    in property <bool> has-cue;
+    in property <string> cue-text;
+    in property <color> cue-light;
+    in property <color> cue-ink;
+    in property <color> meter-color;
+    in property <color> headline-color;
+    in property <length> unit;
+
+    private property <bool> wide: root.width >= 340 * root.unit;
+    private property <bool> tall: root.height >= 210 * root.unit;
+    private property <bool> compact: root.width < 180 * root.unit || root.height < 120 * root.unit;
+    private property <length> pad-x: (root.compact ? 12 : 20) * root.unit;
+    private property <length> pad-y: (root.compact ? 10 : root.tall ? 22 : 16) * root.unit;
+    private property <length> strip: max(2px, (root.tall ? 6 : 4) * root.unit);
+    private property <float> content-opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
+    private property <color> strip-color: root.is-no-data ? DeckTheme.track : root.meter-color;
+
+    // 1x1 and 2x2: vertical stack with bottom edge strip.
+    if !root.wide || root.tall: Rectangle {
+        HorizontalLayout {
+            x: root.pad-x;
+            y: root.pad-y;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: (root.compact ? 22 : root.tall ? 30 : 24) * root.unit;
+            spacing: 8 * root.unit;
+
+            StyleText {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text: root.label;
+                color: DeckTheme.ink-2;
+                font-size: (root.compact ? 16 : root.tall ? 26 : 20) * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.tall && root.wide && root.has-cue: StatusCue {
+                horizontal-stretch: 0;
+                text: root.cue-text;
+                light-color: root.cue-light;
+                text-color: root.cue-ink;
+                font-size: 22 * root.unit;
+                unit: root.unit;
+                align-right: true;
+                max-text-width: max(0px, (root.width - 2 * root.pad-x) * 0.48);
+            }
+        }
+
+        StyleText {
+            x: root.pad-x;
+            y: root.tall
+                ? (root.height - self.height) / 2
+                : root.pad-y + (root.compact ? 24 : 30) * root.unit;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: (root.compact ? 40 : root.tall ? 92 : 52) * root.unit;
+            text: root.headline;
+            color: root.headline-color;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: (root.compact ? 34 : root.tall ? (root.wide ? 84 : 64) : 44) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        if (!root.tall || !root.wide) && root.has-cue: StatusCue {
+            x: root.pad-x;
+            y: root.height - root.strip - (root.tall ? 44 : root.compact ? 26 : 32) * root.unit;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: (root.tall ? 28 : 24) * root.unit;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: (root.compact ? 14 : root.tall ? 22 : 18) * root.unit;
+            unit: root.unit;
+            max-text-width: max(0px, root.width - 2 * root.pad-x - 18 * root.unit);
+        }
+
+        if (!root.has-cue || (root.tall && root.wide)) && root.caption != "": StyleText {
+            x: root.pad-x;
+            y: root.height - root.strip - (root.tall ? 44 : root.compact ? 26 : 32) * root.unit;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: (root.tall ? 28 : 24) * root.unit;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 14 : root.tall ? 24 : 18) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        Rectangle {
+            x: 0px;
+            y: root.height - root.strip;
+            width: root.width;
+            height: root.strip;
+            clip: true;
+            accessible-role: none;
+
+            Rectangle {
+                x: 0px;
+                y: -(root.height - root.strip);
+                width: root.width;
+                height: root.height;
+                border-radius: DeckTheme.tile-radius * root.unit;
+                background: root.strip-color;
+                opacity: root.content-opacity;
+                accessible-role: none;
+            }
+        }
+    }
+
+    // 2x1: left vertical accent strip, huge figure on left, divider, label + caption + cue on right.
+    if root.wide && !root.tall: Rectangle {
+        private property <length> split-x: root.width * 0.42;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.strip;
+            height: root.height;
+            clip: true;
+            accessible-role: none;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: root.width;
+                height: root.height;
+                border-radius: DeckTheme.tile-radius * root.unit;
+                background: root.strip-color;
+                opacity: root.content-opacity;
+                accessible-role: none;
+            }
+        }
+
+        StyleText {
+            x: root.pad-x + root.strip;
+            y: 0px;
+            width: max(0px, parent.split-x - self.x - 14 * root.unit);
+            height: root.height;
+            text: root.headline;
+            color: root.headline-color;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: 54 * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        Rectangle {
+            x: parent.split-x;
+            y: root.height * 0.16;
+            width: max(1px, 1.5 * root.unit);
+            height: root.height * 0.68;
+            background: DeckTheme.track;
+            opacity: root.content-opacity;
+            accessible-role: none;
+        }
+
+        VerticalLayout {
+            x: parent.split-x + 20 * root.unit;
+            y: root.pad-y;
+            width: max(0px, root.width - self.x - root.pad-x);
+            height: max(0px, root.height - 2 * root.pad-y);
+            alignment: center;
+            spacing: 6 * root.unit;
+
+            StyleText {
+                min-width: 0px;
+                text: root.label;
+                color: DeckTheme.ink;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: 24 * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.caption != "": StyleText {
+                min-width: 0px;
+                text: root.caption;
+                color: DeckTheme.ink-2;
+                font-size: 20 * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.has-cue: StatusCue {
+                height: 24 * root.unit;
+                text: root.cue-text;
+                light-color: root.cue-light;
+                text-color: root.cue-ink;
+                font-size: 19 * root.unit;
+                unit: root.unit;
+                max-text-width: max(0px, parent.width - 18 * root.unit);
+            }
+        }
+    }
+}
+
+// Limits D: Segmented fuel meter — 10 blocks (10% each) at 1x1, 20 blocks (5% each) at 2x1/2x2,
+// with the top two reserve bands in amber (80-90%) and red (90-100%).
+component MeterBlocks inherits Rectangle {
+    in property <string> label;
+    in property <float> level;
+    in property <string> headline;
+    in property <string> caption;
+    in property <bool> is-no-data;
+    in property <bool> is-stale;
+    in property <bool> has-cue;
+    in property <string> cue-text;
+    in property <color> cue-light;
+    in property <color> cue-ink;
+    in property <color> headline-color;
+    in property <length> unit;
+
+    private property <bool> wide: root.width >= 340 * root.unit;
+    private property <bool> tall: root.height >= 210 * root.unit;
+    private property <bool> compact: root.width < 180 * root.unit || root.height < 120 * root.unit;
+    private property <length> pad-x: (root.compact ? 12 : 20) * root.unit;
+    private property <length> pad-y: (root.compact ? 10 : root.tall ? 22 : 16) * root.unit;
+    private property <length> inner-w: max(0px, root.width - 2 * root.pad-x);
+    private property <int> block-count: root.wide ? 20 : 10;
+    private property <int> lit-blocks: root.is-no-data || root.level <= 0
+        ? 0
+        : min(root.block-count, ceil(root.level / (100.0 / root.block-count)));
+    private property <length> block-gap: (root.compact ? 3 : root.wide ? 5 : 4) * root.unit;
+    private property <length> block-w: max(2px, (root.inner-w - (root.block-count - 1) * root.block-gap) / root.block-count);
+    private property <length> block-h: (root.compact ? 24 : root.tall ? 40 : root.wide ? 34 : 30) * root.unit;
+    // Tall: the blocks sit above the bottom line and the figure is centred between row 1 and them.
+    private property <length> blocks-y: root.height - root.pad-y - 38 * root.unit - root.block-h;
+    private property <length> figure-y: (root.pad-y + 34 * root.unit + root.blocks-y - 54 * root.unit) / 2;
+    private property <float> content-opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
+
+    // Row 1: label on left, headline (and status cue on wide/tall) on right.
+    HorizontalLayout {
+        x: root.pad-x;
+        y: root.pad-y;
+        width: root.inner-w;
+        height: (root.compact ? 26 : root.tall ? 34 : 32) * root.unit;
+        spacing: 8 * root.unit;
+
+        StyleText {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.label;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 15 : root.wide || root.tall ? 24 : 19) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        if root.wide && !root.tall && root.has-cue: StatusCue {
+            horizontal-stretch: 0;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 19 * root.unit;
+            unit: root.unit;
+            align-right: true;
+            max-text-width: root.inner-w * 0.34;
+        }
+
+        if !root.tall: StyleText {
+            min-width: 0px;
+            horizontal-stretch: 0;
+            text: root.headline;
+            color: root.headline-color;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: (root.compact ? 22 : root.wide ? 32 : 26) * root.unit;
+            horizontal-alignment: right;
+            opacity: root.content-opacity;
+        }
+
+        if root.tall && root.wide && root.has-cue: StatusCue {
+            horizontal-stretch: 0;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 22 * root.unit;
+            unit: root.unit;
+            align-right: true;
+            max-text-width: root.inner-w * 0.45;
+        }
+    }
+
+    if root.tall: StyleText {
+        x: root.pad-x;
+        y: root.figure-y;
+        width: root.inner-w;
+        height: 54 * root.unit;
+        text: root.headline;
+        color: root.headline-color;
+        font-family: DeckTheme.value-font;
+        font-weight: StyleTheme.weight-semibold;
+        font-size: 48 * root.unit;
+        opacity: root.content-opacity;
+    }
+
+    // Row 2: fuel-cell capsules with 80% amber and 90% red reserve zones.
+    Rectangle {
+        x: root.pad-x;
+        y: root.tall ? root.blocks-y : root.pad-y + (root.compact ? 32 : 42) * root.unit;
+        width: root.inner-w;
+        height: root.block-h;
+        opacity: root.content-opacity;
+        accessible-role: none;
+
+        for i in root.block-count: Rectangle {
+            private property <bool> is-lit: i < root.lit-blocks;
+            private property <bool> is-crit-slot: i >= root.block-count * 9 / 10;
+            private property <bool> is-warn-slot: !self.is-crit-slot && i >= root.block-count * 8 / 10;
+            private property <color> slot-color: self.is-crit-slot
+                ? DeckTheme.danger
+                : self.is-warn-slot ? DeckTheme.signal : DeckTheme.accent;
+
+            x: i * (root.block-w + root.block-gap);
+            y: 0px;
+            width: root.block-w;
+            height: parent.height;
+            border-radius: max(2px, (root.tall ? 6 : 4) * root.unit);
+            background: self.is-lit ? self.slot-color : DeckTheme.track;
+            border-width: !self.is-lit && !root.is-no-data && (self.is-warn-slot || self.is-crit-slot)
+                ? max(1px, 1.25 * root.unit) : 0px;
+            border-color: self.slot-color;
+            accessible-role: none;
+        }
+    }
+
+    // Row 3: status cue replaces caption on 1x1; caption sits at bottom on wide/tall.
+    if !root.wide && root.has-cue: StatusCue {
+        x: root.pad-x;
+        y: root.height - root.pad-y - (root.tall ? 28 : 22) * root.unit;
+        width: root.inner-w;
+        height: (root.tall ? 28 : 22) * root.unit;
+        text: root.cue-text;
+        light-color: root.cue-light;
+        text-color: root.cue-ink;
+        font-size: (root.compact ? 14 : root.tall ? 22 : 16) * root.unit;
+        unit: root.unit;
+        max-text-width: max(0px, root.inner-w - 16 * root.unit);
+    }
+
+    if (root.wide || !root.has-cue) && root.caption != "": StyleText {
+        x: root.pad-x;
+        y: root.height - root.pad-y - (root.tall ? 28 : 22) * root.unit;
+        width: root.inner-w;
+        height: (root.tall ? 28 : 22) * root.unit;
+        text: root.caption;
+        color: DeckTheme.ink-2;
+        font-size: (root.compact ? 14 : root.tall ? 22 : root.wide ? 20 : 17) * root.unit;
+        opacity: root.content-opacity;
+    }
+}
+
+// PC A: Half-circle cockpit arc (180 deg) with nested readout.
+component MeterArc inherits Rectangle {
+    in property <string> label;
+    in property <float> fraction;
+    in property <string> headline;
+    in property <string> caption;
+    in property <bool> is-no-data;
+    in property <bool> is-stale;
+    in property <bool> has-cue;
+    in property <string> cue-text;
+    in property <color> cue-light;
+    in property <color> cue-ink;
+    in property <color> meter-color;
+    in property <color> headline-color;
+    in property <length> unit;
+
+    private property <bool> wide: root.width >= 340 * root.unit;
+    private property <bool> tall: root.height >= 210 * root.unit;
+    private property <bool> compact: root.width < 180 * root.unit || root.height < 120 * root.unit;
+    private property <length> pad-x: (root.compact ? 12 : 18) * root.unit;
+    private property <length> pad-y: (root.compact ? 8 : root.tall ? 20 : 12) * root.unit;
+    private property <float> content-opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
+    private property <bool> show-fill: !root.is-no-data && root.fraction > 0;
+    private property <angle> sweep: clamp(root.fraction, 0.001, 1) * 180deg;
+    // Viewbox 0..100 x 0..52 matches the semicircle closely; Path insets by stroke-width / 2 itself.
+    private property <string> fill-commands: "M2 50 A48 48 0 0 1 "
+        + (50 - 48 * cos(root.sweep)) + " "
+        + (50 - 48 * sin(root.sweep));
+
+    // 1x1 layout: label at top, half-circle arch in centre with nested headline, optional bottom cue/caption.
+    if !root.wide && !root.tall: arc-small := Rectangle {
+        private property <bool> has-bottom: root.has-cue || root.caption != "";
+        private property <length> label-h: (root.compact ? 20 : 24) * root.unit;
+        private property <length> bottom-h: (root.compact ? 18 : 20) * root.unit;
+        private property <length> arc-top: root.pad-y + self.label-h + 2 * root.unit;
+        private property <length> arc-bottom: root.pad-y + (self.has-bottom ? self.bottom-h + 4 * root.unit : 0px);
+        private property <length> avail-h: max(0px, root.height - self.arc-top - self.arc-bottom);
+        private property <length> stroke-w: max(2px, (root.compact ? 8 : 10) * root.unit);
+        private property <length> max-w-from-h: max(0px, (self.avail-h - self.stroke-w) / 0.52) + self.stroke-w;
+        private property <length> arc-w: min(
+            min(max(0px, root.width - 2 * root.pad-x), self.max-w-from-h),
+            (self.has-bottom ? 132 : 156) * root.unit
+        );
+        private property <length> arc-h: max(self.stroke-w, (self.arc-w - self.stroke-w) * 0.52 + self.stroke-w);
+
+        StyleText {
+            x: root.pad-x;
+            y: root.pad-y;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: arc-small.label-h;
+            text: root.label;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 15 : 20) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        Rectangle {
+            x: (root.width - arc-small.arc-w) / 2;
+            y: arc-small.arc-top + max(0px, (arc-small.avail-h - arc-small.arc-h) / 2);
+            width: arc-small.arc-w;
+            height: arc-small.arc-h;
+            opacity: root.content-opacity;
+            accessible-role: none;
+
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 52;
+                fit: contain;
+                commands: "M2 50 A48 48 0 0 1 98 50";
+                fill: transparent;
+                stroke: DeckTheme.track;
+                stroke-width: arc-small.stroke-w;
+                stroke-line-cap: round;
+                accessible-role: none;
+            }
+
+            if root.show-fill: Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 52;
+                fit: contain;
+                commands: root.fill-commands;
+                fill: transparent;
+                stroke: root.meter-color;
+                stroke-width: arc-small.stroke-w;
+                stroke-line-cap: round;
+                accessible-role: none;
+            }
+
+            StyleText {
+                x: parent.width * 0.16;
+                y: parent.height * 0.36;
+                width: parent.width * 0.68;
+                height: parent.height * 0.64;
+                text: root.headline;
+                color: root.headline-color;
+                font-family: DeckTheme.value-font;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: min(28 * root.unit, arc-small.arc-h * 0.36);
+                horizontal-alignment: center;
+                vertical-alignment: bottom;
+            }
+        }
+
+        if root.has-cue: StatusCue {
+            x: root.pad-x;
+            y: root.height - root.pad-y - arc-small.bottom-h;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: arc-small.bottom-h;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: (root.compact ? 13 : 16) * root.unit;
+            unit: root.unit;
+            align-center: true;
+            max-text-width: max(0px, root.width - 2 * root.pad-x - 16 * root.unit);
+        }
+
+        if !root.has-cue && root.caption != "": StyleText {
+            x: root.pad-x;
+            y: root.height - root.pad-y - arc-small.bottom-h;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: arc-small.bottom-h;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 13 : 16) * root.unit;
+            horizontal-alignment: center;
+            opacity: root.content-opacity;
+        }
+    }
+
+    // 2x1 layout: large half-circle arc on left, label + caption + cue on right.
+    if root.wide && !root.tall: arc-wide := Rectangle {
+        private property <length> stroke-w: max(2.5px, (root.compact ? 10 : 12) * root.unit);
+        private property <length> avail-h: max(0px, root.height - 2 * root.pad-y);
+        private property <length> max-w-from-h: max(0px, (self.avail-h - self.stroke-w) / 0.52) + self.stroke-w;
+        private property <length> arc-w: min(
+            min(max(0px, root.width * 0.45), self.max-w-from-h),
+            176 * root.unit
+        );
+        private property <length> arc-h: max(self.stroke-w, (self.arc-w - self.stroke-w) * 0.52 + self.stroke-w);
+        private property <length> text-x: root.pad-x + self.arc-w + 24 * root.unit;
+
+        Rectangle {
+            x: root.pad-x;
+            y: (root.height - arc-wide.arc-h) / 2;
+            width: arc-wide.arc-w;
+            height: arc-wide.arc-h;
+            opacity: root.content-opacity;
+            accessible-role: none;
+
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 52;
+                fit: contain;
+                commands: "M2 50 A48 48 0 0 1 98 50";
+                fill: transparent;
+                stroke: DeckTheme.track;
+                stroke-width: arc-wide.stroke-w;
+                stroke-line-cap: round;
+                accessible-role: none;
+            }
+
+            if root.show-fill: Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 52;
+                fit: contain;
+                commands: root.fill-commands;
+                fill: transparent;
+                stroke: root.meter-color;
+                stroke-width: arc-wide.stroke-w;
+                stroke-line-cap: round;
+                accessible-role: none;
+            }
+
+            StyleText {
+                x: parent.width * 0.16;
+                y: parent.height * 0.36;
+                width: parent.width * 0.68;
+                height: parent.height * 0.64;
+                text: root.headline;
+                color: root.headline-color;
+                font-family: DeckTheme.value-font;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: min(30 * root.unit, arc-wide.arc-h * 0.36);
+                horizontal-alignment: center;
+                vertical-alignment: bottom;
+            }
+        }
+
+        VerticalLayout {
+            x: arc-wide.text-x;
+            y: root.pad-y;
+            width: max(0px, root.width - self.x - root.pad-x);
+            height: max(0px, root.height - 2 * root.pad-y);
+            alignment: center;
+            spacing: 6 * root.unit;
+
+            StyleText {
+                min-width: 0px;
+                text: root.label;
+                color: DeckTheme.ink-2;
+                font-size: 22 * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.caption != "": StyleText {
+                min-width: 0px;
+                text: root.caption;
+                color: DeckTheme.ink;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: 24 * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.has-cue: StatusCue {
+                height: 24 * root.unit;
+                text: root.cue-text;
+                light-color: root.cue-light;
+                text-color: root.cue-ink;
+                font-size: 20 * root.unit;
+                unit: root.unit;
+                max-text-width: max(0px, parent.width - 18 * root.unit);
+            }
+        }
+    }
+
+    // 2x2 / tall layout: header at top, wide cockpit arc in centre, caption below.
+    if root.tall: arc-tall := Rectangle {
+        private property <length> stroke-w: max(3px, 16 * root.unit);
+        private property <length> arc-top: root.pad-y + 38 * root.unit;
+        private property <length> arc-bottom: root.pad-y + (root.caption != "" ? 36 * root.unit : 0px);
+        private property <length> avail-h: max(0px, root.height - self.arc-top - self.arc-bottom);
+        private property <length> max-w-from-h: max(0px, (self.avail-h - self.stroke-w) / 0.52) + self.stroke-w;
+        private property <length> arc-w: min(
+            min(max(0px, root.width - 2 * root.pad-x), self.max-w-from-h),
+            300 * root.unit
+        );
+        private property <length> arc-h: max(self.stroke-w, (self.arc-w - self.stroke-w) * 0.52 + self.stroke-w);
+
+        HorizontalLayout {
+            x: root.pad-x;
+            y: root.pad-y;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: 30 * root.unit;
+            spacing: 8 * root.unit;
+
+            StyleText {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text: root.label;
+                color: DeckTheme.ink-2;
+                font-size: 26 * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.has-cue: StatusCue {
+                horizontal-stretch: 0;
+                text: root.cue-text;
+                light-color: root.cue-light;
+                text-color: root.cue-ink;
+                font-size: 22 * root.unit;
+                unit: root.unit;
+                align-right: true;
+                max-text-width: max(0px, (root.width - 2 * root.pad-x) * 0.48);
+            }
+        }
+
+        Rectangle {
+            x: (root.width - arc-tall.arc-w) / 2;
+            y: arc-tall.arc-top + max(0px, (arc-tall.avail-h - arc-tall.arc-h) / 2);
+            width: arc-tall.arc-w;
+            height: arc-tall.arc-h;
+            opacity: root.content-opacity;
+            accessible-role: none;
+
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 52;
+                fit: contain;
+                commands: "M2 50 A48 48 0 0 1 98 50";
+                fill: transparent;
+                stroke: DeckTheme.track;
+                stroke-width: arc-tall.stroke-w;
+                stroke-line-cap: round;
+                accessible-role: none;
+            }
+
+            if root.show-fill: Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 52;
+                fit: contain;
+                commands: root.fill-commands;
+                fill: transparent;
+                stroke: root.meter-color;
+                stroke-width: arc-tall.stroke-w;
+                stroke-line-cap: round;
+                accessible-role: none;
+            }
+
+            StyleText {
+                x: parent.width * 0.16;
+                y: parent.height * 0.36;
+                width: parent.width * 0.68;
+                height: parent.height * 0.64;
+                text: root.headline;
+                color: root.headline-color;
+                font-family: DeckTheme.value-font;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: min(52 * root.unit, arc-tall.arc-h * 0.36);
+                horizontal-alignment: center;
+                vertical-alignment: bottom;
+            }
+        }
+
+        if root.caption != "": StyleText {
+            x: root.pad-x;
+            y: root.height - root.pad-y - 28 * root.unit;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: 28 * root.unit;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: 24 * root.unit;
+            horizontal-alignment: center;
+            opacity: root.content-opacity;
+        }
+    }
+}
+
+// PC B: Liquid fill level — flat RGB565 reservoir rising from the bottom with a 3px waterline.
+component MeterLevel inherits Rectangle {
+    in property <string> label;
+    in property <float> fraction;
+    in property <string> headline;
+    in property <string> caption;
+    in property <bool> is-no-data;
+    in property <bool> is-stale;
+    in property <bool> has-cue;
+    in property <string> cue-text;
+    in property <color> cue-light;
+    in property <color> cue-ink;
+    in property <color> meter-color;
+    in property <color> reservoir-color;
+    in property <color> headline-color;
+    in property <length> unit;
+
+    private property <bool> wide: root.width >= 340 * root.unit;
+    private property <bool> tall: root.height >= 210 * root.unit;
+    private property <bool> compact: root.width < 180 * root.unit || root.height < 120 * root.unit;
+    private property <length> pad-x: (root.compact ? 12 : 20) * root.unit;
+    private property <length> pad-y: (root.compact ? 10 : root.tall ? 22 : 16) * root.unit;
+    private property <float> content-opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
+    private property <bool> show-fill: !root.is-no-data && root.fraction > 0;
+    private property <length> line-h: max(2px, 3 * root.unit);
+    private property <length> fill-h: root.height * root.fraction;
+    private property <length> line-y: clamp(root.height - root.fill-h, 0px, max(0px, root.height - root.line-h));
+
+    // Flat reservoir fill and crisp waterline behind text, clipped to a full-tile rounded shape
+    // so the software renderer (which clips to plain rects) never leaks past the Tile corners.
+    if root.show-fill: Rectangle {
+        x: 0px;
+        y: root.height - root.fill-h;
+        width: root.width;
+        height: root.fill-h;
+        clip: true;
+        accessible-role: none;
+
+        Rectangle {
+            x: 0px;
+            y: -(root.height - root.fill-h);
+            width: root.width;
+            height: root.height;
+            border-radius: DeckTheme.tile-radius * root.unit;
+            background: root.reservoir-color;
+            opacity: root.content-opacity;
+            accessible-role: none;
+        }
+    }
+
+    if root.show-fill: Rectangle {
+        x: 0px;
+        y: root.line-y;
+        width: root.width;
+        height: root.line-h;
+        clip: true;
+        accessible-role: none;
+
+        Rectangle {
+            x: 0px;
+            y: -root.line-y;
+            width: root.width;
+            height: root.height;
+            border-radius: DeckTheme.tile-radius * root.unit;
+            background: root.meter-color;
+            opacity: root.content-opacity;
+            accessible-role: none;
+        }
+    }
+
+    // 1x1 and 2x2: vertical stack over reservoir.
+    if !root.wide || root.tall: Rectangle {
+        HorizontalLayout {
+            x: root.pad-x;
+            y: root.pad-y;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: (root.compact ? 22 : root.tall ? 30 : 24) * root.unit;
+            spacing: 8 * root.unit;
+
+            StyleText {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text: root.label;
+                color: DeckTheme.ink-2;
+                font-size: (root.compact ? 16 : root.tall ? 26 : 20) * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.tall && root.wide && root.has-cue: StatusCue {
+                horizontal-stretch: 0;
+                text: root.cue-text;
+                light-color: root.cue-light;
+                text-color: root.cue-ink;
+                font-size: 22 * root.unit;
+                unit: root.unit;
+                align-right: true;
+                max-text-width: max(0px, (root.width - 2 * root.pad-x) * 0.48);
+            }
+        }
+
+        StyleText {
+            x: root.pad-x;
+            y: root.tall
+                ? (root.height - self.height) / 2
+                : root.pad-y + (root.compact ? 24 : 32) * root.unit;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: (root.compact ? 38 : root.tall ? 84 : 46) * root.unit;
+            text: root.headline;
+            color: root.headline-color;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: (root.compact ? 32 : root.tall ? (root.wide ? 76 : 60) : 40) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        if (!root.tall || !root.wide) && root.has-cue: StatusCue {
+            x: root.pad-x;
+            y: root.height - root.pad-y - (root.tall ? 28 : 22) * root.unit;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: (root.tall ? 28 : 22) * root.unit;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: (root.compact ? 14 : root.tall ? 22 : 17) * root.unit;
+            unit: root.unit;
+            max-text-width: max(0px, root.width - 2 * root.pad-x - 16 * root.unit);
+        }
+
+        if (!root.has-cue || (root.tall && root.wide)) && root.caption != "": StyleText {
+            x: root.pad-x;
+            y: root.height - root.pad-y - (root.tall ? 28 : 22) * root.unit;
+            width: max(0px, root.width - 2 * root.pad-x);
+            height: (root.tall ? 28 : 22) * root.unit;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 14 : root.tall ? 24 : 18) * root.unit;
+            opacity: root.content-opacity;
+        }
+    }
+
+    // 2x1: label + caption + cue stacked on left, large figure right-aligned.
+    if root.wide && !root.tall: Rectangle {
+        private property <length> value-w: 170 * root.unit;
+
+        VerticalLayout {
+            x: root.pad-x;
+            y: root.pad-y;
+            width: max(0px, root.width - 2 * root.pad-x - parent.value-w - 16 * root.unit);
+            height: max(0px, root.height - 2 * root.pad-y);
+            alignment: center;
+            spacing: 6 * root.unit;
+
+            StyleText {
+                min-width: 0px;
+                text: root.label;
+                color: DeckTheme.ink-2;
+                font-size: 22 * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.caption != "": StyleText {
+                min-width: 0px;
+                text: root.caption;
+                color: DeckTheme.ink;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: 22 * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.has-cue: StatusCue {
+                height: 22 * root.unit;
+                text: root.cue-text;
+                light-color: root.cue-light;
+                text-color: root.cue-ink;
+                font-size: 19 * root.unit;
+                unit: root.unit;
+                max-text-width: max(0px, parent.width - 18 * root.unit);
+            }
+        }
+
+        StyleText {
+            x: root.width - root.pad-x - parent.value-w;
+            y: 0px;
+            width: parent.value-w;
+            height: root.height;
+            text: root.headline;
+            color: root.headline-color;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: 52 * root.unit;
+            horizontal-alignment: right;
+            opacity: root.content-opacity;
+        }
+    }
+}
+
+// PC C: Split-bar readout — thin 8px track with a bright vertical cursor pill.
+component MeterSplit inherits Rectangle {
+    in property <string> label;
+    in property <float> fraction;
+    in property <string> headline;
+    in property <string> caption;
+    in property <bool> is-no-data;
+    in property <bool> is-stale;
+    in property <bool> has-cue;
+    in property <string> cue-text;
+    in property <color> cue-light;
+    in property <color> cue-ink;
+    in property <color> meter-color;
+    in property <color> headline-color;
+    in property <length> unit;
+
+    private property <bool> wide: root.width >= 340 * root.unit;
+    private property <bool> tall: root.height >= 210 * root.unit;
+    private property <bool> compact: root.width < 180 * root.unit || root.height < 120 * root.unit;
+    private property <length> pad-x: (root.compact ? 12 : 20) * root.unit;
+    private property <length> pad-y: (root.compact ? 10 : root.tall ? 22 : 16) * root.unit;
+    private property <length> inner-w: max(0px, root.width - 2 * root.pad-x);
+    private property <length> track-h: (root.compact ? 6 : root.tall ? 12 : 8) * root.unit;
+    private property <length> cursor-w: max(2px, (root.tall ? 6 : 4) * root.unit);
+    private property <length> cursor-h: (root.compact ? 14 : root.tall ? 24 : 18) * root.unit;
+    private property <float> content-opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
+
+    // Row 1: label on left; wide/tall also places cue or caption on right.
+    HorizontalLayout {
+        x: root.pad-x;
+        y: root.pad-y;
+        width: root.inner-w;
+        height: (root.compact ? 22 : root.tall ? 30 : 26) * root.unit;
+        spacing: 8 * root.unit;
+
+        StyleText {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.label;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 16 : root.wide || root.tall ? 24 : 20) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        if root.wide && root.has-cue: StatusCue {
+            horizontal-stretch: 0;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 20 * root.unit;
+            unit: root.unit;
+            align-right: true;
+            max-text-width: root.inner-w * 0.45;
+        }
+
+        if root.wide && !root.has-cue && root.caption != "": StyleText {
+            min-width: 0px;
+            max-width: root.inner-w * 0.48;
+            horizontal-stretch: 0;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: 20 * root.unit;
+            horizontal-alignment: right;
+            opacity: root.content-opacity;
+        }
+    }
+
+    // Row 2: headline on left; status cue (or caption) on right.
+    HorizontalLayout {
+        x: root.pad-x;
+        y: root.tall && !root.wide
+            ? root.pad-y + 30 * root.unit + max(0px, (root.height - 2 * root.pad-y - root.cursor-h - 66 * root.unit - self.height) / 2)
+            : root.tall ? (root.height - self.height - root.cursor-h) / 2 : root.pad-y + (root.compact ? 26 : 34) * root.unit;
+        width: root.inner-w;
+        height: (root.compact ? 30 : root.tall ? (root.wide ? 72 : 60) : root.wide ? 46 : 38) * root.unit;
+        spacing: 8 * root.unit;
+
+        StyleText {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.headline;
+            color: root.headline-color;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: (root.compact ? 26 : root.tall ? (root.wide ? 64 : 52) : root.wide ? 42 : 34) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        if !root.wide && !root.tall && root.has-cue: StatusCue {
+            horizontal-stretch: 0;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: (root.compact ? 14 : 16) * root.unit;
+            unit: root.unit;
+            align-right: true;
+            max-text-width: root.inner-w * 0.54;
+        }
+
+        if !root.wide && !root.tall && !root.has-cue && root.caption != "": StyleText {
+            min-width: 0px;
+            max-width: root.inner-w * 0.52;
+            horizontal-stretch: 0;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 14 : 17) * root.unit;
+            horizontal-alignment: right;
+            opacity: root.content-opacity;
+        }
+
+        if root.wide && root.has-cue && root.caption != "": StyleText {
+            min-width: 0px;
+            max-width: root.inner-w * 0.48;
+            horizontal-stretch: 0;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: (root.tall ? 24 : 20) * root.unit;
+            horizontal-alignment: right;
+            opacity: root.content-opacity;
+        }
+    }
+
+    // 1x2: the cue, or else the caption, on its own line above the track.
+    if !root.wide && root.tall && (root.has-cue || root.caption != ""): Rectangle {
+        x: root.pad-x;
+        y: root.height - root.pad-y - root.cursor-h - 36 * root.unit;
+        width: root.inner-w;
+        height: 26 * root.unit;
+        accessible-role: none;
+
+        if root.has-cue: StatusCue {
+            width: parent.width;
+            height: parent.height;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 20 * root.unit;
+            unit: root.unit;
+            max-text-width: max(0px, root.inner-w - 16 * root.unit);
+        }
+
+        if !root.has-cue: StyleText {
+            width: parent.width;
+            height: parent.height;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: 20 * root.unit;
+            opacity: root.content-opacity;
+        }
+    }
+
+    // Row 3: Thin track bar + bright vertical cursor pill.
+    Rectangle {
+        x: root.pad-x;
+        y: root.height - root.pad-y - root.cursor-h;
+        width: root.inner-w;
+        height: root.cursor-h;
+        opacity: root.content-opacity;
+        accessible-role: none;
+
+        Rectangle {
+            x: 0px;
+            y: (parent.height - root.track-h) / 2;
+            width: parent.width;
+            height: root.track-h;
+            border-radius: self.height / 2;
+            background: DeckTheme.track;
+            clip: true;
+            accessible-role: none;
+
+            if !root.is-no-data && root.fraction > 0: Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width * root.fraction;
+                height: parent.height;
+                border-radius: self.height / 2;
+                background: root.meter-color;
+                accessible-role: none;
+            }
+        }
+
+        if !root.is-no-data: Rectangle {
+            x: clamp(parent.width * root.fraction - root.cursor-w / 2, 0px, max(0px, parent.width - root.cursor-w));
+            y: 0px;
+            width: root.cursor-w;
+            height: parent.height;
+            border-radius: self.width / 2;
+            background: DeckTheme.ink;
+            accessible-role: none;
+        }
+    }
+}
+
+// PC D: Dot-matrix equalizer — 5x5 LED grid at 1x1, 10x5 LED grid at 2x1 and 2x2.
+component MeterMatrix inherits Rectangle {
+    in property <string> label;
+    in property <float> level;
+    in property <string> headline;
+    in property <string> caption;
+    in property <bool> is-no-data;
+    in property <bool> is-stale;
+    in property <bool> has-cue;
+    in property <string> cue-text;
+    in property <color> cue-light;
+    in property <color> cue-ink;
+    in property <color> headline-color;
+    in property <length> unit;
+
+    private property <bool> wide: root.width >= 340 * root.unit;
+    private property <bool> tall: root.height >= 210 * root.unit;
+    private property <bool> compact: root.width < 180 * root.unit || root.height < 120 * root.unit;
+    private property <length> pad-x: (root.compact ? 12 : 18) * root.unit;
+    private property <length> pad-y: (root.compact ? 10 : root.tall ? 20 : 16) * root.unit;
+    private property <float> content-opacity: root.is-stale ? DeckTheme.stale-opacity : 1;
+
+    // 1x1: text column on left, 5x5 LED matrix on right (fills bottom-to-top, left-to-right).
+    if !root.wide && !root.tall: mat-small := Rectangle {
+        // On narrow grids the LEDs shrink so the value column keeps at least ~half the inner width.
+        private property <length> cell: min((root.compact ? 11 : 14) * root.unit, (root.width - 2 * root.pad-x) * 0.4 / 6.2);
+        private property <length> gap: (root.compact ? 3 : 4) * root.unit * self.cell / ((root.compact ? 11 : 14) * root.unit);
+        private property <length> grid-s: 5 * self.cell + 4 * self.gap;
+        private property <length> left-w: max(0px, root.width - 2 * root.pad-x - self.grid-s - 10 * root.unit);
+        private property <int> lit: root.is-no-data || root.level <= 0
+            ? 0
+            : min(25, ceil(root.level / 4));
+
+        StyleText {
+            x: root.pad-x;
+            y: root.pad-y;
+            width: mat-small.left-w;
+            height: 24 * root.unit;
+            text: root.label;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 15 : 19) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        StyleText {
+            x: root.pad-x;
+            y: root.pad-y + (root.compact ? 28 : 34) * root.unit;
+            width: mat-small.left-w;
+            height: 40 * root.unit;
+            text: root.headline;
+            color: root.headline-color;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            // "100%" stays whole in a narrow value column.
+            font-size: min((root.compact ? 24 : 32) * root.unit, mat-small.left-w * 0.38);
+            opacity: root.content-opacity;
+        }
+
+        if root.has-cue: StatusCue {
+            x: root.pad-x;
+            y: root.height - root.pad-y - 22 * root.unit;
+            width: mat-small.left-w;
+            height: 22 * root.unit;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: (root.compact ? 13 : 15) * root.unit;
+            unit: root.unit;
+            max-text-width: max(0px, mat-small.left-w - 15 * root.unit);
+        }
+
+        if !root.has-cue && root.caption != "": StyleText {
+            x: root.pad-x;
+            y: root.height - root.pad-y - 22 * root.unit;
+            width: mat-small.left-w;
+            height: 22 * root.unit;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: (root.compact ? 13 : 16) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        Rectangle {
+            x: root.width - root.pad-x - mat-small.grid-s;
+            y: (root.height - mat-small.grid-s) / 2;
+            width: mat-small.grid-s;
+            height: mat-small.grid-s;
+            opacity: root.content-opacity;
+            accessible-role: none;
+
+            for r in 5: Rectangle {
+                x: 0px;
+                y: r * (mat-small.cell + mat-small.gap);
+                width: parent.width;
+                height: mat-small.cell;
+                accessible-role: none;
+
+                for c in 5: Rectangle {
+                    private property <int> idx: (4 - r) * 5 + c;
+                    private property <bool> is-lit: self.idx < mat-small.lit;
+
+                    x: c * (mat-small.cell + mat-small.gap);
+                    y: 0px;
+                    width: mat-small.cell;
+                    height: mat-small.cell;
+                    border-radius: max(1.5px, 3 * root.unit);
+                    background: !self.is-lit
+                        ? DeckTheme.track
+                        : self.idx >= 22
+                            ? DeckTheme.danger
+                            : self.idx >= 20 ? DeckTheme.signal : DeckTheme.accent;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+
+    // 2x1: text column on left, 10x5 LED matrix on right (fills column-by-column left-to-right).
+    if root.wide && !root.tall: mat-wide := Rectangle {
+        private property <length> gap: (root.compact ? 4 : 5) * root.unit;
+        private property <length> cell: min(17 * root.unit, (root.height - 2 * root.pad-y - 4 * self.gap) / 5);
+        private property <length> grid-w: 10 * self.cell + 9 * self.gap;
+        private property <length> grid-h: 5 * self.cell + 4 * self.gap;
+        private property <length> left-w: max(0px, root.width - 2 * root.pad-x - self.grid-w - 18 * root.unit);
+        private property <int> lit: root.is-no-data || root.level <= 0
+            ? 0
+            : min(50, ceil(root.level / 2));
+
+        StyleText {
+            x: root.pad-x;
+            y: root.pad-y;
+            width: mat-wide.left-w;
+            height: 26 * root.unit;
+            text: root.label;
+            color: DeckTheme.ink-2;
+            font-size: 22 * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        StyleText {
+            x: root.pad-x;
+            y: root.pad-y + (root.compact ? 26 : 32) * root.unit;
+            width: mat-wide.left-w;
+            height: (root.compact ? 36 : 46) * root.unit;
+            text: root.headline;
+            color: root.headline-color;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: (root.compact ? 30 : 40) * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        if root.has-cue: StatusCue {
+            x: root.pad-x;
+            y: root.height - root.pad-y - 22 * root.unit;
+            width: mat-wide.left-w;
+            height: 22 * root.unit;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 18 * root.unit;
+            unit: root.unit;
+            max-text-width: max(0px, mat-wide.left-w - 16 * root.unit);
+        }
+
+        if !root.has-cue && root.caption != "": StyleText {
+            x: root.pad-x;
+            y: root.height - root.pad-y - 22 * root.unit;
+            width: mat-wide.left-w;
+            height: 22 * root.unit;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: 19 * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        Rectangle {
+            x: root.width - root.pad-x - mat-wide.grid-w;
+            y: (root.height - mat-wide.grid-h) / 2;
+            width: mat-wide.grid-w;
+            height: mat-wide.grid-h;
+            opacity: root.content-opacity;
+            accessible-role: none;
+
+            for r in 5: Rectangle {
+                x: 0px;
+                y: r * (mat-wide.cell + mat-wide.gap);
+                width: parent.width;
+                height: mat-wide.cell;
+                accessible-role: none;
+
+                for c in 10: Rectangle {
+                    private property <int> idx: c * 5 + (4 - r);
+                    private property <bool> is-lit: self.idx < mat-wide.lit;
+
+                    x: c * (mat-wide.cell + mat-wide.gap);
+                    y: 0px;
+                    width: mat-wide.cell;
+                    height: mat-wide.cell;
+                    border-radius: max(2px, 3 * root.unit);
+                    background: !self.is-lit
+                        ? DeckTheme.track
+                        : c >= 9
+                            ? DeckTheme.danger
+                            : c >= 8 ? DeckTheme.signal : DeckTheme.accent;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+
+    // 2x2 / tall: header + figure on top, full-width 10x5 LED matrix below.
+    if root.tall: mat-tall := Rectangle {
+        private property <length> inner-w: max(0px, root.width - 2 * root.pad-x);
+        // 1x2: the cue, or else the caption, gets its own line under the figure.
+        private property <bool> sub-line: !root.wide && (root.has-cue || root.caption != "");
+        private property <length> grid-top: root.pad-y + 86 * root.unit + (self.sub-line ? 28 * root.unit : 0px) + 8 * root.unit;
+        private property <length> avail-h: max(0px, root.height - root.pad-y - self.grid-top);
+        // Square cells with gaps of 0.3 cell, sized to fit both the width and the height left.
+        private property <length> cell: max(4px, min(26 * root.unit, min(self.inner-w / 12.7, self.avail-h / 6.2)));
+        private property <length> gap: self.cell * 0.3;
+        private property <length> grid-w: 10 * self.cell + 9 * self.gap;
+        private property <length> grid-h: 5 * self.cell + 4 * self.gap;
+        private property <int> lit: root.is-no-data || root.level <= 0
+            ? 0
+            : min(50, ceil(root.level / 2));
+
+        HorizontalLayout {
+            x: root.pad-x;
+            y: root.pad-y;
+            width: mat-tall.inner-w;
+            height: 30 * root.unit;
+            spacing: 8 * root.unit;
+
+            StyleText {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text: root.label;
+                color: DeckTheme.ink-2;
+                font-size: 24 * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.has-cue && root.wide: StatusCue {
+                horizontal-stretch: 0;
+                text: root.cue-text;
+                light-color: root.cue-light;
+                text-color: root.cue-ink;
+                font-size: 20 * root.unit;
+                unit: root.unit;
+                align-right: true;
+                max-text-width: mat-tall.inner-w * 0.48;
+            }
+        }
+
+        HorizontalLayout {
+            x: root.pad-x;
+            y: root.pad-y + 36 * root.unit;
+            width: mat-tall.inner-w;
+            height: 50 * root.unit;
+            spacing: 12 * root.unit;
+
+            StyleText {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text: root.headline;
+                color: root.headline-color;
+                font-family: DeckTheme.value-font;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: 44 * root.unit;
+                opacity: root.content-opacity;
+            }
+
+            if root.wide && root.caption != "": StyleText {
+                min-width: 0px;
+                max-width: mat-tall.inner-w * 0.48;
+                horizontal-stretch: 0;
+                text: root.caption;
+                color: DeckTheme.ink-2;
+                font-size: 22 * root.unit;
+                horizontal-alignment: right;
+                opacity: root.content-opacity;
+            }
+        }
+
+        if mat-tall.sub-line && root.has-cue: StatusCue {
+            x: root.pad-x;
+            y: root.pad-y + 86 * root.unit;
+            width: mat-tall.inner-w;
+            height: 26 * root.unit;
+            text: root.cue-text;
+            light-color: root.cue-light;
+            text-color: root.cue-ink;
+            font-size: 20 * root.unit;
+            unit: root.unit;
+            max-text-width: max(0px, mat-tall.inner-w - 16 * root.unit);
+        }
+
+        if mat-tall.sub-line && !root.has-cue: StyleText {
+            x: root.pad-x;
+            y: root.pad-y + 86 * root.unit;
+            width: mat-tall.inner-w;
+            height: 26 * root.unit;
+            text: root.caption;
+            color: DeckTheme.ink-2;
+            font-size: 20 * root.unit;
+            opacity: root.content-opacity;
+        }
+
+        Rectangle {
+            x: (root.width - mat-tall.grid-w) / 2;
+            y: mat-tall.grid-top + max(0px, (mat-tall.avail-h - mat-tall.grid-h) / 2);
+            width: mat-tall.grid-w;
+            height: mat-tall.grid-h;
+            opacity: root.content-opacity;
+            accessible-role: none;
+
+            for r in 5: Rectangle {
+                x: 0px;
+                y: r * (mat-tall.cell + mat-tall.gap);
+                width: parent.width;
+                height: mat-tall.cell;
+                accessible-role: none;
+
+                for c in 10: Rectangle {
+                    private property <int> idx: c * 5 + (4 - r);
+                    private property <bool> is-lit: self.idx < mat-tall.lit;
+
+                    x: c * (mat-tall.cell + mat-tall.gap);
+                    y: 0px;
+                    width: mat-tall.cell;
+                    height: mat-tall.cell;
+                    border-radius: max(2px, min(4 * root.unit, mat-tall.cell * 0.2));
+                    background: !self.is-lit
+                        ? DeckTheme.track
+                        : c >= 9
+                            ? DeckTheme.danger
+                            : c >= 8 ? DeckTheme.signal : DeckTheme.accent;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+}
+
+export component MeterTile inherits Rectangle {
+    in property <string> style;
+    in property <string> label;
+    in property <float> level;
+    in property <string> headline;
+    in property <string> caption;
+    in property <string> tone;
+    in property <string> status;
+    in property <length> unit: 1px;
+
+    private property <float> clamped-level: clamp(root.level, 0, 100);
+    private property <bool> is-no-data: root.status == "No data";
+    private property <bool> is-stale: root.status == "Stale";
+    private property <bool> is-critical: !root.is-no-data && root.tone == "critical";
+    private property <bool> is-warn: !root.is-no-data && root.tone == "warn";
+    private property <float> active-level: root.is-no-data ? 0 : root.clamped-level;
+    private property <float> fraction: root.active-level / 100;
+    private property <string> display-headline: root.is-no-data
+        ? "--"
+        : (root.headline != "" ? root.headline : "--");
+    private property <bool> is-empty: root.is-no-data || root.display-headline == "--";
+
+    private property <color> meter-color: root.is-no-data
+        ? DeckTheme.ink-2
+        : root.is-critical
+            ? DeckTheme.danger
+            : root.is-warn ? DeckTheme.signal : DeckTheme.accent;
+    private property <color> reservoir-color: root.is-critical
+        ? StyleTheme.reservoir-critical
+        : root.is-warn ? StyleTheme.reservoir-warn : StyleTheme.reservoir-normal;
+    private property <color> headline-color: root.is-empty
+        ? DeckTheme.ink-2
+        : root.is-critical
+            ? DeckTheme.danger
+            : root.is-warn ? DeckTheme.signal : DeckTheme.ink;
+
+    // Status / tone cue: status light + words, never colour alone and never a bare "!".
+    private property <bool> has-cue: root.is-no-data || root.is-stale || root.is-critical || root.is-warn;
+    private property <string> cue-text: root.is-no-data
+        ? "No data"
+        : root.is-stale
+            ? "Stale"
+            : root.is-critical
+                ? "At limit"
+                : root.is-warn ? "Near limit" : "";
+    private property <color> cue-light: root.is-no-data
+        ? DeckTheme.ink-2
+        : root.is-stale
+            ? DeckTheme.signal
+            : root.is-critical
+                ? DeckTheme.danger
+                : DeckTheme.signal;
+    private property <color> cue-ink: root.is-no-data || root.is-stale
+        ? DeckTheme.ink-2
+        : root.is-critical
+            ? DeckTheme.danger
+            : DeckTheme.signal;
+
+    private property <string> resolved-style:
+        root.style == "ring" || root.style == "bar" || root.style == "hero" || root.style == "blocks"
+            || root.style == "arc" || root.style == "level" || root.style == "split" || root.style == "matrix"
+            ? root.style
+            : "bar";
+
+    clip: true;
+
+    if root.resolved-style == "ring": MeterRing {
+        width: root.width;
+        height: root.height;
+        label: root.label;
+        fraction: root.fraction;
+        headline: root.display-headline;
+        caption: root.caption;
+        is-no-data: root.is-no-data;
+        is-stale: root.is-stale;
+        has-cue: root.has-cue;
+        cue-text: root.cue-text;
+        cue-light: root.cue-light;
+        cue-ink: root.cue-ink;
+        meter-color: root.meter-color;
+        headline-color: root.headline-color;
+        unit: root.unit;
+    }
+
+    if root.resolved-style == "bar": MeterBar {
+        width: root.width;
+        height: root.height;
+        label: root.label;
+        fraction: root.fraction;
+        headline: root.display-headline;
+        caption: root.caption;
+        is-no-data: root.is-no-data;
+        is-stale: root.is-stale;
+        has-cue: root.has-cue;
+        cue-text: root.cue-text;
+        cue-light: root.cue-light;
+        cue-ink: root.cue-ink;
+        meter-color: root.meter-color;
+        headline-color: root.headline-color;
+        unit: root.unit;
+    }
+
+    if root.resolved-style == "hero": MeterHero {
+        width: root.width;
+        height: root.height;
+        label: root.label;
+        headline: root.display-headline;
+        caption: root.caption;
+        is-no-data: root.is-no-data;
+        is-stale: root.is-stale;
+        has-cue: root.has-cue;
+        cue-text: root.cue-text;
+        cue-light: root.cue-light;
+        cue-ink: root.cue-ink;
+        meter-color: root.meter-color;
+        headline-color: root.headline-color;
+        unit: root.unit;
+    }
+
+    if root.resolved-style == "blocks": MeterBlocks {
+        width: root.width;
+        height: root.height;
+        label: root.label;
+        level: root.active-level;
+        headline: root.display-headline;
+        caption: root.caption;
+        is-no-data: root.is-no-data;
+        is-stale: root.is-stale;
+        has-cue: root.has-cue;
+        cue-text: root.cue-text;
+        cue-light: root.cue-light;
+        cue-ink: root.cue-ink;
+        headline-color: root.headline-color;
+        unit: root.unit;
+    }
+
+    if root.resolved-style == "arc": MeterArc {
+        width: root.width;
+        height: root.height;
+        label: root.label;
+        fraction: root.fraction;
+        headline: root.display-headline;
+        caption: root.caption;
+        is-no-data: root.is-no-data;
+        is-stale: root.is-stale;
+        has-cue: root.has-cue;
+        cue-text: root.cue-text;
+        cue-light: root.cue-light;
+        cue-ink: root.cue-ink;
+        meter-color: root.meter-color;
+        headline-color: root.headline-color;
+        unit: root.unit;
+    }
+
+    if root.resolved-style == "level": MeterLevel {
+        width: root.width;
+        height: root.height;
+        label: root.label;
+        fraction: root.fraction;
+        headline: root.display-headline;
+        caption: root.caption;
+        is-no-data: root.is-no-data;
+        is-stale: root.is-stale;
+        has-cue: root.has-cue;
+        cue-text: root.cue-text;
+        cue-light: root.cue-light;
+        cue-ink: root.cue-ink;
+        meter-color: root.meter-color;
+        reservoir-color: root.reservoir-color;
+        headline-color: root.headline-color;
+        unit: root.unit;
+    }
+
+    if root.resolved-style == "split": MeterSplit {
+        width: root.width;
+        height: root.height;
+        label: root.label;
+        fraction: root.fraction;
+        headline: root.display-headline;
+        caption: root.caption;
+        is-no-data: root.is-no-data;
+        is-stale: root.is-stale;
+        has-cue: root.has-cue;
+        cue-text: root.cue-text;
+        cue-light: root.cue-light;
+        cue-ink: root.cue-ink;
+        meter-color: root.meter-color;
+        headline-color: root.headline-color;
+        unit: root.unit;
+    }
+
+    if root.resolved-style == "matrix": MeterMatrix {
+        width: root.width;
+        height: root.height;
+        label: root.label;
+        level: root.active-level;
+        headline: root.display-headline;
+        caption: root.caption;
+        is-no-data: root.is-no-data;
+        is-stale: root.is-stale;
+        has-cue: root.has-cue;
+        cue-text: root.cue-text;
+        cue-light: root.cue-light;
+        cue-ink: root.cue-ink;
+        headline-color: root.headline-color;
+        unit: root.unit;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. VolumeTile — 4 styles (pill, rail, fader, steps)
+//    Hit geometry contract (identical to BarTile / bar_layout):
+//      mute part:  (pad, pad), size font-glyph * unit
+//      drag track: (pad, height - 48 * unit), width (width - 2 * pad), height 28 * unit
+// ---------------------------------------------------------------------------
+
+export component VolumeTile inherits Rectangle {
+    in property <string> style;
+    in property <string> label;
+    in property <float> level;
+    in property <bool> muted;
+    in property <bool> available;
+    in property <bool> stale;
+    in property <string> pressed-part;
+    in property <length> unit: 1px;
+
+    private property <string> resolved-style:
+        root.style == "pill" || root.style == "rail" || root.style == "fader" || root.style == "steps"
+            ? root.style
+            : "pill";
+    private property <float> clamped-level: clamp(root.level, 0, 1);
+    private property <length> pad: StyleTheme.bar-pad * root.unit;
+    private property <length> glyph-size: StyleTheme.font-glyph * root.unit;
+    private property <length> header-gap: (root.wide ? StyleTheme.bar-gap : 8) * root.unit;
+    private property <length> header-w: max(0px, root.width - 2 * root.pad - root.glyph-size - root.header-gap);
+    private property <bool> show-label: root.label != "" && root.header-w >= 112 * root.unit;
+    private property <length> track-x: root.pad;
+    private property <length> track-y: root.height - StyleTheme.bar-track-bottom * root.unit;
+    private property <length> track-w: max(0px, root.width - 2 * root.pad);
+    private property <length> track-h: StyleTheme.bar-track-h * root.unit;
+    private property <float> part-opacity: root.stale || !root.available ? DeckTheme.stale-opacity : 1;
+    private property <color> fill-color: root.muted ? DeckTheme.ink-2 : DeckTheme.accent;
+    private property <bool> wide: root.width >= 340 * root.unit;
+
+    clip: true;
+
+    // Mute part: fixed at (pad, pad), size font-glyph * unit.
+    Rectangle {
+        x: root.pad;
+        y: root.pad;
+        width: root.glyph-size;
+        height: root.glyph-size;
+        border-radius: root.resolved-style == "rail"
+            ? self.width / 2
+            : StyleTheme.bar-track-radius * root.unit;
+        background: root.pressed-part == "mute"
+            ? DeckTheme.tile-raised
+            : root.muted
+                ? DeckTheme.track
+                : root.resolved-style == "rail" ? DeckTheme.tile-raised : transparent;
+        border-width: root.resolved-style == "rail" && root.pressed-part != "mute"
+            ? max(1px, 1 * root.unit) : 0px;
+        border-color: DeckTheme.track;
+        opacity: root.part-opacity;
+        accessible-role: none;
+
+        StyleGlyph {
+            width: parent.width;
+            height: parent.height;
+            font-size: root.resolved-style == "rail" ? root.glyph-size * 0.72 : root.glyph-size;
+            color: root.muted ? DeckTheme.ink-2 : DeckTheme.ink;
+            text: root.muted ? "\u{F026}" : "\u{F028}";
+        }
+    }
+
+    // Label and numeric value to the right of the mute part. At 1x1 the value shrinks so
+    // "Volume" fits without truncating; on very narrow Tiles the label drops altogether.
+    HorizontalLayout {
+        x: root.pad + root.glyph-size + root.header-gap;
+        y: root.pad;
+        width: root.header-w;
+        height: StyleTheme.bar-line-h * root.unit;
+        spacing: (root.wide ? StyleTheme.bar-gap : 6) * root.unit;
+
+        if root.show-label: StyleText {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.label;
+            color: DeckTheme.ink-2;
+            font-size: (root.wide ? StyleTheme.font-label : 20) * root.unit;
+            opacity: root.part-opacity;
+        }
+
+        if !root.show-label: Rectangle {
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+
+        StyleText {
+            horizontal-stretch: 0;
+            text: root.available && !root.stale ? round(root.clamped-level * 100) : "--";
+            color: DeckTheme.ink;
+            font-size: (root.wide ? StyleTheme.font-value : 26) * root.unit;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            horizontal-alignment: right;
+            opacity: root.part-opacity;
+        }
+    }
+
+    // Style A: Chunky pill fill with inner thumb grip.
+    if root.resolved-style == "pill": Rectangle {
+        x: root.track-x;
+        y: root.track-y;
+        width: root.track-w;
+        height: root.track-h;
+        background: DeckTheme.track;
+        border-radius: StyleTheme.bar-track-radius * root.unit;
+        clip: true;
+        opacity: root.part-opacity;
+        accessible-role: none;
+
+        if root.clamped-level > 0: Rectangle {
+            private property <length> fill-w: min(parent.width, max(12 * root.unit, parent.width * root.clamped-level));
+
+            x: 0px;
+            y: 0px;
+            width: self.fill-w;
+            height: parent.height;
+            background: root.fill-color;
+            border-radius: parent.border-radius;
+            accessible-role: none;
+
+            if self.fill-w >= 18 * root.unit: Rectangle {
+                x: parent.width - 8 * root.unit;
+                y: (parent.height - self.height) / 2;
+                width: max(2px, 3 * root.unit);
+                height: 14 * root.unit;
+                border-radius: self.width / 2;
+                background: DeckTheme.bg;
+                opacity: 0.55;
+                accessible-role: none;
+            }
+        }
+    }
+
+    // Style B: Thin rail with high-contrast circular thumb, centred on the track rect.
+    if root.resolved-style == "rail": vol-rail := Rectangle {
+        private property <length> rail-h: max(3px, 6 * root.unit);
+        private property <length> thumb-d: min(root.track-h, 24 * root.unit);
+        private property <length> thumb-x: max(0px, root.track-w - self.thumb-d) * root.clamped-level;
+
+        x: root.track-x;
+        y: root.track-y;
+        width: root.track-w;
+        height: root.track-h;
+        opacity: root.part-opacity;
+        accessible-role: none;
+
+        Rectangle {
+            x: 0px;
+            y: (parent.height - vol-rail.rail-h) / 2;
+            width: parent.width;
+            height: vol-rail.rail-h;
+            border-radius: self.height / 2;
+            background: DeckTheme.track;
+            clip: true;
+            accessible-role: none;
+
+            if root.clamped-level > 0: Rectangle {
+                x: 0px;
+                y: 0px;
+                width: vol-rail.thumb-x + vol-rail.thumb-d / 2;
+                height: parent.height;
+                border-radius: self.height / 2;
+                background: root.fill-color;
+                accessible-role: none;
+            }
+        }
+
+        Rectangle {
+            x: vol-rail.thumb-x;
+            y: (parent.height - vol-rail.thumb-d) / 2;
+            width: vol-rail.thumb-d;
+            height: vol-rail.thumb-d;
+            border-radius: self.width / 2;
+            background: DeckTheme.ink;
+            border-width: max(1.5px, 2.5 * root.unit);
+            border-color: root.pressed-part == "value" ? DeckTheme.accent : root.fill-color;
+            accessible-role: none;
+        }
+    }
+
+    // Style C: Studio hardware fader with calibrated ticks, recessed slot and notched cap.
+    if root.resolved-style == "fader": vol-fader := Rectangle {
+        private property <int> tick-count: root.wide ? 9 : 5;
+        private property <length> cap-w: 16 * root.unit;
+        private property <length> cap-x: max(0px, root.track-w - self.cap-w) * root.clamped-level;
+        private property <length> groove-h: max(3px, 6 * root.unit);
+        private property <length> tick-h: max(2px, 4 * root.unit);
+
+        x: root.track-x;
+        y: root.track-y;
+        width: root.track-w;
+        height: root.track-h;
+        opacity: root.part-opacity;
+        accessible-role: none;
+
+        // Top and bottom calibrated ticks along the drag zone.
+        for i in self.tick-count: Rectangle {
+            private property <length> tx: (vol-fader.cap-w / 2)
+                + (max(0px, vol-fader.width - vol-fader.cap-w) * i) / max(1, vol-fader.tick-count - 1);
+
+            x: self.tx - max(1px, 1.5 * root.unit) / 2;
+            y: 0px;
+            width: max(1px, 1.5 * root.unit);
+            height: vol-fader.height;
+            accessible-role: none;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: vol-fader.tick-h;
+                background: DeckTheme.pager-idle;
+                accessible-role: none;
+            }
+
+            Rectangle {
+                x: 0px;
+                y: parent.height - vol-fader.tick-h;
+                width: parent.width;
+                height: vol-fader.tick-h;
+                background: DeckTheme.pager-idle;
+                accessible-role: none;
+            }
+        }
+
+        // Recessed console groove.
+        Rectangle {
+            x: 0px;
+            y: (parent.height - vol-fader.groove-h) / 2;
+            width: parent.width;
+            height: vol-fader.groove-h;
+            border-radius: self.height / 2;
+            background: DeckTheme.bg;
+            border-width: max(1px, 1 * root.unit);
+            border-color: DeckTheme.track;
+            clip: true;
+            accessible-role: none;
+
+            if root.clamped-level > 0: Rectangle {
+                x: 0px;
+                y: 0px;
+                width: vol-fader.cap-x + vol-fader.cap-w / 2;
+                height: parent.height;
+                border-radius: self.height / 2;
+                background: root.fill-color;
+                accessible-role: none;
+            }
+        }
+
+        // Notched fader cap.
+        Rectangle {
+            x: vol-fader.cap-x;
+            y: 0px;
+            width: vol-fader.cap-w;
+            height: parent.height;
+            border-radius: max(2px, 4 * root.unit);
+            background: DeckTheme.ink;
+            border-width: max(1px, 1 * root.unit);
+            border-color: root.pressed-part == "value" ? DeckTheme.accent : DeckTheme.bg;
+            accessible-role: none;
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: max(1.5px, 2 * root.unit);
+                height: parent.height * 0.54;
+                border-radius: self.width / 2;
+                background: DeckTheme.bg;
+                accessible-role: none;
+            }
+        }
+    }
+
+    // Style D: Ascending stepped equalizer bars inside the track rect.
+    if root.resolved-style == "steps": Rectangle {
+        private property <int> step-count: root.wide ? 16 : 10;
+        private property <int> lit-steps: root.clamped-level <= 0
+            ? 0
+            : min(self.step-count, max(1, round(root.clamped-level * self.step-count)));
+        private property <length> step-gap: (root.wide ? 5 : 4) * root.unit;
+        private property <length> step-w: max(2px, (root.track-w - (self.step-count - 1) * self.step-gap) / self.step-count);
+
+        x: root.track-x;
+        y: root.track-y;
+        width: root.track-w;
+        height: root.track-h;
+        opacity: root.part-opacity;
+        accessible-role: none;
+
+        for i in self.step-count: Rectangle {
+            private property <length> bar-h: root.track-h * (0.36 + 0.64 * ((i * 1.0) / max(1, parent.step-count - 1)));
+
+            x: i * (parent.step-w + parent.step-gap);
+            y: parent.height - self.bar-h;
+            width: parent.step-w;
+            height: self.bar-h;
+            border-radius: max(1.5px, 3 * root.unit);
+            background: i < parent.lit-steps ? root.fill-color : DeckTheme.track;
+            accessible-role: none;
+        }
+    }
+
+    // Pressed feedback on drag zone, matching BarTile.
+    if root.pressed-part == "value": Rectangle {
+        x: root.track-x;
+        y: root.track-y;
+        width: root.track-w;
+        height: root.track-h;
+        border-radius: StyleTheme.bar-track-radius * root.unit;
+        border-width: max(1px, root.unit);
+        border-color: DeckTheme.accent;
+        accessible-role: none;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. NowPlayingStyled — 4 styles (split, poster, pads, text)
+//    Hit geometry contract (identical to NowPlayingTile / now_playing_layout):
+//      when controls == true, transport parts stay at:
+//        x = text-x * unit + index * floor(text-width / 3) * unit
+//        y = controls-y * unit, height = 56 * unit
+// ---------------------------------------------------------------------------
+
+// Style A: Classic split deck (faithful copy of today's NowPlayingTile).
+component NowPlayingSplit inherits Rectangle {
+    in property <string> title;
+    in property <string> artist;
+    in property <int> state;
+    in property <image> cover;
+    in property <float> art-x;
+    in property <float> art-y;
+    in property <float> art-size;
+    in property <float> text-x;
+    in property <float> text-width;
+    in property <bool> controls;
+    in property <float> controls-y;
+    in property <string> pressed-part;
+    in property <length> unit;
+
+    private property <bool> named: root.state > 0;
+    private property <bool> show-controls: root.named && root.controls;
+    private property <length> title-height: StyleTheme.np-title-h * root.unit;
+    private property <length> artist-height: StyleTheme.np-artist-h * root.unit;
+    private property <length> block: root.title-height + (root.named ? root.artist-height : 0px);
+    private property <length> top: root.art-size > 0 ? root.art-y * root.unit : 20 * root.unit;
+    private property <length> row-y: root.controls-y * root.unit;
+    private property <length> part-width: floor(root.text-width / 3) * root.unit;
+    private property <length> title-y: max(0px, !root.show-controls ? (root.height - root.block) / 2
+        : root.top + root.block <= root.row-y ? root.top : (20 * root.unit + root.row-y - root.block) / 2);
+
+    border-radius: DeckTheme.tile-radius * root.unit;
+    background: !root.show-controls && root.pressed-part == "play_pause" ? DeckTheme.tile-raised : transparent;
+
+    if root.art-size > 0: Rectangle {
+        x: root.art-x * root.unit;
+        y: root.art-y * root.unit;
+        width: root.art-size * root.unit;
+        height: self.width;
+        border-radius: StyleTheme.np-art-radius * root.unit;
+        background: DeckTheme.track;
+        clip: true;
+        accessible-role: none;
+
+        if root.cover.width > 0 && root.state != 0: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.cover;
+            image-fit: ImageFit.cover;
+            accessible-role: none;
+        }
+    }
+
+    StyleText {
+        x: root.text-x * root.unit;
+        y: root.title-y;
+        width: max(0px, root.text-width * root.unit);
+        height: root.title-height;
+        text: root.title;
+        color: root.state == 0 ? DeckTheme.ink-2 : DeckTheme.ink;
+        font-size: StyleTheme.font-value * root.unit;
+        font-family: DeckTheme.value-font;
+        font-weight: StyleTheme.weight-semibold;
+    }
+
+    if root.named: StyleText {
+        x: root.text-x * root.unit;
+        y: root.title-y + root.title-height;
+        width: max(0px, root.text-width * root.unit);
+        height: root.artist-height;
+        text: root.artist;
+        font-size: StyleTheme.font-sub * root.unit;
+    }
+
+    if root.show-controls: Rectangle {
+        x: root.text-x * root.unit;
+        y: root.row-y;
+        width: max(0px, root.text-width * root.unit);
+        height: StyleTheme.np-controls-h * root.unit;
+        accessible-role: none;
+
+        for glyph[index] in [
+            "\u{F048}",
+            root.state == 1 ? "\u{F04B}" : "\u{F04C}",
+            "\u{F051}"
+        ]: Rectangle {
+            x: index * root.part-width;
+            width: index == 2 ? max(0px, parent.width - self.x) : root.part-width;
+            height: parent.height;
+            border-radius: StyleTheme.np-art-radius * root.unit;
+            background: root.pressed-part == (index == 0 ? "previous" : index == 1 ? "play_pause" : "next")
+                ? DeckTheme.tile-raised : transparent;
+            accessible-role: none;
+
+            StyleGlyph {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: StyleTheme.font-glyph * root.unit;
+                height: self.width;
+                font-size: self.width;
+                text: glyph;
+            }
+        }
+    }
+}
+
+// Style B: Artwork poster & flat opaque scrim (zero blur, >= 4.5:1 text contrast on DeckTheme.bg).
+component NowPlayingPoster inherits Rectangle {
+    in property <bool> stale;
+    in property <string> title;
+    in property <string> artist;
+    in property <int> state;
+    in property <image> cover;
+    in property <float> text-x;
+    in property <float> text-width;
+    in property <bool> controls;
+    in property <float> controls-y;
+    in property <string> pressed-part;
+    in property <length> unit;
+
+    private property <bool> named: root.state > 0;
+    private property <bool> show-controls: root.named && root.controls;
+    private property <bool> compact: root.height < 120 * root.unit;
+    private property <bool> tall-controls: root.show-controls && root.height >= 200 * root.unit;
+    private property <bool> short-controls: root.show-controls && root.height < 200 * root.unit;
+    private property <bool> has-cover: root.cover.width > 0 && root.state != 0;
+    private property <length> pad: 16 * root.unit;
+    private property <length> row-y: root.controls-y * root.unit;
+    private property <length> part-width: floor(root.text-width / 3) * root.unit;
+
+    // Full-bleed cover artwork behind the opaque scrim.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        border-radius: DeckTheme.tile-radius * root.unit;
+        background: root.has-cover ? DeckTheme.bg : DeckTheme.tile;
+        clip: true;
+        accessible-role: none;
+
+        if root.has-cover: poster-cover := Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.cover;
+            image-fit: ImageFit.cover;
+            accessible-role: none;
+        }
+    }
+
+    // Mode 1: no separate transport parts (1x1 or 2x1 without controls) — bottom opaque scrim + corner badge.
+    if !root.show-controls: poster-small := Rectangle {
+        private property <length> scrim-h: min(
+            root.height * 0.58,
+            (root.named ? (root.compact ? 56 : 68) : 50) * root.unit
+        );
+        private property <length> title-h: (root.compact ? 24 : 28) * root.unit;
+        private property <length> artist-h: (root.compact ? 18 : 22) * root.unit;
+        private property <bool> show-artist: root.named && root.artist != "" && self.scrim-h >= 48 * root.unit;
+        private property <length> text-block-h: self.title-h + (self.show-artist ? self.artist-h : 0px);
+        private property <length> badge-s: (root.compact ? 28 : 34) * root.unit;
+        private property <length> badge-pad: (root.compact ? 8 : 12) * root.unit;
+
+        if root.named: Rectangle {
+            x: root.width - poster-small.badge-pad - self.width;
+            y: poster-small.badge-pad;
+            width: poster-small.badge-s;
+            height: poster-small.badge-s;
+            border-radius: self.width / 2;
+            background: root.pressed-part == "play_pause" ? DeckTheme.accent : DeckTheme.bg;
+            border-width: max(1px, 1.5 * root.unit);
+            border-color: root.pressed-part == "play_pause" ? DeckTheme.accent : DeckTheme.track;
+            accessible-role: none;
+
+            StyleGlyph {
+                width: parent.width;
+                height: parent.height;
+                font-size: (root.compact ? 14 : 16) * root.unit;
+                color: root.pressed-part == "play_pause" ? DeckTheme.bg : DeckTheme.ink;
+                text: root.state == 1 ? "\u{F04B}" : "\u{F04C}";
+            }
+        }
+
+        // Opaque flat scrim in the Tile colour, so the Tile keeps its edge against the screen
+        // (DeckTheme.tile #182030 -> 14.38:1 ink, 5.67:1 ink-2; pressed tile-raised -> 12.39:1, 4.88:1).
+        Rectangle {
+            x: 0px;
+            y: root.height - poster-small.scrim-h;
+            width: root.width;
+            height: poster-small.scrim-h;
+            border-bottom-left-radius: DeckTheme.tile-radius * root.unit;
+            border-bottom-right-radius: DeckTheme.tile-radius * root.unit;
+            background: root.pressed-part == "play_pause" ? DeckTheme.tile-raised : DeckTheme.tile;
+            accessible-role: none;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: max(1px, 1 * root.unit);
+                background: DeckTheme.track;
+                accessible-role: none;
+            }
+
+            StyleText {
+                x: root.pad;
+                y: (parent.height - poster-small.text-block-h) / 2;
+                width: max(0px, parent.width - 2 * root.pad);
+                height: poster-small.title-h;
+                text: root.title;
+                color: root.state == 0 ? DeckTheme.ink-2 : DeckTheme.ink;
+                font-family: DeckTheme.value-font;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: (root.compact ? 19 : 22) * root.unit;
+            }
+
+            if poster-small.show-artist: StyleText {
+                x: root.pad;
+                y: (parent.height - poster-small.text-block-h) / 2 + poster-small.title-h;
+                width: max(0px, parent.width - 2 * root.pad);
+                height: poster-small.artist-h;
+                text: root.artist;
+                color: DeckTheme.ink-2;
+                font-size: (root.compact ? 15 : 17) * root.unit;
+            }
+        }
+    }
+
+    // Mode 2: 2x2 / tall with 3 transport parts — top poster art, bottom opaque scrim holding text + parts.
+    if root.tall-controls: poster-tall := Rectangle {
+        private property <bool> has-left-col: root.text-x * root.unit >= 140 * root.unit;
+        private property <length> scrim-y: self.has-left-col
+            ? max(0px, root.row-y - 16 * root.unit)
+            : max(0px, root.row-y - 78 * root.unit);
+
+        Rectangle {
+            x: 0px;
+            y: poster-tall.scrim-y;
+            width: root.width;
+            height: max(0px, root.height - poster-tall.scrim-y);
+            border-bottom-left-radius: DeckTheme.tile-radius * root.unit;
+            border-bottom-right-radius: DeckTheme.tile-radius * root.unit;
+            background: DeckTheme.tile;
+            accessible-role: none;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: max(1px, 1 * root.unit);
+                background: DeckTheme.track;
+                accessible-role: none;
+            }
+
+            if poster-tall.has-left-col: StyleText {
+                x: 20 * root.unit;
+                y: (parent.height - 54 * root.unit) / 2;
+                width: max(0px, root.text-x * root.unit - 32 * root.unit);
+                height: 30 * root.unit;
+                text: root.title;
+                color: DeckTheme.ink;
+                font-family: DeckTheme.value-font;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: 24 * root.unit;
+            }
+
+            if poster-tall.has-left-col: StyleText {
+                x: 20 * root.unit;
+                y: (parent.height - 54 * root.unit) / 2 + 30 * root.unit;
+                width: max(0px, root.text-x * root.unit - 32 * root.unit);
+                height: 24 * root.unit;
+                text: root.artist;
+                color: DeckTheme.ink-2;
+                font-size: 18 * root.unit;
+            }
+
+            if !poster-tall.has-left-col: StyleText {
+                x: 20 * root.unit;
+                y: 12 * root.unit;
+                width: max(0px, parent.width - 40 * root.unit);
+                height: 32 * root.unit;
+                text: root.title;
+                color: DeckTheme.ink;
+                font-family: DeckTheme.value-font;
+                font-weight: StyleTheme.weight-semibold;
+                font-size: 28 * root.unit;
+            }
+
+            if !poster-tall.has-left-col: StyleText {
+                x: 20 * root.unit;
+                y: 44 * root.unit;
+                width: max(0px, parent.width - 40 * root.unit);
+                height: 24 * root.unit;
+                text: root.artist;
+                color: DeckTheme.ink-2;
+                font-size: 20 * root.unit;
+            }
+        }
+    }
+
+    // Mode 3: short wide tile with 3 transport parts — left full-bleed art, right opaque panel.
+    if root.short-controls: Rectangle {
+        private property <length> panel-x: max(0px, root.text-x * root.unit - 14 * root.unit);
+
+        Rectangle {
+            x: parent.panel-x;
+            y: 0px;
+            width: max(0px, root.width - parent.panel-x);
+            height: root.height;
+            border-top-right-radius: DeckTheme.tile-radius * root.unit;
+            border-bottom-right-radius: DeckTheme.tile-radius * root.unit;
+            background: DeckTheme.tile;
+            accessible-role: none;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: max(1px, 1 * root.unit);
+                height: parent.height;
+                background: DeckTheme.track;
+                accessible-role: none;
+            }
+        }
+
+        StyleText {
+            x: root.text-x * root.unit;
+            y: 14 * root.unit;
+            width: max(0px, root.text-width * root.unit);
+            height: 30 * root.unit;
+            text: root.title;
+            color: DeckTheme.ink;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: 26 * root.unit;
+        }
+
+        StyleText {
+            x: root.text-x * root.unit;
+            y: 44 * root.unit;
+            width: max(0px, root.text-width * root.unit);
+            height: 22 * root.unit;
+            text: root.artist;
+            color: DeckTheme.ink-2;
+            font-size: 18 * root.unit;
+        }
+    }
+
+    // Transport parts at exact NowPlayingTile coordinates when controls == true.
+    if root.show-controls: Rectangle {
+        x: root.text-x * root.unit;
+        y: root.row-y;
+        width: max(0px, root.text-width * root.unit);
+        height: StyleTheme.np-controls-h * root.unit;
+        accessible-role: none;
+
+        for glyph[index] in [
+            "\u{F048}",
+            root.state == 1 ? "\u{F04B}" : "\u{F04C}",
+            "\u{F051}"
+        ]: Rectangle {
+            private property <string> part-name: index == 0 ? "previous" : index == 1 ? "play_pause" : "next";
+            private property <bool> is-pressed: root.pressed-part == self.part-name;
+            private property <bool> is-primary: index == 1;
+
+            x: index * root.part-width + 3 * root.unit;
+            y: 4 * root.unit;
+            width: max(0px, (index == 2 ? parent.width - index * root.part-width : root.part-width) - 6 * root.unit);
+            height: max(0px, parent.height - 8 * root.unit);
+            border-radius: StyleTheme.np-art-radius * root.unit;
+            background: self.is-pressed
+                ? DeckTheme.tile-raised
+                : self.is-primary ? DeckTheme.accent : transparent;
+            border-width: self.is-pressed ? max(1px, 1.5 * root.unit) : 0px;
+            border-color: DeckTheme.accent;
+            accessible-role: none;
+
+            StyleGlyph {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 28 * root.unit;
+                height: self.width;
+                font-size: self.width;
+                color: parent.is-primary && !parent.is-pressed ? DeckTheme.bg : DeckTheme.ink;
+                text: glyph;
+            }
+        }
+    }
+    // Stale dims the look with a screen-coloured veil, which matches opacity over the screen. Opacity
+    // itself is applied per element by the software renderer, so the cover would show through the
+    // panel and past the corner pieces.
+    if root.stale: Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: DeckTheme.tile-radius * root.unit;
+        background: DeckTheme.bg.with-alpha(1 - DeckTheme.stale-opacity);
+        accessible-role: none;
+    }
+
+    // The software renderer clips the full-bleed cover to a plain rectangle, so its corners would
+    // show past the Tile's rounded edge. Four screen-coloured corner pieces round it off again.
+    if root.has-cover: Path {
+        x: 0px;
+        y: 0px;
+        width: DeckTheme.tile-radius * root.unit;
+        height: self.width;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M0 0 L100 0 A100 100 0 0 0 0 100 Z";
+        fill: DeckTheme.bg;
+        accessible-role: none;
+    }
+
+    if root.has-cover: Path {
+        x: root.width - self.width;
+        y: 0px;
+        width: DeckTheme.tile-radius * root.unit;
+        height: self.width;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M0 0 L100 0 L100 100 A100 100 0 0 0 0 0 Z";
+        fill: DeckTheme.bg;
+        accessible-role: none;
+    }
+
+    if root.has-cover: Path {
+        x: 0px;
+        y: root.height - self.height;
+        width: DeckTheme.tile-radius * root.unit;
+        height: self.width;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M0 0 A100 100 0 0 0 100 100 L0 100 Z";
+        fill: DeckTheme.bg;
+        accessible-role: none;
+    }
+
+    if root.has-cover: Path {
+        x: root.width - self.width;
+        y: root.height - self.height;
+        width: DeckTheme.tile-radius * root.unit;
+        height: self.width;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M100 0 L100 100 L0 100 A100 100 0 0 0 100 0 Z";
+        fill: DeckTheme.bg;
+        accessible-role: none;
+    }
+}
+
+// Style C: Transport-first hardware pads.
+// When controls == true, draws three chunky hardware pads at exact NowPlayingTile part rects.
+// When controls == false, draws one honest full-width Play/Pause pad (matching the single play_pause hit zone).
+component NowPlayingPads inherits Rectangle {
+    in property <string> title;
+    in property <string> artist;
+    in property <int> state;
+    in property <image> cover;
+    in property <float> art-x;
+    in property <float> art-y;
+    in property <float> art-size;
+    in property <float> text-x;
+    in property <float> text-width;
+    in property <bool> controls;
+    in property <float> controls-y;
+    in property <string> pressed-part;
+    in property <length> unit;
+
+    private property <bool> named: root.state > 0;
+    private property <bool> show-controls: root.named && root.controls;
+    private property <bool> wide: root.width >= 340 * root.unit;
+    private property <length> pad: 18 * root.unit;
+    private property <length> row-y: root.controls-y * root.unit;
+    private property <length> part-width: floor(root.text-width / 3) * root.unit;
+
+    // Without 3-part controls (1x1 or 2x1): title + artist on top, one chunky hardware Play/Pause pad below.
+    if !root.show-controls: Rectangle {
+        private property <bool> compact: root.height < 120 * root.unit;
+        private property <bool> show-thumb: root.wide && root.cover.width > 0 && root.named;
+        private property <length> top: (self.compact ? 10 : 14) * root.unit;
+        private property <length> title-h: (self.compact ? 30 : 28) * root.unit;
+        private property <length> thumb-s: (self.compact ? 30 : 44) * root.unit;
+        private property <length> header-x: self.show-thumb ? root.pad + self.thumb-s + 12 * root.unit : root.pad;
+        private property <length> pad-h: (self.compact ? 40 : 48) * root.unit;
+        private property <length> pad-bottom: (self.compact ? 12 : 16) * root.unit;
+
+        if self.show-thumb: Rectangle {
+            x: root.pad;
+            y: parent.top + (parent.title-h - self.height) / 2;
+            width: parent.thumb-s;
+            height: parent.thumb-s;
+            border-radius: 8 * root.unit;
+            background: DeckTheme.track;
+            clip: true;
+            accessible-role: none;
+
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.cover;
+                image-fit: ImageFit.cover;
+                accessible-role: none;
+            }
+        }
+
+        StyleText {
+            x: parent.header-x;
+            y: parent.top;
+            width: max(0px, root.width - self.x - root.pad);
+            height: parent.title-h;
+            text: root.title;
+            color: root.state == 0 ? DeckTheme.ink-2 : DeckTheme.ink;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: (root.wide ? 26 : 22) * root.unit;
+        }
+
+        if root.named && root.height - 16 * root.unit - self.pad-h >= 64 * root.unit: StyleText {
+            x: parent.header-x;
+            y: 42 * root.unit;
+            width: max(0px, root.width - self.x - root.pad);
+            height: 22 * root.unit;
+            text: root.artist;
+            color: DeckTheme.ink-2;
+            font-size: (root.wide ? 20 : 17) * root.unit;
+        }
+
+        Rectangle {
+            private property <bool> is-pressed: root.pressed-part == "play_pause";
+
+            x: root.pad;
+            y: root.height - parent.pad-bottom - parent.pad-h;
+            width: max(0px, root.width - 2 * root.pad);
+            height: parent.pad-h;
+            border-radius: StyleTheme.np-art-radius * root.unit;
+            background: self.is-pressed
+                ? DeckTheme.tile-raised
+                : root.named ? DeckTheme.accent : DeckTheme.track;
+            border-width: self.is-pressed ? max(1px, 1.5 * root.unit) : 0px;
+            border-color: DeckTheme.accent;
+            accessible-role: none;
+
+            StyleGlyph {
+                width: parent.width;
+                height: parent.height;
+                font-size: 26 * root.unit;
+                color: parent.is-pressed
+                    ? DeckTheme.ink
+                    : root.named ? DeckTheme.bg : DeckTheme.ink-2;
+                text: root.state == 2 ? "\u{F04C}" : "\u{F04B}";
+            }
+        }
+    }
+
+    // With 3-part controls (2x2 or wide with controls): art + metadata above, 3 chunky hardware pads at exact part rects.
+    if root.show-controls: Rectangle {
+        private property <length> thumb-size: min(root.art-size * root.unit, max(0px, root.row-y - 36 * root.unit));
+
+        if root.art-size > 0 && self.thumb-size >= 40 * root.unit: Rectangle {
+            x: root.art-x * root.unit;
+            y: max(16 * root.unit, (root.row-y - parent.thumb-size) / 2);
+            width: parent.thumb-size;
+            height: parent.thumb-size;
+            border-radius: StyleTheme.np-art-radius * root.unit;
+            background: DeckTheme.track;
+            clip: true;
+            accessible-role: none;
+
+            if root.cover.width > 0: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.cover;
+                image-fit: ImageFit.cover;
+                accessible-role: none;
+            }
+        }
+
+        StyleText {
+            x: root.text-x * root.unit;
+            y: max(16 * root.unit, (root.row-y - 68 * root.unit) / 2);
+            width: max(0px, root.text-width * root.unit);
+            height: StyleTheme.np-title-h * root.unit;
+            text: root.title;
+            color: DeckTheme.ink;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: 30 * root.unit;
+        }
+
+        StyleText {
+            x: root.text-x * root.unit;
+            y: max(16 * root.unit, (root.row-y - 68 * root.unit) / 2) + StyleTheme.np-title-h * root.unit;
+            width: max(0px, root.text-width * root.unit);
+            height: StyleTheme.np-artist-h * root.unit;
+            text: root.artist;
+            color: DeckTheme.ink-2;
+            font-size: 21 * root.unit;
+        }
+
+        Rectangle {
+            x: root.text-x * root.unit;
+            y: root.row-y;
+            width: max(0px, root.text-width * root.unit);
+            height: StyleTheme.np-controls-h * root.unit;
+            accessible-role: none;
+
+            for glyph[index] in [
+                "\u{F048}",
+                root.state == 1 ? "\u{F04B}" : "\u{F04C}",
+                "\u{F051}"
+            ]: Rectangle {
+                private property <string> part-name: index == 0 ? "previous" : index == 1 ? "play_pause" : "next";
+                private property <bool> is-pressed: root.pressed-part == self.part-name;
+                private property <bool> is-primary: index == 1;
+
+                x: index * root.part-width + 3 * root.unit;
+                y: 0px;
+                width: max(0px, (index == 2 ? parent.width - index * root.part-width : root.part-width) - 6 * root.unit);
+                height: parent.height;
+                border-radius: StyleTheme.np-art-radius * root.unit;
+                background: self.is-pressed
+                    ? DeckTheme.tile-raised
+                    : self.is-primary ? DeckTheme.accent : DeckTheme.track;
+                border-width: self.is-pressed ? max(1px, 1.5 * root.unit) : 0px;
+                border-color: DeckTheme.accent;
+                accessible-role: none;
+
+                StyleGlyph {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 28 * root.unit;
+                    height: self.width;
+                    font-size: self.width;
+                    color: parent.is-primary && !parent.is-pressed ? DeckTheme.bg : DeckTheme.ink;
+                    text: glyph;
+                }
+            }
+        }
+    }
+}
+
+// Style D: Minimalist typographic — zero album artwork, 3-bar playing indicator, bold title/artist.
+component NowPlayingText inherits Rectangle {
+    in property <string> title;
+    in property <string> artist;
+    in property <int> state;
+    in property <float> text-x;
+    in property <float> text-width;
+    in property <bool> controls;
+    in property <float> controls-y;
+    in property <string> pressed-part;
+    in property <length> unit;
+
+    private property <bool> named: root.state > 0;
+    private property <bool> playing: root.state == 2;
+    private property <bool> show-controls: root.named && root.controls;
+    private property <bool> wide: root.width >= 340 * root.unit;
+    private property <bool> tall: root.height >= 210 * root.unit;
+    private property <bool> compact: root.height < 120 * root.unit;
+    private property <length> pad-x: 20 * root.unit;
+    private property <length> pad-y: (root.compact ? 10 : 16) * root.unit;
+    private property <length> status-h: (root.compact ? 18 : 22) * root.unit;
+    private property <length> title-h: (root.tall ? 48 : root.compact ? 28 : root.wide ? 40 : 34) * root.unit;
+    private property <length> artist-h: (root.tall ? 30 : root.compact ? 20 : 26) * root.unit;
+    private property <length> content-top: root.pad-y + root.status-h + (root.compact ? 4 : 8) * root.unit;
+    private property <length> avail-h: max(0px, root.height - root.content-top - root.pad-y);
+    private property <bool> show-artist: root.named && root.artist != ""
+        && (root.show-controls || root.title-h + root.artist-h <= root.avail-h);
+    private property <length> text-block-h: root.title-h + (root.show-artist ? root.artist-h : 0px);
+    private property <length> title-y: root.show-controls
+        ? max(root.pad-y + 28 * root.unit, (root.pad-y + 28 * root.unit + root.row-y - root.text-block-h) / 2)
+        : root.named
+            ? root.content-top + max(0px, (root.avail-h - root.text-block-h) / 2)
+            : (root.height - root.title-h) / 2;
+    private property <length> row-y: root.controls-y * root.unit;
+    private property <length> part-width: floor(root.text-width / 3) * root.unit;
+
+    border-radius: DeckTheme.tile-radius * root.unit;
+    background: !root.show-controls && root.pressed-part == "play_pause" ? DeckTheme.tile-raised : transparent;
+
+    // Subtle left edge strip when playing or paused, kept inside the straight vertical edge.
+    if root.named: Rectangle {
+        x: 0px;
+        y: DeckTheme.tile-radius * root.unit;
+        width: max(2px, 4 * root.unit);
+        height: max(0px, root.height - 2 * DeckTheme.tile-radius * root.unit);
+        border-radius: self.width / 2;
+        background: root.playing ? DeckTheme.accent : DeckTheme.track;
+        accessible-role: none;
+    }
+
+    // Top 3-bar status indicator + Playing / Paused word.
+    if root.named: HorizontalLayout {
+        x: root.pad-x;
+        y: root.pad-y;
+        width: max(0px, root.width - 2 * root.pad-x);
+        height: root.status-h;
+        spacing: 8 * root.unit;
+        alignment: start;
+
+        Rectangle {
+            width: 15 * root.unit;
+            height: parent.height;
+            horizontal-stretch: 0;
+            accessible-role: none;
+
+            for h[i] in [
+                root.playing ? (root.compact ? 6 : 8) : 4,
+                root.playing ? (root.compact ? 12 : 15) : 4,
+                root.playing ? (root.compact ? 9 : 11) : 4
+            ]: Rectangle {
+                x: i * 5 * root.unit;
+                y: parent.height - 3 * root.unit - h * root.unit;
+                width: max(2px, 3 * root.unit);
+                height: max(2px, h * root.unit);
+                border-radius: max(1px, 1.5 * root.unit);
+                background: root.playing ? DeckTheme.accent : DeckTheme.ink-2;
+                accessible-role: none;
+            }
+        }
+
+        StyleText {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.playing ? "Playing" : "Paused";
+            color: root.playing ? DeckTheme.accent : DeckTheme.ink-2;
+            font-size: (root.tall ? 20 : root.compact ? 15 : 17) * root.unit;
+        }
+    }
+
+    // Track title & artist using full tile width (no artwork column).
+    StyleText {
+        x: root.pad-x;
+        y: root.title-y;
+        width: max(0px, root.width - 2 * root.pad-x);
+        height: root.title-h;
+        text: root.title;
+        color: root.state == 0 ? DeckTheme.ink-2 : DeckTheme.ink;
+        font-family: DeckTheme.value-font;
+        font-weight: StyleTheme.weight-semibold;
+        font-size: (root.tall ? 40 : root.compact ? 22 : root.wide ? 32 : 26) * root.unit;
+    }
+
+    if root.show-artist: StyleText {
+        x: root.pad-x;
+        y: root.title-y + root.title-h;
+        width: max(0px, root.width - 2 * root.pad-x);
+        height: root.artist-h;
+        text: root.artist;
+        color: DeckTheme.ink-2;
+        font-size: (root.tall ? 24 : root.compact ? 16 : root.wide ? 21 : 19) * root.unit;
+    }
+
+    // Hairline divider and 3 transport parts at exact NowPlayingTile coordinates when controls == true.
+    if root.show-controls: Rectangle {
+        x: root.pad-x;
+        y: root.row-y - 10 * root.unit;
+        width: max(0px, root.width - 2 * root.pad-x);
+        height: max(1px, 1 * root.unit);
+        background: DeckTheme.track;
+        accessible-role: none;
+    }
+
+    if root.show-controls: Rectangle {
+        x: root.text-x * root.unit;
+        y: root.row-y;
+        width: max(0px, root.text-width * root.unit);
+        height: StyleTheme.np-controls-h * root.unit;
+        accessible-role: none;
+
+        for glyph[index] in [
+            "\u{F048}",
+            root.state == 1 ? "\u{F04B}" : "\u{F04C}",
+            "\u{F051}"
+        ]: Rectangle {
+            x: index * root.part-width;
+            width: index == 2 ? max(0px, parent.width - self.x) : root.part-width;
+            height: parent.height;
+            border-radius: StyleTheme.np-art-radius * root.unit;
+            background: root.pressed-part == (index == 0 ? "previous" : index == 1 ? "play_pause" : "next")
+                ? DeckTheme.tile-raised : transparent;
+            accessible-role: none;
+
+            StyleGlyph {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: StyleTheme.font-glyph * root.unit;
+                height: self.width;
+                font-size: self.width;
+                text: glyph;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3b. Spotify variant of NowPlayingStyled (split, poster, pads, text)
+//     Follows Spotify Design & Branding Guidelines:
+//     - Uncropped, uncovered, unblurred, unanimated album art (ImageFit.contain).
+//     - 4 px corner radius on small/medium Tiles, 8 px on large Tiles.
+//     - Controls, track link ("Open Spotify"), full-metadata button and brand mark
+//       all sit off the art at the exact rectangles from td_core::live::now_playing_layout_for.
+//     - Official unmodified Spotify SVG mark (full logo >= 70 px, icon >= 21 px) with
+//       clear space of half the icon height on all four sides: green on pure black (dark),
+//       black on pure white (light), and black/white monochrome in High contrast.
+// ---------------------------------------------------------------------------
+
+component SpotifyMark inherits Rectangle {
+    in property <bool> full-logo: true;
+
+    background: transparent;
+    accessible-role: none;
+
+    // Official unmodified SVGs from developer.spotify.com/documentation/design.
+    // Dark (pure #000000 surface): official green. Light (pure #ffffff surface): official black
+    // for 21:1 contrast. High contrast: monochrome black on light HC, white on dark HC.
+    Image {
+        width: parent.width;
+        height: parent.height;
+        image-fit: ImageFit.contain;
+        image-rendering: smooth;
+        accessible-role: none;
+        source: SpotifyTheme.high-contrast
+            ? (SpotifyTheme.high-contrast-light
+                ? (root.full-logo ? @image-url("marks/spotify-full-black.svg") : @image-url("marks/spotify-icon-black.svg"))
+                : (root.full-logo ? @image-url("marks/spotify-full-white.svg") : @image-url("marks/spotify-icon-white.svg")))
+            : SpotifyTheme.dark
+                ? (root.full-logo ? @image-url("marks/spotify-full-green.svg") : @image-url("marks/spotify-icon-green.svg"))
+                : (root.full-logo ? @image-url("marks/spotify-full-black.svg") : @image-url("marks/spotify-icon-black.svg"));
+    }
+}
+
+component SpotifyArt inherits Rectangle {
+    in property <image> cover;
+    in property <int> state;
+    in property <length> corner-radius;
+    in property <color> corner-bg;
+    in property <color> placeholder-bg;
+    in property <color> placeholder-border;
+    in property <color> placeholder-ink;
+    in property <length> unit;
+
+    private property <bool> has-cover: root.cover.width > 0 && root.state > 0;
+    private property <length> r: min(root.corner-radius, min(root.width, root.height) / 2);
+
+    border-radius: root.r;
+    background: root.has-cover ? transparent : root.placeholder-bg;
+    border-width: root.has-cover ? 0px : max(1px, 1 * root.unit);
+    border-color: root.placeholder-border;
+    clip: true;
+    accessible-role: none;
+
+    if root.has-cover: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.cover;
+        image-fit: ImageFit.contain;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+
+    // Slint's software renderer clips children to a plain rectangle, ignoring border-radius.
+    // Four corner spandrels in the Tile's solid surface colour keep Spotify's required 4 px / 8 px
+    // rounded artwork corners visible on both software and GPU renderers. Each one runs half a
+    // radius past the art's outer edges, which `clip` trims, so its anti-aliased edge never lets
+    // the artwork show through along the art's border.
+    if root.has-cover && root.r > 0px: Path {
+        x: -root.r / 2;
+        y: -root.r / 2;
+        width: root.r * 1.5;
+        height: root.r * 1.5;
+        viewbox-x: -50;
+        viewbox-y: -50;
+        viewbox-width: 150;
+        viewbox-height: 150;
+        commands: "M -50 -50 L 100 -50 L 100 0 A 100 100 0 0 0 0 100 L -50 100 Z";
+        fill: root.corner-bg;
+        stroke-width: 0px;
+        accessible-role: none;
+    }
+    if root.has-cover && root.r > 0px: Path {
+        x: parent.width - root.r;
+        y: -root.r / 2;
+        width: root.r * 1.5;
+        height: root.r * 1.5;
+        viewbox-x: 0;
+        viewbox-y: -50;
+        viewbox-width: 150;
+        viewbox-height: 150;
+        commands: "M 150 -50 L 150 100 L 100 100 A 100 100 0 0 0 0 0 L 0 -50 Z";
+        fill: root.corner-bg;
+        stroke-width: 0px;
+        accessible-role: none;
+    }
+    if root.has-cover && root.r > 0px: Path {
+        x: parent.width - root.r;
+        y: parent.height - root.r;
+        width: root.r * 1.5;
+        height: root.r * 1.5;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 150;
+        viewbox-height: 150;
+        commands: "M 150 150 L 0 150 L 0 100 A 100 100 0 0 0 100 0 L 150 0 Z";
+        fill: root.corner-bg;
+        stroke-width: 0px;
+        accessible-role: none;
+    }
+    if root.has-cover && root.r > 0px: Path {
+        x: -root.r / 2;
+        y: parent.height - root.r;
+        width: root.r * 1.5;
+        height: root.r * 1.5;
+        viewbox-x: -50;
+        viewbox-y: 0;
+        viewbox-width: 150;
+        viewbox-height: 150;
+        commands: "M -50 150 L -50 0 L 0 0 A 100 100 0 0 0 100 100 L 100 150 Z";
+        fill: root.corner-bg;
+        stroke-width: 0px;
+        accessible-role: none;
+    }
+
+    if !root.has-cover: StyleGlyph {
+        width: parent.width;
+        height: parent.height;
+        font-size: min(parent.width * 0.42, 36 * root.unit);
+        color: root.placeholder-ink;
+        text: "\u{F001}";
+    }
+}
+
+component NowPlayingSpotify inherits Rectangle {
+    in property <string> style;
+    in property <string> title;
+    in property <string> artist;
+    in property <int> state;
+    in property <image> cover;
+    in property <float> art-x;
+    in property <float> art-y;
+    in property <float> art-size;
+    in property <float> art-radius;
+    in property <float> text-x;
+    in property <float> text-y;
+    in property <float> text-width;
+    in property <float> text-height;
+    in property <bool> controls;
+    in property <float> controls-x;
+    in property <float> controls-y;
+    in property <float> controls-width;
+    in property <float> controls-height;
+    in property <float> mark-x;
+    in property <float> mark-y;
+    in property <float> mark-width;
+    in property <float> mark-height;
+    in property <bool> mark-full;
+    in property <float> link-x;
+    in property <float> link-y;
+    in property <float> link-width;
+    in property <float> link-height;
+    in property <float> meta-x;
+    in property <float> meta-y;
+    in property <float> meta-width;
+    in property <float> meta-height;
+    in property <string> pressed-part;
+    in property <length> unit;
+
+    private property <bool> hc: SpotifyTheme.high-contrast;
+    private property <bool> named: root.state > 0;
+    private property <bool> playing: root.state == 2;
+    private property <bool> large: root.width >= 400 * root.unit && root.height >= 240 * root.unit;
+    private property <bool> too-small: root.mark-width <= 0 && root.text-width <= 0;
+    private property <length> resolved-art-radius: (root.art-radius > 0 ? root.art-radius : (root.large ? 8 : 4)) * root.unit;
+
+    private property <bool> is-poster: root.style == "poster";
+    private property <bool> is-pads: root.style == "pads";
+    private property <bool> is-text: root.style == "text";
+    private property <bool> poster-vertical: !root.too-small && root.is-poster && root.height >= 220 * root.unit;
+    private property <bool> poster-horizontal: !root.too-small && root.is-poster && root.height < 220 * root.unit;
+    private property <length> poster-dock-y: root.width >= 380 * root.unit
+        ? root.height - 72 * root.unit
+        : root.height - (root.height >= 260 * root.unit ? 112 : 104) * root.unit;
+
+    private property <bool> has-controls-box: !root.too-small && root.named && root.controls-width > 0 && root.controls-height > 0;
+    private property <length> part-w: floor(root.controls-width / 3) * root.unit;
+    private property <length> tile-bw: root.hc ? max(2px, 2 * root.unit) : max(1px, 1 * root.unit);
+
+    // Solid Tile surface matching light, dark and High contrast.
+    background: SpotifyTheme.bg;
+    border-width: root.tile-bw;
+    border-color: SpotifyTheme.tile-border;
+    border-radius: DeckTheme.tile-radius * root.unit;
+    clip: true;
+
+    // Fallback when the Tile (e.g. 1x1) is too small to fit the Spotify look: official unmodified
+    // icon with required half-icon-height clear space on all four sides plus copy from docs/copy.md.
+    if root.too-small: too-small-box := Rectangle {
+        private property <length> mark-s: max(21 * root.unit, min(28 * root.unit, root.height * 0.2));
+        private property <length> clear-s: self.mark-s * 0.55;
+        private property <length> text-h: 40 * root.unit;
+        private property <length> stack-h: self.mark-s + self.clear-s + self.text-h;
+        private property <length> mark-y: max(self.clear-s, (parent.height - self.stack-h) / 2);
+
+        width: parent.width;
+        height: parent.height;
+        accessible-role: none;
+
+        too-small-mark := SpotifyMark {
+            x: (parent.width - self.width) / 2;
+            y: too-small-box.mark-y;
+            width: too-small-box.mark-s;
+            height: too-small-box.mark-s;
+            full-logo: false;
+        }
+
+        too-small-reason := StyleText {
+            x: 14 * root.unit;
+            y: too-small-box.mark-y + too-small-box.mark-s + too-small-box.clear-s;
+            width: max(0px, parent.width - 28 * root.unit);
+            height: max(0px, parent.height - self.y - 10 * root.unit);
+            text: "Make this Tile larger";
+            color: SpotifyTheme.ink-2;
+            font-size: 16 * root.unit;
+            horizontal-alignment: center;
+            vertical-alignment: top;
+            wrap: word-wrap;
+        }
+    }
+
+    // Look B (Poster): separated bottom dock below the uncropped art stage (never overlaps art).
+    if root.poster-vertical: Rectangle {
+        private property <length> inner-radius: max(0px, DeckTheme.tile-radius * root.unit - root.tile-bw);
+
+        x: root.tile-bw;
+        y: root.poster-dock-y;
+        width: max(0px, root.width - 2 * root.tile-bw);
+        height: max(0px, root.height - root.poster-dock-y - root.tile-bw);
+        border-bottom-left-radius: self.inner-radius;
+        border-bottom-right-radius: self.inner-radius;
+        background: SpotifyTheme.panel-bg;
+        accessible-role: none;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: max(1px, (root.hc ? 2 : 1) * root.unit);
+            background: SpotifyTheme.hairline;
+            accessible-role: none;
+        }
+    }
+
+    // Look B (Poster horizontal): crisp vertical hairline separating art from right panel.
+    if root.poster-horizontal && root.art-size > 0: Rectangle {
+        x: (root.art-x + root.art-size + 10) * root.unit;
+        y: 12 * root.unit;
+        width: max(1px, (root.hc ? 2 : 1) * root.unit);
+        height: max(0px, root.height - 24 * root.unit);
+        background: SpotifyTheme.hairline;
+        accessible-role: none;
+    }
+
+    // Look D (Text): subtle left vertical accent bar (never overlaps art).
+    if !root.too-small && root.is-text && root.named: Rectangle {
+        x: (root.hc ? 5 : 4) * root.unit;
+        y: DeckTheme.tile-radius * root.unit;
+        width: max(3px, 4 * root.unit);
+        height: max(0px, root.height - 2 * DeckTheme.tile-radius * root.unit);
+        border-radius: self.width / 2;
+        background: root.playing ? SpotifyTheme.indicator : SpotifyTheme.hairline;
+        accessible-role: none;
+    }
+
+    // Look D (Text, tall): hairline divider above bottom controls.
+    if !root.too-small && root.is-text && root.has-controls-box && root.height >= 210 * root.unit: Rectangle {
+        x: root.controls-x * root.unit;
+        y: (root.controls-y - 8) * root.unit;
+        width: root.controls-width * root.unit;
+        height: max(1px, (root.hc ? 2 : 1) * root.unit);
+        background: SpotifyTheme.hairline;
+        accessible-role: none;
+    }
+
+    // Uncropped album art (omitted only in space-limited `text` look). Zero overlays or controls.
+    if !root.too-small && root.art-size > 0: SpotifyArt {
+        x: root.art-x * root.unit;
+        y: root.art-y * root.unit;
+        width: root.art-size * root.unit;
+        height: root.art-size * root.unit;
+        cover: root.cover;
+        state: root.state;
+        corner-radius: root.resolved-art-radius;
+        corner-bg: SpotifyTheme.bg;
+        placeholder-bg: SpotifyTheme.panel-bg;
+        placeholder-border: SpotifyTheme.control-border;
+        placeholder-ink: SpotifyTheme.ink-2;
+        unit: root.unit;
+    }
+
+    // Official Spotify attribution mark at exact Rust coordinates (with full clear space around it).
+    if !root.too-small && root.mark-width > 0 && root.mark-height > 0: SpotifyMark {
+        x: root.mark-x * root.unit;
+        y: root.mark-y * root.unit;
+        width: root.mark-width * root.unit;
+        height: root.mark-height * root.unit;
+        full-logo: root.mark-full;
+    }
+
+    // Track link hit region ("open_spotify"): opens the active track in Spotify.
+    if !root.too-small && root.named && root.link-width > 0 && root.link-height > 0: link-btn := Rectangle {
+        private property <bool> is-pressed: root.pressed-part == "open_spotify";
+
+        x: root.link-x * root.unit;
+        y: root.link-y * root.unit;
+        width: root.link-width * root.unit;
+        height: root.link-height * root.unit;
+        border-radius: self.height / 2;
+        background: self.is-pressed ? SpotifyTheme.pressed-bg : SpotifyTheme.panel-bg;
+        border-width: max(1px, (root.hc || self.is-pressed ? 1.5 : 1) * root.unit);
+        border-color: self.is-pressed ? SpotifyTheme.pressed-border : SpotifyTheme.link-border;
+        accessible-role: none;
+
+        HorizontalLayout {
+            padding-left: 10 * root.unit;
+            padding-right: 8 * root.unit;
+            spacing: 4 * root.unit;
+            alignment: center;
+
+            StyleText {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text: "Open Spotify";
+                color: link-btn.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.link-fg;
+                font-size: (root.large ? 13.5 : 12.5) * root.unit;
+                font-weight: StyleTheme.weight-semibold;
+                horizontal-alignment: center;
+            }
+
+            // Crisp external-link arrow glyph.
+            Path {
+                width: 11 * root.unit;
+                height: 11 * root.unit;
+                y: (parent.height - self.height) / 2;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: "M5 3 H13 V11 M13 3 L3 13";
+                fill: transparent;
+                stroke: link-btn.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.link-fg;
+                stroke-width: max(1.5px, 1.8 * root.unit);
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                accessible-role: none;
+            }
+        }
+    }
+
+    // Full-metadata trigger ("metadata"): reaches untruncated track/artist/album info.
+    if !root.too-small && root.named && root.meta-width > 0 && root.meta-height > 0: meta-btn := Rectangle {
+        private property <bool> is-pressed: root.pressed-part == "metadata";
+
+        x: root.meta-x * root.unit;
+        y: root.meta-y * root.unit;
+        width: root.meta-width * root.unit;
+        height: root.meta-height * root.unit;
+        border-radius: self.height / 2;
+        background: self.is-pressed ? SpotifyTheme.pressed-bg : SpotifyTheme.panel-bg;
+        border-width: max(1px, (root.hc || self.is-pressed ? 1.5 : 1) * root.unit);
+        border-color: self.is-pressed ? SpotifyTheme.pressed-border : SpotifyTheme.control-border;
+        accessible-role: none;
+
+        // Crisp info (i) glyph drawn as vector paths so it never depends on symbol fonts.
+        Path {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 15 * root.unit;
+            height: 15 * root.unit;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: "M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 M12 11 V16 M12 8 L12 8.01";
+            fill: transparent;
+            stroke: meta-btn.is-pressed ? SpotifyTheme.pressed-fg : SpotifyTheme.meta-fg;
+            stroke-width: max(1.5px, 2 * root.unit);
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            accessible-role: none;
+        }
+    }
+
+    // Track metadata block (title + artist, plus 3-bar status cue in the `text` look).
+    if !root.too-small && root.text-width > 0 && root.text-height > 0: text-box := Rectangle {
+        private property <bool> show-eq: root.is-text && root.named && root.text-height >= 72;
+        private property <bool> roomy: root.text-height >= 92;
+        private property <length> eq-h: self.show-eq ? 20 * root.unit : 0px;
+        private property <length> title-size: (root.is-text
+            ? (self.roomy ? 30 : 23)
+            : (self.roomy ? 26 : root.text-height >= 64 ? 22 : 19)) * root.unit;
+        private property <length> artist-size: (root.is-text
+            ? (self.roomy ? 20 : 17)
+            : (self.roomy ? 19 : root.text-height >= 64 ? 17 : 15)) * root.unit;
+        private property <length> title-h: self.title-size * 1.25;
+        private property <length> artist-h: root.named ? self.artist-size * 1.25 : 0px;
+        private property <length> total-h: self.eq-h + (self.show-eq ? 4 * root.unit : 0px) + self.title-h + self.artist-h;
+        private property <length> start-y: max(0px, (self.height - self.total-h) / 2);
+
+        x: root.text-x * root.unit;
+        y: root.text-y * root.unit;
+        width: root.text-width * root.unit;
+        height: root.text-height * root.unit;
+        clip: true;
+        accessible-role: none;
+
+        // Look D (Text): 3-bar playing/paused indicator above the bold title.
+        if text-box.show-eq: HorizontalLayout {
+            x: 0px;
+            y: text-box.start-y;
+            width: parent.width;
+            height: text-box.eq-h;
+            spacing: 7 * root.unit;
+            alignment: start;
+
+            Rectangle {
+                width: 14 * root.unit;
+                height: parent.height;
+                horizontal-stretch: 0;
+                accessible-role: none;
+
+                for bar-h[i] in [
+                    root.playing ? 8 : 4,
+                    root.playing ? 14 : 4,
+                    root.playing ? 10 : 4
+                ]: Rectangle {
+                    x: i * 4.5 * root.unit;
+                    y: parent.height - 3 * root.unit - bar-h * root.unit;
+                    width: max(2px, 3 * root.unit);
+                    height: max(2px, bar-h * root.unit);
+                    border-radius: max(1px, 1.5 * root.unit);
+                    background: root.playing ? SpotifyTheme.indicator : SpotifyTheme.ink-2;
+                    accessible-role: none;
+                }
+            }
+
+            StyleText {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text: root.playing ? "Playing" : "Paused";
+                color: root.playing ? SpotifyTheme.indicator : SpotifyTheme.ink-2;
+                font-size: 15 * root.unit;
+                font-weight: StyleTheme.weight-semibold;
+            }
+        }
+
+        StyleText {
+            x: 0px;
+            y: text-box.start-y + (text-box.show-eq ? text-box.eq-h + 4 * root.unit : 0px);
+            width: parent.width;
+            height: text-box.title-h;
+            text: root.title;
+            color: root.named ? SpotifyTheme.ink : SpotifyTheme.ink-2;
+            font-family: DeckTheme.value-font;
+            font-weight: StyleTheme.weight-semibold;
+            font-size: text-box.title-size;
+        }
+
+        if root.named: StyleText {
+            x: 0px;
+            y: text-box.start-y + (text-box.show-eq ? text-box.eq-h + 4 * root.unit : 0px) + text-box.title-h;
+            width: parent.width;
+            height: text-box.artist-h;
+            text: root.artist;
+            color: SpotifyTheme.ink-2;
+            font-size: text-box.artist-size;
+        }
+    }
+
+    // Transport controls at exact Rust part coordinates (always off the album art).
+    if root.has-controls-box && root.controls: Rectangle {
+        x: root.controls-x * root.unit;
+        y: root.controls-y * root.unit;
+        width: root.controls-width * root.unit;
+        height: root.controls-height * root.unit;
+        accessible-role: none;
+
+        for glyph[index] in [
+            "\u{F048}",
+            root.state == 1 ? "\u{F04B}" : "\u{F04C}",
+            "\u{F051}"
+        ]: Rectangle {
+            private property <string> part-name: index == 0 ? "previous" : index == 1 ? "play_pause" : "next";
+            private property <bool> is-pressed: root.pressed-part == self.part-name;
+            private property <bool> is-primary: index == 1;
+            private property <bool> accented-primary: self.is-primary && (root.is-poster || root.is-pads);
+            private property <bool> filled-pad: root.is-pads;
+            private property <length> inset-x: (root.is-pads || root.is-poster ? 3 : 2) * root.unit;
+
+            x: index * root.part-w + self.inset-x;
+            y: (root.is-poster ? 2 : 0) * root.unit;
+            width: max(0px, (index == 2 ? parent.width - index * root.part-w : root.part-w) - 2 * self.inset-x);
+            height: max(0px, parent.height - (root.is-poster ? 4 : 0) * root.unit);
+            border-radius: (root.is-pads ? 10 : root.is-poster ? 12 : 10) * root.unit;
+            background: self.is-pressed
+                ? SpotifyTheme.pressed-bg
+                : self.accented-primary
+                    ? SpotifyTheme.primary-bg
+                    : self.filled-pad
+                        ? SpotifyTheme.pad-bg
+                        : SpotifyTheme.button-bg;
+            border-width: self.is-pressed
+                ? max(1.5px, 1.5 * root.unit)
+                : root.hc
+                    ? max(1.5px, 1.5 * root.unit)
+                    : (self.filled-pad && !self.accented-primary ? max(1px, 1 * root.unit) : 0px);
+            border-color: self.is-pressed
+                ? SpotifyTheme.pressed-border
+                : self.accented-primary
+                    ? SpotifyTheme.button-border-primary
+                    : SpotifyTheme.control-border;
+            accessible-role: none;
+
+            StyleGlyph {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(parent.height * 0.56, 26 * root.unit);
+                height: self.width;
+                font-size: self.width;
+                color: parent.is-pressed
+                    ? SpotifyTheme.pressed-fg
+                    : parent.accented-primary
+                        ? SpotifyTheme.primary-fg
+                        : SpotifyTheme.button-fg;
+                text: glyph;
+            }
+        }
+    }
+
+    // Single play_pause control (bounded rect off the art; never covers the whole Tile).
+    if root.has-controls-box && !root.controls: single-play := Rectangle {
+        private property <bool> is-pressed: root.pressed-part == "play_pause";
+        private property <bool> accented: root.is-poster || root.is-pads || !root.is-text;
+
+        x: root.controls-x * root.unit;
+        y: root.controls-y * root.unit;
+        width: root.controls-width * root.unit;
+        height: root.controls-height * root.unit;
+        border-radius: (root.is-pads ? 10 : 12) * root.unit;
+        background: self.is-pressed
+            ? SpotifyTheme.pressed-bg
+            : self.accented
+                ? SpotifyTheme.primary-bg
+                : SpotifyTheme.pad-bg;
+        border-width: max(1px, (root.hc || self.is-pressed ? 1.5 : 1) * root.unit);
+        border-color: self.is-pressed
+            ? SpotifyTheme.pressed-border
+            : (self.accented && !root.hc ? SpotifyTheme.primary-bg : SpotifyTheme.control-border);
+        accessible-role: none;
+
+        StyleGlyph {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(parent.height * 0.54, 26 * root.unit);
+            height: self.width;
+            font-size: self.width;
+            color: single-play.is-pressed
+                ? SpotifyTheme.pressed-fg
+                : single-play.accented
+                    ? SpotifyTheme.primary-fg
+                    : SpotifyTheme.button-fg;
+            text: root.state == 1 ? "\u{F04B}" : "\u{F04C}";
+        }
+    }
+}
+
+export component NowPlayingStyled inherits Rectangle {
+    in property <string> style;
+    // "" or "spotify": a source's own take on the style. Unknown values draw the plain look.
+    in property <string> variant;
+    in property <string> title;
+    in property <string> artist;
+    in property <int> state;
+    in property <image> cover;
+    in property <float> art-x;
+    in property <float> art-y;
+    in property <float> art-size;
+    in property <float> art-radius;
+    in property <float> text-x;
+    in property <float> text-y;
+    in property <float> text-width;
+    in property <float> text-height;
+    in property <bool> controls;
+    in property <float> controls-x;
+    in property <float> controls-y;
+    in property <float> controls-width;
+    in property <float> controls-height;
+    in property <float> mark-x;
+    in property <float> mark-y;
+    in property <float> mark-width;
+    in property <float> mark-height;
+    in property <bool> mark-full;
+    in property <float> link-x;
+    in property <float> link-y;
+    in property <float> link-width;
+    in property <float> link-height;
+    in property <float> meta-x;
+    in property <float> meta-y;
+    in property <float> meta-width;
+    in property <float> meta-height;
+    in property <string> pressed-part;
+    in property <bool> stale;
+    in property <length> unit: 1px;
+
+    private property <string> resolved-style:
+        root.style == "split" || root.style == "poster" || root.style == "pads" || root.style == "text"
+            ? root.style
+            : "split";
+    private property <bool> is-spotify: root.variant == "spotify";
+
+    clip: true;
+    // The poster dims itself (see NowPlayingPoster).
+    opacity: root.stale && root.resolved-style != "poster" ? DeckTheme.stale-opacity : 1;
+
+    if root.is-spotify: NowPlayingSpotify {
+        width: root.width;
+        height: root.height;
+        style: root.resolved-style;
+        title: root.title;
+        artist: root.artist;
+        state: root.state;
+        cover: root.cover;
+        art-x: root.art-x;
+        art-y: root.art-y;
+        art-size: root.art-size;
+        art-radius: root.art-radius;
+        text-x: root.text-x;
+        text-y: root.text-y;
+        text-width: root.text-width;
+        text-height: root.text-height;
+        controls: root.controls;
+        controls-x: root.controls-x;
+        controls-y: root.controls-y;
+        controls-width: root.controls-width;
+        controls-height: root.controls-height;
+        mark-x: root.mark-x;
+        mark-y: root.mark-y;
+        mark-width: root.mark-width;
+        mark-height: root.mark-height;
+        mark-full: root.mark-full;
+        link-x: root.link-x;
+        link-y: root.link-y;
+        link-width: root.link-width;
+        link-height: root.link-height;
+        meta-x: root.meta-x;
+        meta-y: root.meta-y;
+        meta-width: root.meta-width;
+        meta-height: root.meta-height;
+        pressed-part: root.pressed-part;
+        unit: root.unit;
+    }
+
+    if !root.is-spotify && root.resolved-style == "split": NowPlayingSplit {
+        width: root.width;
+        height: root.height;
+        title: root.title;
+        artist: root.artist;
+        state: root.state;
+        cover: root.cover;
+        art-x: root.art-x;
+        art-y: root.art-y;
+        art-size: root.art-size;
+        text-x: root.text-x;
+        text-width: root.text-width;
+        controls: root.controls;
+        controls-y: root.controls-y;
+        pressed-part: root.pressed-part;
+        unit: root.unit;
+    }
+
+    if !root.is-spotify && root.resolved-style == "poster": NowPlayingPoster {
+        width: root.width;
+        height: root.height;
+        stale: root.stale;
+        title: root.title;
+        artist: root.artist;
+        state: root.state;
+        cover: root.cover;
+        text-x: root.text-x;
+        text-width: root.text-width;
+        controls: root.controls;
+        controls-y: root.controls-y;
+        pressed-part: root.pressed-part;
+        unit: root.unit;
+    }
+
+    if !root.is-spotify && root.resolved-style == "pads": NowPlayingPads {
+        width: root.width;
+        height: root.height;
+        title: root.title;
+        artist: root.artist;
+        state: root.state;
+        cover: root.cover;
+        art-x: root.art-x;
+        art-y: root.art-y;
+        art-size: root.art-size;
+        text-x: root.text-x;
+        text-width: root.text-width;
+        controls: root.controls;
+        controls-y: root.controls-y;
+        pressed-part: root.pressed-part;
+        unit: root.unit;
+    }
+
+    if !root.is-spotify && root.resolved-style == "text": NowPlayingText {
+        width: root.width;
+        height: root.height;
+        title: root.title;
+        artist: root.artist;
+        state: root.state;
+        text-x: root.text-x;
+        text-width: root.text-width;
+        controls: root.controls;
+        controls-y: root.controls-y;
+        pressed-part: root.pressed-part;
+        unit: root.unit;
+    }
+}

@@ -116,6 +116,7 @@ mod tests {
             streams: None,
             unit: None,
             warn: None,
+            style: None,
             input: false,
             action,
         }

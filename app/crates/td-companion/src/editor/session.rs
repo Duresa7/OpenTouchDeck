@@ -12,6 +12,9 @@ pub use gifs::{GifEdit, GifPreview, GifProblem, GifWork};
 #[path = "streams.rs"]
 mod streams;
 pub use streams::StreamChoice;
+#[path = "looks.rs"]
+mod looks;
+pub use looks::{Look, current_look, family_looks, tile_looks};
 #[path = "placement.rs"]
 mod placement;
 pub use placement::{AddKind, AddTarget};

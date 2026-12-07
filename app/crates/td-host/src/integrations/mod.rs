@@ -1,5 +1,6 @@
 //! Integration descriptors and runtime contract. Modules register their factory once.
 mod cliproxy;
+pub use cliproxy::limit_reset_stream;
 mod custom;
 pub mod media;
 pub use custom::CommandApproval;
@@ -40,6 +41,9 @@ pub struct PresetTile {
     pub streams: Option<BTreeMap<String, td_core::layout::StreamType>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warn: Option<td_core::layout::GraphWarning>,
+    /// A named style of the renderer, when the preset overrides its default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     /// The Tile takes a drag that sets its `value` stream.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub input: bool,
@@ -404,6 +408,7 @@ mod tests {
                 ("muted".into(), td_core::layout::StreamType::Number),
             ])),
             warn: None,
+            style: None,
             input: true,
         };
         let wire = serde_json::to_value(&preset).unwrap();

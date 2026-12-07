@@ -260,6 +260,7 @@ impl Integration for Volume {
                     ("muted".into(), StreamType::Number),
                 ])),
                 warn: None,
+                style: None,
             }],
         }
     }

@@ -117,7 +117,12 @@ fn registry_schema_presets_config_and_summaries_never_contain_secret_values() {
     );
     for id in ["five_hour_pct", "seven_day_pct"] {
         let preset = s.presets.iter().find(|p| p.id == id).unwrap();
-        assert_eq!(preset.warn.map(f64::from), Some(80.0));
+        assert_eq!(preset.render, Some(td_core::layout::TileRender::Meter));
+        assert_eq!(preset.style.as_deref(), Some("bar"));
+        assert!(preset.warn.is_none());
+        let streams = preset.streams.as_ref().unwrap();
+        assert_eq!(streams["value"], td_core::layout::StreamType::Number);
+        assert_eq!(streams["caption"], td_core::layout::StreamType::Number);
         let stream = s.streams.iter().find(|d| d.id == id).unwrap();
         assert_eq!(stream.unit.as_deref(), Some("%"));
     }

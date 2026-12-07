@@ -16,8 +16,8 @@ import { IntegrationsPage, Integrations, IntegrationRow, IntegrationField, Integ
 import { Choice, TableCell } from "controls.slint";
 import { VirtualAdd, VirtualForm, AddVirtualDialog } from "virtual-add.slint";
 import { IconPacks } from "icon-packs.slint";
-import { EditorTools, ToolbarState, GifSupport, EditorField, PresetChoice } from "editor-toolbar.slint";
-export { EditorTools, ToolbarState, GifSupport, EditorField, PresetChoice }
+import { EditorTools, ToolbarState, GifSupport, EditorField, PresetChoice, LookChoice } from "editor-toolbar.slint";
+export { EditorTools, ToolbarState, GifSupport, EditorField, PresetChoice, LookChoice }
 export { IconPicker, IconHit } from "editor-icon-picker.slint";
 export { EditorApprovals } from "editor-approvals.slint";
 import { Brandfetch } from "brandfetch.slint";
@@ -141,10 +141,11 @@ export component AppWindow inherits Window {
     in property <[DeviceRow]> devices;
     in property <string> version;
     in property <[Component]> components;
-    // Licences' Trademarks line, from `about::TRADEMARKS`.
+    // Licences' Trademarks line and Logos list, from `about::TRADEMARKS` and `about::MARKS`.
     in property <string> trademarks;
     // Privacy policy URL, from `td_host::integrations::spotify::PRIVACY_URL`.
     in property <string> privacy-url;
+    in property <[Component]> marks;
     in property <string> update-status;
     in property <string> update-detail;
     in property <bool> update-ready;
@@ -727,6 +728,7 @@ export component AppWindow inherits Window {
                         if root.on-licences: LicencesPage {
                             components: root.components;
                             trademarks: root.trademarks;
+                            marks: root.marks;
                             back-label: root.back-label;
                             go-back => {
                                 root.back(true);

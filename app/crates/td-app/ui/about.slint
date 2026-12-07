@@ -762,16 +762,9 @@ export component LicencesPage inherits ScrollingPage {
     ];
     // Optional trademark notice override from `about::TRADEMARKS`.
     in property <string> trademarks;
-    // The plugin logos the app shows, each with its source and licence (ui/marks/README.md).
-    in property <[Component]> marks: [
-        { name: "Windows logo", license: "Microsoft trademark · drawn for Open TouchDeck" },
-        { name: "Apple logo", license: "Apple trademark · Simple Icons, CC0-1.0" },
-        { name: "Linux (Tux)", license: "Linus Torvalds trademark · Simple Icons, CC0-1.0" },
-        { name: "Brandfetch logo", license: "Brandfetch trademark · Simple Icons, CC0-1.0" },
-        { name: "CLIProxyAPI icon", license: "Router-For.ME · EasyCLIProxyAPI, MIT · shows OpenAI's mark" },
-        { name: "Spotify logo, icon and Like icon", license: "Spotify AB trademark · official Spotify brand assets" },
-        { name: "Media, Volume and Custom icons", license: "Lucide · ISC" },
-    ];
+    // The plugin and brand marks the app shows, each with its source and licence
+    // (ui/marks/README.md). `about::MARKS` fills it.
+    in property <[Component]> marks;
     callback go-back();
     callback open-url(string);
 
@@ -786,7 +779,7 @@ export component LicencesPage inherits ScrollingPage {
     property <bool> stacked-item: Theme.stack-rows || root.width < 440px;
     property <string> trademarks-text: root.trademarks != ""
         ? root.trademarks
-        : "Windows, Apple and macOS, Linux and Tux, CLIProxyAPI, Brandfetch, OpenAI and the logos in Icon packs belong to their owners. Open TouchDeck isn't affiliated with or endorsed by them.";
+        : "Windows, Apple and macOS, Linux and Tux, Spotify and the Spotify logo, CLIProxyAPI, Brandfetch, OpenAI and the logos in Icon packs belong to their owners. Open TouchDeck isn't affiliated with or endorsed by them.";
 
     PageTitle {
         text: "Licences";

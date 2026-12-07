@@ -1,6 +1,7 @@
 import { DeckTheme } from "deck-theme.slint";
+import { MeterTile, VolumeTile, NowPlayingStyled } from "deck-styles.slint";
 
-export enum DeckLiveKind { none, graph, bar, now-playing }
+export enum DeckLiveKind { none, graph, bar, now-playing, meter }
 
 export struct DeckLiveData {
     kind: DeckLiveKind,
@@ -22,6 +23,20 @@ export struct DeckLiveData {
     warn-y: float,
     // "", "Stale" or "No data", shown as a status light plus the word.
     status: string,
+    // The Tile's look (layout schema 4), resolved by Rust and never "": a meter's ring, bar, hero,
+    // blocks, arc, level, split or matrix; a bar's pill, rail, fader or steps; now-playing's split,
+    // poster, pads or text.
+    style: string,
+    // A meter's reading, 0 to 100.
+    meter-level: float,
+    // A meter's second line, such as "3 hr left", or "".
+    caption: string,
+    // A limits meter's state: "", "warn" (80 and up) or "critical" (90 and up). Shown as a light
+    // plus "Near limit" or "At limit".
+    tone: string,
+    // A source-specific take on the look: "" or "spotify" (now-playing only). Rust fills it and
+    // keeps the transport parts where now_playing_layout puts them for that variant.
+    variant: string,
     level: float,
     muted: bool,
     title: string,
@@ -35,6 +50,26 @@ export struct DeckLiveData {
     text-width: float,
     controls: bool,
     controls-y: float,
+    // Spotify variant geometry from now_playing_layout_for (0 / false for plain looks).
+    art-radius: float,
+    text-y: float,
+    text-height: float,
+    controls-x: float,
+    controls-width: float,
+    controls-height: float,
+    mark-x: float,
+    mark-y: float,
+    mark-width: float,
+    mark-height: float,
+    mark-full: bool,
+    link-x: float,
+    link-y: float,
+    link-width: float,
+    link-height: float,
+    meta-x: float,
+    meta-y: float,
+    meta-width: float,
+    meta-height: float,
 }
 
 global LiveTheme {
@@ -70,15 +105,6 @@ component LiveText inherits Text {
     color: DeckTheme.ink-2;
     vertical-alignment: center;
     overflow: elide;
-    accessible-role: none;
-}
-
-component LiveGlyph inherits Text {
-    font-family: DeckTheme.symbol-font;
-    font-weight: 900;
-    color: DeckTheme.ink;
-    horizontal-alignment: center;
-    vertical-alignment: center;
     accessible-role: none;
 }
 
@@ -304,178 +330,67 @@ component GraphTile inherits Rectangle {
     }
 }
 
-component BarTile inherits Rectangle {
-    in property <DeckLiveData> value;
-    in property <string> label;
-    in property <length> unit;
-    private property <length> pad: 20 * unit;
-    private property <length> glyph-size: LiveTheme.font-glyph * unit;
-    private property <length> gap: LiveTheme.level-gap * unit;
-    private property <length> value-width: LiveTheme.level-value-w * unit;
-    private property <float> part-opacity: value.stale || !value.available ? DeckTheme.stale-opacity : 1;
-
-    Rectangle {
-        x: root.pad;
-        y: root.pad;
-        width: root.glyph-size;
-        height: root.glyph-size;
-        border-radius: LiveTheme.level-track-radius * root.unit;
-        background: root.value.pressed-part == "mute" ? DeckTheme.tile-raised : transparent;
-        opacity: root.part-opacity;
-
-        LiveGlyph {
-            width: parent.width;
-            height: parent.height;
-            font-size: root.glyph-size;
-            text: root.value.muted ? "\u{F026}" : "\u{F028}";
-        }
-    }
-
-    LiveText {
-        x: root.pad + root.glyph-size + root.gap;
-        y: root.pad;
-        width: max(0px, root.width - root.pad - root.value-width - root.gap - self.x);
-        height: LiveTheme.level-line-h * root.unit;
-        text: root.label;
-        font-size: LiveTheme.font-label * root.unit;
-        opacity: root.part-opacity;
-    }
-
-    LiveText {
-        x: root.width - root.pad - root.value-width;
-        y: root.pad;
-        width: root.value-width;
-        height: LiveTheme.level-line-h * root.unit;
-        text: root.value.available && !root.value.stale ? round(root.value.level * 100) : "--";
-        color: DeckTheme.ink;
-        font-size: LiveTheme.font-value * root.unit;
-        font-family: DeckTheme.value-font;
-        font-weight: LiveTheme.weight-semibold;
-        horizontal-alignment: right;
-        opacity: root.part-opacity;
-    }
-
-    track := Rectangle {
-        x: root.pad;
-        y: root.height - 48 * root.unit;
-        width: max(0px, root.width - 2 * root.pad);
-        height: 28 * root.unit;
-        background: DeckTheme.track;
-        border-radius: LiveTheme.level-track-radius * root.unit;
-        opacity: root.part-opacity;
-    }
-
-    Rectangle {
-        x: track.x;
-        y: track.y;
-        width: track.width * root.value.level;
-        height: track.height;
-        background: root.value.muted ? DeckTheme.ink-2 : DeckTheme.accent;
-        border-radius: track.border-radius;
-        opacity: root.part-opacity;
-    }
-
-    if root.value.pressed-part == "value": Rectangle {
-        x: track.x;
-        y: track.y;
-        width: track.width;
-        height: track.height;
-        border-radius: track.border-radius;
-        border-width: root.unit;
-        border-color: DeckTheme.accent;
-    }
-}
-
-component NowPlayingTile inherits Rectangle {
-    in property <DeckLiveData> value;
-    in property <length> unit;
-    private property <bool> named: value.state > 0;
-    private property <bool> controls: named && value.controls;
-    private property <length> title-height: LiveTheme.now-playing-title-h * unit;
-    private property <length> artist-height: LiveTheme.now-playing-artist-h * unit;
-    private property <length> block: title-height + (named ? artist-height : 0px);
-    private property <length> top: value.art-size > 0 ? value.art-y * unit : 20 * unit;
-    private property <length> row-y: value.controls-y * unit;
-    private property <length> part-width: floor(value.text-width / 3) * unit;
-    private property <length> title-y: max(0px, !controls ? (self.height - block) / 2
-        : top + block <= row-y ? top : (20 * unit + row-y - block) / 2);
-
-    background: !root.controls && root.value.pressed-part == "play_pause" ? DeckTheme.tile-raised : transparent;
-
-    if root.value.art-size > 0: Rectangle {
-        x: root.value.art-x * root.unit;
-        y: root.value.art-y * root.unit;
-        width: root.value.art-size * root.unit;
-        height: self.width;
-        border-radius: LiveTheme.now-playing-art-radius * root.unit;
-        background: DeckTheme.track;
-        clip: true;
-
-        if root.value.cover.width > 0 && root.value.state != 0: Image {
-            width: parent.width;
-            height: parent.height;
-            source: root.value.cover;
-            image-fit: cover;
-        }
-    }
-
-    LiveText {
-        x: root.value.text-x * root.unit;
-        y: root.title-y;
-        width: root.value.text-width * root.unit;
-        height: root.title-height;
-        text: root.value.title;
-        color: root.value.state == 0 ? DeckTheme.ink-2 : DeckTheme.ink;
-        font-size: LiveTheme.font-value * root.unit;
-        font-family: DeckTheme.value-font;
-        font-weight: LiveTheme.weight-semibold;
-    }
-
-    if root.named: LiveText {
-        x: root.value.text-x * root.unit;
-        y: root.title-y + root.title-height;
-        width: root.value.text-width * root.unit;
-        height: root.artist-height;
-        text: root.value.artist;
-        font-size: LiveTheme.font-sub * root.unit;
-    }
-
-    if root.controls: Rectangle {
-        x: root.value.text-x * root.unit;
-        y: root.row-y;
-        width: root.value.text-width * root.unit;
-        height: 56 * root.unit;
-        for glyph[index] in [
-            "\u{F048}",
-            root.value.state == 1 ? "\u{F04B}" : "\u{F04C}",
-            "\u{F051}"
-        ]: Rectangle {
-            x: index * root.part-width;
-            width: index == 2 ? parent.width - self.x : root.part-width;
-            height: parent.height;
-            border-radius: LiveTheme.now-playing-art-radius * root.unit;
-            background: root.value.pressed-part == (index == 0 ? "previous" : index == 1 ? "play_pause" : "next")
-                ? DeckTheme.tile-raised : transparent;
-            LiveGlyph {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: LiveTheme.font-glyph * root.unit;
-                height: self.width;
-                font-size: self.width;
-                text: glyph;
-            }
-        }
-    }
-
-    opacity: root.value.stale ? DeckTheme.stale-opacity : 1;
-}
-
 export component DeckLive inherits Rectangle {
     in property <DeckLiveData> value;
     in property <string> label;
     in property <length> unit;
 
     if root.value.kind == DeckLiveKind.graph: GraphTile { value: root.value; label: root.label; unit: root.unit; }
-    if root.value.kind == DeckLiveKind.bar: BarTile { value: root.value; label: root.label; unit: root.unit; }
-    if root.value.kind == DeckLiveKind.now-playing: NowPlayingTile { value: root.value; unit: root.unit; }
+    if root.value.kind == DeckLiveKind.bar: VolumeTile {
+        style: root.value.style;
+        label: root.label;
+        level: root.value.level;
+        muted: root.value.muted;
+        available: root.value.available;
+        stale: root.value.stale;
+        pressed-part: root.value.pressed-part;
+        unit: root.unit;
+    }
+    if root.value.kind == DeckLiveKind.now-playing: NowPlayingStyled {
+        style: root.value.style;
+        variant: root.value.variant;
+        title: root.value.title;
+        artist: root.value.artist;
+        state: root.value.state;
+        cover: root.value.cover;
+        art-x: root.value.art-x;
+        art-y: root.value.art-y;
+        art-size: root.value.art-size;
+        art-radius: root.value.art-radius;
+        text-x: root.value.text-x;
+        text-y: root.value.text-y;
+        text-width: root.value.text-width;
+        text-height: root.value.text-height;
+        controls: root.value.controls;
+        controls-x: root.value.controls-x;
+        controls-y: root.value.controls-y;
+        controls-width: root.value.controls-width;
+        controls-height: root.value.controls-height;
+        mark-x: root.value.mark-x;
+        mark-y: root.value.mark-y;
+        mark-width: root.value.mark-width;
+        mark-height: root.value.mark-height;
+        mark-full: root.value.mark-full;
+        link-x: root.value.link-x;
+        link-y: root.value.link-y;
+        link-width: root.value.link-width;
+        link-height: root.value.link-height;
+        meta-x: root.value.meta-x;
+        meta-y: root.value.meta-y;
+        meta-width: root.value.meta-width;
+        meta-height: root.value.meta-height;
+        pressed-part: root.value.pressed-part;
+        stale: root.value.stale;
+        unit: root.unit;
+    }
+    if root.value.kind == DeckLiveKind.meter: MeterTile {
+        style: root.value.style;
+        label: root.label;
+        level: root.value.meter-level;
+        headline: root.value.headline;
+        caption: root.value.caption;
+        tone: root.value.tone;
+        status: root.value.status;
+        unit: root.unit;
+    }
 }

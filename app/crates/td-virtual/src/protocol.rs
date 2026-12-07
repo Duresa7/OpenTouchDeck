@@ -10,7 +10,9 @@ use parking_lot::MutexGuard;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use td_core::{
-    Body, Event, Frame, Item, Orientation, Role, frame::CHUNK_DATA_MAX, layout::UPLOAD_MAX,
+    Body, Event, Frame, Item, Orientation, Role,
+    frame::CHUNK_DATA_MAX,
+    layout::{Action, Page, UPLOAD_MAX},
 };
 use td_link::{
     AssetReason, Capabilities, FrameReader, FrameWriter, Outbound, READ_TICK, Received, SendWindow,
@@ -18,7 +20,22 @@ use td_link::{
     xfer::{ICON_BYTES, LayoutState, crc32},
 };
 
-use crate::{Deck, State as DeckState, Stored, assets, live, parse_slot, slot, slot_name};
+use crate::{
+    Deck, State as DeckState, Stored, WidgetValue, assets, live, parse_slot, slot, slot_name,
+};
+
+// firmware/components/td_ui_core/include/ui_widget_state.h
+const WIDGET_VALUE_BYTES: usize = 24;
+const WIDGET_CAPTION_BYTES: usize = 16;
+
+fn widget_text(input: &str, bytes: usize) -> String {
+    let input = input.split('\0').next().unwrap_or_default();
+    let mut end = input.len().min(bytes);
+    while !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    input[..end].into()
+}
 
 const LINK_TIMEOUT: Duration = Duration::from_secs(5);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -383,12 +400,53 @@ impl DeckState {
             "layout.get" => self.begin_get(request),
             "icon.list" => Ok(self.assets.lock().list_icons(request)),
             "icon.put" => self.begin_icon(request),
+            "widget.set" => self.set_widget(request),
             _ if message.starts_with("v2.") && self.protocol.proto != 2 => {
                 refuse("not-negotiated", "Select protocol 2 first")
             }
             _ if message.starts_with("v2.") => refuse("unsupported", "Unsupported request"),
             _ => refuse("", "unknown message"),
         }
+    }
+
+    fn set_widget(&mut self, request: &Value) -> Reply {
+        #[derive(Deserialize)]
+        struct Set<'a> {
+            tile: &'a str,
+            #[serde(default)]
+            value: &'a str,
+            #[serde(default)]
+            caption: &'a str,
+            bar: Option<f64>,
+            #[serde(default)]
+            stale: bool,
+        }
+
+        let Ok(set) = Set::deserialize(request) else {
+            return refuse("args", "Invalid widget fields");
+        };
+        let bound = self.layout().pages.iter().any(|page| {
+            matches!(page, Page::Grid { tiles, .. } if tiles.iter().any(|tile|
+                tile.id == set.tile && tile.render.is_none()
+                    && matches!(tile.action, Action::Widget { .. })))
+        });
+        if !bound {
+            return refuse("", "unknown tile");
+        }
+        let bar = set
+            .bar
+            .filter(|bar| *bar >= 0.0)
+            .map_or(-1.0, |bar| (bar.min(1.0) * 1000.0).round() / 1000.0);
+        let widget = WidgetValue {
+            value: widget_text(set.value, WIDGET_VALUE_BYTES),
+            caption: widget_text(set.caption, WIDGET_CAPTION_BYTES),
+            bar,
+            stale: set.stale,
+        };
+        let mut reply = json!(widget);
+        reply["tile"] = json!(set.tile);
+        self.widgets.insert(set.tile.into(), widget);
+        Ok(reply)
     }
 
     fn hello(&mut self, request: &Value, report_page: &mut bool) -> Reply {
@@ -433,7 +491,7 @@ impl DeckState {
                 pages: 8,
                 tiles: 64,
                 layout_bytes: UPLOAD_MAX as u32,
-                layout_schemas: vec![1, 2, 3],
+                layout_schemas: vec![1, 2, 3, 4],
                 free_bytes: u32::try_from(self.assets.lock().store.stat().free_bytes)
                     .unwrap_or(u32::MAX),
                 tile_kinds: [
@@ -442,6 +500,7 @@ impl DeckState {
                     "graph",
                     "bar",
                     "now-playing",
+                    "meter",
                     "photo-frame",
                     "clock"
                 ]
@@ -659,6 +718,7 @@ impl DeckState {
         }
         if orientation == deck.orientation {
             deck.live.bind(&layout, Some(&data));
+            deck.widgets.clear();
         }
         deck.slots[slot(orientation)] = Some(Stored {
             bytes: data,

@@ -1,0 +1,103 @@
+{
+  "schema": 4,
+  "name": "Tile styles",
+  "orientation": "landscape",
+  "pages": [
+    {
+      "id": "page",
+      "title": "Page",
+      "kind": "grid",
+      "rows": 1,
+      "cols": 4,
+      "tiles": [
+        {
+          "id": "limits",
+          "label": "5-hour used",
+          "row": 0,
+          "col": 0,
+          "rowSpan": 1,
+          "colSpan": 1,
+          "icon": null,
+          "render": "meter",
+          "style": "bar",
+          "streams": {
+            "value": "number",
+            "caption": "number"
+          },
+          "action": {
+            "type": "widget",
+            "source": "cliproxyapi",
+            "field": "five_hour_pct",
+            "account": ""
+          }
+        },
+        {
+          "id": "cpu",
+          "label": "CPU",
+          "row": 0,
+          "col": 1,
+          "rowSpan": 1,
+          "colSpan": 1,
+          "icon": null,
+          "render": "graph",
+          "unit": "%",
+          "warn": 80.5,
+          "streams": {
+            "value": "number"
+          },
+          "action": {
+            "type": "widget",
+            "source": "this_pc",
+            "field": "cpu_pct",
+            "account": ""
+          }
+        },
+        {
+          "id": "volume",
+          "label": "Volume",
+          "row": 0,
+          "col": 2,
+          "rowSpan": 1,
+          "colSpan": 1,
+          "icon": null,
+          "render": "bar",
+          "streams": {
+            "value": "number",
+            "muted": "number"
+          },
+          "input": true,
+          "action": {
+            "type": "widget",
+            "source": "volume",
+            "field": "level",
+            "account": ""
+          },
+          "style": "rail"
+        },
+        {
+          "id": "playing",
+          "label": "Now playing",
+          "row": 0,
+          "col": 3,
+          "rowSpan": 1,
+          "colSpan": 1,
+          "icon": null,
+          "render": "now-playing",
+          "streams": {
+            "title": "text",
+            "artist": "text",
+            "cover": "image",
+            "state": "number"
+          },
+          "action": {
+            "type": "widget",
+            "source": "media",
+            "field": "title",
+            "account": ""
+          },
+          "style": "poster"
+        }
+      ]
+    }
+  ]
+}

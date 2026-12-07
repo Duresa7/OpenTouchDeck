@@ -193,6 +193,7 @@ mod tests {
             render: None,
             unit: None,
             warn: None,
+            style: None,
             live: Vec::new(),
             asset: None,
             gif: false,

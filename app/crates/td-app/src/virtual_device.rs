@@ -71,6 +71,15 @@ impl Host {
             // restore re-checks again.
             let _ = actions.try_send(windows::WindowAction::RecheckCover(ui.as_weak()));
         });
+        let _ = self.actions.try_send(windows::WindowAction::SetAppearance(
+            crate::screens::scheme(state.appearance()),
+        ));
+        let actions = self.actions.clone();
+        state.on_appearance(move |appearance| {
+            let _ = actions.try_send(windows::WindowAction::SetAppearance(
+                crate::screens::scheme(appearance),
+            ));
+        });
     }
 }
 
@@ -153,8 +162,8 @@ fn render(ui: &crate::VirtualWindow, view: &td_virtual::View) {
     ui.set_idle_photo_height(photo_size.height as f32 / height);
     ui.set_dim_opacity(f32::from(view.overlay.dim_percent) / 100.0);
     ui.set_asleep(matches!(view.overlay.idle, IdleView::Asleep));
-    // The system's animations setting, as the main window follows it.
-    ui.set_reduce_motion(crate::look::reduce_motion());
+    // The system's animations and contrast settings, as the main window follows them.
+    crate::look::apply_virtual(ui);
     ui.set_device_name(view.name.as_str().into());
 
     tiles::render(ui, view);
@@ -390,6 +399,56 @@ mod tests {
         deck.set_name("Kitchen");
         super::render(&ui, &deck.view());
         assert_eq!(ui.get_device_name(), "Kitchen");
+    }
+
+    #[test]
+    fn virtual_window_defaults_to_unknown_appearance_and_follows_scheme_and_contrast() {
+        use slint::{ComponentHandle, language::ColorScheme};
+        crate::ui_tests::init();
+        let main = crate::AppWindow::new().unwrap();
+        let ui = crate::VirtualWindow::new().unwrap();
+        // `changed appearance` runs on the next event loop turn, as it does in the app.
+        let set = |scheme| {
+            ui.set_appearance(scheme);
+            slint::platform::update_timers_and_animations();
+        };
+        assert_eq!(ui.get_appearance(), ColorScheme::Unknown);
+        // Not forced dark: with no app choice it reads the system scheme, as the main window does.
+        assert_eq!(
+            ui.global::<crate::Theme>().get_dark(),
+            main.global::<crate::Theme>().get_dark()
+        );
+
+        set(ColorScheme::Light);
+        assert!(!ui.global::<crate::Theme>().get_dark());
+        set(ColorScheme::Dark);
+        assert!(ui.global::<crate::Theme>().get_dark());
+        set(ColorScheme::Unknown);
+        assert_eq!(ui.get_appearance(), ColorScheme::Unknown);
+        assert_eq!(
+            ui.global::<crate::Theme>().get_dark(),
+            main.global::<crate::Theme>().get_dark()
+        );
+
+        let (deck, _carrier) = td_virtual::Deck::open(
+            "020000000003".into(),
+            "Desk".into(),
+            ScreenSize { w: 800, h: 480 },
+            None,
+        )
+        .unwrap();
+        crate::look::apply(
+            &main,
+            &crate::look::Look {
+                high_contrast: true,
+                ..Default::default()
+            },
+        );
+        super::render(&ui, &deck.view());
+        assert!(ui.global::<crate::Theme>().get_high_contrast());
+        crate::look::apply(&main, &crate::look::Look::default());
+        super::render(&ui, &deck.view());
+        assert!(!ui.global::<crate::Theme>().get_high_contrast());
     }
 
     fn rendered_window() -> crate::VirtualWindow {

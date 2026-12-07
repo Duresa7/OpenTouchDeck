@@ -110,8 +110,20 @@ fn every_old_preset_round_trips_byte_for_byte() {
                     renderer_edit(&summaries, &the_tile(&fresh), &selection, draws_graphs).unwrap();
                 let made = the_tile(&fresh.apply(&edit).unwrap().document);
                 assert_eq!(
-                    (&made.action, made.render, &made.streams, made.input),
-                    (&stored.action, stored.render, &stored.streams, stored.input),
+                    (
+                        &made.action,
+                        made.render,
+                        &made.streams,
+                        &made.style,
+                        made.input
+                    ),
+                    (
+                        &stored.action,
+                        stored.render,
+                        &stored.streams,
+                        &stored.style,
+                        stored.input
+                    ),
                     "{} {}",
                     summary.id,
                     preset.id
@@ -130,6 +142,86 @@ fn every_old_preset_round_trips_byte_for_byte() {
     ] {
         assert!(entries.contains(merged), "{merged} not covered");
     }
+}
+
+#[test]
+fn five_hour_limit_switches_between_meter_graph_number_and_meter() {
+    use std::collections::BTreeMap;
+    use td_core::layout::{StreamType, TileRender};
+
+    let summaries = summaries();
+    let apply_draw = |doc: &Document, entry: &str, draw: Draw, draws_graphs: bool| {
+        let tile = the_tile(doc);
+        let selection = Selection {
+            entry: entry.into(),
+            shows: 0,
+            draw,
+        };
+        let edit = renderer_edit(&summaries, &tile, &selection, draws_graphs).unwrap();
+        doc.apply(&edit).unwrap().document
+    };
+
+    let fresh = one_tile(plain(Action::None));
+    let meter = apply_draw(&fresh, "cliproxyapi:limit5", Draw::Meter, true);
+    let tile = the_tile(&meter);
+    assert_eq!(meter.layout().schema, 4);
+    assert_eq!(tile.render, Some(TileRender::Meter));
+    assert_eq!(tile.style.as_deref(), Some("bar"));
+    assert_eq!(
+        tile.streams,
+        Some(BTreeMap::from([
+            ("value".into(), StreamType::Number),
+            ("caption".into(), StreamType::Number),
+        ]))
+    );
+    assert_eq!(tile.unit, None);
+    assert_eq!(tile.warn, None);
+
+    let graph = apply_draw(&meter, "cliproxyapi:limit5", Draw::Graph, true);
+    let tile = the_tile(&graph);
+    assert_eq!(graph.layout().schema, 3);
+    assert_eq!(tile.render, Some(TileRender::Graph));
+    assert_eq!(tile.style, None);
+    assert_eq!(
+        tile.streams,
+        Some(BTreeMap::from([("value".into(), StreamType::Number)]))
+    );
+    assert_eq!(tile.unit.as_deref(), Some("%"));
+    assert_eq!(tile.warn, None);
+
+    let number = apply_draw(&meter, "cliproxyapi:limit5", Draw::Number, true);
+    let tile = the_tile(&number);
+    assert_eq!(number.layout().schema, 1);
+    assert_eq!(tile.render, None);
+    assert_eq!(tile.style, None);
+    assert_eq!(tile.streams, None);
+    assert_eq!(tile.unit, None);
+    assert_eq!(tile.warn, None);
+
+    // Switching back from Graph to Meter restores the preset's meter byte-for-byte.
+    let back = apply_draw(&graph, "cliproxyapi:limit5", Draw::Meter, true);
+    assert_eq!(the_tile(&back), the_tile(&meter));
+    assert_eq!(
+        back.layout().to_canonical_json(),
+        meter.layout().to_canonical_json()
+    );
+
+    // Without graph support, Graph falls back to a plain Tile.
+    let no_graph = apply_draw(&meter, "cliproxyapi:limit5", Draw::Graph, false);
+    assert_eq!(the_tile(&no_graph).render, None);
+    assert_eq!(the_tile(&no_graph).style, None);
+    assert_eq!(the_tile(&no_graph).streams, None);
+
+    // PC percent meters switch cleanly to Graph and back to their split Meter.
+    let cpu_meter = apply_draw(&fresh, "this_pc:cpu", Draw::Meter, true);
+    assert_eq!(the_tile(&cpu_meter).render, Some(TileRender::Meter));
+    assert_eq!(the_tile(&cpu_meter).style.as_deref(), Some("split"));
+    let cpu_graph = apply_draw(&cpu_meter, "this_pc:cpu", Draw::Graph, true);
+    assert_eq!(the_tile(&cpu_graph).render, Some(TileRender::Graph));
+    assert_eq!(the_tile(&cpu_graph).style, None);
+    assert_eq!(the_tile(&cpu_graph).unit.as_deref(), Some("%"));
+    let cpu_back = apply_draw(&cpu_graph, "this_pc:cpu", Draw::Meter, true);
+    assert_eq!(the_tile(&cpu_back), the_tile(&cpu_meter));
 }
 
 /// A Sticky modifier Tile is a basic action: the picker reads it, shows its own key, and never
