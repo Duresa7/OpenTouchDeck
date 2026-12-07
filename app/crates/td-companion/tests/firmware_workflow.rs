@@ -135,6 +135,18 @@ async fn the_signed_version_must_match_the_firmware_version() {
     assert_refused(include_bytes!("fixtures/signed-wrong-version.tdfw")).await;
 }
 
+#[tokio::test]
+async fn a_near_miss_signed_header_is_refused_without_a_prompt() {
+    let header = b"TD-FIRMWARE-SIGNED-1\n".len();
+    assert_refused(&[b"TD-FIRMWARE-SIGNED-2\n", &SIGNED_NORMAL[header..]].concat()).await;
+    assert_refused(&[b"TD-FIRMWARE-SIGNED-1", &SIGNED_NORMAL[header..]].concat()).await;
+}
+
+#[tokio::test]
+async fn a_zip_behind_a_leading_byte_is_not_treated_as_unsigned() {
+    assert_refused(&[b"\0", NORMAL].concat()).await;
+}
+
 async fn assert_refused(bytes: &[u8]) {
     let mut td = InProcessCompanion::start().await;
     let id = td.plug_device("mocka").await;

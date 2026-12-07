@@ -71,6 +71,11 @@ mod tests {
                 .as_deref(),
             Some("Firmware signature does not verify")
         );
+        // The same text is a real legacy signature, so the refusal comes from the prehash rule.
+        let raw_key = STANDARD.decode(TEST_KEY.trim()).unwrap();
+        let key = PublicKey::decode(std::str::from_utf8(&raw_key).unwrap()).unwrap();
+        let signature = Signature::decode(text).unwrap();
+        assert!(key.verify(TEST_BUNDLE, &signature, true).is_ok());
     }
 
     #[test]
