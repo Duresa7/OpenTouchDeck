@@ -1,0 +1,96 @@
+//! UI strings for the Spotify source. docs/copy.md § Spotify lists every one.
+
+use super::super::model::SpotifyError;
+use std::time::Duration;
+
+pub const SETUP: &str = "Set up Spotify";
+pub const AUTHORIZING: &str = "Waiting for Spotify…";
+pub const CONNECTED: &str = "Connected";
+pub const IDLE: &str = "Nothing playing";
+pub const CLIENT_ID: &str = "Enter the 32-character Client ID from the Spotify Developer Dashboard.";
+pub const RECONNECT: &str = "Spotify needs you to sign in again. Reconnect Spotify.";
+pub const PREMIUM: &str =
+    "Spotify Premium is required for playback controls. Use a Premium account, then reconnect.";
+pub const ACCESS: &str = "Spotify refused access. Check that the app owner has Premium and your account is listed in the Spotify Developer Dashboard, then retry.";
+pub const SCOPE: &str = "Reconnect Spotify to allow this.";
+pub const NO_TARGET: &str = "Open Spotify on a playback device, then retry.";
+pub const QUOTA: &str = "This Spotify developer account reached its request limit. Retry later.";
+pub const TIMEOUT: &str = "Spotify sign-in timed out. Connect Spotify again.";
+pub const CREDENTIALS: &str =
+    "Windows Credential Manager isn't available. Restart Open TouchDeck, then retry.";
+pub const SIGN_IN: &str = "Couldn't sign in to Spotify. Connect Spotify again.";
+pub const BROWSER: &str = "Couldn't open the browser. Open it, then connect Spotify again.";
+pub const DENIED: &str = "Spotify sign-in was declined. Connect Spotify again to allow access.";
+pub const STALE: &str = "What's playing changed. Check it, then retry.";
+pub const NO_RESPONSE: &str = "Spotify didn't respond.";
+pub const UNREACHABLE: &str = "Couldn't reach Spotify. Check the internet connection, then retry.";
+pub const UNAVAILABLE: &str = "This Spotify control isn't available now.";
+pub const PLAYLIST: &str = "Paste a Spotify playlist link or URI.";
+pub const SAVED: &str = "Added to Liked Songs";
+pub const REMOVED: &str = "Removed from Liked Songs";
+
+/// "Spotify received too many requests. Retry in {time}."
+pub fn rate_limited(wait: Duration) -> String {
+    format!(
+        "Spotify received too many requests. Retry in {}.",
+        duration(wait)
+    )
+}
+
+/// "1 second", "30 seconds", "2 minutes".
+pub fn duration(wait: Duration) -> String {
+    let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    if secs < 60 {
+        let secs = secs.max(1);
+        format!("{secs} second{}", if secs == 1 { "" } else { "s" })
+    } else {
+        let minutes = secs.div_ceil(60);
+        format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
+    }
+}
+
+/// The sentence a failed request shows. Rate limits carry their own wait.
+pub fn error(error: SpotifyError) -> String {
+    match error {
+        SpotifyError::Unauthorized | SpotifyError::Reconnect | SpotifyError::InvalidGrant => {
+            RECONNECT.into()
+        }
+        SpotifyError::InsufficientScope => SCOPE.into(),
+        SpotifyError::AccessRefused => ACCESS.into(),
+        SpotifyError::PremiumRequired => PREMIUM.into(),
+        SpotifyError::RateLimited { retry_after } => {
+            rate_limited(retry_after.unwrap_or(super::RATE_LIMIT_DEFAULT))
+        }
+        SpotifyError::QuotaExceeded { .. } => QUOTA.into(),
+        SpotifyError::NoActiveTarget => NO_TARGET.into(),
+        SpotifyError::Idle => IDLE.into(),
+        SpotifyError::Transport | SpotifyError::InvalidResponse => UNREACHABLE.into(),
+        SpotifyError::InvalidClientId => CLIENT_ID.into(),
+        SpotifyError::Credentials | SpotifyError::Storage => CREDENTIALS.into(),
+        SpotifyError::SignIn | SpotifyError::Cancelled => SIGN_IN.into(),
+        SpotifyError::SignInTimeout => TIMEOUT.into(),
+        SpotifyError::Browser => BROWSER.into(),
+        SpotifyError::Denied => DENIED.into(),
+        SpotifyError::Stale => STALE.into(),
+        SpotifyError::InvalidPlaylist => PLAYLIST.into(),
+        SpotifyError::Disabled | SpotifyError::Busy | SpotifyError::Unavailable => {
+            UNAVAILABLE.into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_read_in_whole_units() {
+        assert_eq!(duration(Duration::from_millis(400)), "1 second");
+        assert_eq!(duration(Duration::from_secs(30)), "30 seconds");
+        assert_eq!(duration(Duration::from_secs(61)), "2 minutes");
+        assert_eq!(
+            rate_limited(Duration::from_secs(60)),
+            "Spotify received too many requests. Retry in 1 minute."
+        );
+    }
+}

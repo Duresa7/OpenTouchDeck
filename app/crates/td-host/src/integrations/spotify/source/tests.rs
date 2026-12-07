@@ -1,0 +1,906 @@
+//! Source behaviour on a fake clock with a fake Web API and token source. Nothing here reaches Spotify.
+
+use super::super::model::{
+    BusyAction, ConnectionPhase, PlaybackIntent, PlaybackState, PresetId, RowKey, SavedState,
+    SpotifyError, SpotifyPageIntent, UnavailableReason,
+};
+use super::fake::{FakeClock, Rig, TARGET};
+use super::*;
+use std::time::{Duration, Instant};
+use td_core::live::LiveValue;
+
+const S: fn(u64) -> Duration = Duration::from_secs;
+
+fn rig() -> (Rig, Spotify) {
+    let rig = Rig::default();
+    let spotify = Spotify::manual(rig.deps());
+    (rig, spotify)
+}
+
+fn page(device: &str, surface: Surface, now_playing: bool, up_next: bool) -> VisiblePage {
+    VisiblePage {
+        device_id: device.into(),
+        session: 1,
+        page_id: "p".into(),
+        surface,
+        now_playing,
+        up_next,
+    }
+}
+
+fn show(spotify: &Spotify, pages: Vec<VisiblePage>) {
+    spotify.set_demand(Demand {
+        pages,
+        plugin_preview: false,
+        queue_preview: false,
+    });
+}
+
+fn now_playing(spotify: &Spotify) {
+    show(
+        spotify,
+        vec![page("virtual", Surface::VirtualDevice, true, false)],
+    );
+}
+
+/// Steps the source through `total` of fake time, waking exactly when it asks to.
+fn run_for(clock: &FakeClock, spotify: &Spotify, total: Duration) {
+    let end = clock.now() + total;
+    for _ in 0..10_000 {
+        let next = spotify.engine().step();
+        let now = clock.now();
+        match next {
+            Some(at) if at <= now => continue,
+            Some(at) if at <= end => clock.set(at),
+            _ => {
+                clock.set(end);
+                spotify.engine().step();
+                return;
+            }
+        }
+    }
+    panic!("the source never settled");
+}
+
+fn key(spotify: &Spotify) -> RowKey {
+    spotify.page().playback.key.expect("a playback row")
+}
+
+fn text(spotify: &Spotify, stream: &str) -> String {
+    spotify
+        .live()
+        .into_iter()
+        .find(|sample| sample.stream == stream)
+        .and_then(|sample| match sample.value {
+            LiveValue::Text(text) => Some(text),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn playing(rig: &Rig, spotify: &Spotify) {
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    now_playing(spotify);
+    run_for(&rig.clock, spotify, S(2));
+    assert_eq!(text(spotify, "title"), "Track A");
+}
+
+// ---- Demand ---------------------------------------------------------------------------------------
+
+#[test]
+fn nothing_is_requested_without_a_visible_spotify_tile() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    run_for(&rig.clock, &spotify, S(600));
+    assert_eq!(rig.api.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn the_first_demand_fetches_a_sample_at_once() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    now_playing(&spotify);
+    spotify.engine().step();
+    assert_eq!(rig.api.calls(), ["playback"]);
+    assert_eq!(text(&spotify, "title"), "Track A");
+    assert_eq!(text(&spotify, "artist"), "Fixture Artist");
+}
+
+#[test]
+fn two_visible_pages_share_one_poll_cadence() {
+    let count = |pages: usize| {
+        let (rig, spotify) = rig();
+        rig.api
+            .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+        show(
+            &spotify,
+            (0..pages)
+                .map(|n| page(&format!("virtual-{n}"), Surface::VirtualDevice, true, false))
+                .collect(),
+        );
+        run_for(&rig.clock, &spotify, S(60));
+        rig.api.count("playback")
+    };
+    // 0, 15, 30, 45 and 60 seconds while playing.
+    assert_eq!(count(1), 5);
+    assert_eq!(count(2), 5);
+}
+
+#[test]
+fn paused_and_idle_poll_more_slowly() {
+    let count = |state: Option<PlaybackState>| {
+        let (rig, spotify) = rig();
+        if let Some(state) = state {
+            rig.api.play("spotify:track:fixturea", "Track A", state);
+        }
+        now_playing(&spotify);
+        run_for(&rig.clock, &spotify, S(120));
+        rig.api.count("playback")
+    };
+    assert_eq!(count(Some(PlaybackState::Paused)), 5);
+    assert_eq!(count(None), 3);
+}
+
+#[test]
+fn jitter_stretches_each_interval() {
+    let (rig, spotify) = rig();
+    rig.clock.set_jitter(Duration::from_millis(1500));
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    now_playing(&spotify);
+    run_for(&rig.clock, &spotify, S(32));
+    // 0 and 16.5: the next falls at 33.
+    assert_eq!(rig.api.count("playback"), 2);
+    run_for(&rig.clock, &spotify, S(2));
+    assert_eq!(rig.api.count("playback"), 3);
+}
+
+#[test]
+fn a_page_change_stops_polling_and_the_data_expires() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    show(
+        &spotify,
+        vec![page("virtual", Surface::VirtualDevice, false, false)],
+    );
+    rig.api.take_calls();
+    run_for(&rig.clock, &spotify, CACHE_TTL + S(600));
+    assert_eq!(rig.api.calls(), Vec::<String>::new());
+    assert_eq!(text(&spotify, "title"), "");
+    assert!(!spotify.page().playback.available);
+}
+
+#[test]
+fn a_disconnected_device_leaves_no_demand() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    show(&spotify, Vec::new());
+    rig.api.take_calls();
+    run_for(&rig.clock, &spotify, S(600));
+    assert_eq!(rig.api.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_page_shown_again_soon_waits_for_the_playback_floor() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    show(&spotify, Vec::new());
+    spotify.engine().step();
+    now_playing(&spotify);
+    rig.api.take_calls();
+    run_for(&rig.clock, &spotify, S(2));
+    assert_eq!(rig.api.count("playback"), 0);
+    run_for(&rig.clock, &spotify, S(3));
+    assert_eq!(rig.api.count("playback"), 1);
+}
+
+#[test]
+fn a_physical_device_page_creates_no_demand() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    show(
+        &spotify,
+        vec![page("board", Surface::PhysicalDevice, true, true)],
+    );
+    run_for(&rig.clock, &spotify, S(120));
+    assert_eq!(rig.api.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn off_or_unauthorized_makes_no_calls() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    now_playing(&spotify);
+    for phase in [
+        ConnectionPhase::Setup,
+        ConnectionPhase::Authorizing,
+        ConnectionPhase::Reconnect,
+    ] {
+        rig.tokens.set_phase(phase);
+        run_for(&rig.clock, &spotify, S(120));
+    }
+    rig.tokens.set_phase(ConnectionPhase::Connected);
+    spotify
+        .dispatch(SpotifyPageIntent::SetEnabled(false))
+        .unwrap();
+    run_for(&rig.clock, &spotify, S(120));
+    assert_eq!(rig.api.calls(), Vec::<String>::new());
+    assert!(spotify.live().is_empty());
+}
+
+#[test]
+fn the_plugin_preview_is_demand_and_reads_up_next() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    rig.api.set_up_next(&["Track B"]);
+    spotify
+        .dispatch(SpotifyPageIntent::PreviewVisible(true))
+        .unwrap();
+    run_for(&rig.clock, &spotify, S(3));
+    assert_eq!(rig.api.count("playback"), 1);
+    assert_eq!(rig.api.count("queue"), 1);
+    assert_eq!(spotify.page().up_next[0].title, "Track B");
+    spotify
+        .dispatch(SpotifyPageIntent::PreviewVisible(false))
+        .unwrap();
+    rig.api.take_calls();
+    run_for(&rig.clock, &spotify, S(300));
+    assert_eq!(rig.api.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn up_next_keeps_its_floor_while_visible() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    rig.api.set_up_next(&["Track B", "Track C"]);
+    show(
+        &spotify,
+        vec![page("virtual", Surface::VirtualDevice, false, true)],
+    );
+    run_for(&rig.clock, &spotify, S(2));
+    assert_eq!(text(&spotify, "up_next"), "Track B · Fixture Artist");
+    // A new track asks for Up next again, but not within 30 seconds of the last read.
+    rig.api
+        .play("spotify:track:fixtureb", "Track B", PlaybackState::Playing);
+    run_for(&rig.clock, &spotify, S(25));
+    assert_eq!(rig.api.count("queue"), 1);
+    run_for(&rig.clock, &spotify, S(6));
+    assert_eq!(rig.api.count("queue"), 2);
+    run_for(&rig.clock, &spotify, S(60));
+    assert_eq!(rig.api.count("queue"), 4);
+}
+
+#[test]
+fn saved_state_is_read_on_track_change_only_while_its_control_shows() {
+    let (rig, spotify) = rig();
+    *rig.api.saved.lock().unwrap() = true;
+    playing(&rig, &spotify);
+    run_for(&rig.clock, &spotify, S(60));
+    assert_eq!(rig.api.count("contains"), 0);
+    // Opening the preview reads the shown track once, and each new track once more.
+    spotify
+        .dispatch(SpotifyPageIntent::PreviewVisible(true))
+        .unwrap();
+    run_for(&rig.clock, &spotify, S(3));
+    assert_eq!(rig.api.count("contains"), 1);
+    assert_eq!(spotify.page().playback.saved, SavedState::Saved);
+    rig.api
+        .play("spotify:track:fixtureb", "Track B", PlaybackState::Playing);
+    run_for(&rig.clock, &spotify, S(20));
+    assert_eq!(rig.api.count("contains"), 2);
+    run_for(&rig.clock, &spotify, S(60));
+    assert_eq!(rig.api.count("contains"), 2);
+}
+
+#[test]
+fn targets_load_on_request_with_a_floor() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    spotify.dispatch(SpotifyPageIntent::RefreshTargets).unwrap();
+    run_for(&rig.clock, &spotify, S(2));
+    spotify.dispatch(SpotifyPageIntent::RefreshTargets).unwrap();
+    run_for(&rig.clock, &spotify, S(10));
+    assert_eq!(rig.api.count("devices"), 1);
+    run_for(&rig.clock, &spotify, S(5));
+    assert_eq!(rig.api.count("devices"), 2);
+    assert_eq!(spotify.page().targets.len(), 2);
+}
+
+#[test]
+fn cover_art_is_fetched_once_per_new_art_without_a_token() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    run_for(&rig.clock, &spotify, S(60));
+    assert_eq!(rig.api.count("artwork"), 1);
+    let cover = spotify
+        .live()
+        .into_iter()
+        .find(|sample| sample.stream == "cover")
+        .unwrap();
+    let LiveValue::Image(Some(id)) = cover.value else {
+        panic!("no cover");
+    };
+    assert!(spotify.picture(&id).is_some());
+}
+
+// ---- Progress -------------------------------------------------------------------------------------
+
+#[test]
+fn progress_extrapolates_while_playing_and_stops_at_the_duration() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    rig.api
+        .playback
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .progress = Some(S(190));
+    now_playing(&spotify);
+    spotify.engine().step();
+    rig.clock.advance(S(4));
+    assert_eq!(spotify.page().playback.progress, Some(S(194)));
+    rig.clock.advance(S(30));
+    assert_eq!(spotify.page().playback.progress, Some(S(200)));
+}
+
+#[test]
+fn a_predicted_track_end_polls_early_but_never_within_five_seconds() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    rig.api
+        .playback
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .progress = Some(S(198));
+    now_playing(&spotify);
+    run_for(&rig.clock, &spotify, S(4));
+    assert_eq!(rig.api.count("playback"), 1);
+    run_for(&rig.clock, &spotify, S(1));
+    assert_eq!(rig.api.count("playback"), 2);
+}
+
+// ---- Rate limits and failures --------------------------------------------------------------------
+
+#[test]
+fn a_429_honours_retry_after_plus_jitter_for_reads_and_writes() {
+    let (rig, spotify) = rig();
+    rig.clock.set_jitter(Duration::from_millis(500));
+    playing(&rig, &spotify);
+    let row = key(&spotify);
+    rig.api.fail(SpotifyError::RateLimited {
+        retry_after: Some(S(40)),
+    });
+    rig.api.take_calls();
+    run_for(&rig.clock, &spotify, S(17));
+    assert_eq!(rig.api.calls(), ["playback"]);
+    assert_eq!(spotify.page().phase, ConnectionPhase::RateLimited);
+    assert!(matches!(
+        spotify.dispatch(SpotifyPageIntent::PlaybackAction {
+            key: row,
+            action: PlaybackIntent::Next,
+        }),
+        Err(SpotifyError::RateLimited { .. })
+    ));
+    // The read at 15.5 waits 40 + 0.5: until 56.
+    run_for(&rig.clock, &spotify, S(36));
+    assert_eq!(rig.api.count("playback"), 1);
+    run_for(&rig.clock, &spotify, S(1));
+    assert_eq!(rig.api.count("playback"), 2);
+    assert_eq!(spotify.page().phase, ConnectionPhase::Connected);
+}
+
+#[test]
+fn a_429_without_retry_after_starts_at_30_seconds_and_doubles_to_10_minutes() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    for _ in 0..7 {
+        rig.api
+            .fail(SpotifyError::RateLimited { retry_after: None });
+    }
+    rig.api.take_calls();
+    let mut at = Vec::new();
+    let start = rig.clock.now();
+    let mut seen = 0;
+    while seen < 8 {
+        run_for(&rig.clock, &spotify, S(1));
+        let count = rig.api.count("playback");
+        if count > seen {
+            seen = count;
+            at.push((rig.clock.now() - start).as_secs());
+        }
+    }
+    let gaps: Vec<u64> = at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(gaps, [30, 60, 120, 240, 480, 600, 600]);
+}
+
+#[test]
+fn quota_exceeded_suspends_polling_until_a_manual_retry() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    rig.api
+        .fail(SpotifyError::QuotaExceeded { retry_after: None });
+    rig.api.take_calls();
+    run_for(&rig.clock, &spotify, S(16));
+    assert_eq!(rig.api.calls(), ["playback"]);
+    assert!(matches!(
+        spotify.dispatch(SpotifyPageIntent::Retry),
+        Err(SpotifyError::RateLimited { .. })
+    ));
+    run_for(&rig.clock, &spotify, S(3600));
+    assert_eq!(rig.api.calls(), ["playback"]);
+    let page = spotify.page();
+    assert_eq!(page.phase, ConnectionPhase::Quota);
+    assert!(page.can_retry);
+    spotify.dispatch(SpotifyPageIntent::Retry).unwrap();
+    spotify.engine().step();
+    assert_eq!(rig.api.calls(), ["playback", "playback"]);
+    assert_eq!(spotify.page().phase, ConnectionPhase::Connected);
+}
+
+#[test]
+fn transient_failures_back_off_from_5_to_120_seconds() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    for _ in 0..7 {
+        rig.api.fail(SpotifyError::Transport);
+    }
+    rig.api.take_calls();
+    let start = rig.clock.now();
+    let (mut at, mut seen) = (Vec::new(), 0);
+    while seen < 8 {
+        run_for(&rig.clock, &spotify, S(1));
+        let count = rig.api.count("playback");
+        if count > seen {
+            seen = count;
+            at.push((rig.clock.now() - start).as_secs());
+        }
+    }
+    let gaps: Vec<u64> = at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(gaps, [5, 10, 20, 40, 80, 120, 120]);
+    assert!(!spotify.page().playback.stale);
+}
+
+#[test]
+fn a_cooldown_ends_with_one_request_and_no_catch_up() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    rig.api.set_up_next(&["Track B"]);
+    now_playing(&spotify);
+    run_for(&rig.clock, &spotify, S(2));
+    rig.api.fail(SpotifyError::RateLimited {
+        retry_after: Some(S(300)),
+    });
+    rig.api.take_calls();
+    run_for(&rig.clock, &spotify, S(14));
+    assert_eq!(rig.api.calls(), ["playback"]);
+    // 20 intervals were missed. One request goes when the cooldown ends, the next one interval later.
+    run_for(&rig.clock, &spotify, S(300));
+    assert_eq!(rig.api.calls(), ["playback", "playback"]);
+    run_for(&rig.clock, &spotify, S(13));
+    assert_eq!(rig.api.count("playback"), 2);
+    run_for(&rig.clock, &spotify, S(1));
+    assert_eq!(rig.api.count("playback"), 3);
+}
+
+#[test]
+fn an_explicit_401_refreshes_once_and_retries_once() {
+    let (rig, spotify) = rig();
+    rig.api
+        .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+    rig.api.fail(SpotifyError::Unauthorized);
+    now_playing(&spotify);
+    spotify.engine().step();
+    assert_eq!(rig.tokens.calls(), ["set_enabled true", "on_unauthorized"]);
+    assert_eq!(rig.api.calls(), ["playback", "playback"]);
+    assert_eq!(text(&spotify, "title"), "Track A");
+    run_for(&rig.clock, &spotify, S(2));
+    rig.api.fail(SpotifyError::Unauthorized);
+    rig.api.fail(SpotifyError::Unauthorized);
+    run_for(&rig.clock, &spotify, S(13));
+    assert_eq!(rig.api.count("playback"), 4);
+    run_for(&rig.clock, &spotify, S(600));
+    assert_eq!(rig.api.count("playback"), 4);
+    assert_eq!(spotify.page().phase, ConnectionPhase::Error);
+}
+
+// ---- Actions --------------------------------------------------------------------------------------
+
+#[test]
+fn an_action_goes_to_the_shown_target_and_reconciles_once() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    rig.api.take_calls();
+    spotify
+        .dispatch(SpotifyPageIntent::PlaybackAction {
+            key: key(&spotify),
+            action: PlaybackIntent::PlayPause,
+        })
+        .unwrap();
+    assert_eq!(spotify.page().busy_action, Some(BusyAction::Playback));
+    run_for(&rig.clock, &spotify, S(10));
+    assert_eq!(
+        rig.api.calls(),
+        [format!("pause {TARGET}"), "playback".into()]
+    );
+    assert!(!spotify.page().playback.playing);
+}
+
+#[test]
+fn a_tap_on_a_track_that_already_changed_is_refused() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    let shown = key(&spotify);
+    rig.api
+        .play("spotify:track:fixtureb", "Track B", PlaybackState::Playing);
+    run_for(&rig.clock, &spotify, S(15));
+    rig.api.take_calls();
+    assert_eq!(
+        spotify.dispatch(SpotifyPageIntent::PlaybackAction {
+            key: shown,
+            action: PlaybackIntent::Next,
+        }),
+        Err(SpotifyError::Stale)
+    );
+    assert_eq!(
+        spotify.dispatch(SpotifyPageIntent::SetSaved {
+            key: shown,
+            saved: true,
+        }),
+        Err(SpotifyError::Stale)
+    );
+    run_for(&rig.clock, &spotify, S(1));
+    assert_eq!(rig.api.count("next"), 0);
+    assert_eq!(rig.api.count("save"), 0);
+}
+
+#[test]
+fn a_second_skip_on_the_same_track_is_superseded() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    let shown = key(&spotify);
+    for _ in 0..2 {
+        spotify
+            .dispatch(SpotifyPageIntent::PlaybackAction {
+                key: shown,
+                action: PlaybackIntent::Next,
+            })
+            .unwrap();
+    }
+    rig.api.take_calls();
+    run_for(&rig.clock, &spotify, S(1));
+    assert_eq!(rig.api.count("next"), 1);
+    let notice = spotify.page().notice.unwrap();
+    assert_eq!(notice.message, copy::STALE);
+}
+
+#[test]
+fn volume_changes_coalesce_into_the_newest_level() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    let shown = key(&spotify);
+    for percent in [10, 20, 30, 140] {
+        spotify
+            .dispatch(SpotifyPageIntent::SetVolume {
+                key: shown,
+                percent,
+            })
+            .unwrap();
+    }
+    assert_eq!(spotify.page().playback.volume_percent, Some(100));
+    rig.api.take_calls();
+    spotify.engine().step();
+    assert_eq!(rig.api.calls(), ["volume 100"]);
+}
+
+#[test]
+fn commands_run_one_at_a_time_in_order() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    let shown = key(&spotify);
+    spotify
+        .dispatch(SpotifyPageIntent::PlaybackAction {
+            key: shown,
+            action: PlaybackIntent::Shuffle(true),
+        })
+        .unwrap();
+    spotify
+        .dispatch(SpotifyPageIntent::PlaybackAction {
+            key: shown,
+            action: PlaybackIntent::Repeat(super::super::model::RepeatMode::Track),
+        })
+        .unwrap();
+    rig.api.take_calls();
+    spotify.engine().step();
+    assert_eq!(rig.api.calls(), ["shuffle true"]);
+    spotify.engine().step();
+    assert_eq!(rig.api.calls(), ["shuffle true", "repeat track"]);
+}
+
+#[test]
+fn a_failed_write_is_never_replayed() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    rig.api.fail(SpotifyError::Transport);
+    spotify
+        .dispatch(SpotifyPageIntent::PlaybackAction {
+            key: key(&spotify),
+            action: PlaybackIntent::Next,
+        })
+        .unwrap();
+    rig.api.take_calls();
+    run_for(&rig.clock, &spotify, S(60));
+    assert_eq!(rig.api.count("next"), 1);
+    assert_eq!(spotify.page().notice.unwrap().message, copy::UNREACHABLE);
+}
+
+#[test]
+fn transfer_and_playlists_resolve_rows_against_the_current_view() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    spotify.dispatch(SpotifyPageIntent::RefreshTargets).unwrap();
+    run_for(&rig.clock, &spotify, S(2));
+    let page = spotify.page();
+    let speaker = page.targets[1].key;
+    assert!(page.targets[1].can_transfer);
+    spotify
+        .dispatch(SpotifyPageIntent::SetPlaylist {
+            label: "Focus".into(),
+            uri: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=fixture".into(),
+        })
+        .unwrap();
+    let shortcut = spotify.page().playlists[0].key;
+    spotify
+        .dispatch(SpotifyPageIntent::StartPlaylist {
+            shortcut,
+            target: speaker,
+        })
+        .unwrap();
+    rig.api.take_calls();
+    run_for(&rig.clock, &spotify, S(1));
+    assert_eq!(
+        rig.api.calls()[0],
+        "start fixture-speaker spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"
+    );
+    // A changed target list makes the old row stale.
+    rig.api.targets.lock().unwrap().pop();
+    run_for(&rig.clock, &spotify, S(20));
+    spotify.dispatch(SpotifyPageIntent::RefreshTargets).unwrap();
+    run_for(&rig.clock, &spotify, S(2));
+    assert_eq!(
+        spotify.dispatch(SpotifyPageIntent::TransferPlayback(speaker)),
+        Err(SpotifyError::Stale)
+    );
+    assert_eq!(
+        spotify
+            .settings_for_test()
+            .playlists
+            .first()
+            .map(|p| p.uri.0.clone()),
+        Some("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M".into())
+    );
+}
+
+#[test]
+fn likes_need_the_library_scope_and_confirm_with_a_notice() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    rig.tokens
+        .scopes
+        .lock()
+        .unwrap()
+        .remove("user-library-modify");
+    assert_eq!(
+        spotify.dispatch(SpotifyPageIntent::SetSaved {
+            key: key(&spotify),
+            saved: true,
+        }),
+        Err(SpotifyError::InsufficientScope)
+    );
+    rig.tokens
+        .scopes
+        .lock()
+        .unwrap()
+        .insert("user-library-modify".into());
+    spotify
+        .dispatch(SpotifyPageIntent::SetSaved {
+            key: key(&spotify),
+            saved: true,
+        })
+        .unwrap();
+    run_for(&rig.clock, &spotify, S(1));
+    assert_eq!(rig.api.count("save"), 1);
+    let page = spotify.page();
+    assert_eq!(page.playback.saved, SavedState::Saved);
+    assert_eq!(page.notice.unwrap().message, copy::SAVED);
+}
+
+#[test]
+fn a_device_press_waits_for_spotify() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    let spotify = std::sync::Arc::new(spotify);
+    let pressing = spotify.clone();
+    let press = std::thread::spawn(move || {
+        crate::integrations::Control::act(&*pressing, "", "next", S(5))
+    });
+    let deadline = Instant::now() + S(5);
+    while rig.api.count("next") == 0 && Instant::now() < deadline {
+        spotify.engine().step();
+        std::thread::yield_now();
+    }
+    assert_eq!(press.join().unwrap(), Ok(()));
+    assert_eq!(
+        crate::integrations::Control::act(&*spotify, "", "mute", S(1)),
+        Err(crate::integrations::ControlError::UnknownAction)
+    );
+}
+
+// ---- Account lifecycle ----------------------------------------------------------------------------
+
+#[test]
+fn disconnect_clears_every_value_and_stops_traffic() {
+    let (rig, spotify) = rig();
+    rig.api.set_up_next(&["Track B"]);
+    spotify
+        .dispatch(SpotifyPageIntent::PreviewVisible(true))
+        .unwrap();
+    playing(&rig, &spotify);
+    spotify.dispatch(SpotifyPageIntent::RefreshTargets).unwrap();
+    run_for(&rig.clock, &spotify, S(5));
+    let before = spotify.live()[0].sample;
+    spotify.dispatch(SpotifyPageIntent::Disconnect).unwrap();
+    assert!(rig.tokens.calls().contains(&"disconnect".to_owned()));
+    let page = spotify.page();
+    assert!(!page.playback.available);
+    assert!(page.up_next.is_empty() && page.targets.is_empty());
+    assert_eq!(page.playback.cover, None);
+    let live = spotify.live();
+    assert!(live[0].sample > before);
+    assert_eq!(text(&spotify, "title"), "");
+    assert_eq!(text(&spotify, "up_next"), "");
+    rig.api.take_calls();
+    run_for(&rig.clock, &spotify, S(600));
+    assert_eq!(rig.api.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_result_that_lands_after_disconnect_is_dropped() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    let shown = key(&spotify);
+    spotify
+        .dispatch(SpotifyPageIntent::PlaybackAction {
+            key: shown,
+            action: PlaybackIntent::Next,
+        })
+        .unwrap();
+    spotify.dispatch(SpotifyPageIntent::Disconnect).unwrap();
+    rig.tokens.set_phase(ConnectionPhase::Connected);
+    rig.api.take_calls();
+    spotify.engine().step();
+    assert_eq!(rig.api.count("next"), 0);
+}
+
+#[test]
+fn a_new_client_id_drops_the_old_grant_and_an_invalid_one_is_kept_as_a_draft() {
+    let (rig, spotify) = rig();
+    playing(&rig, &spotify);
+    assert_eq!(
+        spotify.dispatch(SpotifyPageIntent::EditClientId("not an id".into())),
+        Err(SpotifyError::InvalidClientId)
+    );
+    let page = spotify.page();
+    assert_eq!(page.client_id, "not an id");
+    assert_eq!(page.client_id_error.as_deref(), Some(copy::CLIENT_ID));
+    assert_eq!(
+        rig.settings.0.lock().unwrap().client_id,
+        fake::CLIENT_ID,
+        "an invalid edit is not saved"
+    );
+    spotify
+        .dispatch(SpotifyPageIntent::EditClientId(
+            "fedcba9876543210fedcba9876543210".into(),
+        ))
+        .unwrap();
+    assert!(rig.tokens.calls().contains(&"disconnect".to_owned()));
+    assert!(!spotify.page().playback.available);
+    spotify.dispatch(SpotifyPageIntent::Connect).unwrap();
+    assert!(
+        rig.tokens
+            .calls()
+            .contains(&"connect fedcba9876543210fedcba9876543210".to_owned())
+    );
+}
+
+#[test]
+fn the_page_reports_setup_phases_and_presets() {
+    let (rig, spotify) = rig();
+    rig.tokens.set_phase(ConnectionPhase::Setup);
+    let page = spotify.page();
+    assert_eq!(page.status, copy::SETUP);
+    assert!(page.can_connect && !page.can_disconnect);
+    assert_eq!(page.presets[0].id, PresetId::NowPlaying);
+    assert_eq!(
+        page.presets[1].reason,
+        Some(UnavailableReason::UntilConnected)
+    );
+    rig.tokens.set_phase(ConnectionPhase::Authorizing);
+    assert_eq!(spotify.page().status, copy::AUTHORIZING);
+    rig.tokens.set_phase(ConnectionPhase::Connected);
+    let page = spotify.page();
+    assert_eq!(page.status, copy::CONNECTED);
+    assert!(page.presets.iter().all(|preset| preset.eligible));
+    spotify
+        .dispatch(SpotifyPageIntent::SetEnabled(false))
+        .unwrap();
+    assert_eq!(spotify.page().phase, ConnectionPhase::Off);
+    assert!(!rig.settings.0.lock().unwrap().enabled);
+}
+
+// ---- Device gating and inputs ---------------------------------------------------------------------
+
+#[test]
+fn spotify_tiles_are_only_eligible_on_the_pc_and_virtual_device() {
+    let tile = |source: &str| -> Tile {
+        serde_json::from_value(serde_json::json!({
+            "id": "t", "label": "", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 1, "icon": null,
+            "action": {"type": "widget", "source": source, "account": "", "field": "title"},
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        tile_eligibility(&tile(ID), Surface::PhysicalDevice),
+        Err(UnavailableReason::PhysicalDevice)
+    );
+    assert_eq!(tile_eligibility(&tile(ID), Surface::VirtualDevice), Ok(()));
+    assert_eq!(tile_eligibility(&tile(ID), Surface::Pc), Ok(()));
+    assert_eq!(tile_eligibility(&tile("media"), Surface::PhysicalDevice), Ok(()));
+    assert_eq!(tile_demand(&tile(ID)), Some((true, false)));
+    assert_eq!(tile_demand(&tile("media")), None);
+}
+
+#[test]
+fn playlist_links_and_client_ids_are_validated() {
+    let id = "37i9dQZF1DXcBWIGoYBM5M";
+    for input in [
+        format!("spotify:playlist:{id}"),
+        format!("https://open.spotify.com/playlist/{id}"),
+        format!("https://open.spotify.com/intl-de/playlist/{id}?si=fixture"),
+    ] {
+        assert_eq!(
+            normalize_playlist(&input).map(|uri| uri.0),
+            Some(format!("spotify:playlist:{id}")),
+            "{input}"
+        );
+    }
+    for input in [
+        format!("http://open.spotify.com/playlist/{id}"),
+        format!("https://example.com/playlist/{id}"),
+        format!("https://open.spotify.com/album/{id}"),
+        "spotify:playlist:short".into(),
+    ] {
+        assert_eq!(normalize_playlist(&input), None, "{input}");
+    }
+    assert!(valid_client_id(fake::CLIENT_ID));
+    assert!(!valid_client_id("0123"));
+    assert!(!valid_client_id("0123456789abcdef0123456789abcdeg"));
+}
+
+impl Spotify {
+    fn settings_for_test(&self) -> SpotifySettings {
+        self.engine.settings()
+    }
+}

@@ -149,6 +149,10 @@ pub trait Integration: Send {
     fn control(&self) -> Option<Arc<dyn Control>> {
         None
     }
+    /// The Spotify source, for the Companion's Page demand and Plugin page. Only Spotify has one.
+    fn spotify(&self) -> Option<Arc<spotify::source::Spotify>> {
+        None
+    }
 }
 /// What a Device asks of an Integration, without the registry lock. It starts no process, and no API route
 /// reaches it: only a Device's press `part` and `v2.input` do.
@@ -226,6 +230,9 @@ impl Registry {
             .iter()
             .filter_map(|(id, i)| i.control().map(|c| (id.clone(), c)))
             .collect()
+    }
+    pub fn spotify(&self) -> Option<Arc<spotify::source::Spotify>> {
+        self.0.values().find_map(|i| i.spotify())
     }
     pub fn list(&self) -> Vec<IntegrationSummary> {
         self.0.values().map(|i| i.summary()).collect()
@@ -307,7 +314,7 @@ mod tests {
         let registry = Registry::new(env).unwrap();
         assert!(!registry.0.is_empty());
         for (id, integration) in &registry.0 {
-            if id == "media" || id == "volume" {
+            if id == "media" || id == "volume" || id == spotify::ID {
                 continue;
             }
             assert!(integration.control().is_none(), "{id}");

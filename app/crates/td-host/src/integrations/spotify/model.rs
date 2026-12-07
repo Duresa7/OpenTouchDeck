@@ -249,9 +249,7 @@ pub enum UnavailableReason {
 impl UnavailableReason {
     pub fn message(self) -> &'static str {
         match self {
-            Self::PhysicalDevice => {
-                "Spotify Tiles are available on this PC and the Virtual Device."
-            }
+            Self::PhysicalDevice => "Spotify Tiles work only on the Virtual Device.",
             Self::TileTooSmall => "Choose a larger Tile to fit the Spotify mark and track link.",
             Self::UntilConnected => "Connect Spotify to use this Tile.",
         }

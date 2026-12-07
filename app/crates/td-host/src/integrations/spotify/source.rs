@@ -2,18 +2,48 @@
 
 use super::{
     ID,
-    model::{SpotifyError, SpotifyPageIntent, SpotifyPageModel, UnavailableReason},
+    api::SpotifyApi,
+    model::{
+        Artwork, ConnectDeviceId, ConnectTarget, ConnectionPhase, ItemUri, PlaybackQueue,
+        PlaybackSnapshot, PlaylistUri, RepeatMode, SpotifyError, SpotifyPageIntent,
+        SpotifyPageModel, UnavailableReason,
+    },
+    tokens::{AccessToken, TokenSource},
 };
 use crate::{
     integrations::{
-        ConfigField, Delivery, Environment, Error, Integration, IntegrationStatus,
-        IntegrationSummary, IntegrationView, Registration,
+        ConfigField, Control, ControlError, DataStream, Delivery, Environment, Error, Integration,
+        IntegrationStatus, IntegrationSummary, IntegrationView, LiveSample, PresetTile,
+        Registration,
     },
     sources::Reading,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use td_core::layout::{Action, Tile};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc, Condvar, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use td_core::layout::{Action, StreamType, Tile, TileRender};
+use url::Url;
+
+pub mod copy;
+mod engine;
+pub mod fake;
+#[cfg(test)]
+mod tests;
+
+pub use engine::{
+    BACKOFF_MAX, BACKOFF_MIN, CACHE_TTL, Clock, Deps, Done, Engine, FileSettings, HEARTBEAT,
+    IDLE_INTERVAL, LIVE_TTL_MS, MemorySettings, PAUSED_INTERVAL, PLAYBACK_FLOOR, PLAYING_INTERVAL,
+    POLL_JITTER, QUEUE_FLOOR, RATE_LIMIT_CAP, RATE_LIMIT_DEFAULT, RECONCILE_DELAY,
+    REQUEST_SPACING, RETRY_AFTER_JITTER, SettingsStore, SystemClock, TARGETS_FLOOR, extrapolate,
+    normalize_playlist, valid_client_id,
+};
 
 /// One switch for physical Device delivery and controls. Enable only after the
 /// Spotify Terms decision and an attributed renderer for those Devices.
@@ -94,21 +124,192 @@ pub trait SpotifySource: Send + Sync {
     fn dispatch(&self, intent: SpotifyPageIntent) -> Result<(), SpotifyError>;
 }
 
-/// Replaced by the source implementation when authorization and polling are wired.
-struct SpotifyRegistration;
+/// The Integration stream a Tile binds that makes it an Up next Tile.
+pub const UP_NEXT_STREAM: &str = "up_next";
+const NOW_PLAYING_STREAMS: [&str; 4] = ["title", "artist", "cover", "state"];
 
-impl Integration for SpotifyRegistration {
+/// What a Spotify Tile on a visible Page asks for: `(now_playing, up_next)`.
+pub fn tile_demand(tile: &Tile) -> Option<(bool, bool)> {
+    let Action::Widget { source, field, .. } = &tile.action else {
+        return None;
+    };
+    if source != ID {
+        return None;
+    }
+    let up_next = field == UP_NEXT_STREAM;
+    let now_playing = tile.render == Some(TileRender::NowPlaying)
+        || NOW_PLAYING_STREAMS.contains(&field.as_str());
+    Some((now_playing, up_next))
+}
+
+/// The Spotify source: one account's scheduler, worker thread and action pipeline. The Companion reaches it through
+/// the registry for demand and the Plugin page, and through [`Control`] for Live tiles and Device presses.
+pub struct Spotify {
+    engine: Arc<Engine>,
+    worker: Option<Arc<Signal>>,
+}
+
+#[derive(Default)]
+struct Signal {
+    poked: Mutex<bool>,
+    wake: Condvar,
+    stop: AtomicBool,
+}
+
+impl Spotify {
+    /// A source driven by the caller's [`Engine::step`], for tests on a fake clock.
+    pub fn manual(deps: Deps) -> Self {
+        Self {
+            engine: Arc::new(Engine::new(deps)),
+            worker: None,
+        }
+    }
+
+    /// A source with its own worker thread. The worker sleeps until the next due request or a change.
+    pub fn start(deps: Deps) -> Self {
+        let engine = Arc::new(Engine::new(deps));
+        let signal = Arc::new(Signal::default());
+        let poke = Arc::downgrade(&signal);
+        engine.set_worker(Arc::new(move || {
+            if let Some(signal) = poke.upgrade() {
+                *signal.poked.lock().unwrap() = true;
+                signal.wake.notify_one();
+            }
+        }));
+        let weak = Arc::downgrade(&engine);
+        let worker = signal.clone();
+        std::thread::Builder::new()
+            .name("spotify".into())
+            .spawn(move || run(weak, worker))
+            .expect("the Spotify worker thread starts");
+        Self {
+            engine,
+            worker: Some(signal),
+        }
+    }
+
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+}
+
+fn run(engine: Weak<Engine>, signal: Arc<Signal>) {
+    while !signal.stop.load(Ordering::Acquire) {
+        let Some(next) = engine.upgrade().map(|engine| engine.step()) else {
+            break;
+        };
+        let mut poked = signal.poked.lock().unwrap();
+        while !*poked && !signal.stop.load(Ordering::Acquire) {
+            match next {
+                Some(at) => {
+                    let wait = at.saturating_duration_since(std::time::Instant::now());
+                    if wait.is_zero() {
+                        break;
+                    }
+                    poked = signal.wake.wait_timeout(poked, wait).unwrap().0;
+                    if std::time::Instant::now() >= at {
+                        break;
+                    }
+                }
+                None => poked = signal.wake.wait(poked).unwrap(),
+            }
+        }
+        *poked = false;
+    }
+}
+
+impl Drop for Spotify {
+    fn drop(&mut self) {
+        if let Some(signal) = &self.worker {
+            signal.stop.store(true, Ordering::Release);
+            signal.wake.notify_one();
+        }
+    }
+}
+
+impl SpotifySource for Spotify {
+    fn set_demand(&self, demand: Demand) {
+        self.engine.set_demand(demand);
+    }
+
+    fn page(&self) -> SpotifyPageModel {
+        self.engine.page()
+    }
+
+    fn dispatch(&self, intent: SpotifyPageIntent) -> Result<(), SpotifyError> {
+        self.engine.dispatch(intent)
+    }
+}
+
+impl Control for Spotify {
+    fn live(&self) -> Vec<LiveSample> {
+        self.engine.live()
+    }
+
+    fn subscribe(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.engine.subscribe(wake);
+    }
+
+    fn act(&self, account: &str, action: &str, timeout: Duration) -> Result<(), ControlError> {
+        if !account.is_empty() {
+            return Err(ControlError::UnknownAccount);
+        }
+        if !matches!(action, "previous" | "play_pause" | "next") {
+            return Err(ControlError::UnknownAction);
+        }
+        self.engine
+            .act(action, timeout)
+            .map_err(|error| ControlError::Unavailable(control_message(error)))
+    }
+
+    fn set(&self, account: &str, _: &str, _: f64) -> Result<(), ControlError> {
+        Err(if account.is_empty() {
+            ControlError::NotSettable
+        } else {
+            ControlError::UnknownAccount
+        })
+    }
+
+    fn picture(&self, id: &str) -> Option<Arc<[u8]>> {
+        self.engine.picture(id)
+    }
+}
+
+fn control_message(error: SpotifyError) -> String {
+    match error {
+        SpotifyError::Transport => copy::NO_RESPONSE.into(),
+        SpotifyError::Idle => "Nothing is playing.".into(),
+        error => copy::error(error),
+    }
+}
+
+/// The registry entry. Settings persist through the source; the grant stays with [`TokenSource`].
+struct Registered {
+    spotify: Arc<Spotify>,
+    delivery: BTreeMap<String, Delivery>,
+}
+
+impl Integration for Registered {
     fn summary(&self) -> IntegrationSummary {
+        let settings = self.spotify.engine.settings();
+        let phase = self.spotify.engine.phase();
+        let (state, message) = match phase {
+            ConnectionPhase::Off => ("off", None),
+            ConnectionPhase::Setup => ("not_configured", None),
+            ConnectionPhase::Authorizing => ("connecting", None),
+            ConnectionPhase::Connected => ("ok", None),
+            _ => ("error", Some(self.spotify.engine.page().status)),
+        };
         IntegrationSummary {
             revision: 0,
             id: ID.into(),
             name: "Spotify".into(),
             icon: ID.into(),
-            enabled: false,
+            enabled: settings.enabled,
             status: IntegrationStatus {
-                state: "off".into(),
-                message: None,
-                delivery: Vec::new(),
+                state: state.into(),
+                message,
+                delivery: self.delivery.values().cloned().collect(),
             },
             config_schema: vec![
                 ConfigField {
@@ -122,25 +323,81 @@ impl Integration for SpotifyRegistration {
                     secret: false,
                 },
             ],
-            streams: Vec::new(),
-            actions: Vec::new(),
-            presets: Vec::new(),
+            streams: [
+                ("title", "text"),
+                ("artist", "text"),
+                ("cover", "image"),
+                ("state", "numeric"),
+                (UP_NEXT_STREAM, "text"),
+            ]
+            .into_iter()
+            .map(|(id, kind)| DataStream {
+                id: id.into(),
+                kind: kind.into(),
+                unit: None,
+                settable: false,
+            })
+            .collect(),
+            actions: ["previous", "play_pause", "next"].map(String::from).into(),
+            presets: vec![
+                PresetTile {
+                    id: "now_playing".into(),
+                    name: "Now playing".into(),
+                    action: json!({"type":"widget","source":ID,"account":"","field":"title"}),
+                    render: Some(TileRender::NowPlaying),
+                    streams: Some(BTreeMap::from([
+                        ("title".into(), StreamType::Text),
+                        ("artist".into(), StreamType::Text),
+                        ("cover".into(), StreamType::Image),
+                        ("state".into(), StreamType::Number),
+                    ])),
+                    input: false,
+                },
+                PresetTile {
+                    id: UP_NEXT_STREAM.into(),
+                    name: "Up next".into(),
+                    action: json!({"type":"widget","source":ID,"account":"","field":UP_NEXT_STREAM}),
+                    render: None,
+                    streams: None,
+                    input: false,
+                },
+            ],
         }
     }
 
     fn view(&self) -> Result<IntegrationView, Error> {
+        let settings = self.spotify.engine.settings();
         Ok(IntegrationView {
             detail: None,
             summary: self.summary(),
-            config: json!({"enabled": false, "client_id": ""}),
+            config: json!({"enabled": settings.enabled, "client_id": settings.client_id}),
             secrets: Default::default(),
         })
     }
 
     fn configure(&mut self, config: Value) -> Result<IntegrationView, Error> {
-        if config != self.view()?.config {
-            return Err(Error::ConfigInvalid);
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Config {
+            enabled: bool,
+            #[serde(default)]
+            client_id: String,
         }
+        let config: Config = serde_json::from_value(config).map_err(|_| Error::ConfigInvalid)?;
+        if !config.client_id.trim().is_empty() && !valid_client_id(config.client_id.trim()) {
+            return Err(Error::ConfigField {
+                field: "client_id",
+                message: copy::CLIENT_ID,
+            });
+        }
+        self.spotify
+            .engine
+            .configure(config.enabled, &config.client_id)
+            .map_err(|error| match error {
+                SpotifyError::Storage => Error::Storage,
+                SpotifyError::Credentials => Error::Credentials,
+                _ => Error::ConfigInvalid,
+            })?;
         self.view()
     }
 
@@ -152,16 +409,148 @@ impl Integration for SpotifyRegistration {
         Err(Error::ConfigInvalid)
     }
 
-    fn refresh(&mut self) {}
+    fn refresh(&mut self) {
+        let _ = self.spotify.engine.dispatch(SpotifyPageIntent::Retry);
+    }
+
     fn tick(&mut self) {}
+
     fn readings(&self) -> Vec<Reading> {
         Vec::new()
     }
-    fn delivered(&mut self, _: Delivery) {}
+
+    fn live(&self) -> Vec<LiveSample> {
+        self.spotify.engine.live()
+    }
+
+    fn delivered(&mut self, delivery: Delivery) {
+        self.delivery.insert(delivery.device.clone(), delivery);
+    }
+
+    fn control(&self) -> Option<Arc<dyn Control>> {
+        Some(self.spotify.clone())
+    }
+
+    fn spotify(&self) -> Option<Arc<Spotify>> {
+        Some(self.spotify.clone())
+    }
 }
 
-fn create(_: &Environment) -> Result<Box<dyn Integration>, Error> {
-    Ok(Box::new(SpotifyRegistration))
+/// Stands in for the OAuth flow and Web API client until they are wired in: Setup, and every request refused.
+struct Unwired;
+
+impl TokenSource for Unwired {
+    fn access_token(&self) -> Result<AccessToken, SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn on_unauthorized(&self, _: &AccessToken) -> Result<AccessToken, SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn connect(&self, _: &str) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn cancel(&self) {}
+    fn disconnect(&self) -> Result<(), SpotifyError> {
+        Ok(())
+    }
+    fn set_enabled(&self, _: bool) {}
+    fn phase(&self) -> ConnectionPhase {
+        ConnectionPhase::Setup
+    }
+    fn granted_scopes(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+}
+
+impl SpotifyApi for Unwired {
+    fn playback(&self, _: &AccessToken) -> Result<PlaybackSnapshot, SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn queue(&self, _: &AccessToken) -> Result<PlaybackQueue, SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn devices(&self, _: &AccessToken) -> Result<Vec<ConnectTarget>, SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn transfer(&self, _: &AccessToken, _: &ConnectDeviceId) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn play(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn pause(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn next(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn previous(&self, _: &AccessToken, _: Option<&ConnectDeviceId>) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn shuffle(
+        &self,
+        _: &AccessToken,
+        _: Option<&ConnectDeviceId>,
+        _: bool,
+    ) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn repeat(
+        &self,
+        _: &AccessToken,
+        _: Option<&ConnectDeviceId>,
+        _: RepeatMode,
+    ) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn volume(
+        &self,
+        _: &AccessToken,
+        _: Option<&ConnectDeviceId>,
+        _: u8,
+    ) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn start_context(
+        &self,
+        _: &AccessToken,
+        _: &ConnectDeviceId,
+        _: &PlaylistUri,
+    ) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn save(&self, _: &AccessToken, _: &ItemUri) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn remove(&self, _: &AccessToken, _: &ItemUri) -> Result<(), SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn contains(&self, _: &AccessToken, _: &ItemUri) -> Result<bool, SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+    fn artwork(&self, _: &Url) -> Result<Artwork, SpotifyError> {
+        Err(SpotifyError::Unavailable)
+    }
+}
+
+fn create(env: &Environment) -> Result<Box<dyn Integration>, Error> {
+    let settings: Arc<dyn SettingsStore> = match &env.config_file {
+        Some(file) => Arc::new(FileSettings(file.with_file_name("spotify.json"))),
+        None => Arc::new(MemorySettings::default()),
+    };
+    settings.load().map_err(|_| Error::Storage)?;
+    // The OAuth token source (lane A) and the Web API client (lane B) replace `Unwired` here.
+    let unwired = Arc::new(Unwired);
+    let spotify = Spotify::start(Deps {
+        api: unwired.clone(),
+        tokens: unwired,
+        clock: Arc::new(SystemClock),
+        settings,
+    });
+    Ok(Box::new(Registered {
+        spotify: Arc::new(spotify),
+        delivery: BTreeMap::new(),
+    }))
 }
 
 inventory::submit! { Registration(create) }
