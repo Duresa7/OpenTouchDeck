@@ -543,15 +543,22 @@ else {
         $package.Actions.UninstallCleanup.Number -eq (0x400 + 18) -and
         $package.Actions.UninstallCleanup.Text -ceq '--uninstall-cleanup') 'The installed-exe cleanup is checked, deferred and impersonated before RemoveFiles.'
     Assert-That ($sequence.FindRelatedProducts.Number -lt $sequence.SnapshotStartup.Number -and
-        $sequence.SnapshotStartup.Number -lt $sequence.RemoveExistingProducts.Number -and
-        $sequence.InstallValidate.Number -lt $sequence.RemoveExistingProducts.Number -and
-        $sequence.RemoveExistingProducts.Number -lt $sequence.InstallInitialize.Number -and
-        $sequence.InstallInitialize.Number -lt $sequence.RestoreStartup.Number -and
+        $sequence.SnapshotStartup.Number -lt $sequence.InstallInitialize.Number -and
+        $sequence.InstallInitialize.Number -lt $sequence.RemoveExistingProducts.Number -and
+        $sequence.RemoveExistingProducts.Number -lt $sequence.RollbackStartup.Number -and
+        $sequence.RollbackStartup.Number -lt $sequence.RestoreStartup.Number -and
+        $sequence.RestoreStartup.Number -lt $sequence.InstallFiles.Number -and
         $sequence.RestoreStartup.Number -lt $sequence.InstallFinalize.Number -and
+        $sequence.InstallFinalize.Number -lt $sequence.ForgetStartup.Number -and
+        $sequence.ForgetStartup.Number -lt $sequence.RestartUpdatedApp.Number -and
         $sequence.SnapshotStartup.Text -ceq 'WIX_UPGRADE_DETECTED AND NOT Installed' -and
+        $sequence.RollbackStartup.Text -ceq $sequence.SnapshotStartup.Text -and
         $sequence.RestoreStartup.Text -ceq $sequence.SnapshotStartup.Text -and
+        $sequence.ForgetStartup.Text -ceq $sequence.SnapshotStartup.Text -and
         $package.Actions.SnapshotStartup.Number -eq 2 -and
-        $package.Actions.RestoreStartup.Number -eq (0x400 + 2)) 'The generated MSI captures startup state before old-product removal and restores it during the incoming execute script.'
+        $package.Actions.RollbackStartup.Number -eq (0x500 + 2) -and
+        $package.Actions.RestoreStartup.Number -eq (0x400 + 2) -and
+        $package.Actions.ForgetStartup.Number -eq (0x40 + 2)) 'The MSI removes the old product inside the transaction and retains the startup snapshot until commit or rollback.'
 
     # Beside Open TouchDeck 1.x: refuse, and leave its folder alone.
     $null = New-Item -ItemType Directory -Force -Path $installDir

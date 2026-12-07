@@ -21,7 +21,7 @@
       AllowSameVersionUpgrades: an MSI version is three numbers, so 2.0.0-preview.1 and 2.0.0 both install as 2.0.0.
       Without it the final would install beside the preview instead of replacing it.
     -->
-    <MajorUpgrade AllowSameVersionUpgrades="yes"
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
                   DowngradeErrorMessage="A newer Open TouchDeck is installed on this PC. Uninstall it first to go back." />
     <MediaTemplate EmbedCab="yes" />
     <!-- Only an explicit in-app update opts into reopening after a successful install.
@@ -69,15 +69,19 @@
     <CustomAction Id="UninstallCleanup" FileRef="AppExe" ExeCommand="--uninstall-cleanup"
                   Execute="deferred" Impersonate="yes" Return="check" />
 
-    <!-- Released 2.0.x packages delete both startup values on a major upgrade. The
-         existing WiX schedule removes the old product before InstallInitialize.
-         Read before removal and restore in the incoming execute script. -->
+    <!-- Released 2.0.x packages delete both startup values on a major upgrade.
+         Keep the snapshot until the incoming install commits or rolls back. -->
     <Binary Id="StartupBridge" SourceFile="$(StartupBridge)" />
     <CustomAction Id="SnapshotStartup" BinaryRef="StartupBridge" Return="check"
                   ExeCommand='snapshot "[TempFolder]OpenTouchDeck-[ProductCode].startup"' />
     <CustomAction Id="RestoreStartup" BinaryRef="StartupBridge" Return="check"
                   ExeCommand='restore "[TempFolder]OpenTouchDeck-[ProductCode].startup"'
                   Execute="deferred" Impersonate="yes" />
+    <CustomAction Id="RollbackStartup" BinaryRef="StartupBridge" Return="check"
+                  ExeCommand='rollback "[TempFolder]OpenTouchDeck-[ProductCode].startup"'
+                  Execute="rollback" Impersonate="yes" />
+    <CustomAction Id="ForgetStartup" BinaryRef="StartupBridge" Return="ignore"
+                  ExeCommand='forget "[TempFolder]OpenTouchDeck-[ProductCode].startup"' />
 
     <!-- These values are app-owned. RemoveRegistryValue only runs on install; use
          impersonated uninstall actions to delete exactly these two values. Missing values
@@ -89,11 +93,15 @@
                   ExeCommand='&quot;[SystemFolder]reg.exe&quot; delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run&quot; /v &quot;Open TouchDeck&quot; /f'
                   Return="ignore" />
     <InstallExecuteSequence>
-      <Custom Action="RestartUpdatedApp" After="InstallFinalize"
+      <Custom Action="RestartUpdatedApp" After="ForgetStartup"
               Condition='TD_RESTART_APP="1" AND NOT REMOVE' />
       <Custom Action="SnapshotStartup" Before="InstallValidate"
               Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
-      <Custom Action="RestoreStartup" After="InstallInitialize"
+      <Custom Action="RollbackStartup" After="RemoveExistingProducts"
+              Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
+      <Custom Action="RestoreStartup" After="RollbackStartup"
+              Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
+      <Custom Action="ForgetStartup" After="InstallFinalize"
               Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
       <Custom Action="UninstallCleanup" Before="RemoveAppRun"
               Condition='Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND TD_INSTALLED_EXE' />

@@ -37,6 +37,10 @@ Open TouchDeck 2.0 is one Rust program, installed on Windows 11 by an MSI. Its r
 
 The MSI installs `td-app.exe`, which runs the Companion in-process. Its Start menu shortcut passes `--packaged` and carries `io.github.duresa7.touchdeck` as its AUMID. The app registers start at sign-in on its first packaged start. Upgrades preserve this choice, the app data and saved keys.
 
+The MSI schedules `RemoveExistingProducts` with `afterInstallInitialize`. Windows Installer removes the old product inside the transaction so it can restore the old product if the new install fails. The released 2.0.1 MSI has a `RemoveFolder` row for the shared Programs directory under the same app component GUID that the current MSI uses. Removing the old product first avoids depending on those two component definitions sharing a reference count during `afterInstallExecute`. [WiX major upgrade schedules](https://docs.firegiant.com/wix/schema/wxs/majorupgrade/#schedule)
+
+The installer saves the two startup values before removing the old MSI because 2.0.1 deletes them during an upgrade. It restores them during the new install and keeps the snapshot available if Windows Installer rolls back. It deletes the snapshot after a successful install or after restoring it during rollback.
+
 ### Stages
 
 ```text
