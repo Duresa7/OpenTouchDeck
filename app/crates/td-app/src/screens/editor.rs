@@ -649,11 +649,30 @@ pub(crate) fn map(view: &EditorView, screen: ScreenSize, name: &str, reading: bo
             continue;
         };
         let label = if t.label.is_empty() { "Tile" } else { &t.label };
+        let render = t
+            .render
+            .map(td_core::layout::TileRender::name)
+            .unwrap_or_default();
+        let style = match t.render {
+            Some(td_core::layout::TileRender::Graph) => "graph",
+            Some(kind) => t
+                .style
+                .as_deref()
+                .or_else(|| kind.default_style())
+                .unwrap_or_default(),
+            None => "",
+        };
+        let unit = t.unit.as_deref().unwrap_or_default();
+        let now_playing = t.render == Some(td_core::layout::TileRender::NowPlaying);
         tiles.push(CanvasTile {
             id: t.id.as_str().into(),
             label: t.label.as_str().into(),
             icon: Default::default(),
             has_icon: false,
+            render: render.into(),
+            style: style.into(),
+            unit: unit.into(),
+            now_playing,
             x,
             y,
             w,

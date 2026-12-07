@@ -1,35 +1,76 @@
-// Small live 1x1 Tile previews for the Tile panel's Look picker.
-// Each preview renders the actual deck component at 230 x 145 design pixels, scaled via `unit`.
+// Shared sample Tile look drawing for the Look picker previews and the editor canvas.
+// Renders the actual Virtual Device deck components scaled by `unit` (design pixels of 1024 x 600).
 import { Theme } from "theme.slint";
 import { DeckTheme } from "deck-theme.slint";
 import { DeckLive, DeckLiveKind } from "deck-live.slint";
 import { MeterTile, VolumeTile, NowPlayingStyled } from "deck-styles.slint";
 
-export component LookPreview inherits Rectangle {
+export component SampleTileLook inherits Rectangle {
+    // Renderer name ("meter", "bar", "now-playing", "graph"), or "" when driven by `style` alone.
+    in property <string> render;
     in property <string> style;
     in property <bool> now-playing;
-    in property <bool> selected;
     in property <string> tile-label;
+    // Stream unit ("%", "bytes/s", "bytes", …) for Graph Tiles.
+    in property <string> tile-unit: "%";
     in property <length> unit;
 
-    private property <bool> is-limits:
-        root.style == "ring" || root.style == "bar" || root.style == "hero" || root.style == "blocks";
-    private property <bool> is-volume:
-        root.style == "pill" || root.style == "rail" || root.style == "fader" || root.style == "steps";
     private property <bool> is-now-playing:
-        root.style == "poster" || root.style == "pads" || root.style == "text"
-        || (root.style == "split" && root.now-playing);
-    private property <bool> is-graph: root.style == "graph";
+        root.render == "now-playing"
+        || (root.render == "" && (root.style == "poster" || root.style == "pads" || root.style == "text"
+            || (root.style == "split" && root.now-playing)));
+    private property <bool> is-volume:
+        root.render == "bar"
+        || (root.render == "" && (root.style == "pill" || root.style == "rail" || root.style == "fader" || root.style == "steps"));
+    private property <bool> is-graph:
+        root.render == "graph" || (root.render == "" && root.style == "graph");
     private property <bool> is-pc-meter:
-        root.style == "arc" || root.style == "level" || root.style == "matrix"
-        || (root.style == "split" && !root.now-playing);
+        (root.render == "meter" || root.render == "")
+        && !root.is-now-playing
+        && (root.style == "arc" || root.style == "level" || root.style == "matrix"
+            || (root.style == "split" && !root.now-playing));
+    private property <bool> is-limits:
+        (root.render == "meter" && !root.is-pc-meter)
+        || (root.render == "" && (root.style == "ring" || root.style == "bar" || root.style == "hero" || root.style == "blocks"));
+
+    private property <bool> is-rate-unit:
+        root.tile-unit == "bytes/s" || root.tile-unit == "B/s"
+        || root.tile-unit == "KB/s" || root.tile-unit == "MB/s" || root.tile-unit == "GB/s";
+    private property <bool> is-size-unit:
+        root.tile-unit == "bytes" || root.tile-unit == "B"
+        || root.tile-unit == "KB" || root.tile-unit == "MB" || root.tile-unit == "GB";
+    private property <string> graph-headline:
+        root.tile-unit == "%" ? "62%"
+        : root.is-rate-unit ? "3.1 MB/s"
+        : root.is-size-unit ? "6.2 GB"
+        : root.tile-unit != "" ? "62 " + root.tile-unit
+        : "62";
+    private property <string> graph-ceiling:
+        root.tile-unit == "%" ? ""
+        : root.is-rate-unit ? "5 MB/s"
+        : root.is-size-unit ? "10 GB"
+        : root.tile-unit != "" ? "100 " + root.tile-unit
+        : "100";
+
+    // Mirror td_core::live::now_playing_layout in design pixels so 1x1, 2x1 and 2x2 Tiles
+    // match the Virtual Device's proportions and show transport controls when tall enough.
+    private property <float> dp-w: root.unit > 0px ? round(root.width / root.unit) : 0;
+    private property <float> dp-h: root.unit > 0px ? round(root.height / root.unit) : 0;
+    private property <float> np-art-raw: min(min(max(0, root.dp-h - 40), floor(max(0, root.dp-w - 40) * 2 / 5)), 256);
+    private property <bool> np-has-art: root.np-art-raw >= 48;
+    private property <float> np-art-size: root.np-has-art ? root.np-art-raw : 0;
+    private property <float> np-art-x: root.np-has-art ? 20 : 0;
+    private property <float> np-art-y: root.np-has-art ? floor((root.dp-h - root.np-art-size) / 2) : 0;
+    private property <float> np-text-x: root.np-has-art ? 40 + root.np-art-size : 20;
+    private property <float> np-text-w: max(0, root.dp-w - 20 - root.np-text-x);
+    private property <bool> np-controls: root.dp-h >= 200 && root.np-text-w >= 180;
+    private property <float> np-controls-y: root.np-controls ? root.dp-h - 76 : 0;
 
     accessible-role: none;
-    background: DeckTheme.tile;
-    border-radius: DeckTheme.tile-radius * root.unit;
     clip: true;
 
     if root.is-limits: MeterTile {
+        accessible-role: none;
         width: parent.width;
         height: parent.height;
         style: root.style;
@@ -43,6 +84,7 @@ export component LookPreview inherits Rectangle {
     }
 
     if root.is-pc-meter: MeterTile {
+        accessible-role: none;
         width: parent.width;
         height: parent.height;
         style: root.style;
@@ -56,6 +98,7 @@ export component LookPreview inherits Rectangle {
     }
 
     if root.is-graph: DeckLive {
+        accessible-role: none;
         width: parent.width;
         height: parent.height;
         label: root.tile-label != "" ? root.tile-label : "CPU";
@@ -63,7 +106,8 @@ export component LookPreview inherits Rectangle {
         value: {
             kind: DeckLiveKind.graph,
             available: true,
-            headline: "62%",
+            headline: root.graph-headline,
+            ceiling: root.graph-ceiling,
             graph-line: "M 2 30 L 18 24 L 34 28 L 50 18 L 66 22 L 82 12 L 96 15",
             graph-width: 100,
             graph-height: 40,
@@ -74,6 +118,7 @@ export component LookPreview inherits Rectangle {
     }
 
     if root.is-volume: VolumeTile {
+        accessible-role: none;
         width: parent.width;
         height: parent.height;
         style: root.style;
@@ -87,21 +132,44 @@ export component LookPreview inherits Rectangle {
     }
 
     if root.is-now-playing: NowPlayingStyled {
+        accessible-role: none;
         width: parent.width;
         height: parent.height;
         style: root.style;
         title: "Midnight";
         artist: "Nova";
         state: 2;
-        art-x: 20;
-        art-y: 34;
-        art-size: 76;
-        text-x: 116;
-        text-width: 94;
-        controls: false;
-        controls-y: 0;
+        art-x: root.np-art-x;
+        art-y: root.np-art-y;
+        art-size: root.np-art-size;
+        text-x: root.np-text-x;
+        text-width: root.np-text-w;
+        controls: root.np-controls;
+        controls-y: root.np-controls-y;
         pressed-part: "";
         stale: false;
+        unit: root.unit;
+    }
+}
+
+export component LookPreview inherits Rectangle {
+    in property <string> style;
+    in property <bool> now-playing;
+    in property <bool> selected;
+    in property <string> tile-label;
+    in property <length> unit;
+
+    accessible-role: none;
+    background: DeckTheme.tile;
+    border-radius: DeckTheme.tile-radius * root.unit;
+    clip: true;
+
+    SampleTileLook {
+        width: parent.width;
+        height: parent.height;
+        style: root.style;
+        now-playing: root.now-playing;
+        tile-label: root.tile-label;
         unit: root.unit;
     }
 
