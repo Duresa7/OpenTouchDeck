@@ -22,7 +22,8 @@ use crate::integrations::Controls;
 /// How long a Device's `layout state` reply may take.
 const LAYOUT_STATE_TIMEOUT: Duration = Duration::from_secs(2);
 const WIDGET_SET_TIMEOUT: Duration = Duration::from_secs(2);
-// firmware/components/td_ui_core/include/ui_widget_state.h
+/// The longest `widget.set` value text: `UI_WIDGET_VALUE_MAX` in
+/// firmware/components/td_ui_core/include/ui_widget_state.h. The firmware adds a NUL after it.
 const WIDGET_VALUE_BYTES: usize = 24;
 /// The shortest gap between two values of one stream. A source that samples once a second lands just under a
 /// second apart, so the gap leaves it room.
@@ -220,6 +221,9 @@ struct Track {
     held: Option<(u64, LiveValue)>,
     /// The Device was told the held value is no longer current, so it shows it stale.
     expired: bool,
+    /// When the held value of a plain widget is no longer current. `widget.set` takes no TTL, so the router tells
+    /// the Device itself.
+    lapses_at: Option<Instant>,
 }
 
 /// The Layout a Device shows and its bindings.
@@ -532,15 +536,23 @@ impl Router {
             }
         }
         for binding in &bindings {
-            if binding.kind == StreamType::Image
-                || samples.contains_key(&binding.source)
-                || !self.off.contains(&binding.source.integration)
-            {
+            if binding.kind == StreamType::Image {
                 continue;
             }
             let Some(track) = state.tracks.get(&key(binding)) else {
                 continue;
             };
+            let off = !samples.contains_key(&binding.source)
+                && self.off.contains(&binding.source.integration);
+            // A plain widget's value outlived its TTL and no newer sample came.
+            let lapsed = track.lapses_at.is_some_and(|at| now >= at)
+                && samples
+                    .get(&binding.source)
+                    .is_none_or(|s| track.delivered == Some(s.sample));
+            if !off && !lapsed {
+                continue;
+            }
+            let was_delivered = track.delivered;
             let Some((sample, value)) = track.held.clone().filter(|_| !track.expired) else {
                 continue;
             };
@@ -571,6 +583,10 @@ impl Router {
                 Sent::Accepted | Sent::AssetRefused | Sent::Refused => {
                     if let Some(track) = state.tracks.get_mut(&key(binding)) {
                         track.expired = true;
+                        if !off {
+                            // The sample stays delivered, so only a newer one goes again.
+                            track.delivered = was_delivered;
+                        }
                     }
                 }
             }
@@ -899,6 +915,11 @@ fn send(
             track.unanswered = None;
             track.held = Some((sample, value.clone()));
             track.expired = false;
+            track.lapses_at = (binding.plain_widget && delivered.is_some()).then(|| {
+                now + Duration::from_millis(u64::from(
+                    ttl_ms.clamp(live::TTL_MIN_MS, live::TTL_MAX_MS),
+                ))
+            });
             state.rate_strikes = 0;
             *report.sent.entry(integration).or_default() += 1;
             Sent::Accepted
@@ -962,6 +983,8 @@ fn set_widget(session: &Session, widget: &Request) -> Result<(), LiveError> {
     let reply = session.request(widget, WIDGET_SET_TIMEOUT)?;
     match reply.fields::<serde_json::Value>() {
         Ok(_) => Ok(()),
+        // "unknown tile" means the Device shows another Layout, so it is read again. Any other refusal, such as
+        // "display not ready", drops this value: the next sample goes as usual.
         Err(ReplyError::Failed(error)) => Err(LiveError::Refused {
             reason: if error == "unknown tile" {
                 LiveReason::Tile
