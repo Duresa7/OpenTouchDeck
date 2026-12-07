@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "unity.h"
@@ -196,13 +197,18 @@ TEST_CASE("live: a value goes stale at its ttl or offline, keeps its samples, an
     TEST_ASSERT_TRUE(ui_live_expire(&s_table, 6000));
     TEST_ASSERT_TRUE(slot->stale);
     TEST_ASSERT_TRUE(slot->dirty);
-    TEST_ASSERT_EQUAL_UINT8(1, slot->count);
+    double samples[UI_LIVE_SERIES_MAX];
+    TEST_ASSERT_EQUAL_UINT8(2, ui_live_samples(slot, samples));
     TEST_ASSERT_EQUAL_DOUBLE(42.0, slot->samples[slot->head]);
-    TEST_ASSERT_FALSE(ui_live_expire(&s_table, 9000));
+    TEST_ASSERT_TRUE(isnan(samples[1]));
+    TEST_ASSERT_FALSE(ui_live_expire(&s_table, 6999));
+    TEST_ASSERT_TRUE(ui_live_expire(&s_table, 9000));
     TEST_ASSERT_EQUAL(UI_LIVE_OK, number("cpu", 2, 43, 9000, NULL));
     TEST_ASSERT_FALSE(slot->stale);
-    TEST_ASSERT_EQUAL_UINT8(2, slot->count);
-    TEST_ASSERT_TRUE(ui_live_offline(&s_table));
+    TEST_ASSERT_EQUAL_UINT8(6, ui_live_samples(slot, samples));
+    TEST_ASSERT_TRUE(isnan(samples[4]));
+    TEST_ASSERT_EQUAL_DOUBLE(43.0, samples[5]);
+    TEST_ASSERT_TRUE(ui_live_offline(&s_table, 9500));
     TEST_ASSERT_TRUE(slot->stale);
     TEST_ASSERT_FALSE(ui_live_find(&s_table, &k_tiles[1], "value")->stale);
 }

@@ -206,6 +206,32 @@ static const char *image_of(const ui_live_set_t *set)
     return set->image != NULL ? set->image + IMAGE_PREFIX_LEN : "";
 }
 
+static void append_sample(ui_live_slot_t *slot, double sample)
+{
+    if (slot->count < UI_LIVE_SERIES_MAX) {
+        slot->samples[(slot->head + slot->count) % UI_LIVE_SERIES_MAX] = sample;
+        slot->count++;
+    } else {
+        slot->samples[slot->head] = sample;
+        slot->head = (uint8_t)((slot->head + 1) % UI_LIVE_SERIES_MAX);
+    }
+}
+
+static bool sample_gaps(ui_live_slot_t *slot, uint32_t now_ms)
+{
+    if (!slot->set || slot->tile->render != UI_RENDER_GRAPH || slot->stream->type != UI_STREAM_NUMBER ||
+        (int32_t)(now_ms - slot->next_gap_ms) < 0) {
+        return false;
+    }
+    const uint32_t ticks = 1 + (now_ms - slot->next_gap_ms) / 1000;
+    slot->next_gap_ms += ticks * 1000;
+    for (uint32_t i = 0; i < ticks && i < UI_LIVE_SERIES_MAX; i++) {
+        append_sample(slot, NAN);
+    }
+    slot->dirty = true;
+    return true;
+}
+
 static void store(ui_live_table_t *table, ui_live_slot_t *slot, const ui_live_set_t *set)
 {
     if (set->type == UI_STREAM_TEXT) {
@@ -224,12 +250,8 @@ static void store(ui_live_table_t *table, ui_live_slot_t *slot, const ui_live_se
         memcpy(slot->samples, set->values, set->count * sizeof slot->samples[0]);
         slot->count = (uint8_t)set->count;
         slot->head = 0;
-    } else if (slot->count < UI_LIVE_SERIES_MAX) {
-        slot->samples[(slot->head + slot->count) % UI_LIVE_SERIES_MAX] = set->values[0];
-        slot->count++;
     } else {
-        slot->samples[slot->head] = set->values[0];
-        slot->head = (uint8_t)((slot->head + 1) % UI_LIVE_SERIES_MAX);
+        append_sample(slot, set->values[0]);
     }
 }
 
@@ -304,6 +326,7 @@ static ui_live_result_t prepare(const ui_live_table_t *table, const ui_live_set_
 static void commit(ui_live_table_t *table, ui_live_slot_t *slot, const ui_live_set_t *set, uint32_t hash,
                    uint32_t now_ms)
 {
+    sample_gaps(slot, now_ms);
     const uint32_t window = (now_ms - table->session_ms) / 1000;
     slot->in_window = (uint8_t)((slot->window == window ? slot->in_window : 0) + 1);
     slot->window = window;
@@ -315,6 +338,7 @@ static void commit(ui_live_table_t *table, ui_live_slot_t *slot, const ui_live_s
     slot->stale = false;
     slot->dirty = true;
     slot->expires_ms = now_ms + set->ttl_ms;
+    slot->next_gap_ms = slot->expires_ms;
     store(table, slot, set);
 }
 
@@ -339,19 +363,26 @@ bool ui_live_expire(ui_live_table_t *table, uint32_t now_ms)
             slot->dirty = true;
             changed = true;
         }
+        if (slot->stale && sample_gaps(slot, now_ms)) {
+            changed = true;
+        }
     }
     return changed;
 }
 
-bool ui_live_offline(ui_live_table_t *table)
+bool ui_live_offline(ui_live_table_t *table, uint32_t now_ms)
 {
     bool changed = false;
     for (uint16_t i = 0; i < table->count; i++) {
         ui_live_slot_t *slot = &table->slots[i];
         if (slot->set && !slot->stale) {
+            if ((int32_t)(now_ms - slot->next_gap_ms) < 0) {
+                slot->next_gap_ms = now_ms;
+            }
             slot->stale = true;
             slot->dirty = true;
             changed = true;
+            sample_gaps(slot, now_ms);
         }
     }
     return changed;
