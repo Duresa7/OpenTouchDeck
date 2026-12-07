@@ -174,12 +174,14 @@ fn format_graph_value(value: f64, unit: &str, is_ceiling: bool) -> String {
             rate /= 1_000.0;
             scale += 1;
         }
-        let tenths = (rate * 10.0).round() / 10.0;
+        // A small negative value that rounds to zero reads as zero: adding 0.0 turns -0.0 into 0.0.
+        let tenths = (rate * 10.0).round() / 10.0 + 0.0;
+        let whole = rate.round() + 0.0;
         let rate_unit = rates[scale];
         return if tenths.abs() < 10.0 && (!is_ceiling || tenths.fract() != 0.0) {
             format!("{tenths:.1} {rate_unit}")
         } else {
-            format!("{:.0} {rate_unit}", rate.round())
+            format!("{whole:.0} {rate_unit}")
         };
     }
 

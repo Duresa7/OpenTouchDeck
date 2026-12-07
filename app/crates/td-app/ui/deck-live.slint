@@ -105,7 +105,7 @@ component GraphTile inherits Rectangle {
         : root.tall && !root.narrow
             ? LiveTheme.font-big
             : (root.narrow && root.show-ceiling ? 26 : LiveTheme.font-value)) * root.unit;
-    private property <length> headline-h: (root.compact ? 28 : root.tall ? 44 : 36) * root.unit;
+    private property <length> headline-h: (root.compact ? 28 : root.tall && !root.narrow ? 44 : 36) * root.unit;
     private property <length> ceiling-size: (root.compact ? 14 : root.narrow ? 16 : LiveTheme.font-sub) * root.unit;
 
     private property <bool> has-status: root.value.status != "";
