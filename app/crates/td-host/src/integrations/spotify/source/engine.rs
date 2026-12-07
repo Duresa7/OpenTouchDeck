@@ -34,8 +34,13 @@ pub const IDLE_INTERVAL: Duration = Duration::from_secs(60);
 pub const POLL_JITTER: Duration = Duration::from_millis(1500);
 pub const QUEUE_FLOOR: Duration = Duration::from_secs(30);
 pub const TARGETS_FLOOR: Duration = Duration::from_secs(15);
-/// The one playback read after a successful action waits this long for Spotify to apply it.
+/// A predicted track end is read this long after it, so Spotify has moved on to the next track.
 pub const RECONCILE_DELAY: Duration = Duration::from_secs(1);
+/// The playback read after a successful command waits this long for Spotify to apply it. Commands
+/// that land before it goes out push it back, so a burst shares one read.
+pub const FOLLOW_UP_DELAY: Duration = Duration::from_millis(400);
+/// A skip whose follow-up read still shows the old track is read once more this long after it.
+pub const SKIP_RECHECK_DELAY: Duration = Duration::from_millis(1500);
 /// The shortest gap between two automatic playback reads, also at a predicted track boundary or first demand.
 pub const PLAYBACK_FLOOR: Duration = Duration::from_secs(5);
 /// The shortest gap between two automatic requests of any kind.
@@ -210,6 +215,10 @@ struct State {
     cover_tried: Option<Url>,
     data_expires: Option<Instant>,
     next_playback: Option<Instant>,
+    /// The read that follows the last successful command, apart from the regular cadence.
+    follow_up: Option<Instant>,
+    /// After a skip: the track it left and when to read once more if that's still playing.
+    skip_check: Option<(Identity, Instant)>,
     last_playback: Option<Instant>,
     next_queue: Option<Instant>,
     last_queue: Option<Instant>,
@@ -284,6 +293,8 @@ impl State {
         self.cover_tried = None;
         self.data_expires = None;
         self.next_playback = None;
+        self.follow_up = None;
+        self.skip_check = None;
         self.next_queue = None;
         self.targets_wanted = false;
         self.saved_wanted = false;
@@ -496,6 +507,8 @@ impl Engine {
             state.data_expires = None;
         } else if !needs && state.demanded {
             state.next_playback = None;
+            state.follow_up = None;
+            state.skip_check = None;
             state.next_queue = None;
             state.data_expires = Some(now + CACHE_TTL);
         }
@@ -598,7 +611,11 @@ impl Engine {
         if !state.demanded {
             return None;
         }
-        if state.next_playback.is_some_and(|due| due <= now) {
+        if [state.next_playback, state.follow_up]
+            .into_iter()
+            .flatten()
+            .any(|due| due <= now)
+        {
             return Some(Job::Playback);
         }
         if let Some(url) = Self::wanted_cover(state)
@@ -669,6 +686,7 @@ impl Engine {
             }
             if state.demanded {
                 due.extend(state.next_playback);
+                due.extend(state.follow_up);
                 if state.queue_demanded {
                     due.extend(state.next_queue);
                 }
@@ -718,6 +736,7 @@ impl Engine {
                     Ok(snapshot) => {
                         Self::succeeded(&mut state);
                         Self::apply_playback(&mut state, &*self.deps.clock, snapshot, now);
+                        Self::after_read(&mut state, now);
                     }
                     Err(SpotifyError::Idle | SpotifyError::NoActiveTarget) => {
                         Self::succeeded(&mut state);
@@ -736,6 +755,7 @@ impl Engine {
                             saved: SavedState::Unknown,
                         };
                         Self::apply_playback(&mut state, &*self.deps.clock, idle, now);
+                        Self::after_read(&mut state, now);
                     }
                     Err(error) => {
                         // The cooldown or backoff decides when the one retry goes out.
@@ -1007,6 +1027,27 @@ impl Engine {
         }
     }
 
+    /// Settles the follow-up read and a skip's recheck once a playback read lands.
+    fn after_read(state: &mut State, now: Instant) {
+        let followed_up = state.follow_up.is_some_and(|due| due <= now);
+        if followed_up {
+            state.follow_up = None;
+        }
+        let Some((from, at)) = state.skip_check.clone() else {
+            return;
+        };
+        if state.identity != from {
+            // The skip landed.
+            state.skip_check = None;
+        } else if followed_up || now >= at {
+            // Still the old track: read once more at the recheck time, never again after it.
+            state.skip_check = None;
+            if now < at {
+                state.follow_up = Some(at);
+            }
+        }
+    }
+
     fn after_command(
         state: &mut State,
         clock: &dyn Clock,
@@ -1067,13 +1108,15 @@ impl Engine {
                 if matches!(command.action, SpotifyAction::Transfer { .. }) {
                     state.targets_wanted = state.preview();
                 }
+                if matches!(
+                    command.action,
+                    SpotifyAction::Next { .. } | SpotifyAction::Previous { .. }
+                ) {
+                    state.skip_check = Some((state.identity.clone(), now + SKIP_RECHECK_DELAY));
+                }
                 if state.demanded {
-                    let reconcile = now + RECONCILE_DELAY;
-                    state.next_playback = Some(
-                        state
-                            .next_playback
-                            .map_or(reconcile, |due| due.min(reconcile)),
-                    );
+                    // The rate-limit, backoff and spacing gates in `take_job` still apply to it.
+                    state.follow_up = Some(now + FOLLOW_UP_DELAY);
                 }
                 state.sample += 1;
                 command.finish(Ok(()));
