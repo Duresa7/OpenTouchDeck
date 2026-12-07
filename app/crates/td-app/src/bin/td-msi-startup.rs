@@ -262,21 +262,22 @@ mod windows {
         for (key, value) in KEYS.into_iter().zip(values) {
             write(key, value)?;
         }
-        drop(file);
-        fs::remove_file(path)
-    }
-
-    fn restore(path: &Path) -> io::Result<()> {
-        restore_with(path, write_value)
+        Ok(())
     }
 
     pub fn run() -> io::Result<()> {
         let args: Vec<_> = env::args_os().skip(1).collect();
         match args.as_slice() {
             [command, path] if command == "snapshot" => snapshot(Path::new(path)),
-            [command, path] if command == "restore" => restore(Path::new(path)),
+            [command, path] if command == "restore" => restore_with(Path::new(path), write_value),
+            [command, path] if command == "rollback" => {
+                let path = Path::new(path);
+                restore_with(path, write_value)?;
+                fs::remove_file(path)
+            }
+            [command, path] if command == "forget" => fs::remove_file(path),
             _ => Err(io::Error::other(
-                "Expected a startup snapshot or restore command and file path.",
+                "Expected a startup snapshot, restore, rollback or forget command and file path.",
             )),
         }
     }
@@ -287,7 +288,7 @@ mod windows {
         use std::{collections::BTreeMap, process::Command};
 
         #[test]
-        fn round_trips_present_startup_values_and_removes_snapshot() {
+        fn round_trips_present_startup_values_and_keeps_snapshot_for_rollback() {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("upgrade.startup");
             let run_bytes = b"\"C:\\App\\td-app.exe\" --packaged\0".to_vec();
@@ -328,7 +329,7 @@ mod windows {
                 Ok(())
             })
             .unwrap();
-            assert!(!path.exists());
+            assert!(path.exists());
             assert_eq!(
                 after.get(KEYS[0]),
                 Some(&Value {
@@ -377,7 +378,7 @@ mod windows {
             })
             .unwrap();
             assert!(after.is_empty());
-            assert!(!path.exists());
+            assert!(path.exists());
         }
 
         #[test]
