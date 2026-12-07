@@ -25,6 +25,8 @@ on:
       - app/crates/td-companion/**
       - app/Cargo.lock
       - app/scripts/check_exe.ps1
+      - app/scripts/check_imports.ps1
+      - app/.cargo/config.toml
       - app/scripts/msi_check.ps1
 
 permissions:
@@ -293,6 +295,11 @@ jobs:
           VERSION: ${{ steps.identity.outputs.version }}
         run: ./app/scripts/check_exe.ps1 -Path app/target/release/td-app.exe -Subsystem gui -Version $env:VERSION
 
+      # Hosted runners have the Visual C++ redistributable; a clean Windows 11 doesn't.
+      - name: Check the program doesn't need the Visual C++ runtime
+        shell: pwsh
+        run: ./app/scripts/check_imports.ps1 -Path app/target/release/td-app.exe
+
       - name: Collect the unsigned program
         id: stage
         shell: pwsh
@@ -360,6 +367,10 @@ jobs:
           dotnet tool install wix --version $env:WIX_VERSION --tool-path "$env:RUNNER_TEMP/wix"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP/wix/wix.exe" --version
+
+      - name: Check the packaged programs don't need the Visual C++ runtime
+        shell: pwsh
+        run: ./app/scripts/check_imports.ps1 -Path (Get-ChildItem -LiteralPath binaries -Recurse -Include *.exe, *.dll).FullName
 
       # -acceptEula wix7 accepts the WiX Open Source Maintenance Fee EULA. This project owes no fee under it.
       - name: Build the MSI

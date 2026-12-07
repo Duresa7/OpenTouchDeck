@@ -234,6 +234,8 @@ else {
     $installedHash = (Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash.ToLowerInvariant()
     Assert-That ($installedHash -eq $ExeSha256) 'The installed td-app.exe is byte for byte the built one.'
     & (Join-Path $PSScriptRoot 'check_exe.ps1') -Path $installedExe -Subsystem gui -Version $Version | Out-Host
+    & (Join-Path $PSScriptRoot 'check_imports.ps1') -Path $installedExe | Out-Host
+    Assert-That $true 'The installed program needs no Visual C++ runtime DLL.'
     Assert-That $true "The installed program carries ProductName '$productName', version $Version and the GUI subsystem."
     $registration = Get-Registration $productCode
     Assert-That ($registration.State -eq 5) 'Windows Installer lists the product as installed.'
