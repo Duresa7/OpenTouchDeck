@@ -41,9 +41,9 @@ foreach ($name in 'environment', 'look', 'memory', 'tray') {
     }
 }
 $expected = @(
-    'uia-home', 'uia-about'
+    'uia-devices', 'uia-settings'
     foreach ($appearance in 'light', 'text-225') {
-        foreach ($page in 'integrations', 'cliproxyapi', 'icon-packs', 'brandfetch', 'device') { "uia-$appearance-$page" }
+        foreach ($page in 'about', 'plugins', 'cliproxyapi', 'icon-pack', 'brandfetch', 'device') { "uia-$appearance-$page" }
     }
     'contrast-theme', 'text-scale-225', 'min-width', 'screenshots', 'memory', 'tray-1', 'tray-2', 'tray-3', 'tray-4', 'tray-5', 'tray-6', 'tray-7', 'tray-8'
 )
@@ -86,7 +86,7 @@ if ($memory) {
     $lines.Add('')
     $lines.Add('| State | Working set | Private bytes | Private working set (Task Manager) |')
     $lines.Add('| --- | --- | --- | --- |')
-    foreach ($state in @('windowOpenOnHome', 'Window open on Home'), @('windowHiddenToTray', 'Window hidden to the tray')) {
+    foreach ($state in @('windowOpenOnDevices', 'Window open on Devices'), @('windowHiddenToTray', 'Window hidden to the tray')) {
         $row = Get-Field $memory $state[0]
         if ($row) {
             $privateSet = Get-Field $row 'privateWorkingSetMiB'
@@ -172,7 +172,7 @@ if ($said.Count) { foreach ($line in $said) { $lines.Add($line) } } else { $line
 $lines.Add('')
 $lines.Add('## Files in the artifact')
 $lines.Add('')
-$lines.Add('- `screenshots/` has Home, About and the M4 pages in each look, plus the close notice, notification area, tray menu and exe icon.')
+$lines.Add('- `screenshots/` has the Devices and Settings tabs and the M4 pages in each look, plus the close notice, notification area, tray menu and exe icon.')
 $lines.Add('- `uia/` has the page trees in light mode, the M4 page trees at 225% text, the close notice, the tray menu and the taskbar.')
 $lines.Add('- `environment.json`, `look.json`, `memory.json`, `tray.json`, `results.json`: the facts behind this summary.')
 $lines.Add('- `logs/`: each script''s output and td-app''s stderr.')

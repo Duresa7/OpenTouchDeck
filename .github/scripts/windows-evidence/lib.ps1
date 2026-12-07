@@ -524,12 +524,12 @@ function Enter-Window([IntPtr]$Hwnd) {
     [TouchDeckEvidence.Native]::GetForegroundWindow() -eq $Hwnd
 }
 
-# Opens a page by clicking its item in the navigation pane, then moves the pointer off it.
+# Opens a page by clicking its tab (a top tab or a Device page's tab), then moves the pointer off it.
 function Select-Page([IntPtr]$Hwnd, [string]$Page) {
     $root = Get-UiaElement $Hwnd
     $tab = Find-UiaByName $root $Page 'TabItem'
     if (-not $tab) { $tab = Find-UiaByName $root $Page $null }
-    if (-not $tab) { throw "No navigation item named $Page." }
+    if (-not $tab) { throw "No tab named $Page." }
     Invoke-UiaClick $tab
     $selected = Wait-Until {
         $pattern = $null
