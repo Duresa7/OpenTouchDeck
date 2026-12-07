@@ -64,10 +64,12 @@ fn content_span(rig: &Rig) -> (f32, f32) {
 #[test]
 fn at_2560_every_page_stays_within_its_column_cap() {
     let rig = Rig::start(2560.0);
+    // Tall enough for stacked Settings cards (including the Look group) at 2.25x so ScrollView
+    // keeps the whole page reachable to element queries and content_span measures every card.
     rig.app
         .ui
         .window()
-        .set_size(LogicalSize::new(2560.0, 1440.0));
+        .set_size(LogicalSize::new(2560.0, 4000.0));
     let id = rig.plug("mock0001", BoardKind::Device);
     // Home follows the Companion through the event loop, which the rig doesn't run, so it gets
     // the Device's summary directly, as the UI would.
