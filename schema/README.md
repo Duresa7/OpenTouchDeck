@@ -1,6 +1,6 @@
 # TouchDeck layout format
 
-[layout.schema.json](layout.schema.json) defines version 1 in JSON Schema draft
+[layout.schema.json](layout.schema.json) defines versions 1, 2 and 3 in JSON Schema draft
 2020-12. Layouts describe pages on the deck. They contain no executable code.
 The app executes the actions that require the PC.
 
@@ -65,10 +65,9 @@ and the Rust validator in M2-10, rejects a file that breaks one of these rules.
 - A member name appears at most once in each object. A reader rejects a repeat. It
   never picks the first or the last value. Names that unescape to the same text
   are the same name.
-- Every number is a JSON integer, written with no fraction and no exponent.
-  `1.0`, `6.2e1`, and `1E0` are invalid even where JSON Schema calls them integers.
-  `-0` is invalid too, because `serde_json` rejects it. An integer is `0`, or an
-  optional minus followed by a nonzero digit and more digits.
+- Integer fields use `0` or an optional minus followed by a nonzero digit and
+  more digits. A graph's `warn` accepts any finite JSON number, including
+  fractions and exponents.
 - JSON nests at most 16 levels deep, and a reader reports anything deeper as
   `file.json`. M2-01 caps cJSON at 16 levels, and a valid layout nests 7 deep.
   The check runs before any parsing, so a file nested thousands of levels deep
@@ -84,7 +83,7 @@ Unicode code points for length limits, as JSON Schema specifies.
 
 | Field | Value |
 | --- | --- |
-| `schema` | Integer `1`. A different version is invalid. |
+| `schema` | Integer `1`, `2` or `3`. |
 | `name` | Display name of 1 to 24 characters with at least one that is not whitespace. |
 | `orientation` | `landscape` or `portrait`. Each layout describes one orientation. |
 | `pages` | Array of 1 to 8 pages, in swipe order. |
@@ -158,7 +157,7 @@ names are case-sensitive and the app derives each hash from file contents. A fil
 icon names a bitmap in deck storage. The validator checks the name, not file
 presence.
 
-Schema 2 tiles may add `asset`, `render`, `streams` and `input`, as
+Tiles in schema 2 or 3 may add `asset`, `render`, `streams` and `input`, as
 [USB link v2](protocol/link-v2.md#layout-references-and-live-values) defines.
 `render: "gif"` needs a `sha256:` Asset and `icon: null`. The Live tile renderers
 and their streams are in [live/renderers.json](live/renderers.json), which every
@@ -177,6 +176,11 @@ and `now-playing` take no Asset in this release: their `asset` is absent or
 a `widget` action. Any other value, or `input` on another Tile, is invalid.
 Absent `input` means the Tile only shows its value. Schema 1 rejects all four
 fields.
+
+Graph Tiles in schema 3 may set `unit` to a string of up to 8 UTF-8 bytes and
+`warn` to a finite number in that unit. The unit `%` fixes the scale at 0–100.
+The Companion omits both fields and sends schema 2 to Firmware that lacks schema 3.
+Firmware without schema 2 refuses the Layout, as it refuses any schema 2 Layout.
 
 The six built-in icon names reproduce milestone 1's media icons.
 
@@ -279,13 +283,13 @@ keys. Rules whose key starts with `file.` or `json.` apply to the file's text, a
 | `file.utf8` | The file is not well-formed UTF-8. |
 | `file.json` | The file is not valid JSON, which includes a leading byte order mark and nesting deeper than 16 levels. |
 | `json.duplicate-member` | An object repeats a member name. |
-| `json.integer-form` | A number has a fraction or an exponent, or is `-0`. |
+| `json.integer-form` | An integer field has a fraction or an exponent, or is `-0`. |
 | `string.malformed-unicode` | A string or member name contains a lone surrogate. |
 | `string.control-character` | A string contains U+0000 to U+001F or U+007F. |
 | `shape.type` | A value has the wrong JSON type, such as a string where an integer belongs. |
 | `shape.missing-field` | A required field is absent. |
 | `shape.unknown-field` | An object has a field its type does not define. |
-| `layout.schema-version` | `schema` is not the integer 1. |
+| `layout.schema-version` | `schema` is outside the supported versions 1, 2 and 3. |
 | `layout.orientation` | `orientation` is not `landscape` or `portrait`. |
 | `layout.page-count` | `pages` has fewer than 1 or more than 8 pages. |
 | `layout.too-large` | The canonical compact form exceeds 32768 bytes. |
@@ -304,9 +308,10 @@ keys. Rules whose key starts with `file.` or `json.` apply to the file's text, a
 | `tile.span` | `rowSpan` or `colSpan` is outside 1 to 8. |
 | `tile.bounds` | A tile extends past its page's rows or columns. |
 | `tile.overlap` | Two tiles on one page occupy the same cell. |
-| `tile.streams` | A schema 2 tile's `streams` do not match its `render`: a stream the renderer doesn't bind, a type it doesn't accept, or a required stream that is missing. Tiles without a Live tile renderer declare none. |
-| `tile.input` | A schema 2 tile's `input` is not `true`, or the tile is not a `bar` with a `widget` action. |
-| `icon.format` | `icon` is not `null`, a known `lv:` name, or `file:` and 16 lowercase hexadecimal digits. In schema 2 also an invalid `asset` or `render`, a `gif` without an Asset, or a `bar` or `now-playing` with one. |
+| `tile.streams` | A Live tile declares a stream or type its renderer does not accept, or omits a required stream. Other Tiles declare no streams. |
+| `tile.input` | A Tile sets `input` to something other than `true` or sets it outside a `bar` with a `widget` action. |
+| `tile.unit` | The graph's `unit` exceeds 8 UTF-8 bytes. |
+| `icon.format` | `icon` must be `null`, a known `lv:` name, or `file:` and 16 lowercase hexadecimal digits. This rule also covers invalid `asset` or `render` values, a `gif` without an Asset, and an Asset on a `bar` or `now-playing` Tile. |
 | `action.sink` | A key or consumer action has a sink other than `link` or `bluetooth`, or target validation finds Bluetooth unsupported. |
 | `action.type` | An action `type` is missing, or is not one of the nine types. |
 | `action.page-missing` | A `page` action names a page that does not exist. |

@@ -107,6 +107,9 @@ typedef struct {
     bool input;
     uint8_t stream_count;
     const ui_stream_t *streams;
+    const char *unit;
+    bool has_warn;
+    double warn;
 } ui_tile_t;
 
 typedef enum {

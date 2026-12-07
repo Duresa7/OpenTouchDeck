@@ -362,7 +362,7 @@ On the canvas, the editor adds marks the Device never draws, in screen pixels:
 | Size: 1 × 1, 2 × 1, 2 × 2 | Display: Graph and value, or Value only (graph Tiles) |
 | When tapped | History (graph Tiles) |
 | When held. "Nothing" is a real choice and uses `--ink-2` | Accent: the four Live tile accents as shortcuts, and a custom color picker |
-| | Size. Sizes the Tile can't draw are disabled, such as 1 × 1 for a graph |
+| | Size. Sizes the Tile can't draw are disabled |
 
 **Add Tile** replaces the inspector while it's open, so the Page and the target cell stay in view. A popover from the header button would cover the canvas.
 
@@ -487,10 +487,7 @@ Every screen token is RGB565-exact: red and blue are multiples of 8 and green a 
 | `--tile-accent-coral` | `#ff8868` | `0xFC4D` | `UI_RGB565(255, 136, 104)` |
 | `--tile-accent-mint` | `#60d4c0` | `0x66B8` | `UI_RGB565(96, 212, 192)` |
 
-Two screen colors are mixes rather than tokens, because they follow the user's accent:
-
-- **Graph area:** the accent mixed 14% into `--screen-tile`, which is `lv_color_mix(accent, tile, 36)`.
-- **Toggled-on Tile:** a 4px inset ring of `--screen-ink`.
+A **toggled-on Tile** draws a 4px inset ring of `--screen-ink`. Graph Tiles draw straight on `--screen-tile` with no area tint.
 
 ### Geometry
 
@@ -508,7 +505,21 @@ All values are screen pixels at 1024 × 600, landscape.
 | `--screen-pager-current` | 36 | Current Page pill width, `--screen-accent` |
 | `--screen-pager-bottom` | 18 | Pager distance from the bottom edge |
 
-Graph lines are 4px in the accent. A second series is 3px in `--screen-ink-2`. Bars are 8px on `--screen-track` with round ends; the volume bar is 28px with radius 10. A Tile that needs newer Firmware has no fill, a 3px `--screen-outline` ring, its label in `--screen-ink-2` and "Needs Firmware {x.y}" in `--screen-signal`.
+Bars are 8px on `--screen-track` with round ends; the volume bar is 28px with radius 10. A Tile that needs newer Firmware has no fill, a 3px `--screen-outline` ring, its label in `--screen-ink-2` and "Needs Firmware {x.y}" in `--screen-signal`.
+
+### Graphs
+
+Graph Tiles use a frameless Tufte sparkline with an end dot (one series per Tile, from 1 × 1 Tiles up) using only the bundled Archivo fonts:
+
+- **Header:** the newest value comes first, big, in Archivo Semibold (`--screen-ink`) with its unit (`42%`, `3.1 MB/s`, `1,284`). The Tile's label sits below it as a `--screen-ink-2` caption.
+- **No area tint:** the sparkline draws straight on `--screen-tile` with no plot box, no area fill, no axes and no gridlines.
+- **Stroke:** raw linear segments, `4px` wide on the 1024 × 600 Device (scaled by the Tile's `unit`), in the Tile's accent with round caps and joins. Never smoothed with splines.
+- **End dot:** a `10px` accent dot (`8px` on compact 1 × 1 Tiles) inside a `14px` (`12px`) `--screen-tile` knockout ring marks the newest reading when one is present.
+- **Gaps:** missing samples break the line into separate runs and are never drawn as `0`. The break itself marks the gap; drop separate gap ticks rather than drawing sub-3:1 dots. A single sample between two gaps draws as a dot.
+- **Scale and ceiling:** `%` Tiles always use a fixed `0–100` scale (clamping out-of-range readings) and show no ceiling label. Any other unit auto-scales from `0` to the next `1 / 2 / 5` ceiling and shows that ceiling as a small `--screen-ink-2` label at the top right (`5 MB/s`, `50`).
+- **Warn line:** when a Tile has a warn threshold inside the plot, draw one `2px` horizontal dashed line (`8px` dash, `6px` gap) in `--screen-signal` behind the sparkline. Draw no warn line when none is set.
+- **States:** with no reading at all, the headline is `--` in `--screen-ink-2` and a `--screen-ink-2` status light with `No data` sits on the caption row. When stale, the last headline value and sparkline dim to `stale-opacity` (0.6) while a `--screen-signal` status light with `Stale` sits on the caption row at full contrast. Never show a bare `!`.
+- **Contrast:** the sparkline, end dot, warn line and status light reach at least 3:1 against the Tile (and text reaches 4.5:1) in light, dark and high contrast.
 
 ### Fonts on the Device
 

@@ -67,8 +67,8 @@ typedef struct {
  * One stream of one Live tile. A number or series stream keeps `samples`, a ring of `count` values that starts at
  * `head`; a number appends to it and drops the oldest past UI_LIVE_SERIES_MAX, and a series replaces it. A text stream
  * keeps `text`, and an image stream keeps in `image` the Asset id it shows, or "" for none. `set` is false until a
- * value arrives, so the Tile shows the unavailable marker. `stale` is true once the value outlived its ttl or the link
- * went offline; the value stays. `dirty` marks a slot the screen has not drawn since it changed.
+ * value arrives, so the Tile shows the unavailable marker. Once a graph's number stream goes stale, it adds missing
+ * samples (NaN) from `next_gap_ms` at one-second intervals. `dirty` marks a slot the screen has not drawn since it changed.
  */
 typedef struct {
     uint8_t page;
@@ -80,6 +80,7 @@ typedef struct {
     bool stale;
     bool dirty;
     uint32_t expires_ms;
+    uint32_t next_gap_ms;
     uint32_t window;
     uint8_t in_window;
     uint8_t count;
@@ -186,7 +187,7 @@ void ui_live_release(ui_live_table_t *table, const ui_live_ops_t *ops);
 bool ui_live_expire(ui_live_table_t *table, uint32_t now_ms);
 
 /* Marks every value stale and dirty, because the link went offline. True when any slot changed. */
-bool ui_live_offline(ui_live_table_t *table);
+bool ui_live_offline(ui_live_table_t *table, uint32_t now_ms);
 
 /* The slot of a Tile's stream, or NULL. */
 ui_live_slot_t *ui_live_find(ui_live_table_t *table, const ui_tile_t *tile, const char *stream);

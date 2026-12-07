@@ -37,6 +37,8 @@ pub struct PresetTile {
     /// The streams the Tile declares, by the renderer's stream id, when it binds more than its field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streams: Option<BTreeMap<String, td_core::layout::StreamType>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn: Option<td_core::layout::GraphWarning>,
     /// The Tile takes a drag that sets its `value` stream.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub input: bool,
@@ -315,6 +317,7 @@ mod tests {
                 ("value".into(), td_core::layout::StreamType::Number),
                 ("muted".into(), td_core::layout::StreamType::Number),
             ])),
+            warn: None,
             input: true,
         };
         let wire = serde_json::to_value(&preset).unwrap();

@@ -50,20 +50,23 @@ pub fn placed_appearance(
     }) {
         return None;
     }
-    if render == TileRender::Graph
-        && (!draws_graphs
-            || !streams
-                .iter()
-                .any(|s| s.id == *field && s.kind == "numeric"))
-    {
-        return None;
-    }
-    if render == TileRender::Graph {
+    let (unit, warn) = if render == TileRender::Graph {
+        let stream = streams
+            .iter()
+            .find(|s| s.id == *field && s.kind == "numeric")?;
+        if !draws_graphs {
+            return None;
+        }
         declared.insert("value".into(), StreamType::Number);
-    }
+        (stream.unit.clone(), preset.warn)
+    } else {
+        (None, None)
+    };
     Some(Appearance::Live {
         render,
         streams: declared,
+        unit,
+        warn,
         input: preset.input,
         action,
     })

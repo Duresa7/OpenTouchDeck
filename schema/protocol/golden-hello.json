@@ -33,7 +33,8 @@
       "layout_bytes": 32768,
       "layout_schemas": [
         1,
-        2
+        2,
+        3
       ],
       "free_bytes": 4194304,
       "tile_kinds": [
@@ -94,7 +95,8 @@
       "layout_bytes": 32768,
       "layout_schemas": [
         1,
-        2
+        2,
+        3
       ],
       "free_bytes": 4194304,
       "tile_kinds": [
@@ -166,7 +168,8 @@
       "layout_bytes": 32768,
       "layout_schemas": [
         1,
-        2
+        2,
+        3
       ],
       "free_bytes": 4194304,
       "tile_kinds": [
@@ -231,7 +234,8 @@
       "layout_bytes": 32768,
       "layout_schemas": [
         1,
-        2
+        2,
+        3
       ],
       "free_bytes": 4194304,
       "tile_kinds": [

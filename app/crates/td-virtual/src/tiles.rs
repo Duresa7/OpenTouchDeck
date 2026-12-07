@@ -114,6 +114,8 @@ mod tests {
             asset: None,
             render: None,
             streams: None,
+            unit: None,
+            warn: None,
             input: false,
             action,
         }

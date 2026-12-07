@@ -22,19 +22,53 @@ pub(super) fn render(tile: &TileView, screen: ScreenSize) -> DeckLiveData {
     match tile.render {
         Some(TileRender::Graph) => {
             data.kind = DeckLiveKind::Graph;
-            data.available = reading.is_some();
             data.stale = stale(reading);
-            let w = tile.rect.w.saturating_sub(2 * (20.0 * unit) as u16);
-            let h = tile
-                .rect
-                .h
-                .saturating_sub((56.0 * unit) as u16 + (20.0 * unit) as u16);
+            // Slint fits this viewbox to the available plot after laying out its text.
+            let (w, h) = (tile.rect.w, tile.rect.h);
             data.graph_width = f32::from(w);
             data.graph_height = f32::from(h);
-            if let Some(reading) = reading {
-                let samples: Vec<_> = reading.samples().collect();
-                data.graph_line = graph_path(&samples, w, h).into();
+            let unit = tile.unit.as_deref().unwrap_or_default();
+            let percent = unit == "%";
+            let samples: Vec<_> = reading
+                .into_iter()
+                .flat_map(LiveStreamView::samples)
+                .collect();
+            let graph = Graph::new(&samples, 32, percent);
+            data.graph_line = graph.path(w, h).into();
+            let latest = reading.and_then(|reading| match &reading.value {
+                LiveValue::Number(value) => Some(*value),
+                LiveValue::Series(values) => values.last().copied(),
+                _ => None,
+            });
+            data.available = latest.is_some();
+            data.headline = latest
+                .map_or_else(
+                    || "--".into(),
+                    |value| format_graph_value(value, unit, false),
+                )
+                .into();
+            data.status = match (data.available, data.stale) {
+                (false, _) => "No data",
+                (true, true) => "Stale",
+                (true, false) => "",
             }
+            .into();
+            let newest = graph.points(w, h).flatten().last();
+            if !percent && newest.is_some() {
+                data.ceiling = format_graph_value(graph.high, unit, true).into();
+            }
+            (data.dot_x, data.dot_y) =
+                newest.map_or((-1.0, -1.0), |(x, y)| (f32::from(x), f32::from(y)));
+            data.warn_y = tile
+                .warn
+                .map(f64::from)
+                .filter(|warn| {
+                    w >= 2
+                        && h >= 2
+                        && (percent || newest.is_some())
+                        && (graph.low..=graph.high).contains(warn)
+                })
+                .map_or(-1.0, |warn| f32::from(graph.y(warn, h)));
         }
         Some(TileRender::Bar) => {
             data.kind = DeckLiveKind::Bar;
@@ -101,31 +135,172 @@ fn stale(stream: Option<&LiveStreamView>) -> bool {
     stream.is_some_and(|stream| stream.stale)
 }
 
+fn format_graph_value(value: f64, unit: &str, is_ceiling: bool) -> String {
+    // Negative zero reads as zero.
+    let value = if value == 0.0 { 0.0 } else { value };
+    if unit == "%" {
+        let whole = value.round() as i64;
+        return format!("{whole}%");
+    }
+
+    const RATES: [&str; 4] = ["B/s", "KB/s", "MB/s", "GB/s"];
+    const SIZES: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let unit = match unit {
+        "bytes/s" => "B/s",
+        "bytes" => "B",
+        unit => unit,
+    };
+    let ladder = if RATES.contains(&unit) {
+        Some(RATES)
+    } else if SIZES.contains(&unit) {
+        Some(SIZES)
+    } else {
+        None
+    };
+    if let Some((rates, mut scale)) =
+        ladder.and_then(|rates| Some((rates, rates.iter().position(|&rate| rate == unit)?)))
+    {
+        let mut rate = value;
+        // Steps up a unit when the value, as it will print, reaches 1000: 999.96 KB/s prints
+        // as "1.0 MB/s", not "1000 KB/s".
+        let shown = |rate: f64| {
+            if (rate * 10.0).round().abs() < 100.0 {
+                (rate * 10.0).round() / 10.0
+            } else {
+                rate.round()
+            }
+        };
+        while shown(rate).abs() >= 1_000.0 && scale + 1 < rates.len() {
+            rate /= 1_000.0;
+            scale += 1;
+        }
+        // A small negative value that rounds to zero reads as zero: adding 0.0 turns -0.0 into 0.0.
+        let tenths = (rate * 10.0).round() / 10.0 + 0.0;
+        let whole = rate.round() + 0.0;
+        let rate_unit = rates[scale];
+        return if tenths.abs() < 10.0 && (!is_ceiling || tenths.fract() != 0.0) {
+            format!("{tenths:.1} {rate_unit}")
+        } else {
+            format!("{whole:.0} {rate_unit}")
+        };
+    }
+
+    let mut formatted = if value != 0.0 && value.abs() < 0.001 {
+        format!("{value:.2e}")
+    } else {
+        let decimal = format!("{value:.3}");
+        let decimal = decimal.trim_end_matches('0').trim_end_matches('.');
+        let decimal = if decimal == "-0" { "0" } else { decimal };
+        let (whole, fraction) = decimal.split_once('.').unwrap_or((decimal, ""));
+        let digits = whole.trim_start_matches('-');
+        let mut grouped = String::new();
+        if whole.starts_with('-') {
+            grouped.push('-');
+        }
+        for (index, digit) in digits.chars().enumerate() {
+            if index != 0 && (digits.len() - index).is_multiple_of(3) {
+                grouped.push(',');
+            }
+            grouped.push(digit);
+        }
+        if !fraction.is_empty() {
+            grouped.push('.');
+            grouped.push_str(fraction);
+        }
+        grouped
+    };
+    if !unit.is_empty() {
+        formatted.push(' ');
+        formatted.push_str(unit);
+    }
+    formatted
+}
+
 // The Firmware (ui_graph.c) rounds the positive and negative bounds independently
 // to the next 1/2/5 decade and right-aligns samples in a 32-slot plot.
-fn graph_path(samples: &[f64], w: u16, h: u16) -> String {
-    const CAP: usize = 32;
-    if samples.len() < 2 || w < 2 || h < 2 {
-        return String::new();
+struct Graph<'a> {
+    samples: &'a [f64],
+    cap: usize,
+    low: f64,
+    high: f64,
+}
+
+impl<'a> Graph<'a> {
+    fn new(samples: &'a [f64], cap: usize, percent: bool) -> Self {
+        let samples = &samples[samples.len().saturating_sub(cap)..];
+        let (low, high) = if percent {
+            (0.0, 100.0)
+        } else {
+            let (min, max) = samples
+                .iter()
+                .copied()
+                .filter(|sample| sample.is_finite())
+                .fold((0.0_f64, 0.0_f64), |(min, max), sample| {
+                    (min.min(sample), max.max(sample))
+                });
+            if min == max {
+                (0.0, 1.0)
+            } else {
+                (-ceiling(-min), ceiling(max))
+            }
+        };
+        Self {
+            samples,
+            cap,
+            low,
+            high,
+        }
     }
-    let samples = &samples[samples.len().saturating_sub(CAP)..];
-    let (low, high) = samples
-        .iter()
-        .fold((0.0_f64, 0.0_f64), |(low, high), &sample| {
-            (low.min(sample), high.max(sample))
-        });
-    let low = -ceiling(-low);
-    let high = ceiling(high);
-    let range = if high == low { 1.0 } else { high - low };
-    let mut commands = String::new();
-    for (index, sample) in samples.iter().enumerate() {
-        let slot = CAP - samples.len() + index;
-        let x = slot * usize::from(w - 1) / (CAP - 1);
-        let y = f64::from(h - 1) - ((sample - low) * f64::from(h - 1) / range).round();
-        let command = if index == 0 { 'M' } else { 'L' };
-        write!(&mut commands, "{command} {x} {y:.0} ").expect("writing to a String");
+
+    fn y(&self, sample: f64, h: u16) -> u16 {
+        let bottom = f64::from(h - 1);
+        let sample = sample.clamp(self.low, self.high);
+        (bottom - ((sample - self.low) * bottom / (self.high - self.low)).round()) as u16
     }
-    commands
+
+    fn points(&self, w: u16, h: u16) -> impl Iterator<Item = Option<(u16, u16)>> + '_ {
+        self.samples
+            .iter()
+            .enumerate()
+            .take(if w < 2 || h < 2 {
+                0
+            } else {
+                self.samples.len()
+            })
+            .map(move |(index, &sample)| {
+                if !sample.is_finite() {
+                    return None;
+                }
+                let slot = self.cap - self.samples.len() + index;
+                let x = if self.cap == 1 {
+                    w - 1
+                } else {
+                    (slot * usize::from(w - 1) / (self.cap - 1)) as u16
+                };
+                Some((x, self.y(sample, h)))
+            })
+    }
+
+    fn path(&self, w: u16, h: u16) -> String {
+        let mut commands = String::new();
+        let mut command = 'M';
+        let mut points = self.points(w, h).peekable();
+        while let Some(point) = points.next() {
+            if let Some((x, y)) = point {
+                write!(&mut commands, "{command} {x} {y} ").expect("writing to a String");
+                if command == 'M' && !matches!(points.peek(), Some(Some(_))) {
+                    // A short segment lets the round stroke caps draw an isolated sample. Half a
+                    // viewbox unit stays long enough for every renderer to keep it once the plot
+                    // is scaled down, and points inward at the right edge.
+                    commands.push_str(if x + 1 >= w { "l -0.5 0 " } else { "l 0.5 0 " });
+                }
+                command = 'L';
+            } else {
+                command = 'M';
+            }
+        }
+        commands
+    }
 }
 
 fn ceiling(magnitude: f64) -> f64 {
@@ -159,52 +334,59 @@ mod tests {
             "../../../../../schema/live/graph-vectors.json"
         ))
         .expect("graph vectors are valid JSON");
-        let mut checked = 0;
         for case in vectors["cases"].as_array().expect("cases is an array") {
-            let cap = case["cap"].as_u64().expect("cap is an integer");
+            let name = case["name"].as_str().expect("name is a string");
+            let cap = case["cap"].as_u64().expect("cap is an integer") as usize;
             let samples: Vec<f64> = case["samples"]
                 .as_array()
                 .expect("samples is an array")
                 .iter()
-                .map(|sample| sample.as_f64().expect("sample is a number"))
-                .collect();
-            if cap != 32 || samples.len() < 2 {
-                continue;
-            }
-            let w = case["w"].as_u64().expect("w is an integer");
-            let h = case["h"].as_u64().expect("h is an integer");
-            let expected: Vec<(i64, i64)> = case["points"]
-                .as_array()
-                .expect("points is an array")
-                .iter()
-                .map(|point| {
-                    (
-                        point[0].as_i64().expect("x is an integer"),
-                        point[1].as_i64().expect("y is an integer"),
-                    )
+                .map(|sample| {
+                    if sample.is_null() {
+                        f64::NAN
+                    } else {
+                        sample.as_f64().expect("sample is a number")
+                    }
                 })
                 .collect();
-            let path = graph_path(&samples, w as u16, h as u16);
-            let tokens = path.split_whitespace().collect::<Vec<_>>();
-            let actual: Vec<(i64, i64)> = tokens
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|command| {
-                    (
-                        command[1].parse::<i64>().expect("x is an integer"),
-                        command[2].parse::<i64>().expect("y is an integer"),
-                    )
-                })
-                .collect();
+            let w = case["w"].as_u64().expect("w is an integer") as u16;
+            let h = case["h"].as_u64().expect("h is an integer") as u16;
+            let graph = Graph::new(&samples, cap, case["unit"].as_str() == Some("%"));
+            let expected: Vec<Option<(u16, u16)>> = serde_json::from_value(case["points"].clone())
+                .expect("points are coordinates or null");
+            assert_eq!(graph.points(w, h).collect::<Vec<_>>(), expected, "{name}");
+            let range: [f64; 2] = serde_json::from_value(case["range"].clone()).expect("range");
+            assert_eq!([graph.low, graph.high], range, "{name}");
             assert_eq!(
-                actual,
-                expected,
-                "case {:?} graph path mismatch",
-                case["name"].as_str().expect("name is a string")
+                graph
+                    .path(w, h)
+                    .split_whitespace()
+                    .step_by(3)
+                    .collect::<Vec<_>>(),
+                expected
+                    .split(Option::is_none)
+                    .flat_map(|run| {
+                        std::iter::once("M")
+                            .chain(std::iter::repeat(if run.len() == 1 { "l" } else { "L" }))
+                            .take(run.len() + usize::from(run.len() == 1))
+                    })
+                    .collect::<Vec<_>>(),
+                "{name} path runs"
             );
-            checked += 1;
         }
-        assert!(checked > 0, "at least one shared graph vector applies");
+    }
+
+    #[test]
+    fn graph_text_matches_shared_vectors() {
+        #[derive(serde::Deserialize)]
+        struct Vectors {
+            graph_values: Vec<(f64, String, bool, String)>,
+        }
+        let vectors: Vectors =
+            serde_json::from_str(include_str!("../../../../../schema/live/text-vectors.json"))
+                .expect("graph text vectors are valid JSON");
+        for (value, unit, is_ceiling, expected) in vectors.graph_values {
+            assert_eq!(format_graph_value(value, &unit, is_ceiling), expected);
+        }
     }
 }

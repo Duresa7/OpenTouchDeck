@@ -214,6 +214,7 @@ impl Integration for ThisPc {
                     action: json!({"type":"widget","source":"this_pc","field":id,"account":""}),
                     render: Some(TileRender::Graph),
                     streams: None,
+                    warn: None,
                     input: false,
                 })
                 .collect(),

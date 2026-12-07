@@ -676,6 +676,7 @@ mod tests {
             }),
             render: Some(TileRender::Graph),
             streams: Some(BTreeMap::from([("value".into(), StreamType::Number)])),
+            warn: None,
             input: false,
         };
         let streams = vec![DataStream {

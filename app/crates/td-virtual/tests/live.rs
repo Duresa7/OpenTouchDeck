@@ -322,6 +322,50 @@ fn retries_do_not_refresh_ttl_and_layout_and_session_reset_the_streams() {
 }
 
 #[test]
+fn stale_number_graphs_keep_the_latest_value_and_insert_missing_samples() {
+    let mut fixture: serde_json::Value = serde_json::from_slice(FIXTURE).unwrap();
+    fixture["pages"][0]["tiles"][0]["streams"]["value"] = "number".into();
+    let layout = Layout::parse(&serde_json::to_vec(&fixture).unwrap()).unwrap();
+    let link = Link::open(&layout);
+    let set = LiveSet {
+        layout: &link.reference,
+        page: "live",
+        tile: "cpu",
+        stream: "value",
+        n: 1,
+        ttl_ms: 1_000,
+        value: &LiveValue::Number(42.0),
+    };
+    set_live(&link.session, &set).unwrap();
+    link.at(2_500);
+    let view = link.deck.view();
+    let graph = &view.tiles[0].live[0];
+    assert!(graph.stale);
+    assert_eq!(graph.value, LiveValue::Number(42.0));
+    let samples = graph.samples().collect::<Vec<_>>();
+    assert_eq!(samples.len(), 3);
+    assert_eq!(samples[0], 42.0);
+    assert!(samples[1..].iter().all(|sample| sample.is_nan()));
+
+    set_live(
+        &link.session,
+        &LiveSet {
+            n: 2,
+            value: &LiveValue::Number(43.0),
+            ..set
+        },
+    )
+    .unwrap();
+    let view = link.deck.view();
+    let graph = &view.tiles[0].live[0];
+    assert!(!graph.stale);
+    let samples = graph.samples().collect::<Vec<_>>();
+    assert_eq!(samples.len(), 4);
+    assert!(samples[1..3].iter().all(|sample| sample.is_nan()));
+    assert_eq!(samples[3], 43.0);
+}
+
+#[test]
 fn losing_the_link_marks_live_values_stale() {
     let layout = Layout::parse(FIXTURE).unwrap();
     let link = Link::open(&layout);

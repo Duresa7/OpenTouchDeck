@@ -61,7 +61,7 @@ Firmware must test its maximum escaped name and longest build version.
 | `screen` | `[width,height]`, current logical pixels, each 1 to 4096 |
 | `grid` | `[max_rows,max_cols]`, each 1 to 8 |
 | `pages`, `tiles` | Maximum Pages per Layout, 8; Tiles per Page, 64 |
-| `layout_bytes`, `layout_schemas` | At most 32768; supported versions, subset of `[1,2]`, including 1 |
+| `layout_bytes`, `layout_schemas` | At most 32768 bytes and the supported layout versions from `[1,2,3]`, always including 1 |
 | `free_bytes` | Current usable Asset space, same calculation as `v2.asset.stat` |
 | `tile_kinds` | Subset of `static`, `gif`, `graph`, `bar`, `now-playing`, `photo-frame`, `clock`; includes `static` |
 | `asset_bytes` | Maximum single Asset, 1 to 1048576 |
@@ -329,7 +329,7 @@ Every Page is built at activation: count image-bearing Tiles across the entire
 Layout, including inactive Pages. Exceeding `caps.live_images` returns `size`
 before commit. Repeated images still count once per Tile.
 
-The existing `layout.put` and `xfer.end` carry schema 2 only after v2 negotiation
+The existing `layout.put` and `xfer.end` carry schemas 2 and 3 after v2 negotiation
 and advertisement in `layout_schemas`. They retain v1 framing, errors, CRC-32,
 and atomic replacement behavior. Missing or incompatible Assets refuse the
 Layout before commit. Firmware pins references in both stored orientations.

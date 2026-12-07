@@ -408,6 +408,7 @@ impl Integration for Media {
                     ("cover".into(), StreamType::Image),
                     ("state".into(), StreamType::Number),
                 ])),
+                warn: None,
                 input: false,
             }],
         }

@@ -31,6 +31,8 @@ fn tile(id: &str, label: &str, row: u8, col: u8, row_span: u8, col_span: u8) -> 
             asset: None,
             render: None,
             streams: None,
+            unit: None,
+            warn: None,
             input: false,
             action: Action::None,
         },

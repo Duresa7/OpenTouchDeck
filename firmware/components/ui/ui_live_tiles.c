@@ -22,6 +22,7 @@
 static const char *TAG = "live";
 
 #define JPEG_WORK_BYTES 4096
+#define GRAPH_RUNS_MAX ((UI_LIVE_SERIES_MAX + 1) / 3)
 
 /* LVGL refuses an image whose data_size is under stride * h, so `rgb565` holds a spare row after its h rows of w
  * pixels for a window ui_np_cover_crop cuts at the full row stride. */
@@ -40,7 +41,7 @@ typedef enum {
 /* lv_line keeps a pointer to `points` rather than a copy. */
 typedef struct {
     lv_obj_t *area;
-    lv_obj_t *line;
+    lv_obj_t *lines[GRAPH_RUNS_MAX];
     lv_obj_t *label;
     lv_obj_t *marker;
     int16_t area_w;
@@ -337,18 +338,45 @@ static bool copy_slots(view_t *v, bool even_clean, cover_t **undrawn)
     return dirty;
 }
 
-static void draw_graph(graph_view_t *o)
+static lv_obj_t *graph_line(graph_view_t *o, uint8_t index)
+{
+    if (o->lines[index] == NULL) {
+        lv_obj_t *line = lv_line_create(o->area);
+        lv_obj_remove_style_all(line);
+        lv_obj_add_style(line, &ui_styles()->graph_line, 0);
+        lv_obj_set_pos(line, 0, 0);
+        lv_obj_set_size(line, o->area_w, o->area_h);
+        lv_obj_set_clickable(line, false);
+        o->lines[index] = line;
+    }
+    return o->lines[index];
+}
+
+static void draw_graph(graph_view_t *o, bool percent)
 {
     const ui_live_slot_t *slot = &s_view_slots[0];
     double samples[UI_LIVE_SERIES_MAX];
     ui_graph_point_t points[UI_LIVE_SERIES_MAX];
     const uint8_t count = ui_graph_points(samples, ui_live_samples(slot, samples), UI_LIVE_SERIES_MAX, o->area_w, o->area_h,
-                                          points);
+                                          percent, points);
     for (uint8_t i = 0; i < count; i++) {
         o->points[i] = (lv_point_precise_t){ points[i].x, points[i].y };
     }
-    lv_line_set_points(o->line, o->points, count);
-    lv_obj_set_hidden(o->line, count < 2);
+    uint8_t lines = 0;
+    for (uint8_t start = 0, end = 1; end <= count; end++) {
+        if (end < count && !points[end].starts_run) {
+            continue;
+        }
+        if (end - start >= 2) {
+            lv_obj_t *line = graph_line(o, lines++);
+            lv_line_set_points(line, &o->points[start], end - start);
+            lv_obj_set_hidden(line, false);
+        }
+        start = end;
+    }
+    for (uint8_t i = lines; i < GRAPH_RUNS_MAX && o->lines[i] != NULL; i++) {
+        lv_obj_set_hidden(o->lines[i], true);
+    }
     const lv_opa_t opa = slot->stale ? ui_theme.stale_opa : LV_OPA_COVER;
     lv_obj_set_style_opa(o->area, opa, 0);
     lv_obj_set_style_opa(o->label, opa, 0);
@@ -498,7 +526,7 @@ static void update(view_t *v, cover_t *cover)
     switch (v->kind) {
     case VIEW_GRAPH:
         if (v->stream_slot[0] >= 0) {
-            draw_graph(&v->graph);
+            draw_graph(&v->graph, v->tile->unit != NULL && strcmp(v->tile->unit, "%") == 0);
         }
         break;
     case VIEW_BAR:
@@ -523,7 +551,7 @@ static void on_redraw(lv_timer_t *timer)
     const uint32_t now = now_ms();
     xSemaphoreTake(s.lock, portMAX_DELAY);
     if (offline) {
-        ui_live_offline(&s.table);
+        ui_live_offline(&s.table, now);
     }
     ui_live_expire(&s.table, now);
     xSemaphoreGive(s.lock);
@@ -711,15 +739,7 @@ static void build_graph(lv_obj_t *obj, const ui_tile_t *tile, ui_rect_t rect, gr
     lv_obj_set_clickable(area, false);
     lv_obj_set_scrollable(area, false);
 
-    lv_obj_t *line = lv_line_create(area);
-    lv_obj_remove_style_all(line);
-    lv_obj_add_style(line, &st->graph_line, 0);
-    lv_obj_set_pos(line, 0, 0);
-    lv_obj_set_size(line, w, h);
-    lv_obj_set_clickable(line, false);
-    lv_obj_set_hidden(line, true);
-
-    *o = (graph_view_t){ .area = area, .line = line, .label = label, .marker = marker, .area_w = w, .area_h = h };
+    *o = (graph_view_t){ .area = area, .label = label, .marker = marker, .area_w = w, .area_h = h };
 }
 
 static bool declares(const ui_tile_t *tile, const char *id)
