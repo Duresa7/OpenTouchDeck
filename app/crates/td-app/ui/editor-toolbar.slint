@@ -130,6 +130,12 @@ component ToolButton inherits ActionButton {
     quiet: true;
     changed has-focus => { EditorFocus.report("toolbar", self.has-focus); }
 }
+// A toolbar button keeps its words on one line at their full width; the name field gives way
+// first, and the toolbar moves a button into More before it would squeeze one.
+component BarButton inherits ToolButton {
+    one-line: true;
+    min-width: self.preferred-width;
+}
 component ToolField inherits TextField {
     // Its Escape handler acts, so one Esc doesn't also go back.
     escape-passes: false;
@@ -322,19 +328,19 @@ export component EditorToolbar inherits Rectangle {
                         background: Theme.stroke-strong;
                     }
                 }
-                if !root.tiny && !EditorTools.state.selected && !EditorTools.state.usage: ToolButton {
+                if !root.tiny && !EditorTools.state.selected && !EditorTools.state.usage: BarButton {
                     text: EditorTools.state.rows + " × " + EditorTools.state.cols;
                     label: "Rows and columns";
                     glyph: Icons.grid;
                     clicked => { EditorTools.toggle("grid"); }
                 }
-                if !root.compact && !EditorTools.state.selected: ToolButton {
+                if !root.compact && !EditorTools.state.selected: BarButton {
                     text: EditorTools.state.portrait ? "Portrait" : "Landscape";
                     label: "Orientation";
                     glyph: Icons.rotate;
                     clicked => { EditorTools.edit("orientation", EditorTools.state.portrait ? "landscape" : "portrait"); }
                 }
-                if !root.tiny && EditorTools.state.selected: ToolButton {
+                if !root.tiny && EditorTools.state.selected: BarButton {
                     text: "Action";
                     description: EditorTools.state.action;
                     glyph: Icons.zap;
@@ -343,7 +349,7 @@ export component EditorToolbar inherits Rectangle {
                         else { EditorTools.popup = ""; EditorTools.open-action(); }
                     }
                 }
-                if !root.compact && EditorTools.state.selected: ToolButton {
+                if !root.compact && EditorTools.state.selected: BarButton {
                     text: "Icon";
                     label: "Choose icon";
                     glyph: Icons.image;
@@ -352,7 +358,7 @@ export component EditorToolbar inherits Rectangle {
                         else { EditorTools.popup = "icon"; IconPicker.choose-source("builtin"); }
                     }
                 }
-                if !root.tiny && EditorTools.state.selected: ToolButton {
+                if !root.tiny && EditorTools.state.selected: BarButton {
                     text: "Style";
                     glyph: Icons.droplet;
                     clicked => { EditorTools.toggle("look"); }
@@ -365,33 +371,33 @@ export component EditorToolbar inherits Rectangle {
                         background: Theme.stroke-strong;
                     }
                 }
-                if !root.compact && EditorTools.state.selected: ToolButton {
+                if !root.compact && EditorTools.state.selected: BarButton {
                     text: "Duplicate";
                     glyph: Icons.copy;
                     clicked => { EditorTools.edit("duplicate", ""); }
                 }
-                if !root.compact && EditorTools.state.selected: ToolButton {
+                if !root.compact && EditorTools.state.selected: BarButton {
                     text: "Remove";
                     label: "Remove Tile";
                     glyph: Icons.trash;
                     clicked => { EditorTools.edit("remove", ""); }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                if !EditorTools.state.usage: ToolButton {
+                if !EditorTools.state.usage: BarButton {
                     text: "Add Tile";
                     glyph: Icons.plus;
                     quiet: false;
                     enabled: EditorTools.state.can-add;
                     clicked => { EditorTools.open-picker(-1, -1); }
                 }
-                ToolButton {
+                BarButton {
                     text: "";
                     label: "More";
                     glyph: Icons.more;
                     clicked => { EditorTools.toggle("more"); }
                 }
                 // The picker has its own Done while it is open.
-                if EditorTools.state.selected && EditorTools.picker == "": ToolButton {
+                if EditorTools.state.selected && EditorTools.picker == "": BarButton {
                     text: "Done";
                     clicked => { EditorTools.popup = ""; EditorTools.done(); }
                 }
