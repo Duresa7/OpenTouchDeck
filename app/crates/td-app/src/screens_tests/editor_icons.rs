@@ -175,7 +175,7 @@ fn look_offers_choose_icon_only_for_plain_tiles() {
         .invoke_preset(preset.integration.clone(), preset.id.clone());
     rig.until("the selected CPU usage Live tile", |r| {
         selected_tile(r).is_some_and(|tile| {
-            tile.render == Some(TileRender::Graph)
+            tile.render == Some(TileRender::Meter)
                 && r.app.ui.global::<EditorTools>().get_state().tile == tile.id.as_str()
         })
     });

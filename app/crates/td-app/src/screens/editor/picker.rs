@@ -171,6 +171,19 @@ fn draws(entry: &Item, shows: usize, draws_graphs: bool) -> Vec<Draw> {
         .collect()
 }
 
+/// The Draw as choice when an action is first picked: Meter where offered, else Graph when
+/// the Device draws graphs, else Number.
+fn default_draw(item: &Item, draws_graphs: bool) -> Draw {
+    let choices = draws(item, 0, draws_graphs);
+    if choices.contains(&Draw::Meter) {
+        Draw::Meter
+    } else if draws_graphs && choices.contains(&Draw::Graph) {
+        Draw::Graph
+    } else {
+        Draw::Number
+    }
+}
+
 /// True when choosing the item opens its page.
 pub(crate) fn has_options(item: &Item, draws_graphs: bool) -> bool {
     match item.entry {
@@ -294,6 +307,12 @@ pub(crate) fn appearance(
     let mut drawn = preset.clone();
     drawn.render = Some(render);
     drawn.input = false;
+    if preset.render != Some(render) {
+        // Drop renderer-specific streams (such as a meter's caption) and styles when switching
+        // renderers; `placed_appearance` binds `value` and fills `unit`/`warn` where allowed.
+        drawn.style = None;
+        drawn.streams = None;
+    }
     Some(
         td_companion::editor::placed_appearance(
             &drawn,
@@ -470,11 +489,7 @@ impl Screens {
                 let selection = Selection {
                     entry: item.id.clone(),
                     shows: 0,
-                    draw: if draws_graphs {
-                        Draw::Graph
-                    } else {
-                        Draw::Number
-                    },
+                    draw: default_draw(&item, draws_graphs),
                 };
                 let Some((summary, preset)) =
                     selection.target().and_then(|t| preset_for(&summaries, &t))
@@ -516,14 +531,7 @@ impl Screens {
         } else {
             let draw = tile_catalog::classify(&tile)
                 .filter(|s| s.entry == item.id)
-                .map_or(
-                    if draws_graphs {
-                        Draw::Graph
-                    } else {
-                        Draw::Number
-                    },
-                    |s| s.draw,
-                );
+                .map_or_else(|| default_draw(&item, draws_graphs), |s| s.draw);
             let selection = Selection {
                 entry: item.id.clone(),
                 shows: 0,

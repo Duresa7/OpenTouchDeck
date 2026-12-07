@@ -53,6 +53,7 @@ struct Models {
     devices: Rc<VecModel<EditorDevice>>,
     fields: Rc<VecModel<crate::EditorField>>,
     presets: Rc<VecModel<crate::PresetChoice>>,
+    looks: Rc<VecModel<crate::LookChoice>>,
     picker_rows: Rc<VecModel<crate::PickerRow>>,
     picker_sources: Rc<VecModel<crate::PickerSource>>,
     page_shows: Rc<VecModel<SharedString>>,
@@ -896,7 +897,9 @@ fn edit_text(error: &EditError) -> String {
         EditError::SinkNotApplicable => {
             return "Only keys and media keys can go to a computer or phone.".into();
         }
-        EditError::LiveActionRequired | EditError::BarRequired => {
+        EditError::LiveActionRequired
+        | EditError::BarRequired
+        | EditError::LookNotApplicable(_) => {
             return "That look needs a different kind of Tile. Nothing changed.".into();
         }
         EditError::Invalid(problems) => problems.first().map(|p| p.rule.as_str()),

@@ -33,6 +33,7 @@ fn tile(id: &str, label: &str, row: u8, col: u8, row_span: u8, col_span: u8) -> 
             streams: None,
             unit: None,
             warn: None,
+            style: None,
             input: false,
             action: Action::None,
         },
@@ -1723,4 +1724,65 @@ fn a_click_on_a_page_after_typing_draws_no_keyboard_outline() {
         !rig.app.ui.global::<Theme>().get_via_keyboard(),
         "a click on a Page is pointer use, so no keyboard outline shows"
     );
+}
+
+#[test]
+fn a_volume_tile_offers_its_four_looks_and_set_look_restyles_it() {
+    use slint::Model;
+    use td_core::{
+        editing::Appearance,
+        layout::{StreamType, TileRender},
+    };
+
+    let rig = Rig::start(800.0);
+    rig.plug("mock0001", BoardKind::Device);
+    start_blank(&rig);
+    add_at(&rig, 0, 0, "Press a key");
+    let tools = rig.app.ui.global::<EditorTools>();
+    assert_eq!(tools.get_looks().row_count(), 0);
+    let tile = tools.get_state().tile.to_string();
+    worker(&rig).dispatch(Command::Edit(Edit::Renderer {
+        tile: tile.clone(),
+        appearance: Appearance::Live {
+            render: TileRender::Bar,
+            streams: [("value".to_owned(), StreamType::Number)].into(),
+            unit: None,
+            warn: None,
+            style: None,
+            input: false,
+            action: Action::Widget {
+                source: "media".into(),
+                field: "volume".into(),
+                account: String::new(),
+            },
+        },
+    }));
+    rig.until("the Volume looks", |r| {
+        r.app.ui.global::<EditorTools>().get_looks().row_count() == 4
+    });
+    let looks: Vec<_> = tools
+        .get_looks()
+        .iter()
+        .map(|look| (look.id.to_string(), look.name.to_string()))
+        .collect();
+    assert_eq!(
+        looks,
+        [
+            ("pill".to_owned(), "Pill".to_owned()),
+            ("rail".to_owned(), "Rail".to_owned()),
+            ("fader".to_owned(), "Fader".to_owned()),
+            ("steps".to_owned(), "Steps".to_owned()),
+        ]
+    );
+    assert_eq!(tools.get_look(), "pill");
+
+    tools.invoke_set_look("fader".into());
+    rig.until("the Fader look", |r| {
+        r.app.ui.global::<EditorTools>().get_look() == "fader"
+    });
+    let view = worker(&rig).view();
+    let styled = &view.layout.as_ref().unwrap().pages[0].tiles[0].tile;
+    assert_eq!(styled.id, tile);
+    assert_eq!(styled.style.as_deref(), Some("fader"));
+    assert_eq!(styled.render, Some(TileRender::Bar));
 }
