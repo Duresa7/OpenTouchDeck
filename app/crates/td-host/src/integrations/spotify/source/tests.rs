@@ -1128,8 +1128,9 @@ fn the_open_part_opens_what_is_playing_without_the_web_api() {
     }
 }
 
-/// Presses `part` on a Device's Now playing Tile and steps the source until Spotify answers.
-fn press(spotify: &std::sync::Arc<Spotify>, part: &'static str) {
+/// Presses `part` on a Device's Now playing Tile, steps the source until Spotify answers, and
+/// expects success.
+fn press_part(spotify: &std::sync::Arc<Spotify>, part: &'static str) {
     let pressing = spotify.clone();
     let press =
         std::thread::spawn(move || crate::integrations::Control::act(&*pressing, "", part, S(5)));
@@ -1157,12 +1158,12 @@ fn a_tile_toggles_shuffle_and_cycles_repeat_through_act() {
     let spotify = std::sync::Arc::new(spotify);
     rig.api.take_calls();
     // The fixture starts with shuffle off and repeat off.
-    press(&spotify, "shuffle");
+    press_part(&spotify, "shuffle");
     assert_eq!(spotify.page().playback.shuffle, Some(true));
-    press(&spotify, "shuffle");
+    press_part(&spotify, "shuffle");
     assert_eq!(spotify.page().playback.shuffle, Some(false));
     for mode in [RepeatMode::Context, RepeatMode::Track, RepeatMode::Off] {
-        press(&spotify, "repeat");
+        press_part(&spotify, "repeat");
         assert_eq!(spotify.page().playback.repeat, Some(mode));
     }
     let writes: Vec<String> = rig

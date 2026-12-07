@@ -581,7 +581,10 @@ mod tests {
         assert!(data.art_size >= 48.0);
         assert!(data.mark_width >= 70.0);
         assert!(data.mark_full);
-        assert!(data.shuffle_repeat, "a 2x2 Tile has room for shuffle and repeat");
+        assert!(
+            data.shuffle_repeat,
+            "a 2x2 Tile has room for shuffle and repeat"
+        );
         assert!(data.controls);
         assert!(data.controls_width > 0.0 && data.controls_height > 0.0);
 
@@ -846,10 +849,8 @@ mod tests {
             xfer,
         };
 
-        let mut layout = Layout::parse(include_bytes!(
-            "../../../../../schema/examples/media.json"
-        ))
-        .unwrap();
+        let mut layout =
+            Layout::parse(include_bytes!("../../../../../schema/examples/media.json")).unwrap();
         let Page::Grid { tiles, .. } = &mut layout.pages[0] else {
             panic!("media grid")
         };
@@ -859,7 +860,9 @@ mod tests {
             account: String::new(),
         };
         let streams = tiles[2].streams.get_or_insert_with(Default::default);
-        for id in ["shuffle", "repeat", "volume", "progress", "duration", "liked"] {
+        for id in [
+            "shuffle", "repeat", "volume", "progress", "duration", "liked",
+        ] {
             streams.insert(id.into(), StreamType::Number);
         }
         let screen = ScreenSize { w: 1024, h: 600 };
@@ -910,9 +913,7 @@ mod tests {
         assert_eq!(data.liked, 1);
         assert_eq!(data.drag_level, -1.0);
         // The 2x2 Tile has room for all of them.
-        assert!(
-            data.progress_width > 0.0 && data.volume_width > 0.0 && data.like_size > 0.0
-        );
+        assert!(data.progress_width > 0.0 && data.volume_width > 0.0 && data.like_size > 0.0);
     }
 
     #[test]

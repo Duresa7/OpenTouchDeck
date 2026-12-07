@@ -408,7 +408,10 @@ fn spotify_layouts_keep_controls_off_art_preserve_aspect_and_open_from_cover_and
                 "{style} {w}x{h} the cover and the title are the open part"
             );
             for rect in &open {
-                let (cx, cy) = (rect.x + i32::from(rect.w) / 2, rect.y + i32::from(rect.h) / 2);
+                let (cx, cy) = (
+                    rect.x + i32::from(rect.w) / 2,
+                    rect.y + i32::from(rect.h) / 2,
+                );
                 assert_eq!(
                     layout.part_at(cx, cy, 2),
                     Some("open"),
@@ -573,7 +576,10 @@ fn spotify_extras(layout: &td_core::live::NowPlayingLayout) -> [bool; 3] {
 
 /// The center of `rect`.
 fn center(rect: PixelRect) -> (i32, i32) {
-    (rect.x + i32::from(rect.w) / 2, rect.y + i32::from(rect.h) / 2)
+    (
+        rect.x + i32::from(rect.w) / 2,
+        rect.y + i32::from(rect.h) / 2,
+    )
 }
 
 #[test]

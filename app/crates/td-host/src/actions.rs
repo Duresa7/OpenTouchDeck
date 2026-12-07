@@ -360,10 +360,7 @@ mod tests {
     fn only_a_spotify_now_playing_tile_has_open_shuffle_and_repeat() {
         let spotify = renderer("now-playing", now_playing(), widget("spotify", ""));
         for part in ["open", "shuffle", "repeat"] {
-            assert_eq!(
-                Plan::part(&spotify, part),
-                integration("spotify", "", part)
-            );
+            assert_eq!(Plan::part(&spotify, part), integration("spotify", "", part));
         }
         // The header pill is gone and no full-metadata button is drawn, so nothing presses them.
         assert_eq!(Plan::part(&spotify, "open_spotify"), None);
@@ -379,10 +376,7 @@ mod tests {
         let spotify = renderer("now-playing", now_playing(), widget("spotify", ""));
         let media = renderer("now-playing", now_playing(), widget("media", ""));
         for part in ["volume_down", "volume_up", "like"] {
-            assert_eq!(
-                Plan::part(&spotify, part),
-                integration("spotify", "", part)
-            );
+            assert_eq!(Plan::part(&spotify, part), integration("spotify", "", part));
             assert_eq!(Plan::part(&media, part), None, "{part}");
         }
         // Volume and seek are drags, which set a stream; they are never tapped parts.

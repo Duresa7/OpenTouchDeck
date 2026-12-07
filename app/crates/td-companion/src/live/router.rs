@@ -2548,14 +2548,8 @@ mod tests {
                 sample(2, LiveValue::Image(Some("sha256:art1".into()))),
             ),
             // The Tile's shuffle and repeat states are Spotify values too.
-            (
-                key("spotify", "shuffle"),
-                sample(3, LiveValue::Number(1.0)),
-            ),
-            (
-                key("spotify", "repeat"),
-                sample(4, LiveValue::Number(2.0)),
-            ),
+            (key("spotify", "shuffle"), sample(3, LiveValue::Number(1.0))),
+            (key("spotify", "repeat"), sample(4, LiveValue::Number(2.0))),
         ]);
 
         // Physical Device: no Spotify values delivered, no cover jobs queued.

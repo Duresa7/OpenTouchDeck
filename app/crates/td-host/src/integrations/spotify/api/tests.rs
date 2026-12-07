@@ -611,7 +611,10 @@ fn disallows_are_read_from_either_documented_place_and_restricted_targets_get_no
     let mut fixed = player_json();
     fixed["actions"] = json!({ "disallows": { "seeking": true } });
     let allowed = parse_playback(fixed).unwrap().allowed;
-    assert!(!allowed.contains(&PlaybackControl::Seek), "seeking disallowed");
+    assert!(
+        !allowed.contains(&PlaybackControl::Seek),
+        "seeking disallowed"
+    );
     assert!(allowed.contains(&PlaybackControl::Pause));
 
     let mut fixed_volume = player_json();

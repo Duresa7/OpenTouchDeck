@@ -1022,8 +1022,7 @@ impl Engine {
             }
         }
         // A track heard before, or the one a skip left, takes its Liked Songs answer from the cache.
-        let cached = library_item(&snapshot)
-            .and_then(|uri| state.known_liked(uri));
+        let cached = library_item(&snapshot).and_then(|uri| state.known_liked(uri));
         if state.saved == SavedState::Unknown
             && let Some(liked) = cached
         {

@@ -392,12 +392,16 @@ impl SpotifyApi for FakeApi {
     ) -> Result<(), SpotifyError> {
         let _ = target;
         let now = self.clock.now();
-        self.write(token, format!("seek {}", position.as_millis()), |playback| {
-            if let Some(playback) = playback {
-                playback.progress = Some(position);
-                playback.sampled_at = now;
-            }
-        })
+        self.write(
+            token,
+            format!("seek {}", position.as_millis()),
+            |playback| {
+                if let Some(playback) = playback {
+                    playback.progress = Some(position);
+                    playback.sampled_at = now;
+                }
+            },
+        )
     }
 
     fn start_context(
