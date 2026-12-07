@@ -195,7 +195,9 @@ fn every_phase_shows_its_copy_status_details_and_connection_actions() {
             .accessible_description()
             .as_deref()
             .is_some_and(|d| d.contains("Stores the refresh token in ")
-                && d.contains("sends Spotify data only to Spotify and keeps no listening history."))
+                && d.contains(
+                    "sends Spotify data only to Spotify and keeps no listening history."
+                ))
     );
     rig.press("Open Spotify Developer Dashboard");
     rig.press("Privacy policy");
@@ -208,11 +210,24 @@ fn every_phase_shows_its_copy_status_details_and_connection_actions() {
         ]
     );
 
-    // Phase: Authorizing (waiting; Cancel enabled; Client ID & switch disabled)
+    // Phase: Authorizing (waiting; badge appears once, Cancel enabled, no duplicate disabled button)
     source.set_model(fixtures::authorizing());
     rig.screens.refresh();
     settle(&rig.app);
     assert!(rig.has("Waiting for Spotify…"));
+    assert_eq!(
+        rig.app
+            .ui
+            .root_element()
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Button)
+            .find_all()
+            .into_iter()
+            .filter(|e| e.accessible_label().as_deref() == Some("Waiting for Spotify…"))
+            .count(),
+        0,
+        "Waiting for Spotify… must not appear twice as both badge and disabled button"
+    );
     assert_eq!(
         rig.one("Spotify on", AccessibleRole::Switch)
             .accessible_enabled(),
@@ -223,20 +238,27 @@ fn every_phase_shows_its_copy_status_details_and_connection_actions() {
             .accessible_enabled(),
         Some(false)
     );
-    assert_eq!(
-        rig.one("Waiting for Spotify…", AccessibleRole::Button)
-            .accessible_enabled(),
-        Some(false)
-    );
     rig.press("Cancel Spotify sign-in");
     assert_eq!(source.take_intents(), [SpotifyPageIntent::CancelConnect]);
 
-    // Phase: Connected
+    // Phase: Connected (no green "Connected" dot beside title; setup fields collapse behind disclosure)
     source.set_model(fixtures::connected());
     rig.screens.refresh();
     settle(&rig.app);
-    assert!(rig.has("Connected"));
+    assert!(
+        !rig.has("Connected"),
+        "no Connected badge beside page title"
+    );
     assert!(rig.has("Playback preview"));
+    assert!(
+        !rig.has("Copy Redirect URI"),
+        "setup fields start collapsed while connected"
+    );
+    rig.press("Connection details");
+    rig.until("connection details expanded", |r| {
+        r.has("Copy Redirect URI") && r.has("Client ID")
+    });
+    rig.press("Connection details");
     rig.press("Disconnect Spotify");
     assert_eq!(source.take_intents(), [SpotifyPageIntent::Disconnect]);
 
@@ -251,12 +273,23 @@ fn every_phase_shows_its_copy_status_details_and_connection_actions() {
     rig.press("Reconnect Spotify");
     assert_eq!(source.take_intents(), [SpotifyPageIntent::Reconnect]);
 
-    // Phase: RateLimited
+    // Phase: RateLimited (Retry is disabled during the cooldown, enabled once can_retry flips true)
     source.set_model(fixtures::rate_limited());
     rig.screens.refresh();
     settle(&rig.app);
     assert!(rig.has("Rate limited"));
     assert!(rig.text_containing("Spotify received too many requests. Retry in 45 s."));
+    assert_eq!(
+        rig.one("Retry Spotify", AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(false),
+        "Retry must be disabled during rate-limit cooldown"
+    );
+    let mut after_cooldown = fixtures::rate_limited();
+    after_cooldown.can_retry = true;
+    source.set_model(after_cooldown);
+    rig.screens.refresh();
+    settle(&rig.app);
     rig.press("Retry Spotify");
     assert_eq!(source.take_intents(), [SpotifyPageIntent::Retry]);
 
@@ -271,7 +304,7 @@ fn every_phase_shows_its_copy_status_details_and_connection_actions() {
         )
     );
 
-    // Phase: Error (403 AccessRefused and PremiumRequired)
+    // Phase: Error (403 AccessRefused and PremiumRequired without duplicating the banner)
     source.set_model(fixtures::access_error());
     rig.screens.refresh();
     settle(&rig.app);
@@ -279,10 +312,31 @@ fn every_phase_shows_its_copy_status_details_and_connection_actions() {
     assert!(rig.text_containing("Spotify refused access."));
     assert!(rig.text_containing("Spotify Developer Dashboard"));
 
-    source.set_model(fixtures::premium_error());
+    let mut dup_premium = fixtures::premium_error();
+    dup_premium.notice = Some(td_host::integrations::spotify::model::PageNotice {
+        generation: 9,
+        action: Some(td_host::integrations::spotify::model::BusyAction::Playback),
+        message: dup_premium.status.clone(),
+        details: None,
+    });
+    source.set_model(dup_premium);
     rig.screens.refresh();
     settle(&rig.app);
-    assert!(rig.text_containing("Spotify Premium is required for playback controls."));
+    let premium_banners = rig
+        .app
+        .ui
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Text)
+        .find_all()
+        .into_iter()
+        .filter(|e| {
+            e.accessible_label()
+                .as_deref()
+                .is_some_and(|l| l.contains("Spotify Premium is required"))
+        })
+        .count();
+    assert_eq!(premium_banners, 1, "premium error must not render twice");
 
     // About page also links Privacy policy safely to PRIVACY_URL.
     opened.borrow_mut().clear();
@@ -331,12 +385,68 @@ fn copy_redirect_uri_writes_registered_uri_and_announces_copied() {
 
 #[test]
 fn physical_esp32_device_disables_spotify_presets_with_model_reason() {
+    use td_core::layout::{Action, Tile};
+    use td_host::integrations::spotify::source::{Surface, device_eligibility, tile_eligibility};
+
     let rig = Rig::start(960.0);
-    let source = install_fixture(&rig, fixtures::esp32_unavailable());
+    // Plug a real mock physical ESP32 Device and verify both core eligibility and UI gating.
+    let device_id = rig.plug("mock0001", BoardKind::Device);
+    let device = rig
+        .handle()
+        .devices()
+        .get(&device_id)
+        .expect("plugged ESP32 device");
+    let surface = if device.carrier == Some(td_companion::devices::Carrier::Virtual) {
+        Surface::VirtualDevice
+    } else {
+        Surface::PhysicalDevice
+    };
+    assert_eq!(surface, Surface::PhysicalDevice);
+    assert_eq!(
+        device_eligibility(surface),
+        Err(UnavailableReason::PhysicalDevice)
+    );
+    let spotify_tile = Tile {
+        id: "t1".into(),
+        row: 0,
+        col: 0,
+        row_span: 1,
+        col_span: 2,
+        label: "Now playing".into(),
+        icon: None,
+        asset: None,
+        render: None,
+        streams: None,
+        input: false,
+        action: Action::Widget {
+            source: td_host::integrations::spotify::ID.into(),
+            field: "now_playing".into(),
+            account: String::new(),
+        },
+    };
+    assert_eq!(
+        tile_eligibility(&spotify_tile, surface),
+        Err(UnavailableReason::PhysicalDevice)
+    );
+
+    let mut model = fixtures::connected();
+    model.presets = crate::screens::spotify::default_presets(surface, true);
+    let source = install_fixture(&rig, model);
     open_spotify(&rig);
 
     let expected_reason = UnavailableReason::PhysicalDevice.message();
-    assert!(rig.text_containing(expected_reason));
+    // Shared reason renders once under Tiles, not repeated per preset row.
+    let shown_count = rig
+        .app
+        .ui
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Text)
+        .find_all()
+        .into_iter()
+        .filter(|e| e.accessible_label().as_deref() == Some(expected_reason))
+        .count();
+    assert_eq!(shown_count, 1, "shared ESP32 reason should appear once");
     for label in ["Add Now playing to Layout", "Add Up next to Layout"] {
         let button = rig.one(label, AccessibleRole::Button);
         assert_eq!(button.accessible_enabled(), Some(false), "{label}");
@@ -506,6 +616,22 @@ fn playback_preview_controls_like_targets_queue_playlists_and_disabled_guards() 
     rig.one("Playlist shortcut label", AccessibleRole::TextInput)
         .set_accessible_value("Morning Jazz");
     rig.one("Playlist URI or link", AccessibleRole::TextInput)
+        .set_accessible_value("not-a-playlist");
+    // When the source rejects the playlist, the draft stays populated and an error notice appears.
+    source.set_next_error(Some(
+        td_host::integrations::spotify::SpotifyError::InvalidPlaylist,
+    ));
+    rig.press("Add playlist shortcut");
+    rig.until("invalid playlist error shown", |r| {
+        r.text_containing("That doesn't look like a Spotify playlist URI or link.")
+    });
+    assert_eq!(spotify(&rig).get_notice_severity(), "error");
+    assert_eq!(spotify(&rig).get_draft_playlist_label(), "Morning Jazz");
+    assert_eq!(spotify(&rig).get_draft_playlist_uri(), "not-a-playlist");
+    source.take_intents();
+
+    // Once accepted by the source, the draft clears.
+    rig.one("Playlist URI or link", AccessibleRole::TextInput)
         .set_accessible_value("spotify:playlist:37i9dQZF1DX0SM0LYsmbMT");
     rig.press("Add playlist shortcut");
     assert_eq!(
@@ -515,6 +641,68 @@ fn playback_preview_controls_like_targets_queue_playlists_and_disabled_guards() 
             uri: "spotify:playlist:37i9dQZF1DX0SM0LYsmbMT".into(),
         }]
     );
+    assert!(spotify(&rig).get_draft_playlist_label().is_empty());
+    assert!(spotify(&rig).get_draft_playlist_uri().is_empty());
+
+    // Active target is computed in Rust across any number of targets (not capped at 4).
+    let mut many_targets = fixtures::connected();
+    many_targets.targets = (0..6u32)
+        .map(
+            |i| td_host::integrations::spotify::model::ConnectTargetRow {
+                key: RowKey {
+                    generation: 9,
+                    index: 100 + i,
+                },
+                name: format!("Speaker {i}"),
+                active: i == 5,
+                restricted: false,
+                supports_volume: true,
+                can_transfer: true,
+            },
+        )
+        .collect();
+    source.set_model(many_targets);
+    rig.screens.refresh();
+    settle(&rig.app);
+    source.take_intents();
+    rig.press("Play Deep Focus");
+    assert_eq!(
+        source.take_intents(),
+        [SpotifyPageIntent::StartPlaylist {
+            shortcut: playlist_key,
+            target: RowKey {
+                generation: 9,
+                index: 105,
+            },
+        }]
+    );
+
+    // Idle with no targets shows the empty targets hint once (naming Refresh, not Retry).
+    let mut idle_no_targets = fixtures::connected();
+    idle_no_targets.playback.available = false;
+    idle_no_targets.targets.clear();
+    source.set_model(idle_no_targets);
+    rig.screens.refresh();
+    settle(&rig.app);
+    let empty_target_hints = rig
+        .app
+        .ui
+        .root_element()
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Text)
+        .find_all()
+        .into_iter()
+        .filter(|e| {
+            e.accessible_label()
+                .as_deref()
+                .is_some_and(|l| l.contains("Open Spotify on a playback device"))
+        })
+        .count();
+    assert_eq!(
+        empty_target_hints, 1,
+        "empty playback device hint should appear once"
+    );
+    assert!(rig.text_containing("Open Spotify on a playback device, then refresh."));
 
     // Disabling allowed controls disables transport, volume and Like buttons.
     let mut restricted = fixtures::connected();
@@ -668,7 +856,9 @@ fn connect_and_dispatch_errors_show_critical_notice_instead_of_failing_silently(
     // A source returning another SpotifyError also surfaces it with error severity, and a
     // subsequent successful intent clears the local dispatch error.
     let source = install_fixture(&rig, fixtures::setup());
-    source.set_next_error(Some(td_host::integrations::spotify::SpotifyError::Transport));
+    source.set_next_error(Some(
+        td_host::integrations::spotify::SpotifyError::Transport,
+    ));
     rig.press("Connect Spotify");
     rig.until("transport error shown in notice", |r| {
         r.text_containing("Can't reach Spotify. Check the internet connection, then retry.")
@@ -679,6 +869,85 @@ fn connect_and_dispatch_errors_show_critical_notice_instead_of_failing_silently(
     rig.until("notice cleared on success", |r| {
         spotify(r).get_notice().is_empty()
     });
+}
+
+#[test]
+fn pending_flag_disables_interactive_controls() {
+    let rig = Rig::start(960.0);
+    let mut model = fixtures::connected();
+    model.pending = true;
+    let source = install_fixture(&rig, model);
+    open_spotify(&rig);
+
+    // Put a draft in place so Add playlist shortcut would otherwise be enabled.
+    spotify(&rig).set_draft_playlist_label("Focus".into());
+    spotify(&rig).set_draft_playlist_uri("spotify:playlist:abc".into());
+    settle(&rig.app);
+
+    assert_eq!(
+        rig.one("Spotify on", AccessibleRole::Switch)
+            .accessible_enabled(),
+        Some(false),
+        "switch disabled while pending"
+    );
+    for label in [
+        "Disconnect Spotify",
+        "Previous track",
+        "Pause",
+        "Next track",
+        "Remove from Liked Songs",
+        "Shuffle",
+        "Repeat",
+        "Decrease volume",
+        "Increase volume",
+        "Refresh playback devices",
+        "Switch playback to Living Room Speaker",
+        "Play Deep Focus",
+        "Remove Deep Focus",
+        "Add playlist shortcut",
+        "Add Now playing to Layout",
+        "Add Up next to Layout",
+    ] {
+        assert_eq!(
+            rig.one(label, AccessibleRole::Button).accessible_enabled(),
+            Some(false),
+            "{label} must be disabled while pending"
+        );
+    }
+    for input in ["Playlist shortcut label", "Playlist URI or link"] {
+        assert_eq!(
+            rig.one(input, AccessibleRole::TextInput)
+                .accessible_enabled(),
+            Some(false),
+            "{input} must be disabled while pending"
+        );
+    }
+
+    // In setup/error phases with pending=true, Client ID, Connect and Retry are also disabled.
+    let mut setup_pending = fixtures::setup();
+    setup_pending.pending = true;
+    setup_pending.can_retry = true;
+    source.set_model(setup_pending);
+    rig.screens.refresh();
+    settle(&rig.app);
+    assert_eq!(
+        rig.one("Client ID", AccessibleRole::TextInput)
+            .accessible_enabled(),
+        Some(false),
+        "Client ID disabled while pending"
+    );
+    assert_eq!(
+        rig.one("Connect Spotify", AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(false),
+        "Connect Spotify disabled while pending"
+    );
+    assert_eq!(
+        rig.one("Retry Spotify", AccessibleRole::Button)
+            .accessible_enabled(),
+        Some(false),
+        "Retry Spotify disabled while pending"
+    );
 }
 
 #[test]
@@ -957,11 +1226,62 @@ fn spotify_ui_snapshots() {
             1280,
             960,
         ),
+        // Connect error notice in light, dark, high contrast
+        (
+            "connect-error-light-1x.png",
+            "plugin:spotify",
+            fixtures::connect_error(),
+            false,
+            "light",
+            1.0,
+            1280,
+            960,
+        ),
+        (
+            "connect-error-dark-1x.png",
+            "plugin:spotify",
+            fixtures::connect_error(),
+            false,
+            "dark",
+            1.0,
+            1280,
+            960,
+        ),
+        (
+            "connect-error-hc-1x.png",
+            "plugin:spotify",
+            fixtures::connect_error(),
+            true,
+            "dark",
+            1.0,
+            1280,
+            960,
+        ),
+        (
+            "esp32-unavailable-light-1x.png",
+            "plugin:spotify",
+            fixtures::esp32_unavailable(),
+            false,
+            "light",
+            1.0,
+            1280,
+            1680,
+        ),
         (
             "esp32-unavailable-dark-1x.png",
             "plugin:spotify",
             fixtures::esp32_unavailable(),
             false,
+            "dark",
+            1.0,
+            1280,
+            1680,
+        ),
+        (
+            "esp32-unavailable-hc-1x.png",
+            "plugin:spotify",
+            fixtures::esp32_unavailable(),
+            true,
             "dark",
             1.0,
             1280,

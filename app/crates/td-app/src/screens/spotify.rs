@@ -474,15 +474,6 @@ impl Screens {
                 ui.invoke_open_url(url.into());
             }
         });
-        on!(self, page, on_preview_visible, |s, visible: bool| {
-            *s.spotify.preview_open.borrow_mut() = visible;
-            s.spotify.source.borrow().set_demand(Demand {
-                pages: Vec::new(),
-                plugin_preview: visible,
-                queue_preview: visible,
-            });
-            s.dispatch_spotify(SpotifyPageIntent::PreviewVisible(visible));
-        });
         on!(
             self,
             page,
@@ -558,10 +549,25 @@ impl Screens {
             page,
             on_set_playlist,
             |s, label: SharedString, uri: SharedString| {
-                s.dispatch_spotify(SpotifyPageIntent::SetPlaylist {
+                let ok = s.dispatch_spotify(SpotifyPageIntent::SetPlaylist {
                     label: label.into(),
                     uri: uri.into(),
                 });
+                if ok {
+                    let failed = s
+                        .spotify
+                        .source
+                        .borrow()
+                        .page()
+                        .notice
+                        .as_ref()
+                        .is_some_and(|n| n.action == Some(BusyAction::Playlist));
+                    if !failed && let Some(ui) = s.ui.upgrade() {
+                        let g = ui.global::<Spotify>();
+                        g.set_draft_playlist_label(SharedString::new());
+                        g.set_draft_playlist_uri(SharedString::new());
+                    }
+                }
             }
         );
         on!(self, page, on_remove_playlist, |s, key: SharedString| {
@@ -592,7 +598,10 @@ impl Screens {
         *self.spotify.copy_feedback.borrow_mut() = (String::new(), false);
         *self.spotify.dispatch_notice.borrow_mut() = None;
         if let Some(ui) = self.ui.upgrade() {
-            ui.global::<Spotify>().set_full_metadata_open(false);
+            let g = ui.global::<Spotify>();
+            g.set_full_metadata_open(false);
+            g.set_draft_playlist_label(SharedString::new());
+            g.set_draft_playlist_uri(SharedString::new());
         }
         *self.spotify.preview_open.borrow_mut() = true;
         self.spotify.source.borrow().set_demand(Demand {
@@ -621,7 +630,10 @@ impl Screens {
         *self.spotify.copy_feedback.borrow_mut() = (String::new(), false);
         *self.spotify.dispatch_notice.borrow_mut() = None;
         if let Some(ui) = self.ui.upgrade() {
-            ui.global::<Spotify>().set_full_metadata_open(false);
+            let g = ui.global::<Spotify>();
+            g.set_full_metadata_open(false);
+            g.set_draft_playlist_label(SharedString::new());
+            g.set_draft_playlist_uri(SharedString::new());
         }
     }
 
@@ -659,6 +671,11 @@ impl Screens {
         *self.spotify.cover_cache.borrow_mut() = None;
         *self.spotify.copy_feedback.borrow_mut() = (String::new(), false);
         *self.spotify.dispatch_notice.borrow_mut() = None;
+        if let Some(ui) = self.ui.upgrade() {
+            let g = ui.global::<Spotify>();
+            g.set_draft_playlist_label(SharedString::new());
+            g.set_draft_playlist_uri(SharedString::new());
+        }
         self.refresh();
     }
 
@@ -781,6 +798,31 @@ impl Screens {
                 })
                 .collect(),
         );
+        let active_target_key = model
+            .targets
+            .iter()
+            .find(|t| t.active)
+            .or_else(|| model.targets.iter().find(|t| !t.restricted))
+            .or_else(|| model.targets.first())
+            .map(|t| encode_row_key(t.key))
+            .unwrap_or_default();
+        page.set_active_target_key(active_target_key.into());
+
+        let shared_preset_reason = model
+            .presets
+            .first()
+            .and_then(|first| first.reason)
+            .filter(|first| {
+                model.presets.len() > 1
+                    && model
+                        .presets
+                        .iter()
+                        .all(|p| !p.eligible && p.reason == Some(*first))
+            })
+            .map(UnavailableReason::message)
+            .unwrap_or_default();
+        page.set_shared_preset_reason(shared_preset_reason.into());
+
         sync(
             &self.spotify.targets,
             model
@@ -928,7 +970,7 @@ pub(crate) mod fixtures {
     use super::*;
     use std::collections::BTreeSet;
     use td_host::integrations::spotify::model::{
-        ConnectTargetRow, PageNotice, PlaylistRow, QueueRow, SpotifyPlaybackModel,
+        ConnectTargetRow, PlaylistRow, QueueRow, SpotifyPlaybackModel,
     };
 
     /// Generates a crisp 160x160 synthetic JPEG album cover (abstract geometric gradient + circle)
@@ -1175,7 +1217,8 @@ pub(crate) mod fixtures {
             details: Some("HTTP 429 Too Many Requests (Retry-After: 45).".into()),
             client_id: "fixture-spotify-client-id-0001".into(),
             can_disconnect: true,
-            can_retry: true,
+            // Cooldown is active ("Retry in 45 s."), so Retry stays gated until it expires.
+            can_retry: false,
             presets: default_presets(Surface::VirtualDevice, true),
             ..SpotifyPageModel::default()
         }
@@ -1225,17 +1268,25 @@ pub(crate) mod fixtures {
             can_connect: true,
             can_disconnect: true,
             can_retry: false,
-            notice: Some(PageNotice {
-                generation: 9,
-                action: Some(BusyAction::Playback),
-                message: "Spotify Premium is required for playback controls. Use a Premium account, then reconnect.".into(),
-                details: None,
-            }),
+            notice: None,
             presets: default_presets(Surface::VirtualDevice, true),
             ..SpotifyPageModel::default()
         }
     }
 
+    #[cfg(feature = "mock")]
+    pub(crate) fn connect_error() -> SpotifyPageModel {
+        let mut model = setup();
+        model.notice = Some(td_host::integrations::spotify::model::PageNotice {
+            generation: 10,
+            action: Some(BusyAction::Connect),
+            message: spotify_error_message(SpotifyError::Unavailable),
+            details: Some("SpotifyError::Unavailable".into()),
+        });
+        model
+    }
+
+    #[cfg(feature = "mock")]
     pub(crate) fn esp32_unavailable() -> SpotifyPageModel {
         let mut model = connected();
         model.presets = default_presets(Surface::PhysicalDevice, true);
@@ -1247,6 +1298,7 @@ pub(crate) mod fixtures {
         match name {
             "off" => Some(off()),
             "setup" => Some(setup()),
+            "connect-error" => Some(connect_error()),
             "authorizing" | "waiting" => Some(authorizing()),
             "connected" => Some(connected()),
             "long-metadata" => Some(long_metadata()),

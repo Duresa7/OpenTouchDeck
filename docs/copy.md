@@ -1887,17 +1887,22 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Status, off | Off |
 | Status, setup | Set up Spotify |
 | Status, authorizing | Waiting for Spotify… |
-| Status, connected | Connected |
+| Status, connected | Connected (catalog tile only; no green dot beside the page title) |
 | Status, reconnect | Reconnect Spotify |
 | Status, rate-limited | Rate limited |
 | Status, quota | Request limit reached |
 | Status, error | Problem |
+| Catalog tile state, setup | Not set up |
+| Catalog tile state, authorizing | Waiting |
+| Catalog tile state, problem | Problem: needs attention |
+| Loading state | Loading… |
 
 ### Connection and setup
 
 | Element | String |
 | --- | --- |
 | Section heading | Connection |
+| Connection details disclosure (when connected) | Connection details |
 | Dashboard link | Open Spotify Developer Dashboard |
 | Client ID field label | Client ID |
 | Client ID placeholder | Paste your Spotify Client ID |
@@ -1975,18 +1980,21 @@ The Spotify Plugin sits under **Audio** alongside Media and Volume. It is off by
 | Stale badge | Stale |
 | Full metadata disclosure | Full metadata |
 | Full metadata labels | Track, Artist, Album |
+| Full metadata close button | Close (accessible name: Close full metadata) |
 | Spotify content link (app installed) | Listen on Spotify |
 | Spotify content link (app absent) | Get Spotify Free |
+| Playback controls (labels) | Previous, Play, Pause, Next, Shuffle: On, Shuffle: Off, Repeat: Off, Repeat: All, Repeat: Track |
 | Playback controls (accessible names) | Previous track, Play, Pause, Next track, Shuffle, Repeat, Save to Liked Songs, Remove from Liked Songs |
-| Volume label and steppers | Volume, Decrease volume, Increase volume |
+| Volume label, readout and steppers | Volume, Volume {n}%, Decrease volume, Increase volume |
 | Playback device heading | Playback device |
-| Refresh targets button | Refresh |
+| Refresh targets button | Refresh (in progress: Refreshing…) |
+| Playback device list, empty | Open Spotify on a playback device, then refresh. |
 | Target states | Active, Restricted |
 | Transfer button | Switch (accessible name: Switch playback to {device}) |
 | Up next heading | Up next |
 | Playlist shortcuts heading | Playlist shortcuts |
-| Shortcut label field | Label |
-| Shortcut URI field | Playlist URI or link |
+| Shortcut label field | Label (placeholder: Focus) |
+| Shortcut URI field | Playlist URI or link (placeholder: spotify:playlist:…) |
 | Add shortcut button | Add shortcut |
 | Start shortcut button | Play (accessible name: Play {label}) |
 | Remove shortcut button | Remove (accessible name: Remove {label}) |
