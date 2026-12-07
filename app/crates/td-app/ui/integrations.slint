@@ -1861,7 +1861,10 @@ component Detail inherits VerticalLayout {
     // The card hugs its columns, so short names don't leave a wide empty card.
     if root.tiles.length > 0: HorizontalLayout {
         PluginCard {
+            min-width: 0px;
+            preferred-width: tiles.fit;
             max-width: tiles.fit;
+            horizontal-stretch: 1;
             CardTitle {
                 text: "Tiles";
             }
