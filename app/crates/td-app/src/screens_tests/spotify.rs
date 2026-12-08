@@ -1804,6 +1804,12 @@ fn rest_volume_keys(rig: &Rig) {
     settle(&rig.app);
 }
 
+/// Lets the page's opening slide finish, so the slider's position stays where it was measured.
+fn let_the_page_rest(rig: &Rig) {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+    settle(&rig.app);
+}
+
 /// Lets the page's hold on a level it sent run out with no new report.
 fn expire_volume_hold(rig: &Rig) {
     i_slint_backend_testing::mock_elapsed_time(VOLUME_HOLD + Duration::from_millis(100));
@@ -2049,6 +2055,7 @@ fn volume_readout(rig: &Rig) -> String {
 fn the_volume_number_follows_a_drag_before_it_is_let_go() {
     let rig = Rig::start(960.0);
     let source = open_connected(&rig);
+    let_the_page_rest(&rig);
     assert_eq!(volume_readout(&rig), "65%");
 
     let slider = rig.one("Volume", AccessibleRole::Slider);
@@ -2058,12 +2065,12 @@ fn the_volume_number_follows_a_drag_before_it_is_let_go() {
     let at = |fraction: f32| slint::LogicalPosition::new(origin.x + size.width * fraction, y);
     let window = rig.app.ui.window();
     let left = slint::platform::PointerEventButton::Left;
+    // No `settle` until the release: its pointer move to (-1, -1) would drag the thumb to 0.
     window.dispatch_event(WindowEvent::PointerMoved { position: at(0.2) });
     window.dispatch_event(WindowEvent::PointerPressed {
         position: at(0.2),
         button: left,
     });
-    settle(&rig.app);
     let pressed: u8 = volume_readout(&rig)
         .trim_end_matches('%')
         .parse()
@@ -2075,7 +2082,6 @@ fn the_volume_number_follows_a_drag_before_it_is_let_go() {
         window.dispatch_event(WindowEvent::PointerMoved {
             position: at(0.2 + 0.1 * step as f32),
         });
-        settle(&rig.app);
         let shown = volume_readout(&rig);
         assert_eq!(shown, volume_value(&rig), "the number matches the thumb");
         let level: u8 = shown.trim_end_matches('%').parse().expect("a number");
@@ -2110,16 +2116,17 @@ fn the_volume_sent_stays_shown_until_spotify_reports_or_the_hold_ends() {
     let mut quiet = fixtures::connected();
     quiet.playback.volume_percent = Some(20);
     show_model(&rig, &source, quiet.clone());
+    let_the_page_rest(&rig);
     assert_eq!(volume_readout(&rig), "20%");
 
-    let slider = rig.one("Volume", AccessibleRole::Slider);
-    let origin = slider.absolute_position();
-    let size = slider.size();
-    let y = origin.y + size.height / 2.0;
-    let at = |fraction: f32| slint::LogicalPosition::new(origin.x + size.width * fraction, y);
     let window = rig.app.ui.window();
     let left = slint::platform::PointerEventButton::Left;
     let drag_to_80 = || {
+        let slider = rig.one("Volume", AccessibleRole::Slider);
+        let origin = slider.absolute_position();
+        let size = slider.size();
+        let y = origin.y + size.height / 2.0;
+        let at = |fraction: f32| slint::LogicalPosition::new(origin.x + size.width * fraction, y);
         window.dispatch_event(WindowEvent::PointerMoved { position: at(0.5) });
         window.dispatch_event(WindowEvent::PointerPressed {
             position: at(0.5),
