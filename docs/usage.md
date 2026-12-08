@@ -102,7 +102,7 @@ Open **Settings** in the left rail.
 ### This PC
 
 - **Start at sign-in** (Windows): starts Open TouchDeck in the tray when you sign in to Windows.
-- **Check for updates** (Windows): checks GitHub Releases after startup and about once a day for a newer stable 2.x MSI ([PRIVACY](PRIVACY.md)).
+- **Check for updates** (Windows): checks GitHub Releases after startup and about once a day for a newer stable 2.x MSI ([privacy](PRIVACY.md)).
 - **Appearance**: choose **Match Windows**, **Light** or **Dark**.
 
 ### Device page
@@ -171,7 +171,7 @@ Open **About** in the left rail to see the installed Open TouchDeck version, the
 
 ### Update the app
 
-On Windows, the app checks for stable 2.x releases after startup, then at most once every 24 hours while it runs, unless **Check for updates** is off under **Settings > This PC** ([PRIVACY](PRIVACY.md)). A newer release's MSI downloads and its signature is verified in the background while you keep working. Linux source builds don't check for or install updates.
+On Windows, the app checks for stable 2.x releases after startup, then at most once every 24 hours while it runs, unless **Check for updates** is off under **Settings > This PC** ([privacy](PRIVACY.md)). A newer release's MSI downloads and its signature is verified in the background while you keep working. Linux source builds don't check for or install updates.
 
 1. When **About** says a version is downloaded and verified, finish any Device transfer, then choose **Install and restart**.
 2. The app verifies the staged MSI again, saves queued editor changes, shuts down the Companion and starts Windows Installer for your user account. The installer reopens Open TouchDeck when it finishes.

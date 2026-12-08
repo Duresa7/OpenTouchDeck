@@ -381,12 +381,18 @@ fn about_shows_the_version_and_licences_lists_crates_fonts_trademarks_and_looks(
         &app.ui,
         "These marks belong to their owners."
     ));
+    assert!(text_containing(
+        &app.ui,
+        "Spotify and the Spotify logo are trademarks of Spotify AB."
+    ));
     for logo in [
         "Windows logo",
         "Apple logo",
         "Linux (Tux)",
         "Brandfetch logo",
         "CLIProxyAPI icon",
+        "Spotify full logo",
+        "Spotify icon",
     ] {
         assert!(text_containing(&app.ui, logo), "{logo} on Licences");
     }

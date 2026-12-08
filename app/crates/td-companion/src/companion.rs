@@ -150,6 +150,13 @@ impl Handle {
             settable.clone(),
             devices.clone(),
         );
+        let virtual_devices = Arc::new(crate::devices::VirtualDevices::new(
+            devices.clone(),
+            data,
+            mock,
+            clock.clone(),
+            monitors,
+        ));
         let live = crate::live::Live::start(
             devices.clone(),
             links.clone(),
@@ -157,6 +164,7 @@ impl Handle {
             authority.clone(),
             clock.clone(),
         );
+        live.observe_hidden(virtual_devices.observe_hidden());
         let turned_on = integrations.clone();
         actions.attach(
             authority.clone(),
@@ -224,13 +232,7 @@ impl Handle {
                 )),
             )),
             brandfetch: crate::features::brandfetch::Brandfetch::new(data.join("brandfetch"), mock),
-            virtual_devices: Arc::new(crate::devices::VirtualDevices::new(
-                devices.clone(),
-                data,
-                mock,
-                clock.clone(),
-                monitors,
-            )),
+            virtual_devices,
             devices,
             events,
             clock,
@@ -429,10 +431,12 @@ impl Companion {
             eprintln!("Companion: couldn't load the Virtual Device: {error}");
         }
         let work = handle.clone();
+        let mut hidden = handle.virtual_devices.observe_hidden();
         let maintenance = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     _ = work.stopping() => break,
+                    Ok(()) = hidden.changed() => work.live.wake(),
                     _ = tokio::time::sleep(Duration::from_secs(60)) => work.maintain().await,
                 }
             }

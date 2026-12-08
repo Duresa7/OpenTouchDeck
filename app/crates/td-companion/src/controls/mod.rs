@@ -18,25 +18,46 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use td_core::layout::{StreamType, TileRender};
-use td_host::{actions::Plan, integrations::ControlError};
+use td_core::layout::{Action, StreamType, TileRender};
+use td_host::{
+    actions::Plan,
+    integrations::{
+        ControlError,
+        spotify::{
+            self,
+            source::{Surface, device_eligibility},
+        },
+    },
+};
 const INPUT_PACE: Duration = Duration::from_millis(20);
 pub(crate) const ACT_TIMEOUT: Duration = Duration::from_secs(2);
 const UNAVAILABLE: &str = "This Tile's control isn't available.";
 const GESTURE_DONE: &str = "Volume changed.";
+const SEEK_DONE: &str = "Playback position changed.";
 
+/// The streams a Spotify Now playing Tile takes input on: its volume (0 to 100) and a seek (ms).
+const NOW_PLAYING_INPUTS: [&str; 2] = ["volume", "progress"];
+
+/// Whether a drag on `stream` may set a value through this Tile: a bar that takes input, or the
+/// volume slider and seek bar of a Spotify Now playing Tile. The stream must be a declared number.
 pub(crate) fn takes_input(tile: &td_core::layout::Tile, stream: &str) -> bool {
-    tile.input
-        && tile.render == Some(TileRender::Bar)
-        && tile
-            .streams
-            .as_ref()
-            .and_then(|streams| streams.get(stream))
-            == Some(&StreamType::Number)
+    let number = tile
+        .streams
+        .as_ref()
+        .and_then(|streams| streams.get(stream))
+        == Some(&StreamType::Number);
+    let spotify = matches!(&tile.action, Action::Widget { source, .. } if source == spotify::ID);
+    number
+        && match tile.render {
+            Some(TileRender::Bar) => tile.input,
+            Some(TileRender::NowPlaying) => spotify && NOW_PLAYING_INPUTS.contains(&stream),
+            _ => false,
+        }
 }
 
 pub(crate) type Settable = Arc<dyn Fn(&StreamKey) -> bool + Send + Sync>;
 pub(crate) type TurnedOn = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub(crate) type SurfaceOf = Arc<dyn Fn(&DeviceId) -> Surface + Send + Sync>;
 
 type Worker = Box<dyn FnOnce() + Send>;
 type Spawn = Arc<dyn Fn(Worker) + Send + Sync>;
@@ -46,6 +67,7 @@ struct Execution {
     controls: Controls,
     settable: Settable,
     turned_on: TurnedOn,
+    surface: SurfaceOf,
     active: Arc<Mutex<std::collections::BTreeSet<String>>>,
     log: Log,
     #[cfg(test)]
@@ -72,6 +94,7 @@ impl DeviceControls {
         controls: Controls,
         settable: Settable,
         turned_on: TurnedOn,
+        surface: SurfaceOf,
         events: Events,
         log: Log,
     ) -> Self {
@@ -84,6 +107,7 @@ impl DeviceControls {
                 controls,
                 settable,
                 turned_on,
+                surface,
                 active: Arc::default(),
                 log,
                 #[cfg(test)]
@@ -169,6 +193,11 @@ impl Execution {
         else {
             return (self.log)(&request, "failed", UNAVAILABLE.into());
         };
+        if source == spotify::ID
+            && let Err(reason) = device_eligibility((wiring.surface)(device))
+        {
+            return (self.log)(&request, "failed", reason.message().into());
+        }
         let Some(control) = wiring.controls.get(&source) else {
             return (self.log)(&request, "failed", UNAVAILABLE.into());
         };
@@ -215,6 +244,11 @@ impl Execution {
             return None;
         }
         let source = stream_source(&tile, &input.stream)?;
+        if source.integration == spotify::ID
+            && let Err(reason) = device_eligibility((wiring.surface)(device))
+        {
+            return Some(Err(reason.message().into()));
+        }
         if !(wiring.turned_on)(&source.integration) {
             return None;
         }
@@ -232,6 +266,7 @@ impl Execution {
     fn gesture(&self, device: &DeviceId, input: &Input, outcome: Result<(), String>) {
         let request = integration_request(device, &input.page, &input.tile);
         match outcome {
+            Ok(()) if input.stream == "progress" => (self.log)(&request, "ok", SEEK_DONE.into()),
             Ok(()) => (self.log)(&request, "ok", GESTURE_DONE.into()),
             Err(reason) => (self.log)(&request, "failed", reason),
         }
@@ -260,6 +295,9 @@ fn done(action: &str) -> &'static str {
         "mute" => "Mute changed.",
         "previous" => "Previous track.",
         "next" => "Next track.",
+        "open" => "Opened Spotify.",
+        "volume_down" | "volume_up" => GESTURE_DONE,
+        "like" => "Liked Songs changed.",
         _ => "Playback changed.",
     }
 }

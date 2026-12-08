@@ -5,7 +5,7 @@ Windows, `td-app` checks after it starts and then about once a day, unless the
 user turned checks off. It selects the newest stable 2.x GitHub release, skipping drafts and pre-releases, downloads its MSI
 and verifies it with the existing updater key. Installing re-verifies the MSI, runs
 Windows Installer and quits the app. The opt-out preference and what a check sends
-are described in [PRIVACY](PRIVACY.md). The update UI remains M5 work.
+are described in [privacy](PRIVACY.md). The update UI remains M5 work.
 
 The updater defends against a network attacker and against a release asset that
 the updater key did not sign. Code already running as the same Windows user is

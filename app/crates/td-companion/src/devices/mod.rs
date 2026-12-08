@@ -903,6 +903,14 @@ impl DeviceManager {
         let reg = self.inner.reg.lock();
         reg.devices.values().map(|e| e.summary.clone()).collect()
     }
+    /// Each connected Device's most recent `v2.page` report, by Device id.
+    pub(crate) fn reported_pages(&self) -> std::collections::HashMap<String, String> {
+        let reg = self.inner.reg.lock();
+        reg.devices
+            .iter()
+            .filter_map(|(id, entry)| Some((id.as_str().to_owned(), entry.reported_page.clone()?)))
+            .collect()
+    }
     pub fn get(&self, id: &DeviceId) -> Option<DeviceSummary> {
         let reg = self.inner.reg.lock();
         reg.devices.get(id).map(|e| e.summary.clone())
@@ -1215,6 +1223,17 @@ impl Drop for FirmwareHold {
     }
 }
 
+/// Which Spotify surface a Device represents. Unknown or absent Devices fail closed as physical.
+pub fn spotify_surface(
+    device: Option<&DeviceSummary>,
+) -> td_host::integrations::spotify::source::Surface {
+    if device.is_some_and(|d| d.carrier == Some(Carrier::Virtual)) {
+        td_host::integrations::spotify::source::Surface::VirtualDevice
+    } else {
+        td_host::integrations::spotify::source::Surface::PhysicalDevice
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct AnimationCapabilities {
     pub image: [u32; 2],
@@ -1262,6 +1281,49 @@ mod wait_stopped_tests {
         assert!(!devices.wait_stopped(std::time::Duration::from_millis(100)));
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         drop(stuck);
+    }
+
+    #[test]
+    fn spotify_surface_allows_only_virtual_carrier_and_fails_closed() {
+        use td_host::integrations::spotify::source::Surface;
+
+        let summary = |carrier: Option<Carrier>| DeviceSummary {
+            id: DeviceId::parse("dev0001").unwrap(),
+            rev: 1,
+            name: None,
+            setup: SetupState::Ready,
+            link: LinkState::Offline,
+            carrier,
+            firmware: None,
+            diagnostics: None,
+            capabilities: None,
+            orientation: None,
+            layout: None,
+            control_layout: ControlLayout::default(),
+            key_mirror: KeyMirrorState {
+                enabled: false,
+                reason: None,
+            },
+            stable_id: true,
+        };
+
+        assert_eq!(
+            spotify_surface(Some(&summary(Some(Carrier::Virtual)))),
+            Surface::VirtualDevice
+        );
+        assert_eq!(
+            spotify_surface(Some(&summary(Some(Carrier::Usb)))),
+            Surface::PhysicalDevice
+        );
+        assert_eq!(
+            spotify_surface(Some(&summary(Some(Carrier::Wifi)))),
+            Surface::PhysicalDevice
+        );
+        assert_eq!(
+            spotify_surface(Some(&summary(None))),
+            Surface::PhysicalDevice
+        );
+        assert_eq!(spotify_surface(None), Surface::PhysicalDevice);
     }
 }
 

@@ -11,6 +11,7 @@ use td_core::layout::{Action, Page, StreamType, Tile, TileRender};
 use td_core::live::{ScreenSize, art_size, tile_rect};
 use td_core::{Layout, Orientation, ReplyError, Request};
 use td_host::integrations::LiveSample;
+use td_host::integrations::spotify::source::{Surface, device_eligibility};
 use td_link::asset::{AssetError, AssetReason};
 use td_link::live::{self, LiveError, LiveReason, LiveSet, LiveValue};
 use td_link::{LinkError, Session, xfer};
@@ -151,18 +152,20 @@ pub struct LiveCaps {
     pub live_images: u32,
     pub image: [u32; 2],
     pub screen: [u32; 2],
+    pub surface: Surface,
     virtual_orientation: Option<Orientation>,
 }
 
 impl LiveCaps {
     /// The caps of a Device that takes live values, or None.
     pub fn of(caps: &crate::devices::Capabilities) -> Option<LiveCaps> {
-        Self::for_device(caps, None)
+        Self::for_device(caps, None, Surface::PhysicalDevice)
     }
 
     pub(super) fn for_device(
         caps: &crate::devices::Capabilities,
         virtual_orientation: Option<Orientation>,
+        surface: Surface,
     ) -> Option<LiveCaps> {
         let caps = LiveCaps {
             live_hz: caps.live_hz,
@@ -172,6 +175,7 @@ impl LiveCaps {
             live_images: caps.live_images,
             image: caps.image,
             screen: caps.screen,
+            surface,
             virtual_orientation,
         };
         (virtual_orientation.is_some() || (caps.live_hz > 0 && caps.live_total_hz > 0))
@@ -353,6 +357,11 @@ impl Router {
                 .iter()
                 .filter(|b| b.kind == StreamType::Image)
             {
+                if binding.source.integration == td_host::integrations::spotify::ID
+                    && device_eligibility(caps.surface).is_err()
+                {
+                    continue;
+                }
                 let Some(sample) = samples.get(&binding.source) else {
                     continue;
                 };
@@ -441,6 +450,7 @@ impl Router {
         samples: &HashMap<StreamKey, LiveSample>,
         now: Instant,
     ) -> Report {
+        let samples = super::samples_for_surface(samples, caps.surface);
         let state = self.devices.entry(device.to_owned()).or_default();
         if state.session != session_id {
             *state = DeviceState {
@@ -456,7 +466,7 @@ impl Router {
         }
         let mut sweep_error = None;
         if caps.live_images > 0
-            // A zero image size means the Device takes no cover Assets (the Virtual Device until #435).
+            // A zero image size means the Device takes no cover Assets.
             && !caps.image.contains(&0)
             && !state.swept
             && state.cover_retry.is_none_or(|at| now >= at)
@@ -746,12 +756,14 @@ impl Router {
                             }
                         }
                         Some(None) => {
-                            let shows_nothing = !state.covered.contains(&tile)
-                                && state
-                                    .tracks
-                                    .get(&key(binding))
-                                    .is_some_and(|t| t.last_sent.is_some());
-                            if shows_nothing {
+                            // Not prepared yet. A Tile keeps what it shows until it is: a new
+                            // title clears the old cover first, so the same cover sent again,
+                            // as a heartbeat does, never blinks off.
+                            let sent = state
+                                .tracks
+                                .get(&key(binding))
+                                .is_some_and(|t| t.last_sent.is_some());
+                            if sent {
                                 continue;
                             }
                             delivered = None;
@@ -1134,6 +1146,7 @@ mod tests {
         live_images: 0,
         image: [64, 64],
         screen: [1024, 600],
+        surface: Surface::PhysicalDevice,
         virtual_orientation: None,
     };
 
@@ -1967,6 +1980,31 @@ mod tests {
     }
 
     #[test]
+    fn a_shown_cover_stays_up_while_its_next_sample_is_prepared() {
+        let mut media = Media::new(1);
+        track(&media.fake, "First", Some("sha256:art1"));
+        media.deliver();
+        let shown = media.shown("cover");
+        assert!(shown.is_string());
+        let start = media.deck.live_sets().len();
+        // The same cover again under a new sample, as a source's heartbeat sends it.
+        media
+            .fake
+            .publish(&[("cover", LiveValue::Image(Some("sha256:art1".into())))]);
+        media.round();
+        let sets = media.deck.live_sets()[start..].to_vec();
+        let blinked = sets
+            .iter()
+            .any(|set| set["stream"] == "cover" && set["value"].is_null());
+        assert!(!blinked, "the cover never goes blank");
+        make_covers(&mut media.router, &media.fake, &mut media.cache);
+        media.now += CONTROL_GAP;
+        media.round();
+        assert_eq!(media.shown("cover"), shown);
+        assert_eq!(media.puts(), 1);
+    }
+
+    #[test]
     fn idle_media_sends_all_four_streams() {
         let mut media = Media::new(1);
         track(&media.fake, "First", Some("sha256:art1"));
@@ -2504,5 +2542,212 @@ mod tests {
         );
         assert!(held.sent.is_empty());
         assert_eq!(device.lines().len(), lines);
+    }
+
+    /// The Spotify source on fakes, through the router to a Virtual Device's Now playing Tile.
+    #[test]
+    fn a_spotify_read_sends_only_the_streams_that_changed() {
+        use td_host::integrations::spotify::{
+            model::{PlaybackIntent, PlaybackState, SpotifyPageIntent},
+            source::{Demand, Spotify, VisiblePage, fake::Rig},
+        };
+        let layout: Layout = serde_json::from_value(serde_json::json!({
+            "schema": 2, "name": "Spotify", "orientation": "landscape",
+            "pages": [{
+                "kind": "grid", "id": "main", "title": "Spotify", "rows": 2, "cols": 2,
+                "tiles": [{
+                    "id": "np", "label": "Spotify", "row": 0, "col": 0, "rowSpan": 2, "colSpan": 2,
+                    "icon": null, "render": "now-playing",
+                    "streams": {
+                        "title": "text", "artist": "text", "cover": "image", "state": "number",
+                        "shuffle": "number", "repeat": "number", "volume": "number",
+                        "progress": "number", "duration": "number", "liked": "number"
+                    },
+                    "action": {"type": "widget", "source": "spotify", "account": "", "field": "title"}
+                }]
+            }]
+        }))
+        .unwrap();
+        let deck = MockDeck::v2();
+        deck.set_media_capabilities(true);
+        let session = open(&deck);
+        show(&session, &layout);
+        let caps = LiveCaps {
+            surface: Surface::VirtualDevice,
+            live_total_hz: 64,
+            ..MEDIA_CAPS
+        };
+        let rig = Rig::default();
+        let spotify = Spotify::manual(rig.deps());
+        rig.api
+            .play("spotify:track:fixturea", "Track A", PlaybackState::Playing);
+        spotify.engine().set_demand(Demand {
+            pages: vec![VisiblePage {
+                device_id: "d".into(),
+                session: 1,
+                page_id: "main".into(),
+                surface: Surface::VirtualDevice,
+                now_playing: true,
+                up_next: false,
+            }],
+            plugin_preview: false,
+            queue_preview: false,
+        });
+        let clock = |seconds: u64| {
+            rig.clock.advance(Duration::from_secs(seconds));
+            spotify.engine().step();
+        };
+        // Playback at 0 s, cover art at 1 s and Liked Songs at 2 s.
+        for _ in 0..3 {
+            spotify.engine().step();
+            rig.clock.advance(Duration::from_secs(1));
+        }
+        let mut router = Router::default();
+        let t0 = Instant::now();
+        let mut round = |at: u64| {
+            let samples: HashMap<StreamKey, LiveSample> = spotify
+                .engine()
+                .live()
+                .into_iter()
+                .map(|sample| (key("spotify", &sample.stream), sample))
+                .collect();
+            let start = deck.live_sets().len();
+            let now = t0 + Duration::from_secs(at);
+            router.deliver("d", 1, &session, caps, &samples, now);
+            let sets = deck.live_sets();
+            sets[start..]
+                .iter()
+                .map(|set| set["stream"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(round(0).len(), 10, "the first round sends every stream");
+        // The poll at 15 s finds nothing new: nothing goes.
+        clock(12);
+        assert_eq!(round(12), Vec::<String>::new());
+        // A shuffle press, and the read 1 s later that confirms it: only shuffle goes.
+        let row = spotify.engine().page().playback.key.unwrap();
+        spotify
+            .engine()
+            .dispatch(SpotifyPageIntent::PlaybackAction {
+                key: row,
+                action: PlaybackIntent::Shuffle(true),
+            })
+            .unwrap();
+        spotify.engine().step();
+        clock(1);
+        assert_eq!(round(13), ["shuffle"]);
+    }
+
+    #[test]
+    fn spotify_values_and_covers_go_only_to_virtual_devices() {
+        let layout: Layout = serde_json::from_value(serde_json::json!({
+            "schema": 2,
+            "name": "Spotify",
+            "orientation": "landscape",
+            "pages": [{
+                "kind": "grid", "id": "main", "title": "Spotify", "rows": 2, "cols": 2,
+                "tiles": [{
+                    "id": "np", "label": "Spotify", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 2,
+                    "icon": null, "render": "now-playing",
+                    "streams": {"title": "text", "artist": "text", "cover": "image", "state": "number"},
+                    "action": {"type": "widget", "source": "spotify", "account": "", "field": "title"}
+                }]
+            }]
+        }))
+        .unwrap();
+        let device = MockDeck::v2();
+        device.set_media_capabilities(true);
+        let session = open(&device);
+        show(&session, &layout);
+        let samples = HashMap::from([
+            (
+                key("spotify", "title"),
+                sample(1, LiveValue::Text("Track A".into())),
+            ),
+            (
+                key("spotify", "cover"),
+                sample(2, LiveValue::Image(Some("sha256:art1".into()))),
+            ),
+            // The Tile's shuffle and repeat states are Spotify values too.
+            (key("spotify", "shuffle"), sample(3, LiveValue::Number(1.0))),
+            (key("spotify", "repeat"), sample(4, LiveValue::Number(2.0))),
+        ]);
+
+        // Physical Device: no Spotify values delivered, no cover jobs queued.
+        let mut router = Router::default();
+        let t0 = Instant::now();
+        let physical = LiveCaps {
+            surface: Surface::PhysicalDevice,
+            ..MEDIA_CAPS
+        };
+        let report = router.deliver("d", 1, &session, physical, &samples, t0);
+        assert!(
+            report.sent.is_empty(),
+            "physical device got {:?}",
+            report.sent
+        );
+        assert!(device.live_sets().is_empty());
+        assert!(router.cover_jobs(&samples).is_empty());
+
+        // Virtual Device: delivers Spotify title and queues the cover job.
+        let virtual_caps = LiveCaps {
+            surface: Surface::VirtualDevice,
+            ..MEDIA_CAPS
+        };
+        let report = router.deliver(
+            "d",
+            2,
+            &session,
+            virtual_caps,
+            &samples,
+            t0 + Duration::from_secs(1),
+        );
+        assert!(report.sent.get("spotify").copied().unwrap_or(0) >= 1);
+        assert_eq!(
+            device.live("main", "np", "title").unwrap().value,
+            Value::String("Track A".into())
+        );
+        let jobs = router.cover_jobs(&samples);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].source, key("spotify", "cover"));
+    }
+
+    /// A Spotify Now playing Tile saved with only title, artist, cover and state, before and
+    /// after the Companion upgrades it to the preset's streams.
+    #[test]
+    fn an_upgraded_spotify_tile_receives_shuffle_and_volume() {
+        use td_host::integrations::spotify::source::{
+            fake::old_now_playing_layout, upgrade_now_playing,
+        };
+        let caps = LiveCaps {
+            surface: Surface::VirtualDevice,
+            live_total_hz: 64,
+            ..MEDIA_CAPS
+        };
+        let samples = HashMap::from([
+            (key("spotify", "shuffle"), sample(1, LiveValue::Number(1.0))),
+            (key("spotify", "volume"), sample(2, LiveValue::Number(40.0))),
+        ]);
+        let deliver = |layout: &Layout| {
+            let deck = MockDeck::v2();
+            deck.set_media_capabilities(true);
+            let session = open(&deck);
+            show(&session, layout);
+            let mut router = Router::default();
+            let now = Instant::now();
+            router.deliver("d", 1, &session, caps, &samples, now);
+            ["shuffle", "volume"].map(|stream| {
+                deck.live("main", "np", stream)
+                    .and_then(|live| live.value.as_f64())
+            })
+        };
+        let mut layout = old_now_playing_layout();
+        assert_eq!(
+            deliver(&layout),
+            [None, None],
+            "the old Tile has no such streams"
+        );
+        assert!(upgrade_now_playing(&mut layout));
+        assert_eq!(deliver(&layout), [Some(1.0), Some(40.0)]);
     }
 }

@@ -500,11 +500,15 @@ impl Actions {
         turned_on: crate::controls::TurnedOn,
     ) {
         let weak = Arc::downgrade(&self.0);
+        let devices = self.0.devices.clone();
+        let surface: crate::controls::SurfaceOf =
+            Arc::new(move |id| crate::devices::spotify_surface(devices.get(id).as_ref()));
         let module = Arc::new(crate::controls::DeviceControls::new(
             authority,
             controls,
             settable,
             turned_on,
+            surface,
             self.0.events.clone(),
             Arc::new(move |request, status, detail| {
                 if let Some(inner) = weak.upgrade() {

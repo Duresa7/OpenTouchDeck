@@ -1,0 +1,25 @@
+// Playback control icons shared by the Spotify Plugin page and the Spotify Tiles on the Virtual
+// Device, so both draw the same set. Lucide strokes on a 24 px grid (ISC, see
+// marks/LICENSE-lucide.txt), drawn as paths so they take the theme's colours. Never Spotify's own
+// control artwork, and never Spotify green: an "on" state uses the app accent.
+export global MediaGlyphs {
+    // Lucide `skip-back`.
+    out property <string> previous: "M19 20 9 12 19 4 19 20z M5 19V5";
+    // Lucide `play`.
+    out property <string> play: "M6 3 20 12 6 21 6 3z";
+    // Lucide `pause`.
+    out property <string> pause: "M14 4h4v16h-4z M6 4h4v16h-4z";
+    // Lucide `skip-forward`.
+    out property <string> next: "M5 4 15 12 5 20 5 4z M19 5v14";
+    // Lucide `shuffle`.
+    out property <string> shuffle: "M18 14l4 4-4 4 M18 2l4 4-4 4 M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-7.6a4 4 0 0 1 3.3-1.7H22 M2 6h1.972a4 4 0 0 1 3.6 2.2 M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45";
+    // Lucide `repeat`: repeat off and repeat all (lit).
+    out property <string> repeat: "M17 2l4 4-4 4 M3 11v-1a4 4 0 0 1 4-4h14 M7 22l-4-4 4-4 M21 13v1a4 4 0 0 1-4 4H3";
+    // Lucide `repeat-1`: repeat one (lit).
+    out property <string> repeat-one: "M17 2l4 4-4 4 M3 11v-1a4 4 0 0 1 4-4h14 M7 22l-4-4 4-4 M21 13v1a4 4 0 0 1-4 4H3 M11 10h1v4";
+    // Lucide `minus` and `plus`, for volume down and up.
+    out property <string> volume-down: "M5 12h14";
+    out property <string> volume-up: "M5 12h14 M12 5v14";
+    // Lucide `volume-1`, beside the volume slider.
+    out property <string> volume: "M11 5 6 9H2v6h4l5 4V5z M15.54 8.46a5 5 0 0 1 0 7.07";
+}

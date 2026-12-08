@@ -5,6 +5,7 @@ mod custom;
 pub mod media;
 pub use custom::CommandApproval;
 pub mod secrets;
+pub mod spotify;
 pub mod this_pc;
 pub mod volume;
 use serde::{Deserialize, Serialize};
@@ -72,6 +73,23 @@ pub struct IntegrationSummary {
     pub actions: Vec<String>,
     pub presets: Vec<PresetTile>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginCategory {
+    Audio,
+    System,
+    Developer,
+}
+
+impl IntegrationSummary {
+    pub fn category(&self) -> PluginCategory {
+        match self.id.as_str() {
+            "media" | "volume" | spotify::ID => PluginCategory::Audio,
+            "this_pc" => PluginCategory::System,
+            _ => PluginCategory::Developer,
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize, TS)]
 pub struct SecretState {
     pub set: bool,
@@ -137,6 +155,10 @@ pub trait Integration: Send {
     fn control(&self) -> Option<Arc<dyn Control>> {
         None
     }
+    /// The Spotify source, for the Companion's Page demand and Plugin page. Only Spotify has one.
+    fn spotify(&self) -> Option<Arc<spotify::source::Spotify>> {
+        None
+    }
 }
 /// What a Device asks of an Integration, without the registry lock. It starts no process, and no API route
 /// reaches it: only a Device's press `part` and `v2.input` do.
@@ -183,6 +205,7 @@ pub struct Environment {
     pub secrets: Arc<dyn secrets::SecretStore>,
     pub config_file: Option<PathBuf>,
     pub fetch: Arc<dyn Fn() -> Box<dyn crate::sources::Fetch> + Send + Sync>,
+    pub spotify: spotify::source::SpotifyTransport,
 }
 pub struct Registration(pub fn(&Environment) -> Result<Box<dyn Integration>, Error>);
 inventory::collect!(Registration);
@@ -214,6 +237,9 @@ impl Registry {
             .iter()
             .filter_map(|(id, i)| i.control().map(|c| (id.clone(), c)))
             .collect()
+    }
+    pub fn spotify(&self) -> Option<Arc<spotify::source::Spotify>> {
+        self.0.values().find_map(|i| i.spotify())
     }
     pub fn list(&self) -> Vec<IntegrationSummary> {
         self.0.values().map(|i| i.summary()).collect()
@@ -250,9 +276,136 @@ mod tests {
             secrets: Arc::new(secrets::MemorySecrets::default()),
             config_file: None,
             fetch: Arc::new(|| Box::new(crate::sources::HttpFetch::new())),
+            spotify: spotify::source::SpotifyTransport::offline(),
         };
         let registration = inventory::iter::<Registration>.into_iter().next().unwrap();
         assert!(Registry::from_registrations(env, [registration, registration]).is_err());
+    }
+
+    /// A damaged or unreadable `spotify.json` leaves Spotify in a Problem state. The other Plugins
+    /// still load, the stored grant survives and the file stays as it was until the user saves.
+    #[test]
+    fn a_damaged_spotify_file_keeps_the_other_plugins_and_the_grant() {
+        use spotify::tokens::{
+            REFRESH_RECORD_VERSION, RefreshRecord, SecretTokenStore, TokenStore,
+        };
+        for damaged in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("spotify.json");
+            if damaged {
+                std::fs::write(&file, "{").unwrap();
+            } else {
+                // A directory in its place can't be read as a file.
+                std::fs::create_dir(&file).unwrap();
+            }
+            let secrets = Arc::new(secrets::MemorySecrets::default());
+            let record = RefreshRecord {
+                version: REFRESH_RECORD_VERSION,
+                client_id: "0123456789abcdef0123456789abcdef".into(),
+                refresh_token: "fixture-refresh".into(),
+                authorized_at: std::time::SystemTime::now(),
+                granted_scopes: Default::default(),
+            };
+            SecretTokenStore(secrets.clone()).save(&record).unwrap();
+            let env = Environment {
+                media_provider: Some(Arc::new(media::fake::FakeMedia::default())),
+                volume: Some(volume::fake::FakeVolume::default().factory()),
+                secrets: secrets.clone(),
+                config_file: Some(dir.path().join("sources.json")),
+                fetch: Arc::new(|| Box::new(crate::sources::HttpFetch::new())),
+                spotify: spotify::source::SpotifyTransport::offline(),
+            };
+            let registry = Registry::new(env).expect("the registry loads");
+            let list = registry.list();
+            for id in ["media", "volume", spotify::ID] {
+                assert!(list.iter().any(|s| s.id == id), "{id} is missing");
+            }
+            let summary = list.iter().find(|s| s.id == spotify::ID).unwrap();
+            assert_eq!(summary.status.state, "error");
+            assert_eq!(
+                summary.status.message.as_deref(),
+                Some(spotify::source::copy::SETTINGS_UNREADABLE)
+            );
+            assert_eq!(
+                SecretTokenStore(secrets.clone()).load().unwrap(),
+                Some(record),
+                "the stored grant survives"
+            );
+            if damaged {
+                assert_eq!(std::fs::read(&file).unwrap(), b"{");
+            } else {
+                assert!(file.is_dir());
+            }
+        }
+    }
+
+    /// Pasting the Client ID again after a damaged `spotify.json` clears the Problem and reuses the
+    /// kept grant when the ID matches, so Spotify connects with no new sign-in. Another ID deletes
+    /// the grant, as before.
+    #[test]
+    fn pasting_the_client_id_again_reuses_a_matching_grant() {
+        use spotify::{
+            model::{ConnectionPhase, SpotifyPageIntent},
+            source::SpotifySource,
+            tokens::{REFRESH_RECORD_VERSION, RefreshRecord, SecretTokenStore, TokenStore},
+        };
+        const CLIENT: &str = "0123456789abcdef0123456789abcdef";
+        const OTHER: &str = "fedcba9876543210fedcba9876543210";
+        for (pasted, kept) in [(CLIENT, true), (OTHER, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("spotify.json"), r#"{"broken": tru"#).unwrap();
+            let secrets = Arc::new(secrets::MemorySecrets::default());
+            let record = RefreshRecord {
+                version: REFRESH_RECORD_VERSION,
+                client_id: CLIENT.into(),
+                refresh_token: "fixture-refresh".into(),
+                authorized_at: std::time::SystemTime::now(),
+                granted_scopes: Default::default(),
+            };
+            SecretTokenStore(secrets.clone()).save(&record).unwrap();
+            let env = Environment {
+                media_provider: Some(Arc::new(media::fake::FakeMedia::default())),
+                volume: Some(volume::fake::FakeVolume::default().factory()),
+                secrets: secrets.clone(),
+                config_file: Some(dir.path().join("sources.json")),
+                fetch: Arc::new(|| Box::new(crate::sources::HttpFetch::new())),
+                spotify: spotify::source::SpotifyTransport::offline(),
+            };
+            let registry = Registry::new(env).expect("the registry loads");
+            let source = registry.spotify().unwrap();
+            let page = source.page();
+            assert_eq!(page.phase, ConnectionPhase::Error);
+            assert_eq!(page.status, spotify::source::copy::SETTINGS_UNREADABLE);
+
+            source
+                .dispatch(SpotifyPageIntent::EditClientId(pasted.into()))
+                .unwrap();
+            let page = source.page();
+            assert_eq!(
+                page.phase,
+                ConnectionPhase::Off,
+                "{pasted}: the Problem clears"
+            );
+            assert_eq!(
+                SecretTokenStore(secrets.clone()).load().unwrap().is_some(),
+                kept,
+                "{pasted}"
+            );
+
+            source
+                .dispatch(SpotifyPageIntent::SetEnabled(true))
+                .unwrap();
+            let summary = registry.list();
+            let summary = summary.iter().find(|s| s.id == spotify::ID).unwrap();
+            if kept {
+                // Connected on the kept grant: no Connect and no browser sign-in.
+                assert_eq!(source.page().phase, ConnectionPhase::Connected);
+                assert_eq!(summary.status.state, "ok");
+            } else {
+                assert_eq!(source.page().phase, ConnectionPhase::Setup);
+                assert_eq!(summary.status.state, "not_configured");
+            }
+        }
     }
 
     /// `UI_WIDGET_CAPTION_MAX` in `firmware/components/td_ui_core/include/ui_widget_state.h`.
@@ -266,6 +419,7 @@ mod tests {
             secrets: Arc::new(secrets::MemorySecrets::default()),
             config_file: None,
             fetch: Arc::new(|| Box::new(crate::sources::HttpFetch::new())),
+            spotify: spotify::source::SpotifyTransport::offline(),
         };
         let registry = Registry::new(env).unwrap();
         let mut presets = 0;
@@ -291,11 +445,12 @@ mod tests {
             secrets: Arc::new(secrets::MemorySecrets::default()),
             config_file: None,
             fetch: Arc::new(|| Box::new(crate::sources::HttpFetch::new())),
+            spotify: spotify::source::SpotifyTransport::offline(),
         };
         let registry = Registry::new(env).unwrap();
         assert!(!registry.0.is_empty());
         for (id, integration) in &registry.0 {
-            if id == "media" || id == "volume" {
+            if id == "media" || id == "volume" || id == spotify::ID {
                 continue;
             }
             assert!(integration.control().is_none(), "{id}");

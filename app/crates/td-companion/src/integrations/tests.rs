@@ -82,6 +82,17 @@ mod publish_tests {
         assert!(published.iter().any(|id| id == "media"));
         assert!(!published.iter().any(|id| id == "custom"));
     }
+
+    #[test]
+    fn service_exposes_the_spotify_source_handle() {
+        let events = Events::default();
+        let service = Service::new(true, events);
+        stop_poller(&service);
+        let spotify = service.spotify().expect("Spotify is registered");
+        assert!(!spotify.engine().settings().enabled);
+        service.set_enabled("spotify", true).unwrap();
+        assert!(spotify.engine().settings().enabled);
+    }
 }
 
 #[cfg(test)]
@@ -393,6 +404,7 @@ mod poll_isolation_tests {
                     held: held.clone(),
                 })
             }),
+            spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
         })
         .unwrap();
         registry

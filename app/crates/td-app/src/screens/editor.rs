@@ -246,7 +246,7 @@ impl Screens {
 
     /// The Device the editor opens on: the last one edited if it's still known, else the
     /// first connected one, else the first.
-    fn editor_choice(&self, devices: &[DeviceSummary]) -> Option<String> {
+    pub(super) fn editor_choice(&self, devices: &[DeviceSummary]) -> Option<String> {
         let last = self.window.editor_device();
         devices
             .iter()

@@ -1,3 +1,4 @@
+import { Palette } from "std-widgets.slint";
 import { DeckControls } from "deck-controls.slint";
 import { DeckOverlays, ClockSettings, ClockMoment } from "deck-overlays.slint";
 import { DeckTheme } from "deck-theme.slint";
@@ -9,10 +10,22 @@ export { DeckTile }
 export component VirtualWindow inherits Window {
     // The Device's name, so the taskbar and Alt+Tab follow a rename.
     in property <string> device-name;
+    // Light, dark or system scheme for theme-aware Live tile variants (such as Spotify).
+    // Defaults to unknown so the window follows the OS unless explicitly set by the app.
+    in property <ColorScheme> appearance: ColorScheme.unknown;
     title: root.device-name != "" ? root.device-name : "Open TouchDeck Virtual Device";
     no-frame: true;
     always-on-top: true;
     background: DeckTheme.bg;
+
+    changed appearance => {
+        Palette.color-scheme = self.appearance;
+    }
+    init => {
+        if self.appearance != ColorScheme.unknown {
+            Palette.color-scheme = self.appearance;
+        }
+    }
 
     in property <bool> floating;
     in property <bool> controls-open;
@@ -28,6 +41,8 @@ export component VirtualWindow inherits Window {
     callback open-app-chosen();
     in property <[DeckTile]> tiles;
     in property <[image]> tile-images;
+    // Per Tile, as `tile-images`: a Now playing Tile's new cover is still loading.
+    in property <[bool]> tile-cover-loading;
     in property <string> clock-text;
     in property <ClockSettings> clock-settings;
     in property <ClockMoment> clock-moment;
@@ -94,6 +109,7 @@ export component VirtualWindow inherits Window {
             tile: tile;
             unit: root.unit;
             tile-image: index < root.tile-images.length ? root.tile-images[index] : @image-url("");
+            cover-loading: !tile.departing && index < root.tile-cover-loading.length && root.tile-cover-loading[index];
         }
     }
 

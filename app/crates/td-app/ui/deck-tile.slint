@@ -112,6 +112,8 @@ export component DeckTileFrame inherits Rectangle {
 export component DeckTileView inherits DeckTileFrame {
     in property <DeckTile> tile;
     in property <image> tile-image;
+    // The image loader is still fetching a Now playing Tile's new cover.
+    in property <bool> cover-loading;
     pressed: root.tile.pressed;
     modifier: root.tile.modifier;
     // The role must be constant; a departing copy has no label, so it isn't announced.
@@ -141,6 +143,8 @@ export component DeckTileView inherits DeckTileFrame {
         height: root.height;
         label: root.tile.label;
         value: root.tile.live;
+        cover: root.icon-image;
+        cover-loading: root.cover-loading;
         unit: root.unit;
     }
 

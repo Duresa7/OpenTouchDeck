@@ -71,10 +71,14 @@ impl Screens {
                         .find(|p| p.id == preset.as_str())
                         .cloned()
                 {
-                    let draws_graphs = s
-                        .with_shown(|v, _| td_companion::devices::DeviceId::parse(&v.device))
-                        .flatten()
-                        .and_then(|id| s.handle.devices().get(&id))
+                    let device = s.edited_device();
+                    // A Preset the edited Device refuses is never placed.
+                    if let Ok(action) = serde_json::from_value(preset.action.clone())
+                        && super::picker::action_unavailable(action, device.as_ref()).is_some()
+                    {
+                        return;
+                    }
+                    let draws_graphs = device
                         .and_then(|d| d.capabilities)
                         .is_some_and(|c| c.tile_kinds.iter().any(|k| k == "graph"));
                     s.dispatch(Command::PlacePreset {
@@ -152,8 +156,9 @@ impl Screens {
 
     pub(super) fn show_toolbar(&self, ui: &AppWindow) {
         let tools = ui.global::<EditorTools>();
+        let device = self.edited_device();
         if let Some((mut state, fields)) =
-            self.with_shown(|view, _| map_toolbar(view, &self.editor.icons))
+            self.with_shown(|view, _| map_toolbar(view, &self.editor.icons, device.as_ref()))
         {
             if tools.get_picker() == "add" {
                 state.destination = destination(self.editor.add_target.get()).into();
@@ -378,7 +383,11 @@ pub(super) fn controls_notice(state: &ControlLayout) -> &'static str {
         },
     }
 }
-fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<EditorField>) {
+fn map_toolbar(
+    view: &EditorView,
+    icons: &icons::Icons,
+    device: Option<&DeviceSummary>,
+) -> (ToolbarState, Vec<EditorField>) {
     let current = current(view);
     icons.forget_missing_images(current.map(|(_, _, page)| page));
     let Some((layout, _, page)) = current else {
@@ -434,6 +443,11 @@ fn map_toolbar(view: &EditorView, icons: &icons::Icons) -> (ToolbarState, Vec<Ed
         .map(problem_text)
         .collect::<Vec<_>>()
         .join(" ")
+        .into();
+    // The same check the Layout push makes, so the panel says why before Send refuses it.
+    state.unavailable = td_companion::editor::tile_unavailable(t, device)
+        .map(|reason| reason.message())
+        .unwrap_or_default()
         .into();
     state.gif_status = gif_status(
         selected.gif.as_ref(),

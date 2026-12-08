@@ -76,7 +76,7 @@ fn at_2560_every_page_stays_within_its_column_cap() {
     let device = rig.handle().devices().get(&id).unwrap();
     crate::home::show(&rig.app.ui, std::slice::from_ref(&device));
     let name = crate::home::row(&device).name.to_string();
-    let pages: [(Page, &str, Cap, &str); 7] = [
+    let pages: [(Page, &str, Cap, &str); 8] = [
         (Page::Devices, "", Cap::Wide, "Edit Layout for "),
         (Page::Layout, "", Cap::Column, "Start blank"),
         (Page::Plugins, "", Cap::Wide, "CLIProxyAPI, Off"),
@@ -84,6 +84,7 @@ fn at_2560_every_page_stays_within_its_column_cap() {
         (Page::Settings, "about", Cap::Column, "Updates"),
         (Page::Settings, "device", Cap::Column, "Name"),
         (Page::Plugins, "plugin:pc", Cap::Column, "PC on"),
+        (Page::Plugins, "plugin:spotify", Cap::Column, "Spotify on"),
     ];
     let mut over = Vec::new();
     for scale in [1.0, 2.25] {

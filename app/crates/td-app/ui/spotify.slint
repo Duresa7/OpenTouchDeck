@@ -1,0 +1,1974 @@
+// Spotify: its page in Plugins. Rust fills the `Spotify` global from `SpotifyPageModel` and routes
+// callbacks to `SpotifyPageIntent` (td-app `screens/spotify.rs`).
+import { Theme } from "theme.slint";
+import { ActionButton, Details, EndButtons, FocusOutline, Hint, InfoBar, Link, ProgressBar, Severity, TextField } from "controls.slint";
+import { CardTitle, LocalBareSwitch, PluginBack, PluginCard, PluginInfoTip, PluginRowBlock, PluginStatus, RowLine } from "integration-item.slint";
+import { TileArt } from "plugin-tiles.slint";
+import { Focus } from "page.slint";
+import { InfoTips } from "info-tip.slint";
+import { MediaGlyphs } from "media-glyphs.slint";
+
+export struct SpotifyPlaybackView {
+    available: bool,
+    stale: bool,
+    playing: bool,
+    key: string,
+    title: string,
+    artist: string,
+    album: string,
+    cover: image,
+    has-cover: bool,
+    progress-text: string,
+    duration-text: string,
+    // 0..100, or -1 when unknown.
+    progress-pct: int,
+    can-open: bool,
+    can-play: bool,
+    can-pause: bool,
+    can-previous: bool,
+    can-next: bool,
+    can-shuffle: bool,
+    shuffle: bool,
+    can-repeat: bool,
+    // off, context, or track.
+    repeat: string,
+    has-volume: bool,
+    can-volume: bool,
+    volume-percent: int,
+    // unknown, saved, or unsaved.
+    saved: string,
+    can-save: bool,
+    can-remove: bool,
+}
+
+export struct SpotifyQueueItem {
+    key: string,
+    title: string,
+    subtitle: string,
+    can-open: bool,
+}
+
+export struct SpotifyTargetItem {
+    key: string,
+    name: string,
+    active: bool,
+    restricted: bool,
+    supports-volume: bool,
+    can-transfer: bool,
+}
+
+export struct SpotifyPlaylistItem {
+    key: string,
+    label: string,
+    can-start: bool,
+}
+
+export struct SpotifyPresetItem {
+    // "now-playing" or "up-next"
+    id: string,
+    label: string,
+    eligible: bool,
+    reason: string,
+}
+
+export global Spotify {
+    in property <bool> loaded;
+    in property <bool> enabled;
+    in property <bool> switch-enabled: true;
+    // off, setup, authorizing, connected, reconnect, rate-limited, quota, or error.
+    in property <string> phase: "off";
+    in property <bool> pending;
+    // The page's controls wait for the source: only while connecting or disconnecting. Queued
+    // playback, device, Like and playlist commands never grey the page out (set in Rust).
+    in property <bool> locked;
+    in property <string> status;
+    // "error" or "info", set in Rust. The status bar is never green: a connected source only
+    // shows it when something is wrong.
+    in property <string> status-severity: "info";
+    in property <string> details;
+    in property <string> client-id;
+    in property <string> client-id-error;
+    in property <string> redirect-uri: "http://127.0.0.1:43827/spotify/callback";
+    in property <string> privacy-url;
+    in property <string> keychain: "Windows Credential Manager";
+    in property <bool> can-connect;
+    in property <bool> can-disconnect;
+    in property <bool> can-retry;
+    // Connected, but the grant lacks a Liked Songs scope: shows the Like note and Reconnect Spotify.
+    in property <bool> like-needs-reconnect;
+    // "", "connect", "disconnect", "playback", "targets", "transfer", "saved-state", or "playlist".
+    in property <string> busy-action;
+    in property <string> notice;
+    in property <string> notice-details;
+    in property <string> notice-action;
+    // "error" or "info".
+    in property <string> notice-severity: "info";
+    // Set to "Copied" after Copy Redirect URI succeeds, or an error string on failure.
+    in property <string> copy-feedback;
+    in property <bool> copy-feedback-error;
+    // True when the Spotify desktop app is installed; false switches link text to "Get Spotify Free".
+    in property <bool> app-installed: true;
+    in property <SpotifyPlaybackView> playback;
+    // A volume level the keys stepped to and Rust hasn't sent yet, or -1 for none.
+    in property <int> volume-draft: -1;
+    in property <[SpotifyQueueItem]> up-next;
+    in property <[SpotifyTargetItem]> targets;
+    // Active target key computed in Rust (first active target, else first unrestricted target).
+    in property <string> active-target-key;
+    in property <[SpotifyPlaylistItem]> playlists;
+    // Playlist shortcut draft held in global state and cleared by Rust only on confirmation.
+    in-out property <string> draft-playlist-label;
+    in-out property <string> draft-playlist-uri;
+    in property <[SpotifyPresetItem]> presets;
+    // Shared reason when every preset is unavailable for the same reason (shown once under Tiles).
+    in property <string> shared-preset-reason;
+    // Expanded full-metadata panel state, populated when ShowFullMetadata runs.
+    in-out property <bool> full-metadata-open;
+    in property <string> full-metadata-title;
+    in property <string> full-metadata-artist;
+    in property <string> full-metadata-album;
+    in property <string> full-metadata-key;
+    in property <bool> full-metadata-can-open;
+
+    callback set-enabled(bool);
+    callback edit-client-id(string);
+    callback connect();
+    callback reconnect();
+    callback cancel-connect();
+    callback disconnect();
+    callback retry();
+    callback copy-redirect-uri();
+    callback open-dashboard();
+    callback open-privacy();
+    callback playback-action(string, string);
+    // Sends a volume level now: a − or + press, or a slider drag let go.
+    callback set-volume(string, int);
+    // A key step on the volume slider: Rust shows it at once and sends once the steps rest.
+    callback step-volume(string, int);
+    callback set-shuffle(string, bool);
+    // "off", "context" or "track".
+    callback set-repeat(string, string);
+    callback refresh-targets();
+    callback transfer-playback(string);
+    callback open-content(string);
+    callback show-full-metadata(string);
+    callback set-saved(string, bool);
+    callback set-playlist(string, string);
+    callback remove-playlist(string);
+    callback start-playlist(string, string);
+    callback add-preset(string);
+
+    // Human-readable tile state for the Plugins catalog grid.
+    public pure function tile-state() -> string {
+        return !self.loaded ? "Off"
+            : self.phase == "connected" ? "Connected"
+            : self.phase == "authorizing" ? "Waiting"
+            : self.phase == "setup" ? "Not set up"
+            : (self.phase == "reconnect" || self.phase == "rate-limited" || self.phase == "quota" || self.phase == "error") ? "Problem: needs attention"
+            : self.enabled ? "On"
+            : "Off";
+    }
+
+    public pure function tile-badge() -> string {
+        return !self.loaded ? "idle"
+            : self.phase == "connected" ? "good"
+            : (self.phase == "authorizing" || self.phase == "setup" || self.phase == "reconnect" || self.phase == "rate-limited") ? "wait"
+            : (self.phase == "quota" || self.phase == "error") ? "bad"
+            : self.enabled ? "good"
+            : "idle";
+    }
+
+    public pure function link-wording() -> string {
+        return self.app-installed ? "Listen on Spotify" : "Get Spotify Free";
+    }
+}
+
+// A line of small print under a field or row.
+component SmallText inherits Text {
+    accessible-role: AccessibleRole.text;
+    accessible-label: self.text;
+    font-size: Theme.caption;
+    wrap: word-wrap;
+}
+
+// Collapsible disclosure toggle matching `Details` in controls.slint.
+component DisclosureToggle inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <bool> open;
+    callback toggled(bool);
+    alignment: start;
+
+    toggle := Rectangle {
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-default => {
+            root.open = !root.open;
+            root.toggled(root.open);
+        }
+        accessible-action-expand => {
+            root.open = !root.open;
+            root.toggled(root.open);
+        }
+        forward-focus: keys;
+        min-height: max(28px, words.preferred-height + 4px);
+
+        HorizontalLayout {
+            spacing: 6px;
+            words := Text {
+                accessible-role: none;
+                text: root.label;
+                font-size: Theme.body;
+                color: Theme.link;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Path {
+                    width: 12px * Theme.icon-scale;
+                    height: self.width;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M9 18l6-6-6-6";
+                    stroke: Theme.link;
+                    stroke-width: self.width * 0.14;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    transform-rotation: root.open ? 90deg : 0deg;
+                }
+            }
+        }
+
+        keys := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Return || event.text == " ") && !event.repeat {
+                    root.open = !root.open;
+                    root.toggled(root.open);
+                    return accept;
+                }
+                return reject;
+            }
+            changed has-focus => {
+                if self.has-focus {
+                    Focus.show(toggle.absolute-position.y, toggle.height);
+                }
+            }
+        }
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                Theme.pointer();
+                root.open = !root.open;
+                root.toggled(root.open);
+            }
+        }
+
+        if keys.has-focus && Theme.via-keyboard: FocusOutline {
+            radius: 2px;
+        }
+    }
+}
+
+// An icon button for playback: a Lucide stroke from MediaGlyphs, named for screen readers and in
+// a tooltip with its state ("Shuffle on"). An "on" state draws the icon in the app's accent with a
+// dot under it, so it never rests on colour alone, and never in Spotify green. A click acts without
+// taking focus, as ActionButton does. With no glyph, its children draw the icon instead (the Like
+// mark), inside the same box, focus ring, hover and pressed states.
+component MediaButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> lit;
+    // Play and pause: a slightly larger icon.
+    in property <bool> major;
+    callback clicked();
+
+    // The number InfoTips gave this button when it last opened the tooltip.
+    property <int> ticket: -1;
+    property <bool> showing: InfoTips.open && InfoTips.owner == self.ticket;
+    property <brush> ink: !root.enabled ? Theme.disabled-text : root.lit ? Theme.accent : Theme.control-text;
+
+    function show-tip() {
+        root.ticket = InfoTips.show(root.label, root.absolute-position.x, root.absolute-position.y, root.width, root.height, 0, false);
+    }
+
+    // A press changes the state ("Shuffle off" to "Shuffle on"): an open tooltip follows it.
+    changed label => {
+        if root.showing {
+            root.show-tip();
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    // Never under 36 px, well over the 24 px minimum target, and it grows with the icons.
+    width: max(36px, 32px * Theme.icon-scale);
+    height: self.width;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.high-contrast ? (root.enabled ? Theme.contrast.button-text : Theme.contrast.gray-text) : Theme.control-stroke;
+    background: !root.enabled ? Theme.control
+        : touch.pressed && root.enabled ? Theme.control-pressed
+        : touch.has-hover ? Theme.control-hover
+        : Theme.control;
+    animate background { duration: Theme.fade(120ms); }
+
+    if root.glyph != "": Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: (root.major ? 20px : 16px) * Theme.icon-scale;
+        height: self.width;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.glyph;
+        fill: transparent;
+        stroke: root.ink;
+        stroke-width: max(1.25px, self.width * 0.1);
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    // The "on" mark under the icon.
+    if root.lit: Rectangle {
+        width: 4px * Theme.icon-scale;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 3px;
+        border-radius: self.width / 2;
+        background: root.ink;
+    }
+
+    @children
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && root.enabled && !event.repeat {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+                // Tab reaches it: name it, as a hover would.
+                if Theme.via-keyboard {
+                    root.show-tip();
+                }
+            } else {
+                InfoTips.hide(root.ticket);
+            }
+        }
+    }
+
+    // Takes hover even while disabled, so the tooltip still names it.
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.enabled {
+                Theme.pointer();
+                root.clicked();
+            }
+        }
+        changed has-hover => {
+            if self.has-hover {
+                if InfoTips.warm && !InfoTips.pinned {
+                    root.show-tip();
+                }
+            } else if !InfoTips.pinned {
+                InfoTips.hide(root.ticket);
+            }
+        }
+    }
+
+    // The first hover waits briefly; once a tooltip is warm, the next opens at once.
+    Timer {
+        interval: 500ms;
+        running: touch.has-hover && !touch.pressed && !InfoTips.warm && !root.showing;
+        triggered => {
+            if !InfoTips.pinned {
+                root.show-tip();
+            }
+        }
+    }
+
+    if keys.has-focus && Theme.via-keyboard: FocusOutline {
+        radius: Theme.radius;
+    }
+}
+
+// The Like button: the official Spotify Like mark (`+`, or the green check once saved), unmodified
+// per ui/marks/README.md, in a MediaButton's box so it matches the playback icons beside it.
+component SpotifyLikeButton inherits MediaButton {
+    in property <bool> saved;
+
+    label: self.saved ? "Remove from Liked Songs" : "Save to Liked Songs";
+
+    if !root.saved: Image {
+        width: 18px * Theme.icon-scale;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: @image-url("marks/spotify-like.svg");
+        image-fit: contain;
+        colorize: !root.enabled ? Theme.disabled-text : Theme.control-text;
+    }
+
+    if root.saved && !Theme.high-contrast: Image {
+        width: 18px * Theme.icon-scale;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: @image-url("marks/spotify-liked.svg");
+        image-fit: contain;
+        opacity: root.enabled ? 1 : 0.45;
+    }
+
+    if root.saved && Theme.high-contrast: Image {
+        width: 18px * Theme.icon-scale;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: @image-url("marks/spotify-liked.svg");
+        image-fit: contain;
+        colorize: !root.enabled ? Theme.contrast.gray-text : Theme.contrast.highlight;
+    }
+}
+
+// The volume slider. A drag moves the thumb and the shown level with the pointer, and sends one
+// level when let go. The arrow keys step 1 % and Page Up and Page Down 10 %; Rust sends once the
+// steps rest.
+component VolumeSlider inherits Rectangle {
+    // The level to show, 0 to 100.
+    in property <int> value;
+    in property <bool> enabled: true;
+    // A drag let go at a level: send it now.
+    callback commit(int);
+    // A key step to a level: send it once the steps rest.
+    callback step(int);
+
+    property <bool> dragging;
+    property <int> drag-value;
+    // The level under the thumb: the drag's while one runs, else the value. The readout beside
+    // the slider shows this, so the number follows the pointer before the drag is let go.
+    out property <int> shown: self.dragging ? self.drag-value : clamp(self.value, 0, 100);
+    property <length> knob: 16px * Theme.icon-scale;
+    property <length> track-w: max(1px, self.width - self.knob);
+
+    pure function level-at(px: length) -> int {
+        return round(clamp((px - root.knob / 2) / root.track-w, 0.0, 1.0) * 100);
+    }
+    function step-by(delta: int) {
+        root.step(clamp(root.shown + delta, 0, 100));
+    }
+
+    accessible-role: slider;
+    accessible-label: "Volume";
+    accessible-value: root.shown + "%";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 1;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => {
+        if root.enabled {
+            root.step-by(1);
+        }
+    }
+    accessible-action-decrement => {
+        if root.enabled {
+            root.step-by(-1);
+        }
+    }
+    forward-focus: keys;
+    horizontal-stretch: 0;
+    min-width: 80px;
+    preferred-width: 160px * min(Theme.text-scale, 1.5);
+    height: max(32px, 24px * Theme.icon-scale);
+
+    // The track, filled up to the level in the accent.
+    Rectangle {
+        x: root.knob / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.track-w;
+        height: Theme.high-contrast ? 6px : 4px;
+        border-radius: self.height / 2;
+        background: Theme.high-contrast ? Theme.contrast.window : Theme.tertiary-text;
+        border-width: Theme.high-contrast ? 1px : 0px;
+        border-color: root.enabled ? Theme.text : Theme.disabled-text;
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width * root.shown / 100;
+            height: parent.height;
+            border-radius: parent.border-radius;
+            background: root.enabled ? Theme.accent : Theme.disabled-fill;
+        }
+    }
+
+    Rectangle {
+        x: root.track-w * root.shown / 100;
+        y: (parent.height - self.height) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: self.width / 2;
+        background: Theme.high-contrast ? Theme.contrast.window : Theme.dark ? #454545 : #ffffff;
+        border-width: 1px;
+        border-color: Theme.high-contrast ? (root.enabled ? Theme.text : Theme.disabled-text) : Theme.stroke-strong;
+
+        Rectangle {
+            width: parent.width * 0.5;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: root.enabled ? Theme.accent : Theme.disabled-fill;
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if !root.enabled {
+                return reject;
+            }
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                Theme.keyboard();
+                root.step-by(1);
+                return accept;
+            }
+            // Alt+Left goes back a page.
+            if (event.text == Key.LeftArrow && !event.modifiers.alt) || event.text == Key.DownArrow {
+                Theme.keyboard();
+                root.step-by(-1);
+                return accept;
+            }
+            if event.text == Key.PageUp {
+                Theme.keyboard();
+                root.step-by(10);
+                return accept;
+            }
+            if event.text == Key.PageDown {
+                Theme.keyboard();
+                root.step-by(-10);
+                return accept;
+            }
+            if event.text == Key.Home {
+                Theme.keyboard();
+                root.step(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                Theme.keyboard();
+                root.step(100);
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if self.has-focus {
+                Focus.show(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                Theme.pointer();
+                // The slider takes the keys next, as a clicked slider does.
+                keys.focus();
+                root.drag-value = root.level-at(self.mouse-x);
+                root.dragging = true;
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging {
+                root.dragging = false;
+                if root.drag-value != root.value {
+                    root.commit(root.drag-value);
+                }
+            } else if event.kind == PointerEventKind.cancel {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if root.dragging {
+                root.drag-value = root.level-at(self.mouse-x);
+            }
+        }
+    }
+
+    if keys.has-focus && Theme.via-keyboard: FocusOutline {
+        radius: root.height / 2;
+    }
+}
+
+// Previous, play or pause, and next.
+component TransportButtons inherits HorizontalLayout {
+    spacing: 8px;
+    alignment: start;
+
+    MediaButton {
+        glyph: MediaGlyphs.previous;
+        label: "Previous";
+        enabled: Spotify.playback.can-previous && !Spotify.locked;
+        clicked => {
+            Spotify.playback-action(Spotify.playback.key, "previous");
+        }
+    }
+
+    MediaButton {
+        glyph: Spotify.playback.playing ? MediaGlyphs.pause : MediaGlyphs.play;
+        label: Spotify.playback.playing ? "Pause" : "Play";
+        major: true;
+        enabled: (Spotify.playback.playing ? Spotify.playback.can-pause : Spotify.playback.can-play) && !Spotify.locked;
+        clicked => {
+            Spotify.playback-action(Spotify.playback.key, Spotify.playback.playing ? "pause" : "play");
+        }
+    }
+
+    MediaButton {
+        glyph: MediaGlyphs.next;
+        label: "Next";
+        enabled: Spotify.playback.can-next && !Spotify.locked;
+        clicked => {
+            Spotify.playback-action(Spotify.playback.key, "next");
+        }
+    }
+}
+
+// Shuffle, repeat and Like. Repeat cycles off, all, then one.
+component ModeButtons inherits HorizontalLayout {
+    spacing: 8px;
+    alignment: start;
+
+    MediaButton {
+        glyph: MediaGlyphs.shuffle;
+        label: Spotify.playback.shuffle ? "Shuffle on" : "Shuffle off";
+        lit: Spotify.playback.shuffle;
+        enabled: Spotify.playback.can-shuffle && !Spotify.locked;
+        clicked => {
+            Spotify.set-shuffle(Spotify.playback.key, !Spotify.playback.shuffle);
+        }
+    }
+
+    MediaButton {
+        // Repeat one draws Lucide's repeat-1, its arrows with a small 1 inside.
+        glyph: Spotify.playback.repeat == "track" ? MediaGlyphs.repeat-one : MediaGlyphs.repeat;
+        label: Spotify.playback.repeat == "track" ? "Repeat one" : Spotify.playback.repeat == "context" ? "Repeat all" : "Repeat off";
+        lit: Spotify.playback.repeat == "context" || Spotify.playback.repeat == "track";
+        enabled: Spotify.playback.can-repeat && !Spotify.locked;
+        clicked => {
+            Spotify.set-repeat(Spotify.playback.key, Spotify.playback.repeat == "off" ? "context" : Spotify.playback.repeat == "context" ? "track" : "off");
+        }
+    }
+
+    SpotifyLikeButton {
+        saved: Spotify.playback.saved == "saved";
+        enabled: Spotify.playback.saved != "unknown"
+            && (Spotify.playback.saved == "saved" ? Spotify.playback.can-remove : Spotify.playback.can-save)
+            && !Spotify.locked;
+        clicked => {
+            Spotify.set-saved(Spotify.playback.key, Spotify.playback.saved != "saved");
+        }
+    }
+}
+
+// Official Spotify Full Logo with required minimum size (>= 70 px wide) and exclusion zone
+// (>= half the icon height on all four sides).
+component SpotifyFullLogo inherits Rectangle {
+    property <length> icon-h: max(21px, 22px * Theme.icon-scale);
+    property <length> clear: self.icon-h * 0.5;
+    // Aspect ratio of Full_Logo_*_RGB.svg is 823.46 / 225.25 ~= 3.656.
+    property <length> logo-w: max(70px, self.icon-h * 3.66);
+    accessible-role: none;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    width: self.logo-w + 2 * self.clear;
+    height: self.icon-h + 2 * self.clear;
+
+    Image {
+        x: root.clear;
+        y: root.clear;
+        width: root.logo-w;
+        height: root.icon-h;
+        source: Theme.high-contrast
+            ? (Theme.luminance(Theme.contrast.window) < 0.5 ? @image-url("marks/spotify-full-white.svg") : @image-url("marks/spotify-full-black.svg"))
+            : (Theme.dark ? @image-url("marks/spotify-full-white.svg") : @image-url("marks/spotify-full-black.svg"));
+        image-fit: contain;
+    }
+}
+
+export component SpotifyPage inherits VerticalLayout {
+    in property <length> avail: 760px;
+    in property <string> back-label: "Plugins";
+    callback back();
+
+    property <length> art: 72px * Theme.icon-scale;
+    property <length> names: 148px * Theme.text-scale;
+    property <bool> art-above: self.avail < self.art + 16px + title.preferred-width;
+    property <length> art-beside: self.art-above ? 0px : self.art + 16px;
+    property <length> head: self.art-beside + title.preferred-width + 16px + 40px * Theme.icon-scale;
+    property <bool> switch-beside: self.avail >= self.head;
+    property <bool> narrow-controls: self.avail < 560px || Theme.stack-rows;
+
+    // Derived status badge word and tone for the header (no green dot beside page title when connected).
+    property <string> phase-word: Spotify.phase == "connected" ? ""
+        : Spotify.phase == "authorizing" ? "Waiting for Spotify…"
+        : Spotify.phase == "setup" ? "Set up Spotify"
+        : Spotify.phase == "reconnect" ? "Reconnect Spotify"
+        : Spotify.phase == "rate-limited" ? "Rate limited"
+        : Spotify.phase == "quota" ? "Request limit reached"
+        : Spotify.phase == "error" ? "Problem"
+        : "";
+    property <string> phase-tone: (Spotify.phase == "authorizing" || Spotify.phase == "reconnect" || Spotify.phase == "rate-limited") ? "wait"
+        : (Spotify.phase == "quota" || Spotify.phase == "error") ? "bad"
+        : "idle";
+    property <bool> status-beside: self.switch-beside && self.phase-word != "" && self.avail >= self.head + 16px + status-measure.preferred-width;
+    property <bool> show-status-bar: Spotify.status != "" && Spotify.status != self.phase-word && !(Spotify.phase == "connected" && Spotify.status == "Connected");
+    property <bool> show-preview: Spotify.phase == "connected" || Spotify.playback.available || Spotify.up-next.length > 0 || Spotify.targets.length > 0 || Spotify.playlists.length > 0;
+    property <bool> editable-id: Spotify.loaded && !Spotify.locked && Spotify.phase != "authorizing";
+
+    // Connection setup fields collapse behind a disclosure while connected.
+    property <bool> connection-details-open;
+    property <bool> show-setup-fields: Spotify.phase != "connected" || self.connection-details-open;
+    // Setup steps disclosure state.
+    property <bool> setup-open;
+
+    // The volume shown: a key step not yet sent, else the source's level.
+    property <int> volume-now: Spotify.volume-draft >= 0 ? Spotify.volume-draft : Spotify.playback.volume-percent;
+    property <bool> volume-ready: Spotify.playback.can-volume && !Spotify.locked;
+
+    spacing: 12px;
+
+    PluginBack {
+        label: root.back-label;
+        clicked => {
+            root.back();
+        }
+    }
+
+    // Header: official Spotify icon, name, switch, and status when it adds information.
+    if root.art-above: HorizontalLayout {
+        alignment: start;
+        TileArt {
+            key: "spotify";
+            mark: "spotify";
+            box: root.art;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 16px;
+        if !root.art-above: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            TileArt {
+                key: "spotify";
+                mark: "spotify";
+                box: root.art;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: root.switch-beside ? 0 : 1;
+            title := Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+                text: "Spotify";
+                font-size: Theme.subtitle;
+                font-weight: Theme.semibold;
+                color: Theme.text;
+                wrap: word-wrap;
+
+                // Hidden measuring box for the header status badge.
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: 0;
+                    height: 0;
+                    visible: false;
+                    status-measure := HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 8px * Theme.icon-scale;
+                        }
+                        Text {
+                            accessible-role: none;
+                            text: root.phase-word;
+                            font-size: Theme.caption;
+                        }
+                    }
+                }
+            }
+
+            if !root.switch-beside: HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+                padding-top: 4px;
+                LocalBareSwitch {
+                    label: "Spotify on";
+                    description: root.phase-word;
+                    checked: Spotify.enabled;
+                    enabled: Spotify.switch-enabled && !Spotify.locked;
+                    toggled(on) => {
+                        Spotify.set-enabled(on);
+                    }
+                }
+
+                if root.phase-word != "": PluginStatus {
+                    tone: root.phase-tone;
+                    word: root.phase-word;
+                }
+            }
+        }
+
+        if root.switch-beside: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            LocalBareSwitch {
+                label: "Spotify on";
+                description: root.phase-word;
+                checked: Spotify.enabled;
+                enabled: Spotify.switch-enabled && !Spotify.locked;
+                toggled(on) => {
+                    Spotify.set-enabled(on);
+                }
+            }
+        }
+
+        if root.status-beside: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            PluginStatus {
+                tone: root.phase-tone;
+                word: root.phase-word;
+            }
+        }
+
+        if root.switch-beside: Rectangle {
+            horizontal-stretch: 1;
+        }
+    }
+
+    if root.switch-beside && !root.status-beside && root.phase-word != "": PluginStatus {
+        tone: root.phase-tone;
+        word: root.phase-word;
+    }
+
+    // Status message and sanitized Details for non-trivial phases (errors, rate limit, quota, reconnect, waiting).
+    if root.show-status-bar: InfoBar {
+        text: Spotify.status;
+        severity: Spotify.status-severity == "error" ? Severity.error : Severity.info;
+        details: Spotify.details;
+    }
+
+    if !root.show-status-bar && Spotify.details != "": Details {
+        text: Spotify.details;
+    }
+
+    if Spotify.notice != "" && !(root.show-status-bar && Spotify.notice == Spotify.status): InfoBar {
+        text: Spotify.notice;
+        severity: Spotify.notice-severity == "error" ? Severity.error : Severity.info;
+        details: Spotify.notice-details;
+    }
+
+    if Spotify.like-needs-reconnect: InfoBar {
+        text: "Reconnect Spotify to use Like.";
+        severity: Severity.info;
+    }
+
+    if !Spotify.loaded: Hint {
+        text: "Loading…";
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Connection card: Client ID, Redirect URI + Copy, Dashboard link, Setup disclosure,
+    // Connect / Cancel / Reconnect / Disconnect / Retry, Privacy policy.
+    // -----------------------------------------------------------------------------------------
+    if Spotify.loaded: PluginCard {
+        // Card header: title + Open Spotify Developer Dashboard link (stacks when narrow).
+        if !root.narrow-controls: HorizontalLayout {
+            spacing: 12px;
+            CardTitle {
+                horizontal-stretch: 1;
+                text: "Connection";
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Link {
+                    text: "Open Spotify Developer Dashboard";
+                    label: "Open Spotify Developer Dashboard";
+                    url: "https://developer.spotify.com/dashboard";
+                    open => {
+                        Spotify.open-dashboard();
+                    }
+                }
+            }
+        }
+        if root.narrow-controls: VerticalLayout {
+            spacing: 4px;
+            CardTitle {
+                text: "Connection";
+            }
+            Link {
+                text: "Open Spotify Developer Dashboard";
+                label: "Open Spotify Developer Dashboard";
+                url: "https://developer.spotify.com/dashboard";
+                open => {
+                    Spotify.open-dashboard();
+                }
+            }
+        }
+
+        if Spotify.phase == "connected": VerticalLayout {
+            padding-top: 4px;
+            padding-bottom: 4px;
+            DisclosureToggle {
+                label: "Connection details";
+                open <=> root.connection-details-open;
+            }
+        }
+
+        if root.show-setup-fields: VerticalLayout {
+            // Client ID (auto-saved on edit; Connect uses the saved value).
+            PluginRowBlock {
+                first: true;
+                label: "Client ID";
+                label-width: root.names;
+                TextField {
+                    horizontal-stretch: 1;
+                    preferred-width: 180px * Theme.text-scale;
+                    label: "Client ID";
+                    value: Spotify.client-id;
+                    placeholder: "Paste your Spotify Client ID";
+                    description: Spotify.client-id-error;
+                    invalid: Spotify.client-id-error != "";
+                    enabled: root.editable-id;
+                    commit-on-leave: true;
+                    edited(text) => {
+                        Spotify.edit-client-id(text);
+                    }
+                    accepted(text) => {
+                        Spotify.edit-client-id(text);
+                    }
+                }
+            }
+
+            if Spotify.client-id-error != "": SmallText {
+                text: Spotify.client-id-error;
+                color: Theme.critical;
+            }
+
+            // Redirect URI (selectable read-only monospace field) with Copy button and accessible feedback.
+            PluginRowBlock {
+                first: false;
+                label: "Redirect URI";
+                label-width: root.names;
+                stack: root.narrow-controls;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: stretch;
+
+                    uri-box := Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0;
+                        preferred-width: 180px * Theme.text-scale;
+                        min-height: max(32px, uri-input.preferred-height + 12px);
+                        max-height: self.min-height;
+                        border-radius: 4px;
+                        border-width: uri-input.has-focus && Theme.high-contrast ? 2px : 1px;
+                        border-color: uri-input.has-focus ? (Theme.high-contrast ? Theme.contrast.highlight : Theme.accent) : Theme.control-stroke;
+                        background: Theme.high-contrast ? Theme.contrast.window : Theme.subtle-selected;
+                        accessible-role: text-input;
+                        accessible-label: "Redirect URI";
+                        accessible-value: Spotify.redirect-uri;
+                        accessible-read-only: true;
+                        forward-focus: uri-input;
+
+                        uri-input := TextInput {
+                            x: 10px;
+                            y: 6px;
+                            width: parent.width - 20px;
+                            height: parent.height - 12px;
+                            accessible-role: none;
+                            text: Spotify.redirect-uri;
+                            read-only: true;
+                            single-line: true;
+                            font-size: Theme.caption;
+                            font-family: "JetBrains Mono";
+                            color: Theme.text;
+                            selection-background-color: Theme.accent;
+                            selection-foreground-color: Theme.accent-text;
+                            vertical-alignment: center;
+                            changed has-focus => {
+                                if self.has-focus {
+                                    Focus.show(uri-box.absolute-position.y, uri-box.height);
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ActionButton {
+                            text: "Copy";
+                            label: "Copy Redirect URI";
+                            compact: true;
+                            clicked => {
+                                Spotify.copy-redirect-uri();
+                            }
+                        }
+                    }
+
+                    if Spotify.copy-feedback != "" && !Spotify.copy-feedback-error: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Text {
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: Spotify.copy-feedback;
+                            accessible-live-region: AccessibleLiveness.polite;
+                            text: Spotify.copy-feedback;
+                            font-size: Theme.caption;
+                            color: Theme.good;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            if Spotify.copy-feedback != "" && Spotify.copy-feedback-error: SmallText {
+                accessible-live-region: AccessibleLiveness.assertive;
+                text: Spotify.copy-feedback;
+                color: Theme.critical;
+            }
+
+            // Setup steps behind a disclosure.
+            VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 8px;
+                DisclosureToggle {
+                    label: "How to set up Spotify";
+                    open <=> root.setup-open;
+                }
+
+                if root.setup-open: VerticalLayout {
+                    spacing: 6px;
+                    SmallText {
+                        text: "1. Open the Spotify Developer Dashboard and create a personal-use app with a distinct name and description.";
+                        color: Theme.secondary-text;
+                    }
+                    SmallText {
+                        text: "2. Select Web API when prompted and accept Spotify's Developer Terms.";
+                        color: Theme.secondary-text;
+                    }
+                    SmallText {
+                        text: "3. In Settings, add " + Spotify.redirect-uri + " as a Redirect URI and save.";
+                        color: Theme.secondary-text;
+                    }
+                    SmallText {
+                        text: "4. In Users and Access, add your Spotify account if it differs from the app owner.";
+                        color: Theme.secondary-text;
+                    }
+                    SmallText {
+                        text: "5. Copy the Client ID from Settings, paste it above, and click Connect Spotify.";
+                        color: Theme.secondary-text;
+                    }
+                }
+            }
+        }
+
+        // Connection actions: Connect / Reconnect / Cancel / Disconnect / Retry.
+        HorizontalLayout {
+            padding-top: 4px;
+            padding-bottom: 8px;
+            EndButtons {
+                buttons: [
+                    {
+                        text: "Retry",
+                        label: "Retry Spotify",
+                        enabled: Spotify.can-retry && !Spotify.locked,
+                        shown: Spotify.can-retry || Spotify.phase == "rate-limited",
+                    },
+                    {
+                        text: "Cancel",
+                        label: "Cancel Spotify sign-in",
+                        enabled: Spotify.phase == "authorizing",
+                        shown: Spotify.phase == "authorizing",
+                    },
+                    {
+                        text: Spotify.busy-action == "disconnect" ? "Disconnecting…" : "Disconnect",
+                        label: "Disconnect Spotify",
+                        enabled: Spotify.can-disconnect && !Spotify.locked,
+                        shown: Spotify.can-disconnect,
+                    },
+                    {
+                        text: "Reconnect Spotify",
+                        label: "Reconnect Spotify",
+                        primary: true,
+                        enabled: Spotify.can-connect && !Spotify.locked,
+                        shown: Spotify.phase == "reconnect" || Spotify.like-needs-reconnect,
+                    },
+                    {
+                        text: "Connect Spotify",
+                        label: "Connect Spotify",
+                        primary: true,
+                        enabled: Spotify.can-connect && !Spotify.locked,
+                        shown: Spotify.phase == "off" || Spotify.phase == "setup"
+                            || (Spotify.phase != "connected" && Spotify.phase != "reconnect" && Spotify.phase != "authorizing" && Spotify.can-connect),
+                    },
+                ];
+                clicked(i) => {
+                    if i == 0 {
+                        Spotify.retry();
+                    } else if i == 1 {
+                        Spotify.cancel-connect();
+                    } else if i == 2 {
+                        Spotify.disconnect();
+                    } else if i == 3 {
+                        Spotify.reconnect();
+                    } else {
+                        Spotify.connect();
+                    }
+                }
+            }
+        }
+
+        // Privacy policy link with summary behind an ⓘ button (copy rules 10 & 14).
+        RowLine { }
+        HorizontalLayout {
+            padding-top: 8px;
+            spacing: 4px;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                Link {
+                    text: "Privacy policy";
+                    label: "Privacy policy";
+                    url: Spotify.privacy-url;
+                    open => {
+                        Spotify.open-privacy();
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                PluginInfoTip {
+                    about: "Spotify privacy";
+                    text: "Stores the refresh token in " + Spotify.keychain + ", sends Spotify data only to Spotify and keeps no listening history.";
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Tiles card: presets and their availability for the selected Device (with ESP32 reason).
+    // -----------------------------------------------------------------------------------------
+    if Spotify.loaded && Spotify.presets.length > 0: PluginCard {
+        CardTitle {
+            text: "Tiles";
+        }
+
+        if Spotify.shared-preset-reason != "": VerticalLayout {
+            padding-bottom: 4px;
+            SmallText {
+                text: Spotify.shared-preset-reason;
+                color: Theme.secondary-text;
+            }
+        }
+
+        for preset[index] in Spotify.presets: Rectangle {
+            accessible-role: list-item;
+            accessible-label: preset.label + (preset.eligible ? "" : ", " + preset.reason);
+            min-height: row.preferred-height;
+
+            if index > 0: RowLine { }
+
+            row := VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 4px;
+
+                if !root.narrow-controls: HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            accessible-role: none;
+                            text: preset.label;
+                            font-size: Theme.body;
+                            color: preset.eligible ? Theme.text : Theme.secondary-text;
+                            wrap: word-wrap;
+                        }
+                        if !preset.eligible && preset.reason != "" && preset.reason != Spotify.shared-preset-reason: SmallText {
+                            text: preset.reason;
+                            color: Theme.secondary-text;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ActionButton {
+                            text: "Add to Layout";
+                            label: "Add " + preset.label + " to Layout";
+                            description: preset.reason;
+                            enabled: preset.eligible && !Spotify.locked;
+                            clicked => {
+                                Spotify.add-preset(preset.id);
+                            }
+                        }
+                    }
+                }
+
+                if root.narrow-controls: VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        accessible-role: none;
+                        text: preset.label;
+                        font-size: Theme.body;
+                        color: preset.eligible ? Theme.text : Theme.secondary-text;
+                        wrap: word-wrap;
+                    }
+                    if !preset.eligible && preset.reason != "" && preset.reason != Spotify.shared-preset-reason: SmallText {
+                        text: preset.reason;
+                        color: Theme.secondary-text;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            text: "Add to Layout";
+                            label: "Add " + preset.label + " to Layout";
+                            description: preset.reason;
+                            enabled: preset.eligible && !Spotify.locked;
+                            clicked => {
+                                Spotify.add-preset(preset.id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Playback preview card: attributed Now playing with full metadata, official Spotify logo,
+    // Spotify link, playback controls, volume, Like, Playback device switching, Up next,
+    // and Playlist shortcuts.
+    // -----------------------------------------------------------------------------------------
+    if Spotify.loaded && root.show-preview: PluginCard {
+        // Card header with official Spotify Full Logo attribution (respecting exclusion zone).
+        if !root.narrow-controls: HorizontalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                spacing: 8px;
+                alignment: start;
+                CardTitle {
+                    text: "Playback preview";
+                }
+                if Spotify.playback.stale: VerticalLayout {
+                    alignment: center;
+                    SmallText {
+                        text: "Stale";
+                        color: Theme.caution;
+                    }
+                }
+            }
+
+            SpotifyFullLogo { }
+        }
+        if root.narrow-controls: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                min-height: max(28px, Theme.body * 1.45);
+                spacing: 8px;
+                alignment: start;
+                CardTitle {
+                    min-height: max(28px, Theme.body * 1.45);
+                    text: "Playback preview";
+                }
+                if Spotify.playback.stale: VerticalLayout {
+                    alignment: center;
+                    SmallText {
+                        text: "Stale";
+                        color: Theme.caution;
+                    }
+                }
+            }
+            SpotifyFullLogo { }
+        }
+
+        // Now playing block.
+        if !Spotify.playback.available: VerticalLayout {
+            padding-top: 4px;
+            padding-bottom: 8px;
+            spacing: 4px;
+            Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Nothing playing";
+                text: "Nothing playing";
+                font-size: Theme.body;
+                color: Theme.secondary-text;
+            }
+        }
+
+        if Spotify.playback.available: VerticalLayout {
+            padding-top: 4px;
+            padding-bottom: 8px;
+            spacing: 12px;
+
+            // Artwork (uncropped, no overlays, 4 px radius) + Track / Artist / Album metadata.
+            if !root.narrow-controls: HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+
+                if Spotify.playback.has-cover: Rectangle {
+                    horizontal-stretch: 0;
+                    vertical-stretch: 0;
+                    width: 96px * Theme.icon-scale;
+                    height: self.width;
+                    border-radius: 4px;
+                    clip: true;
+                    background: Theme.art;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: Spotify.playback.cover;
+                        image-fit: contain;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 4px;
+
+                    Text {
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Track: " + Spotify.playback.title;
+                        text: Spotify.playback.title;
+                        font-size: Theme.body-large;
+                        font-weight: Theme.semibold;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+
+                    if Spotify.playback.artist != "": Text {
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Artist: " + Spotify.playback.artist;
+                        text: Spotify.playback.artist;
+                        font-size: Theme.body;
+                        color: Theme.secondary-text;
+                        overflow: elide;
+                    }
+
+                    if Spotify.playback.album != "": Text {
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Album: " + Spotify.playback.album;
+                        text: Spotify.playback.album;
+                        font-size: Theme.caption;
+                        color: Theme.tertiary-text;
+                        overflow: elide;
+                    }
+
+                    HorizontalLayout {
+                        padding-top: 4px;
+                        spacing: 16px;
+                        alignment: start;
+
+                        if Spotify.playback.can-open: Link {
+                            text: Spotify.link-wording();
+                            label: Spotify.link-wording() + ": " + Spotify.playback.title;
+                            open => {
+                                Spotify.open-content(Spotify.playback.key);
+                            }
+                        }
+
+                        Link {
+                            text: "Full metadata";
+                            label: "Show full metadata";
+                            open => {
+                                Spotify.show-full-metadata(Spotify.playback.key);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.narrow-controls: VerticalLayout {
+                spacing: 10px;
+                if Spotify.playback.has-cover: HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 88px * Theme.icon-scale;
+                        height: self.width;
+                        border-radius: 4px;
+                        clip: true;
+                        background: Theme.art;
+                        Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: Spotify.playback.cover;
+                            image-fit: contain;
+                        }
+                    }
+                }
+
+                Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Track: " + Spotify.playback.title;
+                    text: Spotify.playback.title;
+                    font-size: Theme.body-large;
+                    font-weight: Theme.semibold;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+
+                if Spotify.playback.artist != "": Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Artist: " + Spotify.playback.artist;
+                    text: Spotify.playback.artist;
+                    font-size: Theme.body;
+                    color: Theme.secondary-text;
+                    wrap: word-wrap;
+                }
+
+                if Spotify.playback.album != "": Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Album: " + Spotify.playback.album;
+                    text: Spotify.playback.album;
+                    font-size: Theme.caption;
+                    color: Theme.tertiary-text;
+                    wrap: word-wrap;
+                }
+
+                if Spotify.playback.can-open: Link {
+                    text: Spotify.link-wording();
+                    label: Spotify.link-wording() + ": " + Spotify.playback.title;
+                    open => {
+                        Spotify.open-content(Spotify.playback.key);
+                    }
+                }
+
+                Link {
+                    text: "Full metadata";
+                    label: "Show full metadata";
+                    open => {
+                        Spotify.show-full-metadata(Spotify.playback.key);
+                    }
+                }
+            }
+
+            // Full untruncated metadata view (accessible whenever opened).
+            if Spotify.full-metadata-open: Rectangle {
+                accessible-role: groupbox;
+                accessible-label: "Full metadata";
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.stroke-strong;
+                background: Theme.high-contrast ? Theme.contrast.window : Theme.subtle-selected;
+                min-height: meta-box.min-height;
+
+                meta-box := VerticalLayout {
+                    padding: 12px;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            accessible-role: none;
+                            text: "Full metadata";
+                            font-size: Theme.body;
+                            font-weight: Theme.semibold;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                        ActionButton {
+                            text: "Close";
+                            label: "Close full metadata";
+                            compact: true;
+                            clicked => {
+                                Spotify.full-metadata-open = false;
+                            }
+                        }
+                    }
+
+                    SmallText {
+                        text: "Track: " + Spotify.full-metadata-title;
+                        color: Theme.text;
+                    }
+                    if Spotify.full-metadata-artist != "": SmallText {
+                        text: "Artist: " + Spotify.full-metadata-artist;
+                        color: Theme.secondary-text;
+                    }
+                    if Spotify.full-metadata-album != "": SmallText {
+                        text: "Album: " + Spotify.full-metadata-album;
+                        color: Theme.secondary-text;
+                    }
+                    if Spotify.full-metadata-can-open: Link {
+                        text: Spotify.link-wording();
+                        label: Spotify.link-wording() + " (full metadata)";
+                        open => {
+                            Spotify.open-content(Spotify.full-metadata-key);
+                        }
+                    }
+                }
+            }
+
+            // Progress bar and timestamps.
+            if Spotify.playback.duration-text != "": VerticalLayout {
+                spacing: 4px;
+                ProgressBar {
+                    label: "Playback progress";
+                    value: Spotify.playback.progress-pct;
+                    value-text: Spotify.playback.progress-text + " / " + Spotify.playback.duration-text;
+                }
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        accessible-role: none;
+                        text: Spotify.playback.progress-text;
+                        font-size: Theme.caption;
+                        color: Theme.secondary-text;
+                    }
+                    Text {
+                        horizontal-stretch: 0;
+                        accessible-role: none;
+                        text: Spotify.playback.duration-text;
+                        font-size: Theme.caption;
+                        color: Theme.secondary-text;
+                    }
+                }
+            }
+
+            // Playback controls, in keyboard order: previous, play or pause, next, shuffle,
+            // repeat and Like, then volume. Each waits only on its allowed flag, never on a queued
+            // command. Two rows when narrow.
+            if !root.narrow-controls: HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+                TransportButtons { }
+                ModeButtons { }
+            }
+            if root.narrow-controls: VerticalLayout {
+                spacing: 8px;
+                alignment: start;
+                TransportButtons { }
+                ModeButtons { }
+            }
+
+            // Volume: − and + step 5 %, and the slider sends a drag once, on release. The readout
+            // follows the thumb while it drags.
+            if Spotify.playback.has-volume: HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                if !root.narrow-controls: VerticalLayout {
+                    alignment: center;
+                    Path {
+                        width: 16px * Theme.icon-scale;
+                        height: self.width;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: MediaGlyphs.volume;
+                        fill: transparent;
+                        stroke: root.volume-ready ? Theme.secondary-text : Theme.disabled-text;
+                        stroke-width: max(1.25px, self.width * 0.1);
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                    }
+                }
+
+                MediaButton {
+                    glyph: MediaGlyphs.volume-down;
+                    label: "Volume down";
+                    enabled: root.volume-ready && root.volume-now > 0;
+                    clicked => {
+                        Spotify.set-volume(Spotify.playback.key, max(0, root.volume-now - 5));
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    volume-slider := VolumeSlider {
+                        value: root.volume-now;
+                        enabled: root.volume-ready;
+                        commit(level) => {
+                            Spotify.set-volume(Spotify.playback.key, level);
+                        }
+                        step(level) => {
+                            Spotify.step-volume(Spotify.playback.key, level);
+                        }
+                    }
+                }
+
+                MediaButton {
+                    glyph: MediaGlyphs.volume-up;
+                    label: "Volume up";
+                    enabled: root.volume-ready && root.volume-now < 100;
+                    clicked => {
+                        Spotify.set-volume(Spotify.playback.key, min(100, root.volume-now + 5));
+                    }
+                }
+
+                // The level in words, live during a drag. The slider says it to screen readers, so
+                // this is quiet.
+                volume-readout := Text {
+                    accessible-role: none;
+                    accessible-label: self.text;
+                    min-width: pct-widest.preferred-width;
+                    text: volume-slider.shown + "%";
+                    font-size: Theme.caption;
+                    color: root.volume-ready ? Theme.secondary-text : Theme.disabled-text;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+
+                    // Holds the readout at its widest so the row never shifts as the level moves.
+                    Rectangle {
+                        visible: false;
+                        width: 0;
+                        height: 0;
+                        pct-widest := Text {
+                            accessible-role: none;
+                            text: "100%";
+                            font-size: Theme.caption;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Playback device switching (Spotify Connect targets).
+        RowLine { }
+        VerticalLayout {
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                CardTitle {
+                    horizontal-stretch: 1;
+                    text: "Playback device";
+                    count: Spotify.targets.length > 0 ? Spotify.targets.length : "";
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    ActionButton {
+                        text: Spotify.busy-action == "targets" ? "Refreshing…" : "Refresh";
+                        label: "Refresh playback devices";
+                        compact: true;
+                        enabled: !Spotify.locked;
+                        clicked => {
+                            Spotify.refresh-targets();
+                        }
+                    }
+                }
+            }
+
+            if Spotify.targets.length == 0: SmallText {
+                text: "Open Spotify on a playback device, then refresh.";
+                color: Theme.secondary-text;
+            }
+
+            for target in Spotify.targets: Rectangle {
+                accessible-role: list-item;
+                accessible-label: target.name + (target.active ? ", Active" : "") + (target.restricted ? ", Restricted" : "");
+                min-height: t-row.preferred-height;
+
+                t-row := HorizontalLayout {
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            accessible-role: none;
+                            text: target.name;
+                            font-size: Theme.body;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                        if target.active || target.restricted: SmallText {
+                            text: target.active ? "Active" : "Restricted";
+                            // No green beside a name (design.md, Status).
+                            color: Theme.secondary-text;
+                        }
+                    }
+
+                    if !target.active: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ActionButton {
+                            text: "Switch";
+                            label: "Switch playback to " + target.name;
+                            compact: true;
+                            enabled: target.can-transfer && !target.restricted && !Spotify.locked;
+                            clicked => {
+                                Spotify.transfer-playback(target.key);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Up next queue (attributed items with Spotify link).
+        if Spotify.up-next.length > 0: RowLine { }
+        if Spotify.up-next.length > 0: VerticalLayout {
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 6px;
+
+            CardTitle {
+                text: "Up next";
+                count: Spotify.up-next.length;
+            }
+
+            for item in Spotify.up-next: Rectangle {
+                accessible-role: list-item;
+                accessible-label: item.title + (item.subtitle != "" ? ", " + item.subtitle : "");
+                min-height: q-row.preferred-height;
+
+                q-row := VerticalLayout {
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    spacing: 2px;
+
+                    if !root.narrow-controls: HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text {
+                                accessible-role: none;
+                                text: item.title;
+                                font-size: Theme.body;
+                                color: Theme.text;
+                                overflow: elide;
+                            }
+                            if item.subtitle != "": Text {
+                                accessible-role: none;
+                                text: item.subtitle;
+                                font-size: Theme.caption;
+                                color: Theme.secondary-text;
+                                overflow: elide;
+                            }
+                        }
+                        if item.can-open: VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            Link {
+                                text: Spotify.link-wording();
+                                label: Spotify.link-wording() + ": " + item.title;
+                                open => {
+                                    Spotify.open-content(item.key);
+                                }
+                            }
+                        }
+                    }
+
+                    if root.narrow-controls: VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            accessible-role: none;
+                            text: item.title;
+                            font-size: Theme.body;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                        if item.subtitle != "": Text {
+                            accessible-role: none;
+                            text: item.subtitle;
+                            font-size: Theme.caption;
+                            color: Theme.secondary-text;
+                            wrap: word-wrap;
+                        }
+                        if item.can-open: Link {
+                            text: Spotify.link-wording();
+                            label: Spotify.link-wording() + ": " + item.title;
+                            open => {
+                                Spotify.open-content(item.key);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Playlist shortcuts: list + add/remove form with label and URI.
+        RowLine { }
+        VerticalLayout {
+            padding-top: 8px;
+            spacing: 8px;
+
+            CardTitle {
+                text: "Playlist shortcuts";
+                count: Spotify.playlists.length > 0 ? Spotify.playlists.length : "";
+            }
+
+            for shortcut in Spotify.playlists: Rectangle {
+                accessible-role: list-item;
+                accessible-label: shortcut.label;
+                min-height: p-row.preferred-height;
+
+                p-row := VerticalLayout {
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    spacing: 6px;
+
+                    if !root.narrow-controls: HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            accessible-role: none;
+                            text: shortcut.label;
+                            font-size: Theme.body;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        ActionButton {
+                            text: "Play";
+                            label: "Play " + shortcut.label;
+                            compact: true;
+                            enabled: shortcut.can-start && Spotify.active-target-key != "" && !Spotify.locked;
+                            clicked => {
+                                Spotify.start-playlist(shortcut.key, Spotify.active-target-key);
+                            }
+                        }
+                        ActionButton {
+                            text: "Remove";
+                            label: "Remove " + shortcut.label;
+                            compact: true;
+                            enabled: !Spotify.locked;
+                            clicked => {
+                                Spotify.remove-playlist(shortcut.key);
+                            }
+                        }
+                    }
+
+                    if root.narrow-controls: VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            accessible-role: none;
+                            text: shortcut.label;
+                            font-size: Theme.body;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            ActionButton {
+                                text: "Play";
+                                label: "Play " + shortcut.label;
+                                compact: true;
+                                enabled: shortcut.can-start && Spotify.active-target-key != "" && !Spotify.locked;
+                                clicked => {
+                                    Spotify.start-playlist(shortcut.key, Spotify.active-target-key);
+                                }
+                            }
+                            ActionButton {
+                                text: "Remove";
+                                label: "Remove " + shortcut.label;
+                                compact: true;
+                                enabled: !Spotify.locked;
+                                clicked => {
+                                    Spotify.remove-playlist(shortcut.key);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Add shortcut form (draft cleared by Rust only after source confirmation).
+            PluginRowBlock {
+                first: true;
+                label: "Label";
+                label-width: root.names;
+                TextField {
+                    horizontal-stretch: 1;
+                    preferred-width: 160px * Theme.text-scale;
+                    label: "Playlist shortcut label";
+                    value: Spotify.draft-playlist-label;
+                    placeholder: "Focus";
+                    enabled: !Spotify.locked;
+                    commit-on-leave: false;
+                    edited(text) => {
+                        Spotify.draft-playlist-label = text;
+                    }
+                }
+            }
+
+            PluginRowBlock {
+                first: false;
+                label: "Playlist URI or link";
+                label-width: root.names;
+                TextField {
+                    horizontal-stretch: 1;
+                    preferred-width: 180px * Theme.text-scale;
+                    label: "Playlist URI or link";
+                    value: Spotify.draft-playlist-uri;
+                    placeholder: "spotify:playlist:…";
+                    enabled: !Spotify.locked;
+                    commit-on-leave: false;
+                    edited(text) => {
+                        Spotify.draft-playlist-uri = text;
+                    }
+                    accepted(text) => {
+                        Spotify.draft-playlist-uri = text;
+                        if Spotify.draft-playlist-label != "" && Spotify.draft-playlist-uri != "" {
+                            Spotify.set-playlist(Spotify.draft-playlist-label, Spotify.draft-playlist-uri);
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                ActionButton {
+                    text: "Add shortcut";
+                    label: "Add playlist shortcut";
+                    enabled: !Spotify.locked && Spotify.draft-playlist-label != "" && Spotify.draft-playlist-uri != "";
+                    clicked => {
+                        Spotify.set-playlist(Spotify.draft-playlist-label, Spotify.draft-playlist-uri);
+                    }
+                }
+            }
+        }
+    }
+}

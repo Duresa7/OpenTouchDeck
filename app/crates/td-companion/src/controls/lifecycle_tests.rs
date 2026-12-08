@@ -45,6 +45,7 @@ impl Fixture {
             controls,
             Arc::new(|_| true),
             Arc::new(|_| true),
+            Arc::new(|_| Surface::PhysicalDevice),
             events,
             Arc::new(move |_, _, detail| logged.lock().push(detail)),
         );
@@ -90,6 +91,187 @@ fn layout_replacement_cancels_a_pending_gesture_without_logging_failure() {
     assert!(f.control.sets.lock().is_empty());
     assert!(f.logs.lock().is_empty());
 }
+
+fn spotify_fixture(surface: Surface) -> Fixture {
+    let data = tempfile::tempdir().unwrap();
+    let events = Events::default();
+    let store = LayoutStore::new(data.path().to_owned());
+    let layout: td_core::Layout = serde_json::from_value(json!({
+        "schema": 2,
+        "name": "Spotify",
+        "orientation": "landscape",
+        "fullScreen": false,
+        "pages": [{
+            "kind": "grid",
+            "id": "main",
+            "title": "Main",
+            "rows": 2,
+            "cols": 2,
+            "tiles": [
+                {
+                    "id": "np",
+                    "label": "Spotify",
+                    "row": 0, "col": 0, "rowSpan": 1, "colSpan": 2,
+                    "icon": null,
+                    "render": "now-playing",
+                    "streams": {"title": "text", "artist": "text", "cover": "image", "state": "number",
+                        "volume": "number", "progress": "number"},
+                    "action": {"type": "widget", "source": "spotify", "account": "", "field": "title"}
+                },
+                {
+                    "id": "mnp",
+                    "label": "Media",
+                    "row": 1, "col": 1, "rowSpan": 1, "colSpan": 1,
+                    "icon": null,
+                    "render": "now-playing",
+                    "streams": {"title": "text", "artist": "text", "cover": "image", "state": "number",
+                        "volume": "number", "progress": "number"},
+                    "action": {"type": "widget", "source": "media", "account": "", "field": "title"}
+                },
+                {
+                    "id": "vol",
+                    "label": "Level",
+                    "row": 1, "col": 0, "rowSpan": 1, "colSpan": 1,
+                    "icon": null,
+                    "render": "bar",
+                    "input": true,
+                    "streams": {"value": "number"},
+                    "action": {"type": "widget", "source": "spotify", "account": "", "field": "volume"}
+                }
+            ]
+        }]
+    }))
+    .unwrap();
+    store.put("mock0001", &layout).unwrap();
+    let authority = LayoutAuthority::new(
+        store,
+        Arc::new(|_| true),
+        DeviceManager::new(events.clone()),
+    );
+    authority.publish(
+        0,
+        HashMap::from([("mock0001".into(), (7, Arc::new(layout)))]),
+        vec![],
+        BTreeSet::new(),
+    );
+    let control = Arc::new(FakeControl::default());
+    let controls: Controls = Arc::new(BTreeMap::from([(
+        spotify::ID.into(),
+        control.clone() as Arc<dyn Control>,
+    )]));
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let logged = logs.clone();
+    let mut module = DeviceControls::new(
+        authority.clone(),
+        controls,
+        Arc::new(|_| true),
+        Arc::new(|_| true),
+        Arc::new(move |_| surface),
+        events,
+        Arc::new(move |_, _, detail| logged.lock().push(detail)),
+    );
+    let jobs = Arc::new(Mutex::new(Vec::new()));
+    let pending = jobs.clone();
+    module.spawn = Arc::new(move |job| pending.lock().push(job));
+    Fixture {
+        module,
+        authority,
+        control,
+        jobs,
+        logs,
+        id: DeviceId::parse("mock0001").unwrap(),
+        _data: data,
+    }
+}
+
+#[test]
+fn spotify_part_and_input_are_refused_on_physical_devices() {
+    let f = spotify_fixture(Surface::PhysicalDevice);
+    f.module.event(
+        &f.id,
+        7,
+        &json!({"m":"press","page":"main","tile":"np","kind":"widget","part":"next","seq":1,"t":1}),
+    );
+    f.module.event(
+        &f.id,
+        7,
+        &json!({"m":"v2.input","page":"main","tile":"vol","stream":"value","seq":2,"phase":"end","value":0.5,"t":1}),
+    );
+    f.finish();
+    assert!(f.control.acts.lock().is_empty());
+    assert!(f.control.sets.lock().is_empty());
+    let expected =
+        td_host::integrations::spotify::model::UnavailableReason::PhysicalDevice.message();
+    assert_eq!(*f.logs.lock(), [expected, expected]);
+}
+
+#[test]
+fn spotify_part_and_input_run_on_the_virtual_device() {
+    let f = spotify_fixture(Surface::VirtualDevice);
+    f.module.event(
+        &f.id,
+        7,
+        &json!({"m":"press","page":"main","tile":"np","kind":"widget","part":"next","seq":1,"t":1}),
+    );
+    f.module.event(
+        &f.id,
+        7,
+        &json!({"m":"v2.input","page":"main","tile":"vol","stream":"value","seq":2,"phase":"end","value":0.5,"t":1}),
+    );
+    f.finish();
+    assert_eq!(f.control.acts.lock().len(), 1);
+    assert_eq!(f.control.sets.lock().len(), 1);
+    assert_eq!(*f.logs.lock(), ["Next track.", "Volume changed."]);
+}
+impl Fixture {
+    /// One finished drag on a Now playing Tile's `stream`.
+    fn now_playing_input(&self, tile: &str, seq: u32, stream: &str, value: f64) {
+        self.module.event(
+            &self.id,
+            7,
+            &json!({"m":"v2.input","page":"main","tile":tile,"stream":stream,"seq":seq,"phase":"end","value":value,"t":1}),
+        );
+    }
+}
+
+#[test]
+fn spotify_now_playing_volume_and_seek_reach_set_with_their_real_values() {
+    let f = spotify_fixture(Surface::VirtualDevice);
+    f.now_playing_input("np", 1, "volume", 36.0);
+    f.now_playing_input("np", 2, "progress", 72_000.0);
+    f.finish();
+    // The two drags are separate streams, so their order is not fixed.
+    let sets = f.control.sets.lock().clone();
+    assert_eq!(sets.len(), 2);
+    assert!(sets.contains(&(String::new(), "volume".to_owned(), 36.0)));
+    assert!(sets.contains(&(String::new(), "progress".to_owned(), 72_000.0)));
+    let mut logs = f.logs.lock().clone();
+    logs.sort();
+    assert_eq!(logs, ["Playback position changed.", "Volume changed."]);
+}
+
+#[test]
+fn now_playing_input_is_refused_off_spotify_off_its_two_streams_and_on_physical_devices() {
+    // A Media Now playing Tile takes no input, even on the Virtual Device, and a Spotify one
+    // takes it only on volume and progress.
+    let f = spotify_fixture(Surface::VirtualDevice);
+    f.now_playing_input("mnp", 1, "volume", 36.0);
+    f.now_playing_input("mnp", 2, "progress", 72_000.0);
+    f.now_playing_input("np", 3, "value", 0.5);
+    f.finish();
+    assert!(f.control.sets.lock().is_empty());
+    assert!(f.logs.lock().is_empty());
+
+    // A Spotify Tile on a physical Device: refused with the reason.
+    let f = spotify_fixture(Surface::PhysicalDevice);
+    f.now_playing_input("np", 1, "volume", 36.0);
+    f.finish();
+    assert!(f.control.sets.lock().is_empty());
+    let expected =
+        td_host::integrations::spotify::model::UnavailableReason::PhysicalDevice.message();
+    assert_eq!(*f.logs.lock(), [expected]);
+}
+
 #[test]
 fn replacement_during_a_control_call_drops_the_remaining_batch_and_its_failure() {
     struct Replacing {

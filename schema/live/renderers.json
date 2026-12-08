@@ -62,6 +62,42 @@
             "number"
           ],
           "required": true
+        },
+        "shuffle": {
+          "types": [
+            "number"
+          ],
+          "required": false
+        },
+        "repeat": {
+          "types": [
+            "number"
+          ],
+          "required": false
+        },
+        "volume": {
+          "types": [
+            "number"
+          ],
+          "required": false
+        },
+        "progress": {
+          "types": [
+            "number"
+          ],
+          "required": false
+        },
+        "duration": {
+          "types": [
+            "number"
+          ],
+          "required": false
+        },
+        "liked": {
+          "types": [
+            "number"
+          ],
+          "required": false
         }
       },
       "parts": [

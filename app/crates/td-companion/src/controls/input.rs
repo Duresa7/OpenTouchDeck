@@ -36,16 +36,23 @@ impl Input {
         else {
             return None;
         };
-        (layout_id(&page) && layout_id(&tile) && stream == "value" && value.is_finite()).then(
-            || Input {
-                page,
-                tile,
-                stream,
-                phase,
-                value: value.clamp(0.0, 1.0),
-                seq,
-            },
-        )
+        // A bar's level is a fraction. A Spotify Now playing Tile sends its volume (0 to 100)
+        // and a seek in ms; `takes_input` decides which Tile may send which.
+        let max = match stream.as_str() {
+            "value" => 1.0,
+            "volume" => 100.0,
+            "progress" => td_core::live::VALUE_MAX,
+            _ => return None,
+        };
+        let valid = layout_id(&page) && layout_id(&tile) && value.is_finite();
+        valid.then(|| Input {
+            page,
+            tile,
+            stream,
+            phase,
+            value: value.clamp(0.0, max),
+            seq,
+        })
     }
 }
 
@@ -287,6 +294,35 @@ mod tests {
         no_seq.as_object_mut().unwrap().remove("seq");
         hub.push(&no_seq);
         assert!(hub.take().is_empty());
+    }
+
+    #[test]
+    fn volume_and_progress_keep_their_real_values_and_a_bar_stays_a_fraction() {
+        let mut hub = InputHub::default();
+        for (seq, stream, sent, kept) in [
+            (1, "volume", 36.0, 36.0),
+            (2, "volume", 140.0, 100.0),
+            (3, "progress", 72_000.0, 72_000.0),
+            (4, "progress", -5.0, 0.0),
+        ] {
+            let mut event = end(seq, sent);
+            event["stream"] = json!(stream);
+            event["tile"] = json!(format!("t{seq}"));
+            hub.push(&event);
+            let batch = hub.take();
+            assert_eq!(batch.len(), 1, "{stream} {sent}");
+            assert_eq!((batch[0].stream.as_str(), batch[0].value), (stream, kept));
+        }
+        // A bar's level is still clamped to 0..1.
+        hub.push(&end(5, 36.0));
+        assert_eq!(hub.take()[0].value, 1.0);
+        // Any other stream is dropped.
+        for (seq, stream) in [(6, "duration"), (7, "liked"), (8, "state")] {
+            let mut event = end(seq, 1.0);
+            event["stream"] = json!(stream);
+            hub.push(&event);
+            assert!(hub.take().is_empty(), "{stream}");
+        }
     }
 
     #[test]

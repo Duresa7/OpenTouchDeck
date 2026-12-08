@@ -66,3 +66,78 @@ pub fn placed_appearance(
         action,
     })
 }
+
+/// Why a Tile cannot run on the edited Device, or `None` when it is eligible.
+/// Fails closed when the Device summary is absent.
+pub fn tile_unavailable(
+    tile: &td_core::layout::Tile,
+    device: Option<&crate::devices::DeviceSummary>,
+) -> Option<td_host::integrations::spotify::model::UnavailableReason> {
+    let surface = crate::devices::spotify_surface(device);
+    td_host::integrations::spotify::source::tile_eligibility(tile, surface).err()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::{
+        Carrier, ControlLayout, DeviceId, DeviceSummary, KeyMirrorState, LinkState, SetupState,
+    };
+    use td_host::integrations::spotify::model::UnavailableReason;
+
+    fn summary(carrier: Option<Carrier>) -> DeviceSummary {
+        DeviceSummary {
+            id: DeviceId::parse("dev0001").unwrap(),
+            rev: 1,
+            name: None,
+            setup: SetupState::Ready,
+            link: LinkState::Offline,
+            carrier,
+            firmware: None,
+            diagnostics: None,
+            capabilities: None,
+            orientation: None,
+            layout: None,
+            control_layout: ControlLayout::default(),
+            key_mirror: KeyMirrorState {
+                enabled: false,
+                reason: None,
+            },
+            stable_id: true,
+        }
+    }
+
+    fn widget_tile(source: &str, field: &str) -> td_core::layout::Tile {
+        serde_json::from_value(serde_json::json!({
+            "id": "t", "label": "Tile", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 1, "icon": null,
+            "action": {"type": "widget", "source": source, "account": "", "field": field}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn tile_unavailable_blocks_spotify_on_physical_and_unknown_devices() {
+        let spotify = widget_tile("spotify", "title");
+        let media = widget_tile("media", "title");
+        assert_eq!(
+            tile_unavailable(&spotify, Some(&summary(Some(Carrier::Usb)))),
+            Some(UnavailableReason::PhysicalDevice)
+        );
+        assert_eq!(
+            tile_unavailable(&spotify, Some(&summary(Some(Carrier::Wifi)))),
+            Some(UnavailableReason::PhysicalDevice)
+        );
+        assert_eq!(
+            tile_unavailable(&spotify, None),
+            Some(UnavailableReason::PhysicalDevice)
+        );
+        assert_eq!(
+            tile_unavailable(&spotify, Some(&summary(Some(Carrier::Virtual)))),
+            None
+        );
+        assert_eq!(
+            tile_unavailable(&media, Some(&summary(Some(Carrier::Usb)))),
+            None
+        );
+    }
+}

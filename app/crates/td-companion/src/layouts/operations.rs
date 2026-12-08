@@ -7,7 +7,8 @@ use crate::{
 };
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
-use td_core::{Layout, Orientation, ReplyError};
+use td_core::{Layout, Orientation, ReplyError, layout::Page};
+use td_host::integrations::spotify::{model::UnavailableReason, source::tile_eligibility};
 use td_link::{
     LinkError, Session,
     xfer::{self, XferError},
@@ -83,11 +84,12 @@ impl Operations {
             return Err(LayoutError::OrientationMismatch);
         }
         let (summary, _) = ctx.links.connected(&device)?;
+        check_spotify_tiles(&summary, &layout)?;
         let schemas = summary
             .capabilities
             .as_ref()
             .map_or(&[][..], |c| c.layout_schemas.as_slice());
-        check_live_images(&ctx, &device, &layout.for_schemas(schemas))?;
+        check_live_images(&summary, &layout.for_schemas(schemas))?;
         let scope = JobScope::Device(device.clone());
         if let Some(job) = ctx.jobs.holding(&scope) {
             return Err(JobError::Busy(Box::new(job)).into());
@@ -157,6 +159,7 @@ fn push(
             expected.check(read(session, layout.orientation)?.map(|(_, r)| r))?;
         }
         let (summary, _) = ctx.links.connected(device)?;
+        check_spotify_tiles(&summary, layout)?;
         let schemas = summary
             .capabilities
             .as_ref()
@@ -171,7 +174,7 @@ fn push(
         layout
             .validate_sinks(sinks)
             .map_err(|e| LayoutError::Invalid(issues(e)))?;
-        check_live_images(ctx, device, layout)?;
+        check_live_images(&summary, layout)?;
         check_animations(ctx, device, layout)?;
         let mut assets = send_missing_assets(ctx, session, layout, job)?;
         if layout.schema >= 2 {
@@ -383,11 +386,53 @@ fn check_animations(ctx: &Handle, device: &str, layout: &Layout) -> Result<(), S
     Ok(())
 }
 
+pub(crate) const SPOTIFY_PHYSICAL_PUSH_REFUSAL: &str =
+    "Spotify Tiles work only on the Virtual Device. Remove this Tile, then send the Layout again.";
+
+fn check_spotify_tiles(
+    device: &crate::devices::DeviceSummary,
+    layout: &Layout,
+) -> Result<(), LayoutError> {
+    let surface = crate::devices::spotify_surface(Some(device));
+    let mut issues = Vec::new();
+    for (page_index, page) in layout.pages.iter().enumerate() {
+        let Page::Grid { tiles, .. } = page else {
+            continue;
+        };
+        for (tile_index, tile) in tiles.iter().enumerate() {
+            if let Err(reason) = tile_eligibility(tile, surface) {
+                let message = match reason {
+                    UnavailableReason::PhysicalDevice => SPOTIFY_PHYSICAL_PUSH_REFUSAL.into(),
+                    other => format!(
+                        "{} Remove this Tile, then send the Layout again.",
+                        other.message()
+                    ),
+                };
+                issues.push(LayoutIssue {
+                    rule: "tile.spotify_device".into(),
+                    path: format!("/pages/{page_index}/tiles/{tile_index}/action"),
+                    message,
+                });
+            }
+        }
+    }
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(LayoutError::Invalid(issues))
+    }
+}
+
 /// Refuses a Layout with more Tiles that declare an `image` stream than the Device's `live_images`, across every
 /// Page, because the Device builds every Page when it shows the Layout.
-fn check_live_images(ctx: &Handle, device: &str, layout: &Layout) -> Result<(), LayoutError> {
-    let (device, _) = ctx.links.connected(device)?;
-    let limit = device.capabilities.map_or(0, |caps| caps.live_images);
+fn check_live_images(
+    device: &crate::devices::DeviceSummary,
+    layout: &Layout,
+) -> Result<(), LayoutError> {
+    let limit = device
+        .capabilities
+        .as_ref()
+        .map_or(0, |caps| caps.live_images);
     let actual = layout
         .pages
         .iter()

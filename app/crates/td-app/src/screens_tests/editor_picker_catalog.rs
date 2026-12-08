@@ -22,6 +22,7 @@ fn summaries() -> Vec<IntegrationSummary> {
         secrets: Arc::new(MemorySecrets::default()),
         config_file: None,
         fetch: Arc::new(|| Box::new(td_host::sources::HttpFetch::new())),
+        spotify: td_host::integrations::spotify::source::SpotifyTransport::offline(),
     })
     .unwrap();
     let mut all = registry.list();
@@ -271,7 +272,7 @@ fn search_shows_the_matched_old_name_on_the_same_row() {
     let items = items(&summaries());
     let gif = crate::GifSupport::default();
     let found = |query: &str| {
-        rows(&items, "all", query, None, &gif)
+        rows(&items, "all", query, None, &gif, &|_| None)
             .into_iter()
             .filter(|r| !r.header)
             .map(|r| (r.name.to_string(), r.old.to_string()))
@@ -299,12 +300,12 @@ fn search_shows_the_matched_old_name_on_the_same_row() {
         [("Sticky modifier".into(), "Modifier".into())]
     );
     assert_eq!(found("cpu"), [("CPU use".into(), String::new())]);
-    assert!(rows(&items, "all", "zzz", None, &gif).is_empty());
+    assert!(rows(&items, "all", "zzz", None, &gif, &|_| None).is_empty());
     // A source shows only its own rows, without a header; All and a search name each source.
-    let pc = rows(&items, "this_pc", "", None, &gif);
+    let pc = rows(&items, "this_pc", "", None, &gif, &|_| None);
     assert!(pc.iter().all(|r| !r.header && r.source == "this_pc"));
     assert_eq!(pc[0].name, "CPU use");
-    let all = rows(&items, "all", "", Some("mod"), &gif);
+    let all = rows(&items, "all", "", Some("mod"), &gif, &|_| None);
     assert_eq!(all[0].name, "Basics");
     assert!(all[0].header);
     assert!(all.iter().any(|r| r.name == "Sticky modifier" && r.current));

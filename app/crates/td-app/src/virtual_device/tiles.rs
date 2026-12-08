@@ -194,6 +194,7 @@ mod tests {
             unit: None,
             warn: None,
             style: None,
+            variant: None,
             live: Vec::new(),
             asset: None,
             gif: false,

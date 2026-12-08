@@ -110,6 +110,15 @@ impl Session {
     pub fn selection(&self) -> (Option<&str>, Option<&str>) {
         (self.page.as_deref(), self.tile.as_deref())
     }
+    /// Why a Tile cannot run on this session's Device, or `None` when eligible.
+    pub fn tile_unavailable(
+        &self,
+        tile: &td_core::layout::Tile,
+    ) -> Option<td_host::integrations::spotify::model::UnavailableReason> {
+        let summary = crate::devices::DeviceId::parse(&self.device)
+            .and_then(|id| self.handle.devices().get(&id));
+        super::tile_unavailable(tile, summary.as_ref())
+    }
     pub fn select_orientation(&mut self, orientation: Orientation) {
         self.orientation = orientation;
         self.page = None;

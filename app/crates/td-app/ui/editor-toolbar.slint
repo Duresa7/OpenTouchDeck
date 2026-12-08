@@ -52,6 +52,8 @@ export struct ToolbarState {
     gif-status: string, gif-busy: bool, gif-retry: bool, gif-cover: bool,
     sink-applicable: bool, bluetooth: bool, input-applicable: bool, input: bool,
     problem: string, can-add: bool, destination: string,
+    // Why the selected Tile can't run on this Device, as the Layout push would refuse it.
+    unavailable: string,
 }
 export global EditorTools {
     in property <ToolbarState> state;
@@ -426,6 +428,12 @@ export component EditorToolbar inherits Rectangle {
                 }
             }
             if EditorTools.state.problem != "": Body { text: EditorTools.state.problem; color: Theme.critical; }
+            if EditorTools.state.selected && EditorTools.state.unavailable != "": Body {
+                accessible-role: text;
+                accessible-label: self.text;
+                text: EditorTools.state.unavailable;
+                color: Theme.critical;
+            }
         }
     }
 }
@@ -1028,6 +1036,15 @@ component PickerItem inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 0;
+        }
+        // Why a disabled row can't be chosen; screen readers hear it as the row's description.
+        if !root.item.header && !root.item.enabled && root.item.reason != "": Text {
+            accessible-role: none;
+            text: root.item.reason;
+            font-size: Theme.caption;
+            color: Theme.secondary-text;
+            vertical-alignment: center;
+            overflow: elide;
         }
         if root.searching && root.item.old != "": Text {
             text: root.item.old;

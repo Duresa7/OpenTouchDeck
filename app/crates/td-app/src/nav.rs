@@ -92,10 +92,11 @@ impl<'a> Sub<'a> {
 }
 
 /// The plugin ids the window uses, and the Integration ids the Companion knows them by.
-const PLUGINS: [(&str, &str, &str); 6] = [
+const PLUGINS: [(&str, &str, &str); 7] = [
     ("pc", "this_pc", "PC"),
     ("media", "media", "Media"),
     ("volume", "volume", "Volume"),
+    ("spotify", "spotify", "Spotify"),
     ("cliproxy", "cliproxyapi", "CLIProxyAPI"),
     ("custom", "custom", "Custom"),
     ("brandfetch", "brandfetch", "Brandfetch"),

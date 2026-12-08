@@ -1,10 +1,59 @@
-# Privacy and update checks
+# Privacy policy
 
-Open TouchDeck keeps Layouts, Devices, Pairings, settings and Integration secrets on
+Open TouchDeck keeps Layouts, Devices, Pairings, settings and Plugin secrets on
 your PC. It has no analytics, telemetry, advertising or automatic crash reporting.
 It does not upload those records, your files, Tile actions or usage history.
-Your own Integrations can send requests and data to services you configure on your
-behalf; those services have their own privacy policies.
+Your own Plugins and Integrations can send requests and data to services you
+configure on your behalf; those services have their own privacy policies.
+
+## Spotify Plugin
+
+The Spotify Plugin is off by default and connects directly from your PC to
+Spotify using the personal Spotify Developer Dashboard Client ID you supply.
+The privacy link on the Spotify page opens this file on the `main` branch, so it
+always shows the current policy.
+
+### What Open TouchDeck stores
+
+- **Spotify refresh token:** stored in Windows Credential Manager (or your
+  system keyring on other platforms), along with the Client ID binding,
+  authorization timestamp and granted scopes. Access tokens stay in memory only
+  and are never written to disk.
+- **Client ID and playlist shortcuts:** your Client ID and any playlist
+  shortcuts you add (their label and Spotify playlist URI) are saved in Open
+  TouchDeck's local settings on this PC.
+- **Playback data:** current track metadata, album artwork, Up next queue
+  items, saved-track state and Spotify Connect device lists are kept only
+  temporarily in memory while displayed. Open TouchDeck keeps no listening
+  history.
+
+### Where your data goes
+
+Nothing goes anywhere except Spotify. Your Spotify tokens, playback commands,
+library actions and metadata requests are sent only to Spotify's official
+Accounts and Web API endpoints (`https://accounts.spotify.com` and
+`https://api.spotify.com`), and album artwork is fetched from Spotify's official
+image CDN (such as `https://i.scdn.co`) without your Spotify bearer token. Open
+TouchDeck never transfers Spotify data to any third-party service.
+
+### Deleting local data (Disconnect)
+
+Clicking **Disconnect** on the Spotify Plugin page cancels active Spotify work,
+deletes your stored refresh token from Windows Credential Manager (or your
+system keyring on other platforms), and clears cached playback metadata,
+artwork, queue items and Spotify Connect device data from the app and eligible
+displays.
+
+Changing the Client ID also clears the previous authorization and cached
+Spotify data.
+
+### Revoking access on Spotify's side
+
+To revoke Open TouchDeck's access from your Spotify account:
+
+1. Open [Spotify Account — Manage apps](https://www.spotify.com/account/apps/) and sign in.
+2. Find the app you created in the Spotify Developer Dashboard.
+3. Select **Remove Access**.
 
 ## Native 2.0 update checks
 

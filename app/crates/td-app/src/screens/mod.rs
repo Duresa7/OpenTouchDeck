@@ -50,6 +50,7 @@ mod icon_packs;
 mod integrations;
 mod settings;
 mod setup;
+pub(crate) mod spotify;
 mod virtual_add;
 pub(crate) mod virtual_page;
 
@@ -170,6 +171,7 @@ pub(crate) struct Screens {
     integrations: IntegrationsSession,
     icon_packs: icon_packs::State,
     brandfetch: brandfetch::Page,
+    spotify: spotify::State,
     /// Secrets whose Replace was chosen, so their field shows instead of "Saved".
     replacing: RefCell<BTreeSet<String>>,
     models: Models,
@@ -232,6 +234,7 @@ impl Screens {
             integrations,
             icon_packs,
             brandfetch,
+            spotify: spotify::State::default(),
             replacing: RefCell::default(),
             models: Models::default(),
             editor: editor::Editor::default(),
@@ -254,6 +257,8 @@ impl Screens {
         screens.wire_integrations(ui);
         screens.wire_icon_packs(ui);
         screens.wire_brandfetch(ui);
+        screens.wire_spotify(ui);
+        screens.attach_companion_spotify();
         screens.wire_nav(ui);
         let weak = Rc::downgrade(&screens);
         screens.window.on_unavailable(move || {
@@ -455,6 +460,7 @@ impl Screens {
         self.refresh_integrations(&ui);
         self.refresh_icon_packs(&ui);
         self.refresh_brandfetch(&ui);
+        self.refresh_spotify(&ui, &devices);
         about::show_update(&ui, &self.handle.updates().snapshot());
         self.refreshing.set(false);
     }
