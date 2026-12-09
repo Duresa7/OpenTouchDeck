@@ -58,10 +58,29 @@ $null = New-Item -ItemType Directory -Force -Path $ArtifactDir
 $ArtifactDir = (Resolve-Path -LiteralPath $ArtifactDir).Path
 $checks = [Collections.Generic.List[string]]::new()
 
+# A run that stops responding leaves no step log (#509). So each phase is printed and flushed as it starts, and
+# kept in progress.txt and the step summary; msi_check_watchdog.ps1 samples memory and CPU beside the check.
+$checkStarted = [DateTime]::UtcNow
+$progressFile = Join-Path $ArtifactDir 'progress.txt'
+$watchdogFile = Join-Path $ArtifactDir 'watchdog.txt'
+# Each launched app runs in a Job Object with these caps. A passing run peaks far below the memory limit.
+$appMemoryLimitMB = 2048
+$appCpuPercent = 50
+$appJobs = @{}
+
+function Write-Phase([string]$Phase) {
+    $line = '{0:HH:mm:ss}Z +{1}s {2}' -f [DateTime]::UtcNow, [int]([DateTime]::UtcNow - $checkStarted).TotalSeconds, $Phase
+    Write-Host "phase: $line"
+    [Console]::Out.Flush()
+    Add-Content -LiteralPath $progressFile -Value $line -Encoding utf8
+    if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "- $line" -Encoding utf8 }
+}
+
 function Assert-That([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw "FAILED: $Message" }
     $checks.Add($Message)
     Write-Host "ok: $Message"
+    [Console]::Out.Flush()
 }
 
 # Replaces the runner's profile folder, user name and PC name, so no log names an account or a machine.
@@ -98,6 +117,7 @@ function Write-Diagnostics([string]$Name, [string]$Log) {
 # the log. It waits for msiexec itself, not for every process msiexec leaves behind, and only so long.
 function Invoke-Msiexec([string]$Name, [string[]]$Arguments) {
     $log = Join-Path $env:RUNNER_TEMP "msiexec-$Name.log"
+    Write-Phase "msiexec ${Name}: start"
     $process = Start-Process -FilePath msiexec.exe -ArgumentList ($Arguments + @('/qn', '/norestart', '/l*v', "`"$log`"")) -PassThru
     if (-not $process.WaitForExit($msiexecTimeoutSeconds * 1000)) {
         Write-Diagnostics "msiexec-$Name" $log
@@ -106,7 +126,7 @@ function Invoke-Msiexec([string]$Name, [string[]]$Arguments) {
     }
     $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
     Set-Content -LiteralPath (Join-Path $ArtifactDir "$Name.log") -Value (Protect-Text $text) -Encoding utf8
-    Write-Host "msiexec $Name exited with $($process.ExitCode)"
+    Write-Phase "msiexec ${Name}: exited with $($process.ExitCode)"
     # The uninstall cleanup writes its steps to the user's temporary folder. Keep each run's copy.
     foreach ($folder in @($env:TEMP, (Join-Path $env:LOCALAPPDATA 'Temp'), (Join-Path $env:SystemRoot 'SystemTemp'), (Join-Path $env:SystemRoot 'Temp')) | Select-Object -Unique) {
         $trace = Join-Path $folder 'OpenTouchDeck-uninstall.log'
@@ -388,6 +408,152 @@ public static class MsiFixtures
         }
     }
 }
+
+// A Job Object around one launched app. It caps the app's committed memory and CPU, so a runaway cannot starve
+// the runner. When the app passes the memory limit, the job ends it and LimitHit turns true. Closing the job ends
+// whatever is still in it, so a check that dies cannot leave the app running.
+public sealed class AppJob : IDisposable
+{
+    public const int LimitExitCode = 509;
+    private const int ExtendedLimitInformation = 9, AssociateCompletionPortInformation = 7, CpuRateControlInformation = 15;
+    private const uint ProcessMemoryLimitFlag = 0x100, JobMemoryLimitFlag = 0x200, KillOnJobCloseFlag = 0x2000;
+    private const uint ProcessMemoryLimitMessage = 9, JobMemoryLimitMessage = 10, ActiveProcessZeroMessage = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicLimits
+    {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters { public ulong A, B, C, D, E, F; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedLimits
+    {
+        public BasicLimits Basic;
+        public IoCounters Io;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CompletionPort { public IntPtr Key, Port; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CpuRate { public uint ControlFlags, Rate; }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, int length);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool QueryInformationJobObject(IntPtr job, int infoClass, IntPtr info, int length, IntPtr returned);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateIoCompletionPort(IntPtr file, IntPtr port, IntPtr key, uint threads);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetQueuedCompletionStatus(IntPtr port, out uint message, out IntPtr key, out IntPtr overlapped, uint timeout);
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    private IntPtr job, port;
+    private volatile bool limitHit;
+    public bool LimitHit { get { return limitHit; } }
+
+    private static void Set<T>(IntPtr job, int infoClass, T value) where T : struct
+    {
+        int size = Marshal.SizeOf(typeof(T));
+        IntPtr buffer = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(value, buffer, false);
+            if (!SetInformationJobObject(job, infoClass, buffer, size)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    // cpuPercent is of the whole machine, as a hard cap.
+    public AppJob(uint pid, long memoryLimit, uint cpuPercent)
+    {
+        job = CreateJobObject(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            var limits = new ExtendedLimits();
+            limits.Basic.LimitFlags = ProcessMemoryLimitFlag | JobMemoryLimitFlag | KillOnJobCloseFlag;
+            limits.ProcessMemoryLimit = limits.JobMemoryLimit = (UIntPtr)(ulong)memoryLimit;
+            Set(job, ExtendedLimitInformation, limits);
+            // JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, in hundredths of a percent.
+            Set(job, CpuRateControlInformation, new CpuRate { ControlFlags = 0x1 | 0x4, Rate = cpuPercent * 100 });
+            port = CreateIoCompletionPort(new IntPtr(-1), IntPtr.Zero, IntPtr.Zero, 1);
+            if (port == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            Set(job, AssociateCompletionPortInformation, new CompletionPort { Key = job, Port = port });
+            // PROCESS_SET_QUOTA | PROCESS_TERMINATE
+            IntPtr process = OpenProcess(0x0100 | 0x0001, false, pid);
+            if (process == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                if (!AssignProcessToJobObject(job, process)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            finally { CloseHandle(process); }
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+        var watch = new System.Threading.Thread(Watch) { IsBackground = true, Name = "msi-check app job" };
+        watch.Start();
+    }
+
+    private void Watch()
+    {
+        IntPtr localPort = port, localJob = job;
+        uint message;
+        IntPtr key, overlapped;
+        // Ends when Dispose closes the port.
+        while (GetQueuedCompletionStatus(localPort, out message, out key, out overlapped, uint.MaxValue))
+        {
+            if (message == ProcessMemoryLimitMessage || message == JobMemoryLimitMessage)
+            {
+                limitHit = true;
+                TerminateJobObject(localJob, LimitExitCode);
+            }
+            else if (message == ActiveProcessZeroMessage) return;
+        }
+    }
+
+    // The most memory the app ever committed, in bytes.
+    public long PeakMemory
+    {
+        get
+        {
+            if (job == IntPtr.Zero) return 0;
+            int size = Marshal.SizeOf(typeof(ExtendedLimits));
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (!QueryInformationJobObject(job, ExtendedLimitInformation, buffer, size, IntPtr.Zero))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                var limits = (ExtendedLimits)Marshal.PtrToStructure(buffer, typeof(ExtendedLimits));
+                return (long)(ulong)limits.PeakJobMemoryUsed;
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (job != IntPtr.Zero) { CloseHandle(job); job = IntPtr.Zero; }
+        if (port != IntPtr.Zero) { CloseHandle(port); port = IntPtr.Zero; }
+    }
+}
 '@
 }
 
@@ -395,13 +561,20 @@ function Start-InstalledApp([string]$Name) {
     $null = New-Item -ItemType Directory -Force -Path $roamingRoot
     Set-Content -LiteralPath (Join-Path $roamingRoot 'app-settings.json') -Value '{"automatic_update_checks":false}'
     $errors = Join-Path $env:RUNNER_TEMP "msi-$Name-stderr.txt"
+    Write-Phase "app ${Name}: start"
     $app = Start-Process -FilePath $installedExe -ArgumentList '--packaged' -RedirectStandardError $errors -PassThru
     try {
+        try {
+            $appJobs[$app.Id] = [AppJob]::new([uint32]$app.Id, [long]$appMemoryLimitMB * 1MB, [uint32]$appCpuPercent)
+        } catch {
+            Write-Host "::warning::$Name runs without its Job Object limits: $($_.Exception.Message)"
+        }
         $deadline = [DateTime]::UtcNow.AddSeconds(60)
         do {
             Start-Sleep -Milliseconds 250
             $app.Refresh()
         } until ($app.HasExited -or $app.MainWindowHandle -ne 0 -or [DateTime]::UtcNow -ge $deadline)
+        Write-Phase "app ${Name}: $(if ($app.HasExited) { "exited with $($app.ExitCode)" } elseif ($app.MainWindowHandle -ne 0) { 'has a main window' } else { 'no main window after 60 s' })"
         Assert-That (-not $app.HasExited -and $app.MainWindowHandle -ne 0) "$Name shows its installed app window."
         $run = Get-ItemPropertyValue -LiteralPath "HKCU:\$runKey" -Name $productName
         Assert-That ($run -eq ('"{0}" --packaged' -f $installedExe)) "$Name registers the app Run command on first launch."
@@ -431,6 +604,7 @@ function Remove-LockedFile([string]$Path) {
 }
 
 function Finish-App([Diagnostics.Process]$App, [string]$Name) {
+    $job = $appJobs[$App.Id]
     if (-not $App.HasExited) {
         Stop-Process -Id $App.Id -Force
         if (-not $App.WaitForExit($appExitTimeoutSeconds * 1000)) {
@@ -438,11 +612,23 @@ function Finish-App([Diagnostics.Process]$App, [string]$Name) {
             throw "FAILED: $Name didn't exit within $appExitTimeoutSeconds s of being stopped."
         }
     }
+    $limitHit = $false
+    if ($job) {
+        $peak = [int]($job.PeakMemory / 1MB)
+        $limitHit = $job.LimitHit
+        $job.Dispose()
+        $appJobs.Remove($App.Id)
+        $summary.appPeakMemoryMB[$Name] = $peak
+        Write-Phase "app ${Name}: ended with $($App.ExitCode), peak commit $peak MB"
+    }
     $errors = Join-Path $env:RUNNER_TEMP "msi-$Name-stderr.txt"
     if (Test-Path -LiteralPath $errors) {
         $diagnostic = Protect-Text (Get-Content -LiteralPath $errors -Raw)
         Set-Content -LiteralPath (Join-Path $ArtifactDir "$Name-stderr.txt") -Value $diagnostic
         Write-Host $diagnostic
+    }
+    if ($limitHit) {
+        throw "FAILED: $Name passed the $appMemoryLimitMB MB memory limit, so its Job Object ended it (peak commit $peak MB). The watchdog lines show how it grew."
     }
 }
 
@@ -503,6 +689,15 @@ $summary = [ordered]@{
     runnerImage  = "$env:ImageOS $env:ImageVersion"
 }
 Write-Host "Windows: $($windows.ProductName), build $build, runner image $($summary.runnerImage)"
+if ($env:GITHUB_STEP_SUMMARY) {
+    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "### MSI check progress: $Expect`n" -Encoding utf8
+}
+# A separate process on the same console, so its samples keep streaming while this script is blocked.
+$null = Start-Process -FilePath (Get-Process -Id $PID).Path -NoNewWindow -ArgumentList @(
+    '-NoProfile', '-NonInteractive', '-File', "`"$(Join-Path $PSScriptRoot 'msi_check_watchdog.ps1')`"",
+    '-ParentId', $PID, '-Trail', "`"$watchdogFile`"", '-Progress', "`"$progressFile`"",
+    '-MemoryLimitMB', $appMemoryLimitMB, '-DeadlineSeconds', 540)
+Write-Phase 'read the package'
 
 $package = Read-Package $msiPath
 $productCode = $package.Properties['ProductCode']
@@ -533,6 +728,8 @@ else {
         $previous.Sequence.RemoveAppStartupApproved.Text -ceq 'REMOVE="ALL"') 'The released fixture contains both startup deletions that also run during major upgrades.'
     $summary.previousMsi = Split-Path -Leaf $previousPath
     $summary.previousMsiSha256 = (Get-FileHash -LiteralPath $previousPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $summary.appPeakMemoryMB = [ordered]@{}
+    Write-Phase 'compile the native fixtures'
     Add-NativeFixtureMethods
     Assert-That ($build -ge $windows11Build) "This runner counts as Windows 11: build $build is at least $windows11Build."
 
@@ -618,6 +815,7 @@ else {
     $summary.publishedForPc = $registration.PublishedForPc
 
     Assert-That (Test-Path -LiteralPath $shortcut) 'The per-user Start menu shortcut exists.'
+    Write-Phase 'read the shortcut through the shell'
     $shell = New-Object -ComObject Shell.Application
     $folder = $shell.Namespace((Split-Path $shortcut))
     $item = $folder.ParseName((Split-Path -Leaf $shortcut))
@@ -654,6 +852,7 @@ else {
             Assert-That ([MsiFixtures]::ShowsWindow($pidOfApp, $productName)) "$name shows its Open TouchDeck window."
             Assert-That ($app.WaitForInputIdle(10000)) "$name finishes starting up."
             if ($name -eq 'session-end-hidden') {
+                Write-Phase "app ${name}: hide the window"
                 $window = [MsiFixtures]::FindAppWindow($pidOfApp, $productName)
                 $summary.sessionEndHiddenMode = [MsiFixtures]::HideAppWindow($window)
                 $deadline = [DateTime]::UtcNow.AddSeconds(10)
@@ -687,6 +886,7 @@ else {
                 Assert-That (-not $app.HasExited -and -not [MsiFixtures]::ShowsWindow($pidOfApp, $productName) -and
                     [MsiFixtures]::FindAppWindow($pidOfApp, $productName) -eq $window) "The app is $($summary.sessionEndHiddenMode) and still owns the same window."
             }
+            Write-Phase "app ${name}: send the session-end messages"
             Assert-That ([MsiFixtures]::EndSession($pidOfApp) -gt 0) "$name has top-level windows for the session-end messages."
             # Exit code 0 holds in both states: WM_ENDSESSION runs session_end's quit hook, which
             # saves and quits the event loop, so run() returns Ok and main returns ExitCode::SUCCESS.
@@ -880,6 +1080,7 @@ else {
     }
 }
 
+Write-Phase 'all checks passed'
 $summary.checks = $checks
 $json = $summary | ConvertTo-Json -Depth 4
 Set-Content -LiteralPath (Join-Path $ArtifactDir 'summary.json') -Value $json -Encoding utf8
